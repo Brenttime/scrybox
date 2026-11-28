@@ -17,29 +17,32 @@ impl Rgb {
     }
 
     /// PIL `crop((l, t, r, b))`: out-of-bounds area is zero filled.
+    #[must_use]
     pub fn crop(&self, l: i64, t: i64, r: i64, b: i64) -> Rgb {
-        let w = (r - l).max(0) as usize;
-        let h = (b - t).max(0) as usize;
-        let mut out = Rgb::new(w, h);
-        for y in 0..h {
-            let sy = t + y as i64;
+        let cw = (r - l).max(0) as usize;
+        let ch = (b - t).max(0) as usize;
+        let mut out = Rgb::new(cw, ch);
+        for row in 0..ch {
+            let sy = t + row as i64;
             if sy < 0 || sy >= self.h as i64 {
                 continue;
             }
-            for x in 0..w {
-                let sx = l + x as i64;
+            for col in 0..cw {
+                let sx = l + col as i64;
                 if sx < 0 || sx >= self.w as i64 {
                     continue;
                 }
-                let s = (sy as usize * self.w + sx as usize) * 3;
-                let d = (y * w + x) * 3;
-                out.px[d..d + 3].copy_from_slice(&self.px[s..s + 3]);
+                let s_off = (sy as usize * self.w + sx as usize) * 3;
+                let d_off = (row * cw + col) * 3;
+                out.px[d_off..d_off + 3].copy_from_slice(&self.px[s_off..s_off + 3]);
             }
         }
         out
     }
 
     /// `ImageOps.autocontrast(img)` with defaults (per-band histogram LUT).
+    #[must_use]
+    #[expect(clippy::chunks_exact_to_as_chunks, reason = "as_chunks changes empty-input semantics; the stride-3 walk mirrors Pillow's band split")]
     pub fn autocontrast(&self) -> Rgb {
         let mut hist = [[0u64; 256]; 3];
         for p in self.px.chunks_exact(3) {
@@ -51,18 +54,18 @@ impl Rgb {
         for c in 0..3 {
             let h = &hist[c];
             let lo = (0..256).find(|&i| h[i] != 0).unwrap_or(256) as i64;
-            let hi = (0..256).rev().find(|&i| h[i] != 0).map(|v| v as i64).unwrap_or(-1);
+            let hi = (0..256).rev().find(|&i| h[i] != 0).map_or(-1, |v| v as i64);
             if hi <= lo {
-                for i in 0..256 {
-                    lut[c][i] = i as u8;
+                for (i, slot) in lut[c].iter_mut().enumerate() {
+                    *slot = i as u8;
                 }
             } else {
                 let scale = 255.0f64 / (hi - lo) as f64;
                 let offset = -(lo as f64) * scale;
-                for i in 0..256 {
+                for (i, slot) in lut[c].iter_mut().enumerate() {
                     // Python int() truncates toward zero.
                     let v = (i as f64 * scale + offset).trunc() as i64;
-                    lut[c][i] = v.clamp(0, 255) as u8;
+                    *slot = v.clamp(0, 255) as u8;
                 }
             }
         }
@@ -75,7 +78,8 @@ impl Rgb {
         out
     }
 
-    /// `Image.resize((w, h), Image.LANCZOS)` (default box, no reducing_gap).
+    /// `Image.resize((w, h), Image.LANCZOS)` (default box, no `reducing_gap`).
+    #[must_use]
     pub fn resize_lanczos(&self, w: usize, h: usize) -> Rgb {
         if w == self.w && h == self.h {
             return self.clone();
@@ -86,7 +90,7 @@ impl Rgb {
         let need_v = h != self.h;
         let ybox_first = bv[0];
         let ybox_last = bv[(h - 1) * 2] + bv[(h - 1) * 2 + 1];
-        let mut src_owned;
+        let src_owned;
         let mut src: &Rgb = self;
         let mut bv = bv;
         if need_h {
@@ -94,27 +98,7 @@ impl Rgb {
                 bv[i * 2] -= ybox_first;
             }
             let th = ybox_last - ybox_first;
-            let mut tmp = Rgb::new(w, th);
-            for y in 0..th {
-                let srow = (y + ybox_first) * self.w * 3;
-                for x in 0..w {
-                    let xmin = bh[x * 2];
-                    let xmax = bh[x * 2 + 1];
-                    let k = &kh[x * ksh..x * ksh + xmax];
-                    let mut ss = [1i32 << (PRECISION_BITS - 1); 3];
-                    for (i, kk) in k.iter().enumerate() {
-                        let s = srow + (xmin + i) * 3;
-                        for c in 0..3 {
-                            ss[c] = ss[c].wrapping_add(self.px[s + c] as i32 * kk);
-                        }
-                    }
-                    let d = (y * w + x) * 3;
-                    for c in 0..3 {
-                        tmp.px[d + c] = clip8(ss[c]);
-                    }
-                }
-            }
-            src_owned = tmp;
+            src_owned = horizontal_pass(self, w, th, ybox_first, &bh, &kh, ksh);
             src = &src_owned;
         } else {
             src_owned = Rgb::new(0, 0);
@@ -123,64 +107,42 @@ impl Rgb {
         if !need_v {
             return src.clone();
         }
-        let mut out = Rgb::new(w, h);
-        for y in 0..h {
-            let ymin = bv[y * 2];
-            let ymax = bv[y * 2 + 1];
-            let k = &kv[y * ksv..y * ksv + ymax];
-            for x in 0..w {
-                let mut ss = [1i32 << (PRECISION_BITS - 1); 3];
-                for (i, kk) in k.iter().enumerate() {
-                    let s = ((ymin + i) * src.w + x) * 3;
-                    for c in 0..3 {
-                        ss[c] = ss[c].wrapping_add(src.px[s + c] as i32 * kk);
-                    }
-                }
-                let d = (y * w + x) * 3;
-                for c in 0..3 {
-                    out.px[d + c] = clip8(ss[c]);
-                }
-            }
-        }
-        out
+        vertical_pass(src, h, &bv, &kv, ksv)
     }
 
     /// `Image.rotate(angle, expand=True)` for angle in {90, -90, 180}
     /// (Pillow short-circuits these to exact transposes; positive = CCW).
+    #[must_use]
+    #[expect(clippy::panic, reason = "callers only ever pass 0, ±90 or 180 (batch_scene_titles is the sole producer of Title.angle and picks from that set); any other angle is a programming error")]
     pub fn rotate_right_angle(&self, angle: i32) -> Rgb {
-        let a = angle.rem_euclid(360);
-        match a {
+        match angle.rem_euclid(360) {
             0 => self.clone(),
             180 => {
                 let mut o = Rgb::new(self.w, self.h);
-                for y in 0..self.h {
-                    for x in 0..self.w {
-                        let s = (y * self.w + x) * 3;
-                        let d = ((self.h - 1 - y) * self.w + (self.w - 1 - x)) * 3;
-                        o.px[d..d + 3].copy_from_slice(&self.px[s..s + 3]);
-                    }
-                }
+                transpose_pixels(self, &mut o, |y, x| (self.w - 1 - x, self.h - 1 - y));
                 o
             }
-            90 | 270 => {
+            // ROTATE_90 (CCW): (x, y) -> (y, W-1-x)
+            90 => {
                 let mut o = Rgb::new(self.h, self.w);
-                for y in 0..self.h {
-                    for x in 0..self.w {
-                        let s = (y * self.w + x) * 3;
-                        // ROTATE_90 (CCW): (x, y) -> (y, W-1-x)
-                        // ROTATE_270 (CW): (x, y) -> (H-1-y, x)
-                        let (nx, ny) = if a == 90 { (y, self.w - 1 - x) } else { (self.h - 1 - y, x) };
-                        let d = (ny * o.w + nx) * 3;
-                        o.px[d..d + 3].copy_from_slice(&self.px[s..s + 3]);
-                    }
-                }
+                transpose_pixels(self, &mut o, |y, x| (y, self.w - 1 - x));
                 o
             }
+            // ROTATE_270 (CW): (x, y) -> (H-1-y, x)
+            270 => {
+                let mut o = Rgb::new(self.h, self.w);
+                transpose_pixels(self, &mut o, |y, x| (self.h - 1 - y, x));
+                o
+            }
+            // INFALLIBLE: rem_euclid(360) maps every multiple of 90 onto
+            // 0|90|180|270, and no caller outside that set exists.
             _ => panic!("rotate_right_angle: unsupported angle {angle}"),
         }
     }
 
     /// RGB -> BGR channel swap (`cv2.cvtColor(.., COLOR_RGB2BGR)`).
+    #[must_use]
+    #[expect(clippy::chunks_exact_to_as_chunks, reason = "as_chunks changes empty-input semantics; the stride-3 swap mirrors the C twin")]
     pub fn swap_rb(&self) -> Rgb {
         let mut o = self.clone();
         for p in o.px.chunks_exact_mut(3) {
@@ -207,7 +169,7 @@ fn sinc(x: f64) -> f64 {
 
 fn lanczos(x: f64) -> f64 {
     // Pillow: truncated sinc, support 3.
-    if -3.0 <= x && x < 3.0 {
+    if (-3.0..3.0).contains(&x) {
         sinc(x) * sinc(x / 3.0)
     } else {
         0.0
@@ -238,20 +200,19 @@ fn precompute_coeffs(in_size: usize, in0: f64, in1: f64, out_size: usize) -> (Ve
             xmax = in_size as i64;
         }
         xmax -= xmin;
+        let n = xmax as usize;
         let k = &mut kk[xx * ksize..(xx + 1) * ksize];
-        for x in 0..xmax as usize {
+        for (x, slot) in k[..n].iter_mut().enumerate() {
             let w = lanczos((x as f64 + xmin as f64 - center + 0.5) * ss);
-            k[x] = w;
+            *slot = w;
             ww += w;
         }
-        for x in 0..xmax as usize {
-            if ww != 0.0 {
-                k[x] /= ww;
+        if ww != 0.0 {
+            for slot in k[..n].iter_mut() {
+                *slot /= ww;
             }
         }
-        for x in xmax as usize..ksize {
-            k[x] = 0.0;
-        }
+        k[n..].fill(0.0);
         bounds[xx * 2] = xmin as usize;
         bounds[xx * 2 + 1] = xmax as usize;
     }
@@ -263,6 +224,70 @@ fn precompute_coeffs(in_size: usize, in0: f64, in1: f64, out_size: usize) -> (Ve
         })
         .collect();
     (bounds, ik, ksize)
+}
+
+/// Fixed-point window sum for one output pixel: `k` taps at `stride`-byte
+/// pitch starting at `base` (the inner loop of Resample.c's H/V resample).
+fn window_sum(px: &[u8], base: usize, stride: usize, k: &[i32]) -> [i32; 3] {
+    let mut ss = [1i32 << (PRECISION_BITS - 1); 3];
+    for (i, &kk) in k.iter().enumerate() {
+        let s = base + i * stride;
+        for (acc, &p) in ss.iter_mut().zip(&px[s..s + 3]) {
+            *acc = acc.wrapping_add(i32::from(p) * kk);
+        }
+    }
+    ss
+}
+
+/// Resample.c `HResample` over the cropped vertical range
+/// `[ybox_first, ybox_first + th)` (the crop offsets the source rows).
+fn horizontal_pass(src: &Rgb, w: usize, th: usize, ybox_first: usize, bh: &[usize], kh: &[i32], ksh: usize) -> Rgb {
+    let mut out = Rgb::new(w, th);
+    for y in 0..th {
+        let srow = (y + ybox_first) * src.w * 3;
+        for x in 0..w {
+            let xmin = bh[x * 2];
+            let xmax = bh[x * 2 + 1];
+            let k = &kh[x * ksh..x * ksh + xmax];
+            let ss = window_sum(&src.px, srow + xmin * 3, 3, k);
+            let d = (y * w + x) * 3;
+            for (slot, &v) in out.px[d..d + 3].iter_mut().zip(&ss) {
+                *slot = clip8(v);
+            }
+        }
+    }
+    out
+}
+
+/// Resample.c `VResample` on an already-horizontal-passed image.
+fn vertical_pass(src: &Rgb, h: usize, bv: &[usize], kv: &[i32], ksv: usize) -> Rgb {
+    let mut out = Rgb::new(src.w, h);
+    let row_pitch = src.w * 3;
+    for y in 0..h {
+        let ymin = bv[y * 2];
+        let ymax = bv[y * 2 + 1];
+        let k = &kv[y * ksv..y * ksv + ymax];
+        for x in 0..src.w {
+            let ss = window_sum(&src.px, (ymin * src.w + x) * 3, row_pitch, k);
+            let d = (y * src.w + x) * 3;
+            for (slot, &v) in out.px[d..d + 3].iter_mut().zip(&ss) {
+                *slot = clip8(v);
+            }
+        }
+    }
+    out
+}
+
+/// Copy every source pixel to its `(x, y) -> (nx, ny)` destination.
+fn transpose_pixels(src: &Rgb, dst: &mut Rgb, map: impl Fn(usize, usize) -> (usize, usize)) {
+    for y in 0..src.h {
+        for x in 0..src.w {
+            let s = (y * src.w + x) * 3;
+            let (nx, ny) = map(y, x);
+            let d = (ny * dst.w + nx) * 3;
+            dst.px[d..d + 3].copy_from_slice(&src.px[s..s + 3]);
+        }
+    }
 }
 
 #[cfg(test)]
