@@ -62,10 +62,6 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
-/// JSON object opener (`{`) as a numeric const, so the brace never lands in
-/// a char literal.
-const JSON_OPEN: u8 = 0x7b;
-
 /// `_card_meta()` over a default-cards jsonl(.gz). Missing file → empty
 /// (the script warns and builds flags without frame/promo_types).
 ///
@@ -87,7 +83,7 @@ pub fn load_card_meta(path: &Path) -> Result<CardMeta, String> {
     for line in rd.lines() {
         let line = line.map_err(|e| format!("{}: {e}", path.display()))?;
         let line = line.trim().trim_end_matches(',');
-        if line.as_bytes().first() != Some(&JSON_OPEN) {
+        if !line.starts_with('{') {
             continue;
         }
         let c: Value = serde_json::from_str(line).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -155,13 +151,12 @@ impl PrintingCols {
 }
 
 /// `_variant_flags(p)`.
-fn variant_flags(p: &PrintingCols, id: Option<&str>, meta: &CardMeta) -> i64 {
+fn variant_flags(p: &PrintingCols, id: &Option<String>, meta: &CardMeta) -> i64 {
     let fx_hit = match &p.frame_effects {
         Value::Array(a) => a.iter().any(|x| x.as_str().is_some_and(|s| VARIANT_FX.contains(&s))),
         _ => false,
     };
-    let key = id.map(str::to_string);
-    let (frame, promo, full_art, finishes) = match meta.get(&key) {
+    let (frame, promo, full_art, finishes) = match meta.get(id) {
         Some((f, pr, fa, fi)) => (f.as_deref(), pr.as_slice(), *fa, *fi),
         None => (None, &[][..], false, 2),
     };
@@ -292,7 +287,7 @@ impl RowTable {
         }
         r.push(',');
         js(&mut r, p.num.as_deref().unwrap_or(""));
-        r.push_str(&format!(",{},{}]", released(&cols.released_at), variant_flags(&cols, p.id.as_deref(), meta)));
+        r.push_str(&format!(",{},{}]", released(&cols.released_at), variant_flags(&cols, &p.id, meta)));
         self.pid.insert(p.id.clone(), self.rows.len());
         self.rows.push(r);
         Ok(self.rows.len() - 1)
@@ -354,9 +349,28 @@ fn unique_alias_json(printings: &Printings, table: &mut RowTable, meta: &CardMet
 pub fn gzip_py(raw: &[u8]) -> Vec<u8> {
     use libz_sys as z;
     let mut out: Vec<u8> = Vec::with_capacity(raw.len() / 3 + 1024);
-    // `s` is a stack z_stream initialised by deflateInit2_ (rc checked) and
-    // ended exactly once; next_in/avail_in describe the live `raw` slice.
-    // SAFETY: next_out/avail_out describe spare capacity of `out`; set_len only covers the `produced` bytes zlib reports writing.
+    // SAFETY — the invariants justifying *every* operation in the block
+    // below (one block, one joint justification; see each part below):
+    // (1) `s` is a z_stream fully initialised field-by-field (all zlib
+    // fields, `state` null until `deflateInit2_` succeeds), handed exactly
+    // once to `deflateInit2_` (return code asserted `Z_OK` before any use,
+    // so `state` is valid thereafter) and ended exactly once via
+    // `deflateEnd` on every loop exit; the `zalloc`/`zfree` we register are
+    // the libc `calloc`/`free` pair zlib documents as compatible, and zlib
+    // only frees pointers `zalloc` returned. (2) `next_in`/`avail_in`
+    // describe the live `raw` slice, borrowed immutably for the whole loop
+    // and never mutated while zlib reads it. (3) `next_out`/`avail_out`
+    // always describe unwritten spare capacity of `out` (≥ 64 KiB is
+    // reserved before every `deflate` call, and `reserve` only ever grows
+    // the buffer, keeping prior bytes and the pointer valid); `out.set_len`
+    // is only ever called with `produced`, the byte count zlib reported
+    // writing into exactly that window, so no uninitialised bytes become
+    // readable. (4) The `as` casts only convert `*const u8` to `*mut u8`
+    // for zlib's signature and `usize` lengths to the `u32` zlib struct
+    // fields for windows the loop bounds by construction.
+    // SAFETY: the numbered invariants (1)-(4) immediately above hold for
+    // this block in full — they cover init/end, the alloc pair, and every
+    // pointer, length and `set_len` operation below.
     unsafe {
         extern "C" fn zalloc(_: z::voidpf, items: z::uInt, size: z::uInt) -> z::voidpf {
             // SAFETY: plain libc allocation; zlib frees the result via zfree.
