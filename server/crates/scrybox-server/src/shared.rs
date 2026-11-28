@@ -4,17 +4,17 @@
 //! Public route (Node mounts it ABOVE the authentication gate, no session
 //! required). Parity contract (BRIEF rule 1): byte-identical body for the
 //! same DB state — key order included, because deepDiff compares object key
-//! order — plus the Express default ETag and If-None-Match 304 replay, and
+//! order — plus the Express default `ETag` and `If-None-Match` 304 replay, and
 //! the 404/500 bodies verbatim.
 //!
 //! Row shaping is the exact `{ ...parseCardRow(row), price_trend:
 //! resolveCardPrice(row) }` fold from utils/priceHelpers.js: `resolveCardPrice`
 //! reads the RAW row (pre-proxy-rarity), `applyProxyRarity` overwrites
-//! is_proxy/rarity in SELECT position and appends `base_rarity` as a new
+//! `is_proxy`/`rarity` in SELECT position and appends `base_rarity` as a new
 //! key, then the JSON array columns parse back (`color_identity` is not
 //! selected here, so it lands as a trailing `[]` — mirroring JS's
 //! `JSON.parse(undefined || '[]')`). Stats counters iterate the formatted
-//! rows in ORDER BY added_at DESC with insertion-ordered Maps, and
+//! rows in ORDER BY `added_at` DESC with insertion-ordered Maps, and
 //! `sets` sorts by the RAW accumulated value (b.value - a.value, stable)
 //! before slicing 8 and rounding each with `parseFloat(x.toFixed(2))`.
 
@@ -35,7 +35,7 @@ use crate::AppState;
 
 /// Byte-identical to the assembled template in shared.js (base filter + the
 /// optional trade clause).
-const COLLECTION_SQL: &str = r#"
+const COLLECTION_SQL: &str = r"
       SELECT
         c.id as entry_id,
         c.card_id,
@@ -66,9 +66,9 @@ const COLLECTION_SQL: &str = r#"
       JOIN card_cache cc ON c.card_id = cc.id
       WHERE c.user_id = ?
       ORDER BY c.added_at DESC
-    "#;
+    ";
 
-const COLLECTION_TRADE_SQL: &str = r#"
+const COLLECTION_TRADE_SQL: &str = r"
       SELECT
         c.id as entry_id,
         c.card_id,
@@ -99,7 +99,7 @@ const COLLECTION_TRADE_SQL: &str = r#"
       JOIN card_cache cc ON c.card_id = cc.id
       WHERE c.user_id = ? AND c.is_trade = 1
       ORDER BY c.added_at DESC
-    "#;
+    ";
 
 pub async fn handle(method: Method, State(st): State<AppState>, req: Request) -> Response {
     if !st.owns("shared") || st.db.is_none() || method != Method::GET {
@@ -113,22 +113,19 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
 
     // Express `:share_token` matches exactly one (already percent-decoded)
     // path segment; the mount guarantees the prefix.
+    // INFALLIBLE: the router mounts this handler only under /api/shared/
     let token_raw = path
         .strip_prefix("/api/shared/")
-        // INFALLIBLE: the router mounts this handler only under /api/shared/
         .expect("mounted only under /api/shared/");
-    let token = match percent_decode(token_raw.as_bytes()) {
-        Some(t) => t,
-        None => {
-            // Invalid percent-encoding: Express's decodeURIComponent throws
-            // inside routing and the generic error handler answers 500.
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
-        }
+    // Invalid percent-encoding: Express's decodeURIComponent throws inside
+    // routing and the generic error handler answers 500.
+    let Some(token) = percent_decode(token_raw.as_bytes()) else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
     };
 
-    let list_type_trade = query.as_deref().map(parse_trade_query).unwrap_or(false);
+    let list_type = ListType::from_query(query.as_deref());
 
-    let outcome = tokio::task::spawn_blocking(move || build_body(&pool, &token, list_type_trade)).await;
+    let outcome = tokio::task::spawn_blocking(move || build_body(&pool, &token, list_type)).await;
 
     let raw = match outcome {
         Ok(Ok(raw)) => raw,
@@ -167,16 +164,54 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
     resp.body(Body::from(bytes)).expect("valid response parts")
 }
 
+/// Which row query the shared view lists: the whole collection, or only the
+/// trade entries (`?list=trade` under Node's qs semantics).
+enum ListType {
+    Collection,
+    Trade,
+}
+
+impl ListType {
+    fn from_query(query: Option<&str>) -> Self {
+        match query.map(parse_trade_query) {
+            Some(true) => Self::Trade,
+            _ => Self::Collection,
+        }
+    }
+}
+
 /// The whole res.json body for a request; Err carries the response
 /// (404/500) to return.
-fn build_body(pool: &DbPool, token: &str, trade: bool) -> Result<Vec<u8>, (StatusCode, &'static str)> {
+fn build_body(pool: &DbPool, token: &str, list_type: ListType) -> Result<Vec<u8>, (StatusCode, &'static str)> {
     let conn = pool.get().map_err(|e| {
         tracing::error!(error = %e, "shared: pool");
         server_error_body()
     })?;
+    let (owner_id, owner_name) = lookup_owner(&conn, token)?;
+    let raw_rows = query_collection_rows(&conn, owner_id, list_type)?;
 
-    // Owner lookup. Multiple users could share a token value (no UNIQUE
-    // constraint); both servers take the first row in rowid order.
+    // formatted = rows.map(row => ({ ...parseCardRow(row), price_trend: resolveCardPrice(row) }))
+    let formatted: Vec<Map<String, Value>> = raw_rows
+        .iter()
+        .map(format_shared_row)
+        .collect::<Result<_, _>>()
+        .map_err(|e| {
+            tracing::error!(error = %e, "shared: parseCardRow");
+            server_error_body()
+        })?;
+
+    let body = json!({
+        "owner": owner_name,
+        "collection": formatted,
+        "stats": build_stats(&formatted)?,
+    });
+    Ok(serde_json::to_vec(&body).unwrap_or_else(|_| b"null".to_vec()))
+}
+
+/// Owner lookup. Multiple users could share a token value (no UNIQUE
+/// constraint); both servers take the first row in rowid order. Disabled
+/// sharing (`share_enabled = 0`) answers the same 404 as a missing token.
+fn lookup_owner(conn: &rusqlite::Connection, token: &str) -> Result<(i64, Value), (StatusCode, &'static str)> {
     let owner: Option<(i64, Value, Option<i64>)> = conn
         .prepare_cached("SELECT id, username, share_enabled FROM users WHERE share_token = ?")
         .map_err(|e| {
@@ -185,20 +220,19 @@ fn build_body(pool: &DbPool, token: &str, trade: bool) -> Result<Vec<u8>, (Statu
         })?
         .query_row([token], |r| Ok((r.get(0)?, crate::collection::sqlite_value(r, 1)?, r.get(2)?)))
         .ok();
+    match owner {
+        None | Some((_, _, Some(0))) => Err((StatusCode::NOT_FOUND, "This card collection is private or does not exist.")),
+        Some((owner_id, owner_name, _share_enabled)) => Ok((owner_id, owner_name)),
+    }
+}
 
-    let not_found = || {
-        (
-            StatusCode::NOT_FOUND,
-            "This card collection is private or does not exist.",
-        )
+/// The collection rows for the view (trade clause per `ListType`), shaped by
+/// the shared `row_to_object` fold.
+fn query_collection_rows(conn: &rusqlite::Connection, owner_id: i64, list_type: ListType) -> Result<Vec<Map<String, Value>>, (StatusCode, &'static str)> {
+    let sql = match list_type {
+        ListType::Trade => COLLECTION_TRADE_SQL,
+        ListType::Collection => COLLECTION_SQL,
     };
-    let (owner_id, owner_name, _share_enabled) = match owner {
-        None => return Err(not_found()),
-        Some((_, _, Some(0))) => return Err(not_found()),
-        Some(t) => t,
-    };
-
-    let sql = if trade { COLLECTION_TRADE_SQL } else { COLLECTION_SQL };
     let mut stmt = conn.prepare_cached(sql).map_err(|e| {
         tracing::error!(error = %e, "shared: prepare");
         server_error_body()
@@ -218,125 +252,130 @@ fn build_body(pool: &DbPool, token: &str, trade: bool) -> Result<Vec<u8>, (Statu
         })
         .collect::<Result<_, _>>()?;
     drop(rows);
+    Ok(raw_rows)
+}
 
-    // formatted = rows.map(row => ({ ...parseCardRow(row), price_trend: resolveCardPrice(row) }))
-    let formatted: Vec<Map<String, Value>> = raw_rows
-        .iter()
-        .map(format_shared_row)
-        .collect::<Result<_, _>>()
-        .map_err(|e| {
-            tracing::error!(error = %e, "shared: parseCardRow");
-            server_error_body()
-        })?;
+/// One public-stats set accumulator (insertion order kept in `sets`).
+#[derive(Default)]
+struct SetAcc {
+    name: Value,
+    count: f64,
+    value: f64,
+}
 
-    // --- public stats -----------------------------------------------------
-    let mut total_cards = 0f64;
+/// The public-stats accumulation: counters iterate the formatted rows in
+/// ORDER BY added_at DESC with insertion-ordered Maps (Vec + index maps).
+#[derive(Default)]
+struct StatsAcc {
+    total_cards: f64,
+    total_value: f64,
+    estimated_cards: f64,
+    types: Vec<(String, f64)>,
+    type_idx: HashMap<String, usize>,
+    rarities: Vec<(String, f64)>,
+    rar_idx: HashMap<String, usize>,
+    sets: Vec<(String, SetAcc)>,
+    set_idx: HashMap<String, usize>,
+}
+
+/// Public stats summary/types/rarities/sets for the formatted rows.
+/// `sets` sorts by the RAW accumulated value (stable) then slices 8; value
+/// rounded on output only.
+fn build_stats(formatted: &[Map<String, Value>]) -> Result<Value, (StatusCode, &'static str)> {
     let unique_cards = formatted.len() as i64;
-    let mut total_value = 0f64;
-    let mut estimated_cards = 0f64;
-
-    let mut types: Vec<(String, f64)> = Vec::new();
-    let mut type_idx: HashMap<String, usize> = HashMap::new();
-    let mut rarities: Vec<(String, f64)> = Vec::new();
-    let mut rar_idx: HashMap<String, usize> = HashMap::new();
-    struct SetAcc {
-        name: Value,
-        count: f64,
-        value: f64,
+    let mut acc = StatsAcc::default();
+    for row in formatted {
+        accumulate_row(row, &mut acc)?;
     }
-    let mut sets: Vec<(String, SetAcc)> = Vec::new();
-    let mut set_idx: HashMap<String, usize> = HashMap::new();
-
-    for row in &formatted {
-        // JS: const qty = row.quantity || 1;
-        let qty_v = row.get("quantity").unwrap_or(&Value::Null);
-        let qty = if truthy(qty_v) { qty_v.as_f64().unwrap_or(1.0) } else { 1.0 };
-        let price = row.get("price_trend").and_then(|p| p.as_f64()).unwrap_or(0.0);
-        let price_or0 = if truthy(&json_num(price)) { price } else { 0.0 };
-
-        total_cards += qty;
-        total_value += qty * price_or0;
-        if truthy(row.get("price_estimated").unwrap_or(&Value::Null)) && price_or0 > 0.0 {
-            estimated_cards += qty;
-        }
-
-        // row.types is guaranteed an Array by format_shared_row (a non-array
-        // JSON.parse result would throw row.types.forEach -> 500 in Node).
-        let type_list = match row.get("types") {
-            Some(Value::Array(a)) => a.clone(),
-            _ => {
-                tracing::error!("shared: types.forEach of non-array");
-                return Err(server_error_body());
-            }
-        };
-        for t in &type_list {
-            let key = js_obj_key(t);
-            let e = type_idx.entry(key.clone()).or_insert_with(|| {
-                types.push((key, 0.0));
-                types.len() - 1
-            });
-            types[*e].1 += qty;
-        }
-        if type_list.is_empty() {
-            let e = type_idx.entry("Colorless".to_string()).or_insert_with(|| {
-                types.push(("Colorless".to_string(), 0.0));
-                types.len() - 1
-            });
-            types[*e].1 += qty;
-        }
-
-        let rarity_key = match row.get("rarity") {
-            Some(v) if truthy(v) => js_obj_key(v),
-            _ => "Unknown".to_string(),
-        };
-        let e = rar_idx.entry(rarity_key.clone()).or_insert_with(|| {
-            rarities.push((rarity_key, 0.0));
-            rarities.len() - 1
-        });
-        rarities[*e].1 += qty;
-
-        let set_key = js_obj_key(row.get("set_id").unwrap_or(&Value::Null));
-        let e = *set_idx.entry(set_key.clone()).or_insert_with(|| {
-            sets.push((
-                set_key,
-                SetAcc { name: row.get("set_name").cloned().unwrap_or(Value::Null), count: 0.0, value: 0.0 },
-            ));
-            sets.len() - 1
-        });
-        sets[e].1.count += qty;
-        sets[e].1.value += qty * price_or0;
-    }
-
-    // sets: Object.keys order -> sort((a,b) => b.value - a.value) stable ->
-    // slice(0, 8); value rounded on output only.
-    sets.sort_by(|a, b| {
+    acc.sets.sort_by(|a, b| {
         b.1.value
             .partial_cmp(&a.1.value)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    sets.truncate(8);
+    acc.sets.truncate(8);
 
-    let body = json!({
-        "owner": owner_name,
-        "collection": formatted,
-        "stats": {
-            "summary": {
-                "totalCards": json_num(total_cards),
-                "uniqueCards": unique_cards,
-                "totalValue": js_fixed_parsed(total_value, 2),
-                "estimatedCards": json_num(estimated_cards),
-            },
-            "types": types.iter().map(|(name, value)| json!({ "name": name, "value": json_num(*value) })).collect::<Vec<_>>(),
-            "rarities": rarities.iter().map(|(name, value)| json!({ "name": name, "value": json_num(*value) })).collect::<Vec<_>>(),
-            "sets": sets.iter().map(|(id, s)| json!({
-                "id": id,
-                "name": s.name,
-                "count": json_num(s.count),
-                "value": js_fixed_parsed(s.value, 2),
-            })).collect::<Vec<_>>(),
+    Ok(json!({
+        "summary": {
+            "totalCards": json_num(acc.total_cards),
+            "uniqueCards": unique_cards,
+            "totalValue": js_fixed_parsed(acc.total_value, 2),
+            "estimatedCards": json_num(acc.estimated_cards),
+        },
+        "types": acc.types.iter().map(|(name, value)| json!({ "name": name, "value": json_num(*value) })).collect::<Vec<_>>(),
+        "rarities": acc.rarities.iter().map(|(name, value)| json!({ "name": name, "value": json_num(*value) })).collect::<Vec<_>>(),
+        "sets": acc.sets.iter().map(|(id, s)| json!({
+            "id": id,
+            "name": s.name,
+            "count": json_num(s.count),
+            "value": js_fixed_parsed(s.value, 2),
+        })).collect::<Vec<_>>(),
+    }))
+}
+
+/// Insertion-ordered lookup-or-create for the stats accumulators (the
+/// `Map.get(k) ?? (map.set(k, ...), obj[k]) = 0` twin): returns the mutable
+/// slot for `key`, appending with `make_acc()` on first sight so insertion
+/// order matches Node's key-insertion order.
+fn bump_acc<'a, A>(
+    entries: &'a mut Vec<(String, A)>,
+    idx: &mut HashMap<String, usize>,
+    key: &str,
+    make_acc: impl FnOnce() -> A,
+) -> &'a mut A {
+    let existing = idx.get(key).copied();
+    match existing {
+        Some(i) => &mut entries[i].1,
+        None => {
+            entries.push((key.to_string(), make_acc()));
+            let i = entries.len() - 1;
+            idx.insert(key.to_string(), i);
+            &mut entries[i].1
         }
+    }
+}
+
+/// One row's contribution to the stats counters (JS: `const qty = row.quantity || 1`).
+fn accumulate_row(row: &Map<String, Value>, acc: &mut StatsAcc) -> Result<(), (StatusCode, &'static str)> {
+    let qty_v = row.get("quantity").unwrap_or(&Value::Null);
+    let qty = if truthy(qty_v) { qty_v.as_f64().unwrap_or(1.0) } else { 1.0 };
+    let price = row.get("price_trend").and_then(Value::as_f64).unwrap_or(0.0);
+    let price_or0 = if truthy(&json_num(price)) { price } else { 0.0 };
+
+    acc.total_cards += qty;
+    acc.total_value += qty * price_or0;
+    if truthy(row.get("price_estimated").unwrap_or(&Value::Null)) && price_or0 > 0.0 {
+        acc.estimated_cards += qty;
+    }
+
+    // row.types is guaranteed an Array by format_shared_row (a non-array
+    // JSON.parse result would throw row.types.forEach -> 500 in Node).
+    let Some(Value::Array(type_list)) = row.get("types") else {
+        tracing::error!("shared: types.forEach of non-array");
+        return Err(server_error_body());
+    };
+    for t in type_list {
+        let key = js_obj_key(t);
+        *bump_acc(&mut acc.types, &mut acc.type_idx, &key, || 0.0) += qty;
+    }
+    if type_list.is_empty() {
+        *bump_acc(&mut acc.types, &mut acc.type_idx, "Colorless", || 0.0) += qty;
+    }
+
+    let rarity_key = match row.get("rarity") {
+        Some(v) if truthy(v) => js_obj_key(v),
+        _ => "Unknown".to_string(),
+    };
+    *bump_acc(&mut acc.rarities, &mut acc.rar_idx, &rarity_key, || 0.0) += qty;
+
+    let set_key = js_obj_key(row.get("set_id").unwrap_or(&Value::Null));
+    let set_acc = bump_acc(&mut acc.sets, &mut acc.set_idx, &set_key, || SetAcc {
+        name: row.get("set_name").cloned().unwrap_or(Value::Null),
+        count: 0.0,
+        value: 0.0,
     });
-    Ok(serde_json::to_vec(&body).unwrap_or_else(|_| b"null".to_vec()))
+    set_acc.count += qty;
+    set_acc.value += qty * price_or0;
+    Ok(())
 }
 
 /// `{ ...parseCardRow(row), price_trend: resolveCardPrice(row) }` —
@@ -359,7 +398,7 @@ fn format_shared_row(row: &Map<String, Value>) -> Result<Map<String, Value>, Str
 }
 
 /// JSON.parse(row.col || '[]') — same helper semantics as
-/// collection::parse_array_col but returns ANY JSON (parseCardRow does not
+/// `collection::parse_array_col` but returns ANY JSON (parseCardRow does not
 /// require an array; `row.types.forEach` throws later for non-arrays).
 fn parse_array_col_shared(v: Option<&Value>) -> Result<Value, String> {
     match v {
@@ -447,10 +486,10 @@ fn server_error_body() -> (StatusCode, &'static str) {
     )
 }
 
-/// npm `fresh` (Express req.fresh): a request Cache-Control carrying the
+/// npm `fresh` (Express `req.fresh`): a request Cache-Control carrying the
 /// standalone `no-cache` directive disables the ETag 304 entirely —
 /// verified live against the container's fresh@0.5.2
-/// (CACHE_CONTROL_NO_CACHE_REGEXP: case-sensitive comma-delimited
+/// (`CACHE_CONTROL_NO_CACHE_REGEXP`: case-sensitive comma-delimited
 /// directive match; no-store/max-age=0 do NOT match).
 fn fresh_allows_304(headers: &axum::http::HeaderMap) -> bool {
     match headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()) {
