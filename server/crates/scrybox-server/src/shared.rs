@@ -312,6 +312,28 @@ fn build_stats(formatted: &[Map<String, Value>]) -> Result<Value, (StatusCode, &
     }))
 }
 
+/// Insertion-ordered lookup-or-create for the stats accumulators (the
+/// `Map.get(k) ?? (map.set(k, ...), obj[k]) = 0` twin): returns the mutable
+/// slot for `key`, appending with `make_acc()` on first sight so insertion
+/// order matches Node's key-insertion order.
+fn bump_acc<A>(
+    entries: &mut Vec<(String, A)>,
+    idx: &mut HashMap<String, usize>,
+    key: &str,
+    make_acc: impl FnOnce() -> A,
+) -> &mut A {
+    let existing = idx.get(key).copied();
+    match existing {
+        Some(i) => &mut entries[i].1,
+        None => {
+            entries.push((key.to_string(), make_acc()));
+            let i = entries.len() - 1;
+            idx.insert(key.to_string(), i);
+            &mut entries[i].1
+        }
+    }
+}
+
 /// One row's contribution to the stats counters (JS: `const qty = row.quantity || 1`).
 fn accumulate_row(row: &Map<String, Value>, acc: &mut StatsAcc) -> Result<(), (StatusCode, &'static str)> {
     let qty_v = row.get("quantity").unwrap_or(&Value::Null);
@@ -333,61 +355,26 @@ fn accumulate_row(row: &Map<String, Value>, acc: &mut StatsAcc) -> Result<(), (S
     };
     for t in type_list {
         let key = js_obj_key(t);
-        let idx = match acc.type_idx.get(&key) {
-            Some(&i) => i,
-            None => {
-                acc.types.push((key.clone(), 0.0));
-                let i = acc.types.len() - 1;
-                acc.type_idx.insert(key, i);
-                i
-            }
-        };
-        acc.types[idx].1 += qty;
+        *bump_acc(&mut acc.types, &mut acc.type_idx, &key, || 0.0) += qty;
     }
     if type_list.is_empty() {
-        let key = "Colorless".to_string();
-        let idx = match acc.type_idx.get(&key) {
-            Some(&i) => i,
-            None => {
-                acc.types.push((key.clone(), 0.0));
-                let i = acc.types.len() - 1;
-                acc.type_idx.insert(key, i);
-                i
-            }
-        };
-        acc.types[idx].1 += qty;
+        *bump_acc(&mut acc.types, &mut acc.type_idx, "Colorless", || 0.0) += qty;
     }
 
     let rarity_key = match row.get("rarity") {
         Some(v) if truthy(v) => js_obj_key(v),
         _ => "Unknown".to_string(),
     };
-    let idx = match acc.rar_idx.get(&rarity_key) {
-        Some(&i) => i,
-        None => {
-            acc.rarities.push((rarity_key.clone(), 0.0));
-            let i = acc.rarities.len() - 1;
-            acc.rar_idx.insert(rarity_key, i);
-            i
-        }
-    };
-    acc.rarities[idx].1 += qty;
+    *bump_acc(&mut acc.rarities, &mut acc.rar_idx, &rarity_key, || 0.0) += qty;
 
     let set_key = js_obj_key(row.get("set_id").unwrap_or(&Value::Null));
-    let idx = match acc.set_idx.get(&set_key) {
-        Some(&i) => i,
-        None => {
-            acc.sets.push((
-                set_key.clone(),
-                SetAcc { name: row.get("set_name").cloned().unwrap_or(Value::Null), count: 0.0, value: 0.0 },
-            ));
-            let i = acc.sets.len() - 1;
-            acc.set_idx.insert(set_key, i);
-            i
-        }
-    };
-    acc.sets[idx].1.count += qty;
-    acc.sets[idx].1.value += qty * price_or0;
+    let set_acc = bump_acc(&mut acc.sets, &mut acc.set_idx, &set_key, || SetAcc {
+        name: row.get("set_name").cloned().unwrap_or(Value::Null),
+        count: 0.0,
+        value: 0.0,
+    });
+    set_acc.count += qty;
+    set_acc.value += qty * price_or0;
     Ok(())
 }
 

@@ -317,32 +317,28 @@ fn get_effective_settings(pool: &DbPool, env: &SettingsEnv) -> Result<Map<String
 // checkForUpdate (GitHub releases, axios twin)
 // ---------------------------------------------------------------------------
 
+/// Shared HTTP client type for the GitHub releases fetch.
 type HttpsClient =
     Client<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, String>;
 
-/// Shared HTTP client, built lazily. `with_native_roots()` uses
+/// Build the HTTP client for one fetch. `with_native_roots()` uses
 /// `rustls-native-certs` (Cargo.toml feature `rustls-native-certs`, NOT
 /// webpki-roots) and returns `Err` when the system trust store is missing or
 /// empty — a real possibility in a slim image, so the failure is propagated:
 /// `fetch_releases` errors, `check_for_update` returns `Err`, and the route
 /// answers `{check_failed:true}` exactly like Node does when the GitHub
-/// fetch throws. The `Mutex` keeps a failed build retryable (Node rebuilds
-/// the axios call per request); success overwrites once and is reused.
-fn https_client() -> Result<Arc<HttpsClient>, String> {
-    static CLIENT: OnceLock<Mutex<Option<Arc<HttpsClient>>>> = OnceLock::new();
-    let slot = CLIENT.get_or_init(|| Mutex::new(None));
-    if let Some(client) = slot.lock().unwrap_or_else(|p| p.into_inner()).clone() {
-        return Ok(client);
-    }
+/// fetch throws. No shared `OnceLock` cache: the built-object cache above
+/// already rate-limits fetches to ~one per 6 h per URL, Node builds a fresh
+/// axios call per request, and a process-wide cell would need a lock (whose
+/// poisoning the house rules ban unwrapping).
+fn https_client() -> Result<HttpsClient, String> {
     let https = hyper_rustls::HttpsConnectorBuilder::new()
         .with_native_roots()
         .map_err(|e| format!("settings: native root certificates unavailable: {e}"))?
         .https_or_http()
         .enable_http1()
         .build();
-    let client = Arc::new(Client::builder(TokioExecutor::new()).build(https));
-    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&client));
-    Ok(client)
+    Ok(Client::builder(TokioExecutor::new()).build(https))
 }
 
 async fn fetch_releases(url: &str) -> Result<Value, String> {
