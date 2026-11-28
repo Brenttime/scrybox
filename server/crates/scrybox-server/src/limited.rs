@@ -340,6 +340,14 @@ enum BasicFold {
     NotBasic,
 }
 
+/// Front-face-first type_line verdict: does the effective type line contain
+/// the word `Land` (Node's single shared `isLand` test for both folds).
+#[derive(Clone, Copy)]
+enum FaceKind {
+    Land,
+    NotLand,
+}
+
 fn front_face(card: &Value) -> &Value {
     // frontFace: card_faces non-empty array -> [0], else the card itself.
     match card.get("card_faces") {
@@ -350,16 +358,13 @@ fn front_face(card: &Value) -> &Value {
 
 impl CardTallies {
     /// Basic-land fold: a known basic name that is a Land counts into
-    /// `basics` and is fully accounted for. `is_land` is the caller's
+    /// `basics` and is fully accounted for. `face_kind` is the caller's
     /// front-face-first Land test (Node reads `face.type_line ||
-    /// card.type_line` once for both folds). The bool is a deliberate
-    /// SB011 exception: it mirrors Node's single shared isLand test; an
-    /// enum would only duplicate BasicFold one layer down.
-    #[expect(clippy::fn_params_excessive_bools, reason = "single derived predicate shared with the land fold")]
-    fn collect_basics(&mut self, card: &Value, quantity: i64, is_land: bool) -> BasicFold {
+    /// card.type_line` once for both folds).
+    fn collect_basics(&mut self, card: &Value, quantity: i64, face_kind: FaceKind) -> BasicFold {
         let name_lower = js_string_of(card.get("name")).to_lowercase();
         match basics_lookup(&name_lower) {
-            Some(bi) if is_land => {
+            Some(bi) if matches!(face_kind, FaceKind::Land) => {
                 self.basics[bi] += quantity;
                 BasicFold::Counted
             }
@@ -448,11 +453,15 @@ pub fn analyze_cards(cards: &[(i64, Value)]) -> Map<String, Value> {
         // One front-face-first type_line test feeds both folds (Node
         // computes isLand once before the basic-land branch).
         let type_line = string_or_chain(face, card, "type_line");
-        let is_land = word_test(&type_line, "Land");
-        if matches!(t.collect_basics(card, *quantity, is_land), BasicFold::Counted) {
+        let face_kind = if word_test(&type_line, "Land") {
+            FaceKind::Land
+        } else {
+            FaceKind::NotLand
+        };
+        if matches!(t.collect_basics(card, *quantity, face_kind), BasicFold::Counted) {
             continue;
         }
-        if is_land {
+        if matches!(face_kind, FaceKind::Land) {
             t.collect_land(face, card, *quantity);
             continue;
         }
