@@ -29,6 +29,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
+use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Map, Value};
 
 use crate::auth::{bearer_token, AuthUser};
@@ -732,11 +733,18 @@ fn settings_500(ctx: &str, e: &dyn std::fmt::Display) -> Response {
 }
 
 /// One UPDATE on the users table for the given row id.
-async fn execute_user_update(
+/// One UPDATE statement on a pooled connection. Generic over owned
+/// `Params` (e.g. `[rusqlite::types::Value; N]`): a `&[&dyn ToSql]` slice
+/// is not `Send`, so passing one across the `get_async()` await would make
+/// every caller's future non-Send and axum would reject the handler.
+async fn execute_user_update<P>(
     pool: &std::sync::Arc<DbPool>,
     sql: &str,
-    params: &[&dyn rusqlite::ToSql],
-) -> Result<(), rusqlite::Error> {
+    params: P,
+) -> Result<(), rusqlite::Error>
+where
+    P: rusqlite::Params + Send,
+{
     let conn = pool.get_async().await?;
     conn.execute(sql, params)?;
     Ok(())
@@ -819,7 +827,7 @@ async fn change_password(
     if let Err(e) = execute_user_update(
         pool,
         "UPDATE users SET password_hash = ?1 WHERE id = ?2",
-        &[&hash, &user_id],
+        [SqlValue::Text(hash), SqlValue::Integer(user_id)],
     )
     .await
     {
@@ -840,7 +848,7 @@ async fn apply_share_updates(
         if let Err(e) = execute_user_update(
             pool,
             "UPDATE users SET share_enabled = ?1 WHERE id = ?2",
-            &[&on, &user_id],
+            [SqlValue::Integer(i64::from(on)), SqlValue::Integer(user_id)],
         )
         .await
         {
@@ -852,7 +860,7 @@ async fn apply_share_updates(
         if let Err(e) = execute_user_update(
             pool,
             "UPDATE users SET share_token = ?1 WHERE id = ?2",
-            &[&newtok, &user_id],
+            [SqlValue::Text(newtok), SqlValue::Integer(user_id)],
         )
         .await
         {

@@ -273,35 +273,50 @@ fn validate_new_user(body: &Value) -> Result<NewUserSpec, Response> {
     Ok(NewUserSpec { username: clean_username, password: raw_pass.to_string(), role })
 }
 
-/// Existence check + PBKDF2 hash + INSERT inside Node's route try; every
-/// failure is the route-catch 500 'Failed to create user'.
-async fn create_user_row(conn: &rusqlite::Connection, spec: &NewUserSpec) -> Result<(), Response> {
+/// Node's pre-insert existence SELECT: duplicate → 400, lookup failure is
+/// the route-catch 500. Synchronous so the pooled connection is never held
+/// across an await (rusqlite::Connection is !Send; an async fn borrowing it
+/// across the PBKDF2 hop would make the handler future non-Send and axum
+/// would reject it as a Handler).
+fn username_available(conn: &rusqlite::Connection, username: &str) -> Result<(), Response> {
     const FAILED: &str = "Failed to create user";
-    match get_row_map(conn, "SELECT id FROM users WHERE username = ?", &[SqlValue::Text(spec.username.clone())]) {
-        Ok(Some(_)) => return Err(json_error(StatusCode::BAD_REQUEST, "Username is already taken")),
-        Ok(None) => {}
+    match get_row_map(conn, "SELECT id FROM users WHERE username = ?", &[SqlValue::Text(username.to_string())]) {
+        Ok(Some(_)) => Err(json_error(StatusCode::BAD_REQUEST, "Username is already taken")),
+        Ok(None) => Ok(()),
         Err(e) => {
             tracing::error!(error = ?e, "admin_users POST lookup");
-            return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED));
+            Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED))
         }
     }
-    let pass_for_hash = spec.password.clone();
-    let hashed = tokio::task::spawn_blocking(move || hash_password(&pass_for_hash))
+}
+
+/// The expensive PBKDF2 hash, run off the connection (statement order vs
+/// Node — SELECT, hash, INSERT — is kept by the caller re-acquiring the
+/// connection after this await).
+async fn hash_new_password(p: &str) -> Result<String, Response> {
+    const FAILED: &str = "Failed to create user";
+    let pass_for_hash = p.to_string();
+    tokio::task::spawn_blocking(move || hash_password(&pass_for_hash))
         .await
         .map_err(|e| {
             tracing::error!(error = %e, "admin_users POST hash");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
-        })?;
+        })
+}
+
+/// The INSERT, on a freshly acquired pooled connection.
+fn insert_user_row(conn: &rusqlite::Connection, spec: &NewUserSpec, hashed: &str) -> Result<(), Response> {
+    const FAILED: &str = "Failed to create user";
     let share_token = random_hex(16);
     conn.execute(
         "INSERT INTO users (username, password_hash, role, share_token, share_enabled) VALUES (?, ?, ?, ?, ?)",
         rusqlite::params![spec.username, hashed, spec.role, share_token, 0],
     )
+    .map(drop)
     .map_err(|e| {
         tracing::error!(error = %e, "admin_users POST insert");
         json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
-    })?;
-    Ok(())
+    })
 }
 
 async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
@@ -332,7 +347,26 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
                     return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create user");
                 }
             };
-            if let Err(res) = create_user_row(&conn, &spec).await {
+            // --- route try { } catch → 'Failed to create user' ---
+            if let Err(res) = username_available(&conn, &spec.username) {
+                return res;
+            }
+            // Release the connection for the ~200 ms PBKDF2 hop (Node runs
+            // each statement on its own pooled connection anyway), then
+            // re-acquire for the INSERT: same SELECT → hash → INSERT order.
+            drop(conn);
+            let hashed = match hash_new_password(&spec.password).await {
+                Ok(h) => h,
+                Err(res) => return res,
+            };
+            let conn = match pool.get() {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::error!(error = %e, "admin_users POST pool");
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create user");
+                }
+            };
+            if let Err(res) = insert_user_row(&conn, &spec, &hashed) {
                 return res;
             }
             let username = &spec.username;
@@ -353,27 +387,37 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
 
 /// PUT password arm: hash + UPDATE, committed BEFORE the role arm validates
 /// (Node's separate autocommit db.runs). Errors are the route-catch 500.
-async fn apply_password_update(conn: &rusqlite::Connection, pw: &str, id: &str) -> Option<Response> {
+/// Owns its pooled connection: the ~200 ms PBKDF2 hop must not run while
+/// the caller holds one (rusqlite::Connection is !Send).
+async fn apply_password_update(pool: &std::sync::Arc<DbPool>, pw: &str, id: &str) -> Result<(), Response> {
     const FAILED: &str = "Failed to update user";
     if js_len(pw) < 8 {
-        return Some(json_error(StatusCode::BAD_REQUEST, "Password must be at least 8 characters"));
+        return Err(json_error(StatusCode::BAD_REQUEST, "Password must be at least 8 characters"));
     }
     let pw_owned = pw.to_string();
     let hashed = match tokio::task::spawn_blocking(move || hash_password(&pw_owned)).await {
         Ok(h) => h,
         Err(e) => {
             tracing::error!(error = %e, "admin_users PUT hash");
-            return Some(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED));
+            return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED));
         }
     };
-    if let Err(e) = conn.execute(
+    let conn = match pool.get() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "admin_users PUT pool");
+            return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED));
+        }
+    };
+    conn.execute(
         "UPDATE users SET password_hash = ? WHERE id = ?",
         rusqlite::params![hashed, id],
-    ) {
+    )
+    .map(drop)
+    .map_err(|e| {
         tracing::error!(error = %e, "admin_users PUT password");
-        return Some(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED));
-    }
-    None
+        json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
+    })
 }
 
 /// PUT role arm: whitelist, self-demotion guard, UPDATE.
@@ -416,27 +460,29 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
                 Ok(u) => u,
                 Err(res) => return res,
             };
-            let conn = match pool.get() {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::error!(error = %e, "admin_users PUT pool");
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
-                }
-            };
             // --- route try { } catch → 'Failed to update user' ---
-            let target = match get_row_map(
-                &conn,
-                "SELECT id, username, role FROM users WHERE id = ?",
-                &[SqlValue::Text(id.clone())],
-            ) {
-                Ok(Some(t)) => t,
-                Ok(None) => return json_error(StatusCode::NOT_FOUND, "User not found"),
-                Err(e) => {
-                    tracing::error!(error = ?e, "admin_users PUT lookup");
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
-                }
-            };
-            let _ = &target; // Node reads it only for the 404 gate
+            {
+                let conn = match pool.get() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::error!(error = %e, "admin_users PUT pool");
+                        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
+                    }
+                };
+                let target = match get_row_map(
+                    &conn,
+                    "SELECT id, username, role FROM users WHERE id = ?",
+                    &[SqlValue::Text(id.clone())],
+                ) {
+                    Ok(Some(t)) => t,
+                    Ok(None) => return json_error(StatusCode::NOT_FOUND, "User not found"),
+                    Err(e) => {
+                        tracing::error!(error = ?e, "admin_users PUT lookup");
+                        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
+                    }
+                };
+                let _ = &target; // Node reads it only for the 404 gate
+            }
             // password !== undefined gate: an explicit null RUNS the arm.
             if let Some(pw) = body.get("password") {
                 let Some(pw) = pw.as_str() else {
@@ -444,11 +490,21 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
                     // land in Node's route catch.
                     return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
                 };
-                if let Some(res) = apply_password_update(&conn, pw, &id).await {
+                // Each arm owns its pooled connection: rusqlite::Connection
+                // is !Send and the arm awaits the PBKDF2 spawn_blocking hop
+                // (autocommit arms anyway — Node used separate db.run calls).
+                if let Err(res) = apply_password_update(&pool, pw, &id).await {
                     return res;
                 }
             }
             if body.get("role").is_some() {
+                let conn = match pool.get() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::error!(error = %e, "admin_users PUT pool");
+                        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
+                    }
+                };
                 if let Some(res) = apply_role_update(&conn, &body, &id, user.id) {
                     return res;
                 }
