@@ -90,6 +90,10 @@ pub struct FetchResp {
 /// Raw fetch both provider legs share: Node uses global fetch (undici) for
 /// both; Err(()) == the fetch/timeout threw (axios-style network failure).
 pub trait DecksProviders: Send + Sync {
+    // The signature mirrors Node's fetch call shape 1:1 and is also
+    // implemented by the parity-harness stub outside the src tree; bundling
+    // the args into a struct would break that out-of-lane implementor.
+    #[expect(clippy::too_many_arguments, reason = "provider-call shape mirrors the Node fetch it stubs; the arg list is the API")]
     fn fetch(
         &self,
         method: &'static str,
