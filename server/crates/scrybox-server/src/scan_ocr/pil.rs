@@ -84,21 +84,20 @@ impl Rgb {
         if w == self.w && h == self.h {
             return self.clone();
         }
-        let (bh, kh, ksh) = precompute_coeffs(self.w, 0.0, self.w as f64, w);
-        let (bv, kv, ksv) = precompute_coeffs(self.h, 0.0, self.h as f64, h);
+        let hf = axis_filter(self.w, w);
+        let mut vf = axis_filter(self.h, h);
         let need_h = w != self.w;
         let need_v = h != self.h;
-        let ybox_first = bv[0];
-        let ybox_last = bv[(h - 1) * 2] + bv[(h - 1) * 2 + 1];
+        let ybox_first = vf.bounds[0];
+        let ybox_last = vf.bounds[(h - 1) * 2] + vf.bounds[(h - 1) * 2 + 1];
         let src_owned;
         let mut src: &Rgb = self;
-        let mut bv = bv;
         if need_h {
             for i in 0..h {
-                bv[i * 2] -= ybox_first;
+                vf.bounds[i * 2] -= ybox_first;
             }
             let th = ybox_last - ybox_first;
-            src_owned = horizontal_pass(self, w, th, ybox_first, &bh, &kh, ksh);
+            src_owned = horizontal_pass(self, w, th, ybox_first, &hf);
             src = &src_owned;
         } else {
             src_owned = Rgb::new(0, 0);
@@ -107,7 +106,7 @@ impl Rgb {
         if !need_v {
             return src.clone();
         }
-        vertical_pass(src, h, &bv, &kv, ksv)
+        vertical_pass(src, h, &vf)
     }
 
     /// `Image.rotate(angle, expand=True)` for angle in {90, -90, 180}
@@ -239,16 +238,31 @@ fn window_sum(px: &[u8], base: usize, stride: usize, k: &[i32]) -> [i32; 3] {
     ss
 }
 
+/// One resample axis's precomputed filter: bounds `[xmin, xmax]*`, the
+/// fixed-point coefficients, and the per-output-pixel kernel stride.
+struct AxisFilter {
+    bounds: Vec<usize>,
+    coefs: Vec<i32>,
+    ksize: usize,
+}
+
+/// Resample.c `precompute_coeffs` + `normalize_coeffs_8bpc` for a full
+/// `in_size -> out_size` axis starting at 0.
+fn axis_filter(in_size: usize, out_size: usize) -> AxisFilter {
+    let (bounds, coefs, ksize) = precompute_coeffs(in_size, 0.0, in_size as f64, out_size);
+    AxisFilter { bounds, coefs, ksize }
+}
+
 /// Resample.c `HResample` over the cropped vertical range
 /// `[ybox_first, ybox_first + th)` (the crop offsets the source rows).
-fn horizontal_pass(src: &Rgb, w: usize, th: usize, ybox_first: usize, bh: &[usize], kh: &[i32], ksh: usize) -> Rgb {
+fn horizontal_pass(src: &Rgb, w: usize, th: usize, ybox_first: usize, filt: &AxisFilter) -> Rgb {
     let mut out = Rgb::new(w, th);
     for y in 0..th {
         let srow = (y + ybox_first) * src.w * 3;
         for x in 0..w {
-            let xmin = bh[x * 2];
-            let xmax = bh[x * 2 + 1];
-            let k = &kh[x * ksh..x * ksh + xmax];
+            let xmin = filt.bounds[x * 2];
+            let xmax = filt.bounds[x * 2 + 1];
+            let k = &filt.coefs[x * filt.ksize..x * filt.ksize + xmax];
             let ss = window_sum(&src.px, srow + xmin * 3, 3, k);
             let d = (y * w + x) * 3;
             for (slot, &v) in out.px[d..d + 3].iter_mut().zip(&ss) {
@@ -260,13 +274,13 @@ fn horizontal_pass(src: &Rgb, w: usize, th: usize, ybox_first: usize, bh: &[usiz
 }
 
 /// Resample.c `VResample` on an already-horizontal-passed image.
-fn vertical_pass(src: &Rgb, h: usize, bv: &[usize], kv: &[i32], ksv: usize) -> Rgb {
+fn vertical_pass(src: &Rgb, h: usize, filt: &AxisFilter) -> Rgb {
     let mut out = Rgb::new(src.w, h);
     let row_pitch = src.w * 3;
     for y in 0..h {
-        let ymin = bv[y * 2];
-        let ymax = bv[y * 2 + 1];
-        let k = &kv[y * ksv..y * ksv + ymax];
+        let ymin = filt.bounds[y * 2];
+        let ymax = filt.bounds[y * 2 + 1];
+        let k = &filt.coefs[y * filt.ksize..y * filt.ksize + ymax];
         for x in 0..src.w {
             let ss = window_sum(&src.px, (ymin * src.w + x) * 3, row_pitch, k);
             let d = (y * src.w + x) * 3;
