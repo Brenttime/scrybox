@@ -51,17 +51,22 @@ pub fn http_mode() -> bool {
     std::env::var("CARDSCAN_URL").is_ok_and(|s| !s.is_empty())
 }
 
-/// A lock was poisoned: a thread panicked while holding it, so the guarded
-/// data may be mid-update. Log it and surface the failure; never read
-/// through the poison.
-fn poison<T>(label: &'static str, e: &PoisonError<T>) -> String {
-    tracing::error!("cardscan in-process: {label} lock poisoned: {e}");
-    format!("{label} lock poisoned")
+/// A lock was poisoned: a thread panicked while holding it. Both guarded
+/// values here (`LOAD`'s unit token and the slot's `Option<Result<Arc,
+/// String>>`) are only ever atomically replaced or taken — never mutated
+/// in place — so there is no half-updated state to protect: log and keep
+/// the scanner alive by reading through the poison (pre-refactor
+/// behaviour; turning recovery into an error would take scanning down
+/// permanently after any single panic while the lock is held).
+fn recover_poisoned<G>(label: &'static str, e: PoisonError<G>) -> G {
+    tracing::warn!("cardscan in-process: {label} lock poisoned (recovered): {e}");
+    e.into_inner()
 }
 
 /// A value that is either unset, failed to load, or live; `install`
 /// replaces it atomically (readers holding the old `Arc` are unaffected).
-/// A poisoned slot lock surfaces as `None`/`Err` (see [`poison`]).
+/// A poisoned slot lock is logged and read through (see
+/// [`recover_poisoned`]).
 pub struct HotSlot<T> {
     inner: RwLock<Option<Result<Arc<T>, String>>>,
 }
@@ -78,26 +83,20 @@ impl<T> HotSlot<T> {
     }
     /// `None` until a load was attempted; then the live value or its error.
     pub fn get(&self) -> Option<Result<Arc<T>, String>> {
-        match self.inner.read() {
-            Ok(guard) => guard.clone(),
-            Err(e) => {
-                poison("engine slot", &e);
-                None
-            }
-        }
+        let guard = self.inner.read().unwrap_or_else(|e| recover_poisoned("engine slot", e));
+        guard.clone()
     }
     pub fn live(&self) -> Option<Arc<T>> {
         self.get().and_then(Result::ok)
     }
-    /// Swap in a new value; returns the previous live one (`None` also when
-    /// the slot lock was poisoned — nothing was swapped).
+    /// Swap in a new value; returns the previous live one.
     pub fn install(&self, v: T) -> Option<Arc<T>> {
-        let mut guard = self.inner.write().map_err(|e| poison("engine slot", &e)).ok()?;
+        let mut guard = self.inner.write().unwrap_or_else(|e| recover_poisoned("engine slot", e));
         guard.replace(Ok(Arc::new(v))).and_then(Result::ok)
     }
     /// Drop the live value (idle unload); returns it. An error stays.
     pub fn take_live(&self) -> Option<Arc<T>> {
-        let mut guard = self.inner.write().map_err(|e| poison("engine slot", &e)).ok()?;
+        let mut guard = self.inner.write().unwrap_or_else(|e| recover_poisoned("engine slot", e));
         if matches!(guard.as_ref(), Some(Ok(_))) {
             guard.take().and_then(Result::ok)
         } else {
@@ -110,7 +109,7 @@ impl<T> HotSlot<T> {
             return r;
         }
         let r = f().map(Arc::new);
-        let mut guard = self.inner.write().map_err(|e| poison("engine slot", &e))?;
+        let mut guard = self.inner.write().unwrap_or_else(|e| recover_poisoned("engine slot", e));
         if let Some(existing) = guard.as_ref() {
             return existing.clone();
         }
@@ -119,10 +118,10 @@ impl<T> HotSlot<T> {
     }
 }
 
-/// Run `f` with the load-serialising lock held, surfacing poisoning as an
-/// error instead of reading through it.
+/// Run `f` with the load-serialising lock held. The lock guards only `()`,
+/// so poisoning is logged and recovered through (see [`recover_poisoned`]).
 fn with_load<T>(label: &'static str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    let guard: MutexGuard<'static, ()> = LOAD.lock().map_err(|e| poison(label, &e))?;
+    let guard: MutexGuard<'static, ()> = LOAD.lock().unwrap_or_else(|e| recover_poisoned(label, e));
     let out = f();
     drop(guard);
     out
@@ -150,13 +149,13 @@ pub fn load_indexes(dir: &std::path::Path) -> Result<(Oracle, Printings), String
     Ok((oracle, printings))
 }
 
-/// The live engine, loading it lazily on first call.
+/// The live engine, loading it lazily on first call. A poisoned load lock
+/// is logged and recovered through (see [`recover_poisoned`]).
 ///
 /// # Errors
 ///
 /// Whatever index/recogniser loading reports; the failure is cached, so
-/// later calls report it without retrying. A poisoned load lock also
-/// reports an error (see [`poison`]).
+/// later calls report it without retrying.
 pub fn engine() -> Result<Arc<Engine>, String> {
     touch_use();
     if let Some(r) = ENGINE.get() {
@@ -254,13 +253,7 @@ pub fn idle_due(now_ms: u64, last_ms: u64, ttl_ms: u64, loaded: EngineLoaded) ->
 /// [`UnloadPolicy::Force`]). Returns true when something was unloaded.
 /// Serialised with loads and nightly installs.
 pub fn unload_if_idle(policy: UnloadPolicy) -> bool {
-    let guard: MutexGuard<'static, ()> = match LOAD.lock() {
-        Ok(g) => g,
-        Err(e) => {
-            poison("engine unload", &e);
-            return false;
-        }
-    };
+    let guard: MutexGuard<'static, ()> = LOAD.lock().unwrap_or_else(|e| recover_poisoned("engine unload", e));
     let now = crate::util::now_ms_u64();
     let last = LAST_USE_MS.load(std::sync::atomic::Ordering::Relaxed);
     let loaded = if ENGINE.live().is_some() { EngineLoaded::Yes } else { EngineLoaded::No };
