@@ -108,13 +108,13 @@ impl Drop for JobGuard {
     fn drop(&mut self) {
         CURRENT.clear_poison();
         LAST.clear_poison();
-        let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cur = CURRENT.guard();
         if let Some(mut j) = cur.take() {
             j.phase = "error".into();
             if j.message.is_empty() {
                 j.message = "job aborted".into();
             }
-            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(j.to_value());
+            *LAST.guard() = Some(j.to_value());
         }
     }
 }
@@ -566,7 +566,7 @@ struct CacheSummary {
     gaps: Option<usize>,
     // Node's cachePhase stats carry `failed` (provider failures logged, not
     // surfaced in the job snapshot) — parity mirror.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Node parity mirror: cachePhase's failed count is not surfaced in the snapshot")]
     failed: usize,
 }
 
@@ -602,23 +602,31 @@ async fn cache_phase(db: &Path, ctx: &JobCtx) -> CacheSummary {
             Ok((fetched, code)) => {
                 cards += fetched.len();
                 if let Ok(conn) = rusqlite::Connection::open(db) {
-                    let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+                    if let Err(e) = conn.busy_timeout(std::time::Duration::from_millis(5000)) {
+                        tracing::debug!(error = %e, "catalog cache: busy_timeout rejected");
+                    }
                     crate::card_sets::cache_set_rows(&conn, &fetched, &code);
-                    let _ = conn.execute(
+                    if let Err(e) = conn.execute(
                         "DELETE FROM set_data_gaps WHERE language = ?1 AND set_id = ?2",
                         rusqlite::params![ctx.lang, set.to_lowercase()],
-                    );
+                    ) {
+                        tracing::debug!(error = %e, "catalog cache: gap-row delete failed");
+                    }
                 }
             }
             Err(CacheErr::Absent(msg)) => {
                 gaps += 1;
                 let reason: String = msg.chars().take(200).collect();
                 if let Ok(conn) = rusqlite::Connection::open(db) {
-                    let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
-                    let _ = conn.execute(
+                    if let Err(e) = conn.busy_timeout(std::time::Duration::from_millis(5000)) {
+                        tracing::debug!(error = %e, "catalog cache: busy_timeout rejected");
+                    }
+                    if let Err(e) = conn.execute(
                         "INSERT OR REPLACE INTO set_data_gaps (language, set_id, reason) VALUES (?1, ?2, ?3)",
                         rusqlite::params![ctx.lang, set.to_lowercase(), reason],
-                    );
+                    ) {
+                        tracing::debug!(error = %e, "catalog cache: gap-row insert failed");
+                    }
                 }
             }
             Err(CacheErr::Failed(_)) => failed += 1,
@@ -634,7 +642,7 @@ struct EmbedSummary {
     failed: usize,
     // Node's embedPhase tracks a `wrote` flag the Rust path logs instead of
     // returning — parity mirror.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Node parity mirror: embedPhase's wrote flag is logged, not returned")]
     wrote: bool,
     rows: Option<usize>,
 }
@@ -777,7 +785,9 @@ async fn embed_phase(db: &Path, ctx: &JobCtx) -> Result<EmbedSummary, String> {
             bin.extend_from_slice(&f.to_le_bytes());
         }
     }
-    let _ = std::fs::create_dir_all(&ctx.model);
+    if let Err(e) = std::fs::create_dir_all(&ctx.model) {
+        tracing::debug!(error = %e, "catalog embed: model dir create failed");
+    }
     let mut meta = Map::new();
     meta.insert("dim".into(), (dim as u64).into());
     meta.insert("ids".into(), ids.iter().map(|s| Value::String(s.clone())).collect::<Vec<_>>().into());
@@ -789,8 +799,8 @@ async fn embed_phase(db: &Path, ctx: &JobCtx) -> Result<EmbedSummary, String> {
     let bin_p = bin_path(&ctx.model, &ctx.game, &ctx.lang);
     let meta_p = meta_path(&ctx.model, &ctx.game, &ctx.lang);
     std::fs::write(format!("{}.tmp", bin_p.display()), &bin).map_err(|e| e.to_string())?;
-    std::fs::write(format!("{}.tmp", meta_p.display()), serde_json::to_vec(&Value::Object(meta)).unwrap())
-        .map_err(|e| e.to_string())?;
+    let meta_bytes = serde_json::to_vec(&Value::Object(meta)).map_err(|e| format!("meta json: {e}"))?;
+    std::fs::write(format!("{}.tmp", meta_p.display()), &meta_bytes).map_err(|e| e.to_string())?;
     std::fs::rename(format!("{}.tmp", bin_p.display()), &bin_p).map_err(|e| e.to_string())?;
     std::fs::rename(format!("{}.tmp", meta_p.display()), &meta_p).map_err(|e| e.to_string())?;
     reload_tail();
@@ -857,7 +867,7 @@ async fn fetch_image(url: String) -> Result<Vec<u8>, String> {
     };
     tokio::time::timeout(std::time::Duration::from_secs(30), fut)
         .await
-        .map_err(|_| "timeout".to_string())?
+        .map_err(|e| format!("timeout: {e}"))?
 }
 
 /// Resolve a Location header against the request URL (fetch's
@@ -869,12 +879,12 @@ pub(crate) fn join_uri(base: &str, loc: &str) -> String {
     let Some(rest) = base.find("://") else { return loc.to_string() };
     let scheme = &base[..rest + 3];
     let after = &base[rest + 3..];
-    let auth = after.find('/').map(|i| &after[..i]).unwrap_or(after);
+    let auth = after.find('/').map_or(after, |i| &after[..i]);
     if loc.starts_with('/') {
         return format!("{scheme}{auth}{loc}");
     }
     let path = &after[auth.len()..];
-    let dir = path.rfind('/').map(|i| &path[..i + 1]).unwrap_or("");
+    let dir = path.rfind('/').map_or("", |i| &path[..i + 1]);
     format!("{scheme}{auth}{dir}{loc}")
 }
 
@@ -1015,9 +1025,12 @@ pub async fn handle_catalogs(State(st): State<AppState>, mut req: Request) -> Re
 
     // router.use(authenticateToken, requireAdmin) — 401/403 before route
     // matching, so before the method dispatch too.
-    let pool = st.db.clone().unwrap();
+    let Some(pool) = st.db.clone() else {
+        // Route guard above required st.db.is_some(); unreachable.
+        return crate::collection_writes::internal_error();
+    };
     let headers = req.headers().clone();
-    let token = bearer_token(&headers).map(|s| s.to_string());
+    let token = bearer_token(&headers).map(ToString::to_string);
     let user = match authenticate(&pool, token.as_deref(), is_get) {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -1088,11 +1101,14 @@ pub async fn handle_catalogs(State(st): State<AppState>, mut req: Request) -> Re
                 .map(|a| a.iter().map(|v| js_to_string(Some(v))).collect())
                 .unwrap_or_default();
             let opts = StartOpts { skip_cache: truthy(body_val.get("skipCache")), keep_going: false, sets };
+            let Some(db) = st.cfg.db_path.clone() else {
+                return crate::collection_writes::internal_error();
+            };
             let core = JobCore {
-                db: st.cfg.db_path.clone().unwrap(),
+                db,
                 model: st.model_dir.clone().or_else(cvscan::model_dir_pub),
-                scry: st.scry.clone(),
-                memo: st.scryfall_sets.clone(),
+                scry: std::sync::Arc::clone(&st.scry),
+                memo: std::sync::Arc::clone(&st.scryfall_sets),
             };
             match start(core, &langs, body_val.get("game"), body_val.get("lang"), opts) {
                 Ok(progress) => {
