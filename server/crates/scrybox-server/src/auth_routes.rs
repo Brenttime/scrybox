@@ -302,6 +302,8 @@ async fn dispatch_route(pool: &std::sync::Arc<DbPool>, route: Route, req: &AuthR
 
 // axum Handler extractor list: the 6-arg shape is the framework's calling
 // convention; collapsing it into a struct would move work to every caller.
+// Known SB010 exception recorded in Brenttime/scrybox#194 (rust_lint.py does
+// not read expect attributes, so the flag stays until the baseline records it).
 #[expect(clippy::too_many_arguments, reason = "axum handler extractor list")]
 pub async fn handle(
     method: Method,

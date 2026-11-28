@@ -421,14 +421,14 @@ async fn apply_password_update(pool: &std::sync::Arc<DbPool>, pw: &str, id: &str
 }
 
 /// PUT role arm: whitelist, self-demotion guard, UPDATE.
-fn apply_role_update(conn: &rusqlite::Connection, body: &Value, id: &str, actor_id: i64) -> Option<Response> {
+fn apply_role_update(conn: &rusqlite::Connection, body: &Value, id: &str, actor_id: i64) -> Result<(), Response> {
     const FAILED: &str = "Failed to update user";
     let role = match body.get("role") {
         Some(Value::String(r)) if r == "member" || r == "admin" => r.clone(),
-        _ => return Some(json_error(StatusCode::BAD_REQUEST, "Invalid role")),
+        _ => return Err(json_error(StatusCode::BAD_REQUEST, "Invalid role")),
     };
     if js_parse_int_v(Some(&Value::String(id.to_string()))) == Some(actor_id) && role != "admin" {
-        return Some(json_error(
+        return Err(json_error(
             StatusCode::BAD_REQUEST,
             "You cannot demote yourself from Administrator role.",
         ));
@@ -438,9 +438,9 @@ fn apply_role_update(conn: &rusqlite::Connection, body: &Value, id: &str, actor_
         rusqlite::params![role, id],
     ) {
         tracing::error!(error = %e, "admin_users PUT role");
-        return Some(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED));
+        return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED));
     }
-    None
+    Ok(())
 }
 
 async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Response {
@@ -505,7 +505,7 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
                         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
                     }
                 };
-                if let Some(res) = apply_role_update(&conn, &body, &id, user.id) {
+                if let Err(res) = apply_role_update(&conn, &body, &id, user.id) {
                     return res;
                 }
             }
