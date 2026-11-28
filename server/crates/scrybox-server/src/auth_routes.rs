@@ -626,7 +626,7 @@ async fn handle_login(pool: &std::sync::Arc<DbPool>, body: &Value) -> Response {
     .unwrap_or(Ok(false));
     let ok = match ok {
         Ok(v) => v,
-        Err(()) => return err_500("verify", &"pbkdf2 rejected stored iteration count"),
+        Err(Pbkdf2ParamError) => return err_500("verify", &"pbkdf2 rejected stored iteration count"),
     };
     if !ok {
         return fail_401();
@@ -768,7 +768,7 @@ async fn handle_settings(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap, bod
         };
         let ok = match ok {
             Ok(v) => v,
-            Err(()) => return err_500("verify", &"pbkdf2 rejected stored iteration count"),
+            Err(Pbkdf2ParamError) => return err_500("verify", &"pbkdf2 rejected stored iteration count"),
         };
         if !ok {
             return json_error(StatusCode::UNAUTHORIZED, "Current password is incorrect");
