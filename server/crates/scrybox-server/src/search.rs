@@ -606,6 +606,43 @@ impl<'a> PostMerge<'a> {
             Some(Merged::Exotic) => None,      // parseInt([5]) etc. — exotic
         }
     }
+
+    /// Every gate that keeps a POST away from the native path: a non-blank
+    /// q (parser/sidecar leg is GET-only), collection/internet scopes,
+    /// prints=1, an `image` string (cvScan ranking lives in Node), and a
+    /// truthy non-string on a route-`.trim()`d key (must ride Node's own
+    /// 500). `None` = Rust may answer natively.
+    fn proxy_gates(&self) -> Option<Plan> {
+        // q: `typeof query.q === 'string' ? query.q.trim() : ''`.
+        let q_nonblank = match self.mv("q") {
+            Some(Merged::Str(s)) => !s.trim().is_empty(),
+            Some(Merged::Query(s)) => !s.trim().is_empty(),
+            _ => false,
+        };
+        // scope: only the raw === 'collection' / 'internet' comparisons
+        // gate; any other value (non-strings included) behaves like
+        // 'database'.
+        if q_nonblank
+            || self.raw_is("scope", "collection")
+            || self.raw_is("scope", "internet")
+            || self.raw_is("prints", "1")
+        {
+            return Some(Plan::Proxy);
+        }
+        // image: `image && typeof image === 'string' && image.length > 0`.
+        let image_leg = match self.bq("image") {
+            Some(Value::String(s)) => !s.is_empty(),
+            Some(_) => false,
+            None => self.qq("image").is_some_and(|s| !s.is_empty()),
+        };
+        if image_leg {
+            return Some(Plan::Proxy);
+        }
+        if ["name", "number", "set"].iter().any(|k| self.node_crashes(k)) {
+            return Some(Plan::Proxy);
+        }
+        None
+    }
 }
 
 /// Decide whether Rust may answer a POST, mirroring `searchCards`'
@@ -626,43 +663,8 @@ pub fn plan_post(
             return Plan::Proxy;
         }
     }
-
-    // q: `typeof query.q === 'string' ? query.q.trim() : ''`. A non-blank q
-    // sends Node down the parser/sidecar path — pinned to GET, so proxy.
-    let q_nonblank = match pm.mv("q") {
-        Some(Merged::Str(s)) => !s.trim().is_empty(),
-        Some(Merged::Query(s)) => !s.trim().is_empty(),
-        _ => false,
-    };
-    if q_nonblank {
-        return Plan::Proxy;
-    }
-
-    // scope: only the raw === 'collection' / 'internet' comparisons gate;
-    // any other value (non-strings included) behaves like 'database'.
-    if pm.raw_is("scope", "collection") || pm.raw_is("scope", "internet") {
-        return Plan::Proxy;
-    }
-    if pm.raw_is("prints", "1") {
-        return Plan::Proxy;
-    }
-    // image: `image && typeof image === 'string' && image.length > 0`.
-    let image_leg = match pm.bq("image") {
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => false,
-        None => pm.qq("image").is_some_and(|s| !s.is_empty()),
-    };
-    if image_leg {
-        return Plan::Proxy;
-    }
-
-    // Stringified-with-truthiness-gate keys: name/number/set are consumed by
-    // runSearch as `(x || '').trim()` — a truthy non-string must ride Node's
-    // own 500 (PostMerge::node_crashes); page/limit parseInt ToString's
-    // numbers without crashing; languages.resolve String()'s lang
-    // (utils/languages.js:28).
-    if ["name", "number", "set"].iter().any(|k| pm.node_crashes(k)) {
-        return Plan::Proxy;
+    if let Some(proxy) = pm.proxy_gates() {
+        return proxy;
     }
 
     let page = match pm.parse_int("page") {
