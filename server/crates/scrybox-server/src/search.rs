@@ -539,7 +539,7 @@ impl<'a> PostMerge<'a> {
         self.body.and_then(|b| b.get(k))
     }
 
-    fn qq(&self, k: &str) -> Option<&'a str> {
+    fn qq(&self, k: &str) -> Option<&str> {
         self.pairs.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str())
     }
 
