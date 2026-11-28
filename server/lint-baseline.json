@@ -1221,27 +1221,18 @@
   "clippy::unreadable_literal": 3
  },
  "server/crates/scrybox-server/src/scan_engine/num.rs": {
-  "clippy::cast_lossless": 4,
-  "clippy::doc_markdown": 1,
-  "clippy::eq_op": 1,
-  "clippy::uninlined_format_args": 1,
-  "clippy::unreadable_literal": 1
+  "clippy::inconsistent_digit_grouping": 1,
+  "clippy::uninlined_format_args": 1
  },
  "server/crates/scrybox-server/src/scan_engine/printings.rs": {
-  "SB008": 1,
-  "SB015": 1,
   "clippy::cast_lossless": 1,
-  "clippy::cognitive_complexity": 1,
   "clippy::doc_markdown": 2,
-  "clippy::excessive_nesting": 7,
+  "clippy::excessive_nesting": 3,
   "clippy::ignored_unit_patterns": 1,
-  "clippy::map_err_ignore": 1,
   "clippy::map_unwrap_or": 5,
   "clippy::partial_pub_fields": 2,
   "clippy::redundant_closure_for_method_calls": 8,
-  "clippy::ref_option": 1,
   "clippy::single_match_else": 1,
-  "clippy::too_many_lines": 1,
   "clippy::unwrap_in_result": 1
  },
  "server/crates/scrybox-server/src/scan_engine/scene.rs": {
@@ -1267,44 +1258,17 @@
   "elided_lifetimes_in_paths": 9
  },
  "server/crates/scrybox-server/src/scan_ocr/cvresize.rs": {
-  "clippy::cast_lossless": 9,
-  "clippy::doc_markdown": 4,
-  "clippy::many_single_char_names": 1
+  "clippy::cast_lossless": 2,
+  "clippy::doc_markdown": 2,
+  "unfulfilled_lint_expectations": 1
  },
  "server/crates/scrybox-server/src/scan_ocr/mod.rs": {
-  "SB008": 1,
   "SB010": 1,
-  "clippy::cognitive_complexity": 1,
-  "clippy::doc_markdown": 1,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::too_many_arguments": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::type_complexity": 1,
-  "unused_mut": 1
- },
- "server/crates/scrybox-server/src/scan_ocr/names.rs": {
-  "clippy::doc_markdown": 7,
-  "clippy::excessive_nesting": 1,
-  "clippy::many_single_char_names": 1,
-  "clippy::partial_pub_fields": 1,
-  "clippy::redundant_closure_for_method_calls": 3,
-  "clippy::unreadable_literal": 1
+  "clippy::doc_markdown": 3,
+  "clippy::needless_pass_by_value": 1
  },
  "server/crates/scrybox-server/src/scan_ocr/pil.rs": {
-  "SB002": 1,
-  "clippy::cast_lossless": 2,
-  "clippy::chunks_exact_to_as_chunks": 3,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 1,
-  "clippy::excessive_nesting": 5,
-  "clippy::manual_range_contains": 1,
-  "clippy::many_single_char_names": 1,
-  "clippy::map_unwrap_or": 1,
-  "clippy::needless_range_loop": 9,
-  "clippy::panic": 1,
-  "clippy::return_self_not_must_use": 5,
-  "clippy::too_many_lines": 1,
-  "unused_mut": 1
+  "clippy::explicit_iter_loop": 1
  },
  "server/crates/scrybox-server/src/scan_ocr/rec.rs": {
   "SB017": 2,
