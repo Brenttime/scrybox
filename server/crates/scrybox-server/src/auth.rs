@@ -71,9 +71,11 @@ tokio::task_local! {
 /// workers on the hot request path should prefer [`authenticate_async`];
 /// this sync form stays for code already on a blocking thread.
 ///
-/// NOTE (SB011): `is_get` is a bool flag on a multi-parameter function; it
-/// stays bool because this pub signature is shared by many call sites outside
-/// this crate lane (see docs/RUST-STANDARDS.md H-REV-3).
+/// NOTE (SB011): `is_get` is a bool flag on a multi-parameter function. The
+/// standard's fix is a two-variant enum (`enum ApiKeyPolicy { GetOnly, Any }`),
+/// but this pub signature is shared by many call sites outside this crate
+/// lane, so the enum conversion is deferred to a dedicated follow-up that
+/// updates every call site at once.
 pub fn authenticate(pool: &DbPool, token: Option<&str>, is_get: bool) -> Result<AuthUser, Response> {
     let Some(token) = token else {
         return Err(json_error(StatusCode::UNAUTHORIZED, "Access denied. No token provided."));
@@ -115,7 +117,7 @@ pub async fn authenticate_async(
 /// already-held connection.
 ///
 /// NOTE (SB011): `is_get` bool flag kept for the same reason as
-/// [`authenticate`] — shared pub-adjacent signature, parity harness paths.
+/// [`authenticate`] — deferred enum conversion, see the note there.
 fn authenticate_on(conn: &rusqlite::Connection, token: &str, is_get: bool) -> Result<AuthUser, Response> {
     // Node's exact two queries, in order. All seven columns come back
     // (middleware/auth.js selects them for req.user); the tuple maps

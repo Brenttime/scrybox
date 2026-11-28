@@ -239,30 +239,64 @@ fn add_limit_headers(verdict: Option<&crate::ip_limit::Verdict>, res: Response) 
     res
 }
 
-/// Dispatch a known route key to its handler.
-async fn dispatch_route(
-    pool: &std::sync::Arc<DbPool>,
-    key: (&str, &str),
-    headers: &HeaderMap,
-    body_val: &Value,
-    raw_query: Option<&str>,
-) -> Response {
-    match key {
-        ("GET", "/api/auth/config") => handle_config(pool).await,
-        ("GET", "/api/auth/me") => handle_me(pool, headers).await,
-        ("POST", "/api/auth/register") => handle_register(pool, body_val).await,
-        ("POST", "/api/auth/bootstrap") => handle_bootstrap(pool, body_val).await,
-        ("POST", "/api/auth/login") => handle_login(pool, body_val).await,
-        ("POST", "/api/auth/logout") => handle_logout(pool, headers).await,
-        ("POST", "/api/auth/api-key") => handle_api_key_post(pool, headers).await,
-        ("DELETE", "/api/auth/api-key") => handle_api_key_delete(pool, headers).await,
-        ("PUT", "/api/auth/settings") => handle_settings(pool, headers, body_val).await,
-        ("GET", "/api/auth/oidc/login") => handle_oidc_login(headers).await,
-        ("GET", "/api/auth/oidc/callback") => {
-            handle_oidc_callback(pool, headers, raw_query).await
+/// The native-handled routes, pre-validated from a `(method, path)` key.
+/// KNOWN above and `Route::parse` are maintained together; a drift degrades
+/// to the Node proxy (with an error log) instead of a panic.
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    Config,
+    Me,
+    Register,
+    Bootstrap,
+    Login,
+    Logout,
+    ApiKeyPost,
+    ApiKeyDelete,
+    Settings,
+    OidcLogin,
+    OidcCallback,
+}
+
+impl Route {
+    fn parse(method: &str, path: &str) -> Option<Route> {
+        match (method, path) {
+            ("GET", "/api/auth/config") => Some(Route::Config),
+            ("GET", "/api/auth/me") => Some(Route::Me),
+            ("POST", "/api/auth/register") => Some(Route::Register),
+            ("POST", "/api/auth/bootstrap") => Some(Route::Bootstrap),
+            ("POST", "/api/auth/login") => Some(Route::Login),
+            ("POST", "/api/auth/logout") => Some(Route::Logout),
+            ("POST", "/api/auth/api-key") => Some(Route::ApiKeyPost),
+            ("DELETE", "/api/auth/api-key") => Some(Route::ApiKeyDelete),
+            ("PUT", "/api/auth/settings") => Some(Route::Settings),
+            ("GET", "/api/auth/oidc/login") => Some(Route::OidcLogin),
+            ("GET", "/api/auth/oidc/callback") => Some(Route::OidcCallback),
+            _ => None,
         }
-        // INFALLIBLE: callers only dispatch keys already matched against KNOWN.
-        _ => unreachable!("known route table"),
+    }
+}
+
+/// Everything a native handler reads off the parsed request.
+struct AuthRequest<'a> {
+    headers: &'a HeaderMap,
+    body_val: &'a Value,
+    raw_query: Option<&'a str>,
+}
+
+/// Dispatch a pre-validated route to its handler.
+async fn dispatch_route(pool: &std::sync::Arc<DbPool>, route: Route, req: &AuthRequest<'_>) -> Response {
+    match route {
+        Route::Config => handle_config(pool).await,
+        Route::Me => handle_me(pool, req.headers).await,
+        Route::Register => handle_register(pool, req.body_val).await,
+        Route::Bootstrap => handle_bootstrap(pool, req.body_val).await,
+        Route::Login => handle_login(pool, req.body_val).await,
+        Route::Logout => handle_logout(pool, req.headers).await,
+        Route::ApiKeyPost => handle_api_key_post(pool, req.headers).await,
+        Route::ApiKeyDelete => handle_api_key_delete(pool, req.headers).await,
+        Route::Settings => handle_settings(pool, req.headers, req.body_val).await,
+        Route::OidcLogin => handle_oidc_login(req.headers).await,
+        Route::OidcCallback => handle_oidc_callback(pool, req.headers, req.raw_query).await,
     }
 }
 
@@ -322,7 +356,16 @@ pub async fn handle(
         );
     }
 
-    let res = dispatch_route(&pool, key, &headers, &body_val, raw_query.as_deref()).await;
+    let req = AuthRequest { headers: &headers, body_val: &body_val, raw_query: raw_query.as_deref() };
+    let res = match Route::parse(method.as_str(), path.as_str()) {
+        Some(route) => dispatch_route(&pool, route, &req).await,
+        // KNOWN and Route::parse are maintained together; a drift proxies to
+        // Node (its own 404) rather than panicking.
+        None => {
+            tracing::error!(%method, %path, "auth routes: KNOWN/dispatch table drift");
+            proxy(State(st.clone()), rebuild_proxy_request(&method, &uri, &headers, peer)).await
+        }
+    };
     let res = add_limit_headers(verdict.as_ref(), res);
     apply_conditional_get(&method, &headers, res)
 }
