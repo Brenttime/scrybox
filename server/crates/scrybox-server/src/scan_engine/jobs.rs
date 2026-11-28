@@ -367,7 +367,7 @@ impl OracleBuild {
         } else {
             faces.iter().enumerate().map(|(i, f)| compact_record(card, Some(f), i)).collect()
         };
-        self.record_faces(&records);
+        self.record_faces(records);
     }
 
     fn collect_excluded(&mut self, card: &Value) {
@@ -376,19 +376,19 @@ impl OracleBuild {
         }
     }
 
-    fn record_faces(&mut self, records: &[Value]) {
+    fn record_faces(&mut self, records: Vec<Value>) {
         let mut seen = std::collections::HashSet::new();
         for r in records {
-            let title = py_fmt(g(r, "name")).trim().to_string();
+            let title = py_fmt(g(&r, "name")).trim().to_string();
             if title.is_empty() || !seen.insert(title.clone()) {
                 continue;
             }
             self.bump("searchable_faces");
-            if self.by_title.get(&title).is_some_and(|p| g(p, "oracle_id") != g(r, "oracle_id")) {
+            if self.by_title.get(&title).is_some_and(|p| g(p, "oracle_id") != g(&r, "oracle_id")) {
                 self.ambiguous.insert(title.clone());
             }
-            if self.by_title.get(&title).is_none_or(|p| priority(r) > priority(p)) {
-                self.by_title.insert(title, r.clone());
+            if self.by_title.get(&title).is_none_or(|p| priority(&r) > priority(p)) {
+                self.by_title.insert(title, r);
             }
         }
     }
