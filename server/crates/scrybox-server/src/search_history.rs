@@ -69,7 +69,7 @@ fn deflate_raw(input: &[u8]) -> Vec<u8> {
         }
         if out1 == out0 && in1 == in0 {
             // INFALLIBLE: with room left in buf and unconsumed input, zlib
-            // cannot return !StreamEnd without advancing in or out — reaching
+            // cannot return !StreamEnd without advancing in or out. Reaching
             // here would mean flate2 itself is broken.
             unreachable!("deflate made no progress");
         }
@@ -402,7 +402,7 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
                 .map_err(|e| ("Failed to update search history", e))
         }
         // INFALLIBLE: the proxy guard above admits only GET/POST/DELETE.
-        _ => unreachable!(),
+        _ => unreachable!("method gated to GET/POST/DELETE"),
     };
 
     render_result(&method, &headers, result)
@@ -596,11 +596,12 @@ fn fresh_allows_304(headers: &HeaderMap) -> bool {
     }
 }
 
-/// Read the request body, buffering at most `BODY_LIMIT` bytes. The second
-/// the cap (or on a stream error) the remainder is DRAINED before we
-/// answer — Node's http auto-dumps the request after the response ends,
-/// so a keep-alive client (undici) never sees a reset mid-write; answering
-/// 413 with ~0.2 MB still queued makes hyper RST the socket (EPIPE).
+/// Read the request body, buffering at most `BODY_LIMIT` bytes. Once over
+/// the cap the remainder is DRAINED before we answer — Node's http
+/// auto-dumps the request after the response ends, so a keep-alive client
+/// (undici) never sees a reset mid-write; answering 413 with ~0.2 MB still
+/// queued makes hyper RST the socket (EPIPE). A stream error just stops
+/// reading (returns what was buffered, cap flag false), as in the base.
 async fn read_capped(mut body: Body) -> (Vec<u8>, bool) {
     let mut buf: Vec<u8> = Vec::new();
     while let Some(Ok(f)) = body.frame().await {

@@ -105,14 +105,22 @@ fn num_of(v: Option<&Value>) -> f64 {
 }
 
 /// Uniform [0,1) from the OS RNG (53-bit — same granularity as Math.random).
-fn js_random() -> f64 {
+/// Unlike `Math.random`, the OS CSPRNG call is fallible: propagate the error
+/// (parity: tls.rs propagates the same `getrandom::Error`).
+fn js_random() -> Result<f64, getrandom::Error> {
     let mut b = [0u8; 8];
-    // INFALLIBLE: getrandom only fails when the OS CSPRNG itself is broken,
-    // a system-level failure that kills TLS/sessions/SQLite crypto too — no
-    // request can be served in that state (parity: Math.random never fails).
-    getrandom::fill(&mut b).expect("getrandom: OS RNG unavailable");
+    getrandom::fill(&mut b)?;
     let v = u64::from_be_bytes(b) >> 11;
-    (v as f64) / ((1u64 << 53) as f64)
+    Ok((v as f64) / ((1u64 << 53) as f64))
+}
+
+/// `js_random` mapped to the route's ready-made 500, logging the CSPRNG error.
+#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+fn seed_random() -> Result<f64, Response> {
+    js_random().map_err(|e| {
+        tracing::error!(error = %e, "seed_cards: OS RNG unavailable");
+        seed_error()
+    })
 }
 
 /// `getCardsBySet(setCode)` — scryfallApi.js:887. Never Errs: every failure
@@ -465,18 +473,18 @@ fn insert_seed_rows(
     let pool_len = mock_pool.len();
     let mut added_count: i64 = 0;
     for max_price in (0..168).map(|_| 10.0f64).chain((0..40).map(|_| 5.0f64)) {
-        let card = &mock_pool[(js_random() * pool_len as f64).floor() as usize % pool_len];
+        let card = &mock_pool[(seed_random()? * pool_len as f64).floor() as usize % pool_len];
         let card_id = card.get("id").cloned().unwrap_or(Value::Null);
         let card_id_s = match &card_id {
             Value::String(s) => s.clone(),
             other => crate::collection_writes::js_to_string(Some(other)),
         };
         let prints = prints_for_card(card);
-        let print = prints[(js_random() * prints.len() as f64).floor() as usize % prints.len()];
-        let condition = CONDITIONS[(js_random() * 4.0).floor() as usize % 4];
-        let language = LANGS[(js_random() * 4.0).floor() as usize % 4];
-        let qty = (js_random() * 2.0).floor() as i64 + 1;
-        let purchase_price = format!("{:.2}", js_random() * max_price)
+        let print = prints[(seed_random()? * prints.len() as f64).floor() as usize % prints.len()];
+        let condition = CONDITIONS[(seed_random()? * 4.0).floor() as usize % 4];
+        let language = LANGS[(seed_random()? * 4.0).floor() as usize % 4];
+        let qty = (seed_random()? * 2.0).floor() as i64 + 1;
+        let purchase_price = format!("{:.2}", seed_random()? * max_price)
             .parse::<f64>()
             .unwrap_or(0.0);
         match conn.execute(
