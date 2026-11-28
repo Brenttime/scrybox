@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use scrybox_server::marketplace::{
-    self, mask_email, mask_secret, map_condition, order_lines, IncludeExtras, MpHttp, MpResponse,
+    self, mask_email, mask_secret, map_condition, order_lines, MpHttp, MpResponse,
 };
 use scrybox_server::{AppState, Config};
 use serde_json::{json, Value};
@@ -560,10 +560,10 @@ fn condition_ladder() {
 #[test]
 fn order_lines_fold_counts() {
     let order = detail_body()["order"].clone();
-    let l = order_lines(&order, IncludeExtras::No);
+    let l = order_lines(&order, false);
     assert_eq!(l.card_copies, 2.0);
     assert_eq!(l.card_lines, 1);
-    let l = order_lines(&order, IncludeExtras::Yes);
+    let l = order_lines(&order, true);
     assert_eq!(l.lines.len(), 3);
     assert!(l.lines[1].sealed);
     assert!(l.lines[2].junk);
