@@ -1,11 +1,11 @@
 //! Rust port of `backend/src/utils/mfxPayload.js` (Lane B unit 3a): the pure
 //! Moxfield payload helpers — no DB, no network. Board extraction, the
 //! `mtg-<scryfall_id>` card-id mapping, format labels/target sizes, and the
-//! synthesized card_cache row for cards Scryfall has never heard of.
+//! synthesized `card_cache` row for cards Scryfall has never heard of.
 //!
 //! Byte-parity notes (Node is the spec):
 //! - `card.scryfall_id` is a truthiness probe, and `scryboxCardId` coerces it
-//!   via a template literal (String(x) semantics — see js_to_string).
+//!   via a template literal (`String(x)` semantics — see `js_to_string`).
 //! - `mfxFormatLabel`'s default branch returns `format || 'Commander / EDH'`:
 //!   ANY truthy raw value passes through unchanged (including numbers/bools).
 //!   Node would bind that raw value into the TEXT column (SQLite stores 5 as
@@ -17,7 +17,7 @@
 
 use serde_json::{Map, Value};
 
-/// Boards mirrored into deck_cards. Commander decks put their commander(s)
+/// Boards mirrored into `deck_cards`. Commander decks put their commander(s)
 /// in `commanders`, not the mainboard — a 99+1 layout — so they mirror into
 /// the same 100-card slot.
 pub const MIRROR_BOARDS: [&str; 3] = ["mainboard", "commanders", "sideboard"];
@@ -38,10 +38,10 @@ pub fn js_truthy(v: Option<&Value>) -> bool {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
         Some(Value::Number(n)) => {
-            n.as_f64().map(|f| f != 0.0).unwrap_or(true) // big ints are truthy
+            n.as_f64().is_none_or(|f| f != 0.0) // big ints are truthy
         }
         Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Array(_)) | Some(Value::Object(_)) => true,
+        Some(Value::Array(_) | Value::Object(_)) => true,
     }
 }
 
@@ -72,7 +72,7 @@ pub fn js_to_string(v: &Value) -> String {
 
 /// `Array.prototype.join(",")` element rendering: null (and undefined, which
 /// cannot appear in JSON) render as the empty string; nested arrays recurse;
-/// everything else goes through String().
+/// everything else goes through `String()`.
 fn js_array_join_elem(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
@@ -137,10 +137,10 @@ fn js_string_to_number(s: &str) -> Option<f64> {
 /// JS Number→String per ECMA-262 `Number::toString` (shortest round-trip
 /// decimal digits s with exponent n: fixed notation for -6 < n <= 21,
 /// exponential `d(.ddd)e±XX` otherwise; -0 prints "0"; NaN/Infinity spelled
-/// JS-style). The shortest digits come from serde_json's ryu serializer —
-/// its digit selection matches V8's `String()` on ties where Rust's own
-/// `{:e}` rounds differently (e.g. the double -873199428122901.25 prints
-/// "…01.2" in V8, "…01.3" from `{:e}`; fuzz-verified against node).
+/// `JS`-style). The shortest digits come from the `serde_json` ryu
+/// serializer — its digit selection matches V8's `String()` on ties where
+/// Rust's own `{:e}` rounds differently (e.g. the double -873199428122901.25
+/// prints "…01.2" in V8, "…01.3" from `{:e}`; fuzz-verified against node).
 pub fn js_number_to_string(f: f64) -> String {
     if f.is_nan() {
         return "NaN".to_string();
@@ -152,36 +152,35 @@ pub fn js_number_to_string(f: f64) -> String {
         return "0".to_string(); // covers -0 (String(-0) === "0")
     }
     let neg = f < 0.0;
-    let a = f.abs();
-    let sj = serde_json::Number::from_f64(a)
-        .map(|n| n.to_string())
-        .unwrap_or_else(|| a.to_string());
-    let (mant, exp) = match sj.split_once('e') {
-        Some((m, e)) => (m, e.parse::<i32>().unwrap_or(0)),
-        None => (sj.as_str(), 0),
+    let abs = f.abs();
+    let shortest = serde_json::Number::from_f64(abs)
+        .map_or_else(|| abs.to_string(), |n| n.to_string());
+    let (mant, exp) = match shortest.split_once('e') {
+        Some((mant_txt, exp_txt)) => (mant_txt, exp_txt.parse::<i32>().unwrap_or(0)),
+        None => (shortest.as_str(), 0),
     };
-    let frac_len = mant.split_once('.').map(|(_, fr)| fr.len() as i32).unwrap_or(0);
+    let frac_len = mant.split_once('.').map_or(0, |(_, frac)| frac.len() as i32);
     let digits_raw: String = mant.chars().filter(|c| *c != '.').collect();
     let digits = digits_raw.trim_end_matches('0'); // ryu's shortest form keeps one "0" for integral values
     let digits = if digits.is_empty() { "0" } else { digits };
-    let k = digits.len() as i32;
-    let n = exp + digits_raw.len() as i32 - frac_len; // ECMAScript's decimal-point position
-    let body = if n > 0 && n <= 21 {
-        if n >= k {
-            format!("{}{}", digits, "0".repeat((n - k) as usize))
+    let digit_count = digits.len() as i32;
+    let point = exp + digits_raw.len() as i32 - frac_len; // ECMAScript's decimal-point position
+    let body = if point > 0 && point <= 21 {
+        if point >= digit_count {
+            format!("{}{}", digits, "0".repeat((point - digit_count) as usize))
         } else {
-            format!("{}.{}", &digits[..n as usize], &digits[n as usize..])
+            format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
         }
-    } else if n <= 0 && n > -6 {
-        format!("0.{}{}", "0".repeat((-n) as usize), digits)
+    } else if point <= 0 && point > -6 {
+        format!("0.{}{}", "0".repeat((-point) as usize), digits)
     } else {
-        let e = n - 1;
-        let m = if k > 1 {
+        let suffix = point - 1;
+        let mant_body = if digit_count > 1 {
             format!("{}.{}", &digits[..1], &digits[1..])
         } else {
             digits.to_string()
         };
-        format!("{}e{}{}", m, if e < 0 { "-" } else { "+" }, e.abs())
+        format!("{}e{}{}", mant_body, if suffix < 0 { "-" } else { "+" }, suffix.abs())
     };
     if neg {
         format!("-{body}")
@@ -191,9 +190,9 @@ pub fn js_number_to_string(f: f64) -> String {
 }
 
 /// JS `parseInt(v, 10)`: strings parse the leading signed integer run
-/// (stops at the first non-digit); numbers are first String()'d (JS parseInt
-/// operates on the string form), then the same leading-run parse; anything
-/// else (bool/null/object/undecodable string) is NaN.
+/// (stops at the first non-digit); numbers are first run through `String()`
+/// (JS parseInt operates on the string form), then the same leading-run
+/// parse; anything else (bool/null/object/undecodable string) is NaN.
 pub fn js_parse_int(v: Option<&Value>) -> Option<i64> {
     match v? {
         Value::Number(n) => {
@@ -219,13 +218,10 @@ fn board_cards<'a>(details: Option<&'a Value>, board_name: &str) -> Option<Vec<&
     let cards = board.get("cards")?;
     // `if (!cards || typeof cards !== 'object') continue;` — arrays pass the
     // typeof check and Object.values() walks them in index order.
-    if let Some(map) = cards.as_object() {
-        Some(map.values().collect())
-    } else if let Some(arr) = cards.as_array() {
-        Some(arr.iter().collect())
-    } else {
-        None
-    }
+    cards
+        .as_object()
+        .map(|map| map.values().collect())
+        .or_else(|| cards.as_array().map(|arr| arr.iter().collect()))
 }
 
 fn extract_board(details: Option<&Value>, board_name: &'static str) -> Vec<BoardEntry> {
@@ -269,7 +265,7 @@ pub fn extract_deck_cards(details: &Value) -> Vec<BoardEntry> {
     out
 }
 
-/// Maybeboard entries, kept apart so they never reach deck_cards.
+/// Maybeboard entries, kept apart so they never reach `deck_cards`.
 pub fn extract_maybe_cards(details: &Value) -> Vec<BoardEntry> {
     extract_board(Some(details), "maybeboard")
 }
@@ -292,9 +288,9 @@ pub fn board_counts(entries: &[BoardEntry]) -> [i64; 4] {
     counts
 }
 
-/// Map a Moxfield card onto Scrybox's card_cache id: `mtg-${card.scryfall_id}`
-/// — a template literal, so a non-string truthy scryfall_id coerces via
-/// String() (number 123 → "mtg-123"), never to bare "mtg-".
+/// Map a Moxfield card onto Scrybox's `card_cache` id: `mtg-${card.scryfall_id}`
+/// — a template literal, so a non-string truthy `scryfall_id` coerces via
+/// `String()` (number 123 → "mtg-123"), never to bare "mtg-".
 pub fn scrybox_card_id(card: &Value) -> String {
     match card {
         Value::Object(m) => match m.get("scryfall_id") {
@@ -305,8 +301,8 @@ pub fn scrybox_card_id(card: &Value) -> String {
     }
 }
 
-/// `String(format || '')` from mfxPayload.js: falsy formats (null/absent/""/
-/// 0/false) become ""; truthy values go through String() first.
+/// `String(format || '')` from mfxPayload.js: falsy formats (null/absent/
+/// ""/0/false) become ""; truthy values go through `String()` first.
 fn format_key(format: Option<&Value>) -> String {
     match format {
         Some(v) if js_truthy(Some(v)) => js_to_string(v),
@@ -358,9 +354,8 @@ const COLOR_NAMES: [(&str, &str); 5] = [
 /// `colors.map(x => COLOR_NAMES[x] || x)` — non-string entries index to
 /// undefined and pass through (stringified for the TEXT column).
 fn color_words(colors: Option<&Value>) -> Vec<String> {
-    let arr = match colors {
-        Some(Value::Array(a)) => a,
-        _ => return Vec::new(), // Array.isArray guard
+    let Some(Value::Array(arr)) = colors else {
+        return Vec::new(); // Array.isArray guard
     };
     arr.iter()
         .map(|x| {
@@ -374,32 +369,20 @@ fn color_words(colors: Option<&Value>) -> Vec<String> {
         .collect()
 }
 
-/// The shape `scryfallApi.normalizeCard` produces, written straight through
-/// `cacheCards`. `price_source='moxfield'` marks the row as not-a-real-Scryfall
-/// card for the price sweep and any other Scryfall-keyed feature.
-pub fn synthesize_moxfield_card(scrybox_id: &str, card: &Value) -> Map<String, Value> {
-    let c = card;
-    // `c.type_line || ''` — falsy becomes "".
-    let type_line = match c.get("type_line") {
+/// The JS `c.field || fallback` idiom over a card field: truthy values are
+/// `String()`-coerced, falsy/absent ones become `fallback`.
+fn truthy_string_field(card: &Value, key: &str, fallback: &str) -> String {
+    match card.get(key) {
         Some(v) if js_truthy(Some(v)) => js_to_string(v),
-        _ => String::new(),
-    };
-    // `typeLine.split(/[^A-Za-z]+/).filter(Boolean)` — ASCII letters only
-    // (JS [^A-Za-z] drops non-ASCII letters too).
-    let subtypes: Vec<String> = type_line
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .collect();
-    let color_words = color_words(c.get("colors"));
-    // `(c.image_uris && (c.image_uris.normal || c.image_uris.large)) || ''` —
-    // present-but-empty `normal` falls through to `large`.
-    let image = match c.get("image_uris") {
+        _ => fallback.to_string(),
+    }
+}
+
+/// `(c.image_uris && (c.image_uris.normal || c.image_uris.large)) || ''` —
+/// present-but-empty `normal` falls through to `large`.
+fn moxfield_image_uri(card: &Value) -> String {
+    match card.get("image_uris") {
         Some(iu) if js_truthy(Some(iu)) => {
-            // errors-maint L1: bind in the truthy check instead of
-            // js_truthy(x) + x.unwrap() (same semantics, no panic edge).
-            // `(c.image_uris && (c.image_uris.normal || c.image_uris.large)) || ''` —
-            // present-but-empty `normal` falls through to `large`.
             if let Some(n) = iu.get("normal").filter(|v| js_truthy(Some(v))) {
                 js_to_string(n)
             } else if let Some(l) = iu.get("large").filter(|v| js_truthy(Some(v))) {
@@ -409,7 +392,25 @@ pub fn synthesize_moxfield_card(scrybox_id: &str, card: &Value) -> Map<String, V
             }
         }
         _ => String::new(),
-    };
+    }
+}
+
+/// The shape `scryfallApi.normalizeCard` produces, written straight through
+/// `cacheCards`. `price_source='moxfield'` marks the row as not-a-real-Scryfall
+/// card for the price sweep and any other Scryfall-keyed feature.
+pub fn synthesize_moxfield_card(scrybox_id: &str, card: &Value) -> Map<String, Value> {
+    let c = card;
+    // `c.type_line || ''` — falsy becomes "".
+    let type_line = truthy_string_field(c, "type_line", "");
+    // `typeLine.split(/[^A-Za-z]+/).filter(Boolean)` — ASCII letters only
+    // (JS [^A-Za-z] drops non-ASCII letters too).
+    let subtypes: Vec<String> = type_line
+        .split(|ch: char| !ch.is_ascii_alphabetic())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let color_words = color_words(c.get("colors"));
+    let image = moxfield_image_uri(c);
     // `c.cmc != null && !Number.isNaN(Number(c.cmc)) ? Number(c.cmc) : null`
     let cmc = match c.get("cmc") {
         Some(v) if !v.is_null() => js_number(v).map(Value::from),
@@ -423,32 +424,14 @@ pub fn synthesize_moxfield_card(scrybox_id: &str, card: &Value) -> Map<String, V
     let mut m = Map::new();
     m.insert("id".into(), Value::String(scrybox_id.to_string()));
     // `c.name || 'Unknown'`
-    m.insert(
-        "name".into(),
-        match c.get("name") {
-            Some(v) if js_truthy(Some(v)) => Value::String(js_to_string(v)),
-            _ => Value::String("Unknown".into()),
-        },
-    );
+    m.insert("name".into(), Value::String(truthy_string_field(c, "name", "Unknown")));
     m.insert("supertype".into(), Value::String("MTG".into()));
     m.insert("subtypes".into(), Value::Array(subtypes.into_iter().map(Value::String).collect()));
     m.insert("types".into(), Value::Array(color_words.clone().into_iter().map(Value::String).collect()));
     m.insert("rarity".into(), Value::String("Common".into()));
     // `c.set || ''` / `c.set_name || ''`
-    m.insert(
-        "set_id".into(),
-        match c.get("set") {
-            Some(v) if js_truthy(Some(v)) => Value::String(js_to_string(v)),
-            _ => Value::String(String::new()),
-        },
-    );
-    m.insert(
-        "set_name".into(),
-        match c.get("set_name") {
-            Some(v) if js_truthy(Some(v)) => Value::String(js_to_string(v)),
-            _ => Value::String(String::new()),
-        },
-    );
+    m.insert("set_id".into(), Value::String(truthy_string_field(c, "set", "")));
+    m.insert("set_name".into(), Value::String(truthy_string_field(c, "set_name", "")));
     m.insert("number".into(), Value::String(number));
     m.insert("image_url".into(), Value::String(image));
     m.insert("price_trend".into(), Value::from(0));
