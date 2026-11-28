@@ -7,7 +7,9 @@
 //! Needs ORT_DYLIB_PATH, SCRYBOX_OCR_MODEL_DIR, SCRYBOX_CARDSCAN_DATA.
 
 use scrybox_server::cvscan::decode_rgb;
-use scrybox_server::scan_ocr::{self, pil::Rgb, rec};
+use scrybox_server::scan_ocr;
+use scrybox_server::scan_ocr::pil::Rgb;
+use scrybox_server::scan_ocr::rec;
 use serde_json::{json, Value};
 use std::time::Instant;
 
