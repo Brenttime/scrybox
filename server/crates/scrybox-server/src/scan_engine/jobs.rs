@@ -110,7 +110,8 @@ pub fn build_normalize_collector(value: &Value) -> String {
         let t = digits.trim_start_matches('0');
         digits = if t.is_empty() { "0".into() } else { t.into() };
     }
-    digits + &suffix
+    digits.push_str(&suffix);
+    digits
 }
 
 /// Compact printing dict for the scan client (Python `_compact_printing` field order).
@@ -141,7 +142,7 @@ pub fn compact_printing(card: &Value) -> Value {
             aliases.push(v);
         }
     }
-    let image = or(&image_url(card), faces.first().map(|f| g(f, "image").clone()).unwrap_or(Value::Null));
+    let image = or(&image_url(card), faces.first().map_or(Value::Null, |f| g(f, "image").clone()));
     obj(vec![
         ("id", g(card, "id").clone()),
         ("oracle_id", g(card, "oracle_id").clone()),
@@ -195,24 +196,56 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let name = path.file_name().ok_or_else(|| format!("{}: no file name", path.display()))?;
-    let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
+    let staging = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
     let r = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = std::fs::File::create(&staging)?;
         f.write_all(bytes)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&staging, path)
     })();
     if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        discard(&staging);
     }
     r.map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Best-effort removal of a leftover staging file; a failure there cannot
+/// change the outcome of the write that failed before it.
+fn discard(path: &Path) {
+    if let Err(e) = std::fs::remove_file(path) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            tracing::debug!("cardscan: leftover {}: {e}", path.display());
+        }
+    }
+}
+
+/// Python `json.dumps(..., ensure_ascii=...)` switch.
+#[derive(Clone, Copy)]
+enum EnsureAscii {
+    Yes,
+    No,
+}
+
+const HEX_DIGITS: [char; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'];
+
+/// Escape one non-ASCII scalar as CPython's `\uXXXX` (surrogate pair
+/// outside the BMP), appended to `out`.
+fn push_escaped(out: &mut String, c: char) {
+    let mut buf = [0u16; 2];
+    for unit in c.encode_utf16(&mut buf) {
+        out.push('\\');
+        out.push('u');
+        for shift in [12, 8, 4, 0] {
+            out.push(HEX_DIGITS[(usize::from(unit >> shift) & 0xF) as usize]);
+        }
+    }
+}
+
 /// Python `json.dumps(obj, indent=2)` (ensure_ascii as given).
-fn py_indent2(v: &Value, ensure_ascii: bool) -> String {
+fn py_indent2(v: &Value, ensure_ascii: EnsureAscii) -> String {
     // INFALLIBLE: serde_json::Value always serialises (string keys, no custom Serialize).
     let s = serde_json::to_string_pretty(v).expect("json value serialises");
-    if !ensure_ascii {
+    if matches!(ensure_ascii, EnsureAscii::No) {
         return s;
     }
     let mut out = String::with_capacity(s.len());
@@ -220,10 +253,7 @@ fn py_indent2(v: &Value, ensure_ascii: bool) -> String {
         if c.is_ascii() {
             out.push(c);
         } else {
-            let mut buf = [0u16; 2];
-            for u in c.encode_utf16(&mut buf) {
-                out.push_str(&format!("\\u{:04x}", u));
-            }
+            push_escaped(&mut out, c);
         }
     }
     out
@@ -270,7 +300,7 @@ pub fn build_printing_index(source: &Path, output: &Path, meta: &Path) -> Result
         ("set_codes", json!(codes)),
     ]);
     atomic_write(output, &serde_json::to_vec(&printings).map_err(|e| e.to_string())?)?;
-    atomic_write(meta, py_indent2(&metadata, true).as_bytes())?;
+    atomic_write(meta, py_indent2(&metadata, EnsureAscii::Yes).as_bytes())?;
     Ok(metadata)
 }
 
@@ -306,6 +336,81 @@ fn priority(r: &Value) -> (bool, bool, String) {
     (truthy(g(r, "image")), g(r, "lang") == "en", if truthy(g(r, "released_at")) { py_fmt(g(r, "released_at")) } else { String::new() })
 }
 
+/// Accumulating state of one oracle-index build (`build_oracle_index`'s
+/// per-card fold), encapsulated so the fold, the metadata shape and the
+/// publish stay in one place.
+#[derive(Default)]
+struct OracleBuild {
+    by_title: IndexMap<String, Value>,
+    counts: HashMap<String, u64>,
+    ambiguous: BTreeSet<String>,
+    excluded: BTreeSet<String>,
+}
+
+impl OracleBuild {
+    fn bump(&mut self, key: &str) {
+        *self.counts.entry(key.to_string()).or_default() += 1;
+    }
+
+    fn absorb(&mut self, card: &Value) {
+        self.bump("bulk_records");
+        if !is_scannable_physical_card(card) {
+            self.bump("excluded_records");
+            self.bump(&format!("excluded_layout:{}", py_fmt(g(card, "layout"))));
+            self.collect_excluded(card);
+            return;
+        }
+        self.bump("physical_cards");
+        let faces = g(card, "card_faces").as_array().cloned().unwrap_or_default();
+        let records: Vec<Value> = if faces.is_empty() {
+            vec![compact_record(card, None, 0)]
+        } else {
+            faces.iter().enumerate().map(|(i, f)| compact_record(card, Some(f), i)).collect()
+        };
+        self.record_faces(&records);
+    }
+
+    fn collect_excluded(&mut self, card: &Value) {
+        for src in std::iter::once(card).chain(g(card, "card_faces").as_array().into_iter().flatten()) {
+            self.excluded.insert(if truthy(g(src, "name")) { py_fmt(g(src, "name")) } else { String::new() });
+        }
+    }
+
+    fn record_faces(&mut self, records: &[Value]) {
+        let mut seen = std::collections::HashSet::new();
+        for r in records {
+            let title = py_fmt(g(r, "name")).trim().to_string();
+            if title.is_empty() || !seen.insert(title.clone()) {
+                continue;
+            }
+            self.bump("searchable_faces");
+            if self.by_title.get(&title).is_some_and(|p| g(p, "oracle_id") != g(r, "oracle_id")) {
+                self.ambiguous.insert(title.clone());
+            }
+            if self.by_title.get(&title).is_none_or(|p| priority(r) > priority(p)) {
+                self.by_title.insert(title, r.clone());
+            }
+        }
+    }
+
+    fn metadata(&self, source: &Path) -> Value {
+        let counts: BTreeMap<String, u64> = self.counts.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        obj(vec![
+            ("version", json!(3)),
+            ("source", json!(source.to_string_lossy())),
+            ("titles_index", json!("oracle_titles.json")),
+            ("cards", json!(self.by_title.len())),
+            ("with_images", json!(self.by_title.values().filter(|c| truthy(g(c, "image"))).count())),
+            ("with_collector_numbers", json!(self.by_title.values().filter(|c| truthy(g(c, "num"))).count())),
+            ("multi_face_titles", json!(self.by_title.values().filter(|c| !g(c, "face_index").is_null()).count())),
+            ("ambiguous_title_count", json!(self.ambiguous.len())),
+            ("ambiguous_titles", json!(self.ambiguous)),
+            ("excluded_titles", json!(self.excluded.iter().filter(|t| !t.is_empty() && !self.by_title.contains_key(*t)).collect::<Vec<_>>())),
+            ("counts", json!(counts)),
+        ])
+    }
+}
+
 /// `build_oracle_index.build(source, output, metadata_output)`.
 ///
 /// # Errors
@@ -313,67 +418,15 @@ fn priority(r: &Value) -> (bool, bool, String) {
 /// Source read/parse failures and output write failures (path-prefixed
 /// `io::Error` messages).
 pub fn build_oracle_index(source: &Path, output: &Path, meta: &Path) -> Result<Value, String> {
-    let mut by_title: IndexMap<String, Value> = IndexMap::new();
-    let mut counts: HashMap<String, u64> = HashMap::new();
-    let mut ambiguous: BTreeSet<String> = BTreeSet::new();
-    let mut excluded: BTreeSet<String> = BTreeSet::new();
-    let bump = |c: &mut HashMap<String, u64>, k: String| *c.entry(k).or_default() += 1;
-    for_each_card(source, |card| {
-        bump(&mut counts, "bulk_records".into());
-        if !is_scannable_physical_card(&card) {
-            bump(&mut counts, "excluded_records".into());
-            bump(&mut counts, format!("excluded_layout:{}", py_fmt(g(&card, "layout"))));
-            excluded.insert(if truthy(g(&card, "name")) { py_fmt(g(&card, "name")) } else { String::new() });
-            for f in g(&card, "card_faces").as_array().into_iter().flatten() {
-                excluded.insert(if truthy(g(f, "name")) { py_fmt(g(f, "name")) } else { String::new() });
-            }
-            return;
-        }
-        bump(&mut counts, "physical_cards".into());
-        let faces = g(&card, "card_faces").as_array().cloned().unwrap_or_default();
-        let records: Vec<Value> = if faces.is_empty() {
-            vec![compact_record(&card, None, 0)]
-        } else {
-            faces.iter().enumerate().map(|(i, f)| compact_record(&card, Some(f), i)).collect()
-        };
-        let mut seen = std::collections::HashSet::new();
-        for r in records {
-            let title = py_fmt(g(&r, "name")).trim().to_string();
-            if title.is_empty() || !seen.insert(title.clone()) {
-                continue;
-            }
-            bump(&mut counts, "searchable_faces".into());
-            let prev = by_title.get(&title);
-            if let Some(p) = prev {
-                if g(p, "oracle_id") != g(&r, "oracle_id") {
-                    ambiguous.insert(title.clone());
-                }
-            }
-            if prev.is_none_or(|p| priority(&r) > priority(p)) {
-                by_title.insert(title, r);
-            }
-        }
-    })?;
+    let mut build = OracleBuild::default();
+    for_each_card(source, |card| build.absorb(card))?;
     let titles_out = output.with_file_name("oracle_titles.json");
-    let counts: BTreeMap<String, u64> = counts.into_iter().collect();
-    let metadata = obj(vec![
-        ("version", json!(3)),
-        ("source", json!(source.to_string_lossy())),
-        ("titles_index", json!("oracle_titles.json")),
-        ("cards", json!(by_title.len())),
-        ("with_images", json!(by_title.values().filter(|c| truthy(g(c, "image"))).count())),
-        ("with_collector_numbers", json!(by_title.values().filter(|c| truthy(g(c, "num"))).count())),
-        ("multi_face_titles", json!(by_title.values().filter(|c| !g(c, "face_index").is_null()).count())),
-        ("ambiguous_title_count", json!(ambiguous.len())),
-        ("ambiguous_titles", json!(ambiguous)),
-        ("excluded_titles", json!(excluded.iter().filter(|t| !t.is_empty() && !by_title.contains_key(*t)).collect::<Vec<_>>())),
-        ("counts", json!(counts)),
-    ]);
-    atomic_write(output, &serde_json::to_vec(&by_title).map_err(|e| e.to_string())?)?;
-    let mut titles: Vec<&String> = by_title.keys().collect();
+    let metadata = build.metadata(source);
+    atomic_write(output, &serde_json::to_vec(&build.by_title).map_err(|e| e.to_string())?)?;
+    let mut titles: Vec<&String> = build.by_title.keys().collect();
     titles.sort();
     atomic_write(&titles_out, &serde_json::to_vec(&titles).map_err(|e| e.to_string())?)?;
-    atomic_write(meta, py_indent2(&metadata, false).as_bytes())?;
+    atomic_write(meta, py_indent2(&metadata, EnsureAscii::No).as_bytes())?;
     Ok(metadata)
 }
 
@@ -414,26 +467,39 @@ pub fn build(data_dir: &Path, which: Which, source: &Path) -> Result<Value, Stri
 /// oracle title index needs the oracle-cards bulk. Runs off the request
 /// path; the scan engine loads after it.
 pub async fn ensure_indexes(data_dir: PathBuf) {
-    let has = |f: &str| data_dir.join(f).metadata().map(|m| m.len() > 0).unwrap_or(false);
-    if !has("oracle_titles.json") {
-        match update(&data_dir, Which::Oracle).await {
-            Ok(m) => tracing::info!("cardscan: oracle index built: {} titles", m["cards"]),
-            Err(e) => tracing::warn!("cardscan: oracle index build failed: {e}"),
-        }
+    ensure_oracle_index(&data_dir).await;
+    ensure_printing_index(&data_dir).await;
+}
+
+fn has_file(dir: &Path, file: &str) -> bool {
+    dir.join(file).metadata().is_ok_and(|m| m.len() > 0)
+}
+
+async fn ensure_oracle_index(data_dir: &Path) {
+    if has_file(data_dir, "oracle_titles.json") {
+        return;
     }
-    if !has("printing_index.json") {
-        let lsf = crate::lsf::configured_data_dir().map(|d| d.join("default-cards.jsonl.gz")).filter(|p| p.exists());
-        let r = match lsf {
-            Some(src) => {
-                let d = data_dir.clone();
-                tokio::task::spawn_blocking(move || build(&d, Which::Printing, &src)).await.map_err(|e| e.to_string()).and_then(|r| r)
-            }
-            None => update(&data_dir, Which::Printing).await,
-        };
-        match r {
-            Ok(m) => tracing::info!("cardscan: printing index built: {} printings", m["printings"]),
-            Err(e) => tracing::warn!("cardscan: printing index build failed: {e}"),
+    match update(data_dir, Which::Oracle).await {
+        Ok(m) => tracing::info!("cardscan: oracle index built: {} titles", m["cards"]),
+        Err(e) => tracing::warn!("cardscan: oracle index build failed: {e}"),
+    }
+}
+
+async fn ensure_printing_index(data_dir: &Path) {
+    if has_file(data_dir, "printing_index.json") {
+        return;
+    }
+    let local_bulk = crate::lsf::configured_data_dir().map(|d| d.join("default-cards.jsonl.gz")).filter(|p| p.exists());
+    let r = match local_bulk {
+        Some(src) => {
+            let d = data_dir.to_path_buf();
+            tokio::task::spawn_blocking(move || build(&d, Which::Printing, &src)).await.map_err(|e| e.to_string()).and_then(|r| r)
         }
+        None => update(data_dir, Which::Printing).await,
+    };
+    match r {
+        Ok(m) => tracing::info!("cardscan: printing index built: {} printings", m["printings"]),
+        Err(e) => tracing::warn!("cardscan: printing index build failed: {e}"),
     }
 }
 
@@ -441,7 +507,7 @@ pub async fn ensure_indexes(data_dir: PathBuf) {
 mod tests {
     use super::*;
 
-    fn card(extra: Value) -> Value {
+    fn card(extra: &Value) -> Value {
         let mut base = json!({"object":"card","games":["paper"],"layout":"normal","type_line":"Creature — Elf",
             "name":"Llanowar Elves","id":"a","oracle_id":"o","set":"M19","collector_number":"0314","lang":"en",
             "image_uris":{"normal":"n","large":"L"},"power":"1","toughness":"1"});
@@ -453,19 +519,19 @@ mod tests {
 
     #[test]
     fn scannable_filter() {
-        assert!(is_scannable_physical_card(&card(json!({}))));
-        assert!(!is_scannable_physical_card(&card(json!({"digital": true}))));
-        assert!(!is_scannable_physical_card(&card(json!({"layout": "token"}))));
-        assert!(!is_scannable_physical_card(&card(json!({"type_line": "Token Creature — Elf"}))));
-        assert!(!is_scannable_physical_card(&card(json!({"games": ["arena"]}))));
+        assert!(is_scannable_physical_card(&card(&json!({}))));
+        assert!(!is_scannable_physical_card(&card(&json!({"digital": true}))));
+        assert!(!is_scannable_physical_card(&card(&json!({"layout": "token"}))));
+        assert!(!is_scannable_physical_card(&card(&json!({"type_line": "Token Creature — Elf"}))));
+        assert!(!is_scannable_physical_card(&card(&json!({"games": ["arena"]}))));
     }
 
     #[test]
     fn printing_index_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("dc.jsonl");
-        let lines = [card(json!({})), card(json!({"lang":"de","id":"b"})), card(json!({"layout":"token","collector_number":"1"}))];
-        std::fs::write(&src, lines.iter().map(|l| l.to_string()).collect::<Vec<_>>().join("\n")).unwrap();
+        let lines = [card(&json!({})), card(&json!({"lang":"de","id":"b"})), card(&json!({"layout":"token","collector_number":"1"}))];
+        std::fs::write(&src, lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")).unwrap();
         let m = build(dir.path(), Which::Printing, &src).unwrap();
         assert_eq!(m["printings"], 1);
         assert_eq!(m["excluded_records"], 1);
