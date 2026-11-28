@@ -162,7 +162,7 @@ pub fn engine() -> Result<Arc<Engine>, String> {
     if let Some(r) = ENGINE.get() {
         return r;
     }
-    let r = with_load("engine load", || ENGINE.init_with(engine_from_disk))?;
+    let r = with_load("engine load", || ENGINE.init_with(engine_from_disk));
     if r.is_ok() {
         spawn_janitor();
     }
@@ -486,7 +486,9 @@ pub fn handle(method: &str, path: &str, headers: &[(String, String)], body: &[u8
     }
     touch_use();
     if method == "GET" && path == "/api/health" {
-        health_probe()?;
+        if let Err(answer) = health_probe() {
+            return answer;
+        }
     }
     let eng = engine().ok()?;
     let rec_fn = |s: &[scan_ocr::pil::Rgb]| eng.rec.recognize(s);

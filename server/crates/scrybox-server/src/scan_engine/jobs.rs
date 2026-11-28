@@ -236,7 +236,7 @@ fn push_escaped(out: &mut String, c: char) {
         out.push('\\');
         out.push('u');
         for shift in [12, 8, 4, 0] {
-            out.push(HEX_DIGITS[(usize::from(unit >> shift) & 0xF) as usize]);
+            out.push(HEX_DIGITS[usize::from((*unit >> shift) & 0xF)]);
         }
     }
 }
@@ -419,7 +419,7 @@ impl OracleBuild {
 /// `io::Error` messages).
 pub fn build_oracle_index(source: &Path, output: &Path, meta: &Path) -> Result<Value, String> {
     let mut build = OracleBuild::default();
-    for_each_card(source, |card| build.absorb(card))?;
+    for_each_card(source, |card| build.absorb(&card))?;
     let titles_out = output.with_file_name("oracle_titles.json");
     let metadata = build.metadata(source);
     atomic_write(output, &serde_json::to_vec(&build.by_title).map_err(|e| e.to_string())?)?;

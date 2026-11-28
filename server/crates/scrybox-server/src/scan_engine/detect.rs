@@ -11,9 +11,9 @@ use super::num::{np_round1_f32, py_round, py_round_int, Hist};
 use crate::scan_ocr::pil::Rgb;
 use opencv::core::{self as cvc, Mat, Point, Point2f, Scalar, Size, Vector};
 // The members of the `opencv::prelude` glob this module uses (SB006): the
-// Mat trait family behind `at_2d`, `data_bytes`, `reshape`, `try_clone` and
-// the `new_rows_cols_*` constructors.
-use opencv::prelude::{MatTrait, MatTraitConst, MatTraitConstManual, MatTraitStatic};
+// Mat trait family behind `at_2d`, `data_bytes`, `reshape` and `try_clone`
+// (the `new_rows_cols_*` constructors are inherent `Mat` methods).
+use opencv::prelude::{MatTrait, MatTraitConst, MatTraitConstManual};
 use opencv::imgproc;
 use serde_json::{json, Map, Value};
 
@@ -46,6 +46,7 @@ impl Gray {
             .px
             .as_chunks::<3>()
             .0
+            .iter()
             .map(|p| ((u32::from(p[0]) * 19595 + u32::from(p[1]) * 38470 + u32::from(p[2]) * 7471 + 0x8000) >> 16) as u8)
             .collect();
         Gray { w: img.w, h: img.h, px }
@@ -546,6 +547,7 @@ fn border_scene_candidates(img: &Rgb, gray_full: &Gray) -> Vec<Cand> {
     let px: Vec<u8> = hb
         .as_chunks::<3>()
         .0
+        .iter()
         .map(|p| u8::from((p[0] < 10 || p[0] > 170) && p[1] > 100 && p[2] > 30))
         .collect();
     let m = morph(&mat_from(&px, h, w, 1), imgproc::MORPH_CLOSE, &ones(5), 1);
@@ -779,11 +781,12 @@ fn card_likeness(g: &Gray, region: &Region, axis: LikenessAxis) -> f64 {
     let lower = g.hist(y0 + 2 * t3, y0 + h, x0, x0 + w);
     let upper = g.hist(y0, y0 + t3.min(h), x0, x0 + w);
     let structure = lower.mean() - upper.mean();
-    if bright > 0.82 || dark < 0.05 || contrast < 35.0 || (vertical && structure < 10.0) {
+    let is_vertical = matches!(axis, LikenessAxis::Vertical);
+    if bright > 0.82 || dark < 0.05 || contrast < 35.0 || (is_vertical && structure < 10.0) {
         return 0.0;
     }
     let aspect = (1.0 - ((w as f64 / h as f64) - CARD_AR).abs() / 0.30).max(0.0);
-    let ss = if matches!(axis, LikenessAxis::Vertical) { 0.25 * (structure / 80.0).min(1.0) } else { 0.0 };
+    let ss = if is_vertical { 0.25 * (structure / 80.0).min(1.0) } else { 0.0 };
     3.0 + 0.20 * (contrast / 100.0).min(1.0) + 0.20 * (dark / 0.45).min(1.0) + ss + 0.25 * aspect
 }
 
@@ -949,7 +952,7 @@ pub fn warp_card_quad(img: &Rgb, quad: &[[f64; 2]; 4]) -> Result<Rgb, String> {
     if ow < 40 || oh < 60 {
         return Err("card quadrilateral is too small".into());
     }
-    warp(img, &o, ow, oh, cvc::BORDER_REPLICATE, Scalar::default())
+    warp(img, &o, ow, oh, WarpBorder::Replicate)
 }
 
 /// Perspective-warp `img` through quad `o` to `ow`x`oh` (OpenCV 5 cubic).
@@ -1083,8 +1086,10 @@ impl CubicWarp<'_> {
         let (vx, vy) = Self::lane(lanes.0, lanes.1, base, k, dlen);
         let (vx, vy) = (vx.clamp(self.minx, self.maxx), vy.clamp(self.miny, self.maxy));
         let (fx, fy) = (vx.floor() as i32, vy.floor() as i32);
-        let wx = Self::weights(vx - f32::from(fx));
-        let wy = Self::weights(vy - f32::from(fy));
+        // INFALLIBLE-class note: i32→f32 is lossy only past 2^24; fx/fy are
+        // clamped pixel coords, and OpenCV's kernel did the same `int`→float.
+        let wx = Self::weights(vx - fx as f32);
+        let wy = Self::weights(vy - fy as f32);
         let (x0, y0) = (fx - 1, fy - 1);
         for c in 0..3 {
             let mut acc = 0f32;
