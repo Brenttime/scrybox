@@ -1079,8 +1079,8 @@ impl CubicWarp<'_> {
     }
 
     /// One bicubic-sampled output pixel of the batch at `base`.
-    fn sample(&self, xs: &[f32], ys: &[f32], base: usize, k: usize, dlen: usize, row: &mut [u8]) {
-        let (vx, vy) = Self::lane(xs, ys, base, k, dlen);
+    fn sample(&self, lanes: (&[f32], &[f32]), base: usize, k: usize, dlen: usize, row: &mut [u8]) {
+        let (vx, vy) = Self::lane(lanes.0, lanes.1, base, k, dlen);
         let (vx, vy) = (vx.clamp(self.minx, self.maxx), vy.clamp(self.miny, self.maxy));
         let (fx, fy) = (vx.floor() as i32, vy.floor() as i32);
         let wx = Self::weights(vx - f32::from(fx));
@@ -1119,7 +1119,7 @@ impl CubicWarp<'_> {
                 }
             }
             for k in 0..dlen {
-                self.sample(xs, ys, i, k, dlen, row);
+                self.sample((xs, ys), i, k, dlen, row);
             }
             i += WARP_BATCH;
         }
