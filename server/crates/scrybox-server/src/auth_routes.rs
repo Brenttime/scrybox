@@ -83,11 +83,10 @@ fn is_json_ct(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|ct| {
+        .map_or(false, |ct| {
             let main = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
             main == "application/json"
         })
-        .unwrap_or(false)
 }
 
 async fn read_body(headers: &HeaderMap, body: Body) -> BodyOutcome {
@@ -333,7 +332,7 @@ fn apply_conditional_get(method: &Method, headers: &HeaderMap, res: Response) ->
     if !(method == Method::GET || method == Method::HEAD) || !res.status().is_success() {
         return res;
     }
-    let Some(etag) = res.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(|s| s.to_string())
+    let Some(etag) = res.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(ToString::to_string)
     else {
         return res;
     };
@@ -358,10 +357,13 @@ fn apply_conditional_get(method: &Method, headers: &HeaderMap, res: Response) ->
 
 async fn handle_config(pool: &std::sync::Arc<DbPool>) -> Response {
     // Node catches the count error and keeps setupRequired=false.
-    let setup_required = user_count(pool).await.map(|c| c == 0).unwrap_or_else(|e| {
-        tracing::error!(error = %e, "auth config: user count failed");
-        false
-    });
+    let setup_required = user_count(pool).await.map_or_else(
+        |e| {
+            tracing::error!(error = %e, "auth config: user count failed");
+            false
+        },
+        |c| c == 0,
+    );
     json_response(
         StatusCode::OK,
         &json!({
@@ -377,7 +379,7 @@ async fn handle_config(pool: &std::sync::Arc<DbPool>) -> Response {
 /// exact key order: id, username, role, share_token, share_enabled,
 /// api_key (|| ''), oidc_sub (|| null), via_api_key.
 async fn handle_me(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap) -> Response {
-    let token = bearer_token(headers).map(|s| s.to_string());
+    let token = bearer_token(headers).map(ToString::to_string);
     match crate::auth::authenticate_async(pool, token.as_deref(), true).await {
         Ok(u) => json_response(
             StatusCode::OK,
@@ -575,49 +577,54 @@ async fn handle_bootstrap(pool: &std::sync::Arc<DbPool>, body: &Value) -> Respon
     )
 }
 
+/// Login SELECT row: (id, username, role, password_hash, share_token,
+/// share_enabled, api_key). username/role may be NULL in a hand-edited DB.
+type LoginRow = (i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>);
+
+/// Node looks the user up by the trimmed-lowercased username.
+async fn find_login_row(pool: &std::sync::Arc<DbPool>, username: &str) -> Result<Option<LoginRow>, rusqlite::Error> {
+    let conn = pool.get_async().await?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, username, role, password_hash, share_token, share_enabled, api_key FROM users WHERE username = ?1",
+    )?;
+    let mut rows = stmt.query([username])?;
+    // username/role may be NULL in a hand-edited DB: Node serialises
+    // null, so read them as Option instead of panicking.
+    Ok(match rows.next()? {
+        Some(r) => Some((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3).ok().flatten(),
+            r.get(4).ok().flatten(),
+            r.get(5).ok().flatten(),
+            r.get(6).ok().flatten(),
+        )),
+        None => None,
+    })
+}
+
+fn login_fail_401() -> Response {
+    json_error(StatusCode::UNAUTHORIZED, "Invalid username or password")
+}
+
+fn login_500(ctx: &str, e: &dyn std::fmt::Display) -> Response {
+    tracing::error!(error = %e, ctx = %ctx, "auth login");
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, "Login failed")
+}
+
 async fn handle_login(pool: &std::sync::Arc<DbPool>, body: &Value) -> Response {
-    let username = body_str(body, "username");
-    let password = body_str(body, "password");
-    let (Some(u), Some(p)) = (username.filter(|s| !s.is_empty()), password.filter(|s| !s.is_empty()))
-    else {
-        return json_error(StatusCode::BAD_REQUEST, "Username and password are required");
+    let (u, p) = match require_credentials(body) {
+        Ok(v) => v,
+        Err(res) => return res,
     };
     let clean = u.trim().to_lowercase();
-    let row: Result<
-        Option<(i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>)>,
-        rusqlite::Error,
-    > = (async {
-        let conn = pool.get_async().await?;
-        let mut stmt = conn.prepare_cached(
-            "SELECT id, username, role, password_hash, share_token, share_enabled, api_key FROM users WHERE username = ?1",
-        )?;
-        let mut rows = stmt.query([clean.as_str()])?;
-        // username/role may be NULL in a hand-edited DB: Node serialises
-        // null, so read them as Option instead of panicking.
-        Ok(match rows.next()? {
-            Some(r) => Some((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3).ok().flatten(),
-                r.get(4).ok().flatten(),
-                r.get(5).ok().flatten(),
-                r.get(6).ok().flatten(),
-            )),
-            None => None,
-        })
-    }).await;
-    let fail_401 = || json_error(StatusCode::UNAUTHORIZED, "Invalid username or password");
-    let err_500 = |ctx: &str, e: &dyn std::fmt::Display| {
-        tracing::error!(error = %e, ctx = %ctx, "auth login");
-        json_error(StatusCode::INTERNAL_SERVER_ERROR, "Login failed")
-    };
-    let row = match row {
+    let row = match find_login_row(pool, &clean).await {
         Ok(r) => r,
-        Err(e) => return err_500("query", &e),
+        Err(e) => return login_500("query", &e),
     };
     let Some((id, uname, role, stored_hash, share_token, share_enabled, api_key)) = row else {
-        return fail_401();
+        return login_fail_401();
     };
     let ok = tokio::task::spawn_blocking({
         let p = p.to_string();
@@ -626,17 +633,15 @@ async fn handle_login(pool: &std::sync::Arc<DbPool>, body: &Value) -> Response {
     })
     .await
     .unwrap_or(Ok(false));
-    let ok = match ok {
-        Ok(v) => v,
-        Err(Pbkdf2ParamError) => return err_500("verify", &"pbkdf2 rejected stored iteration count"),
+    let Ok(ok) = ok else {
+        return login_500("verify", &"pbkdf2 rejected stored iteration count");
     };
     if !ok {
-        return fail_401();
+        return login_fail_401();
     }
-    let _ = id;
     let token = match generate_session(pool, id).await {
         Ok(t) => t,
-        Err(e) => return err_500("session", &e),
+        Err(e) => return login_500("session", &e),
     };
     json_response(
         StatusCode::OK,
@@ -657,7 +662,7 @@ async fn handle_login(pool: &std::sync::Arc<DbPool>, body: &Value) -> Response {
 /// POST /logout runs authenticateToken FIRST (401 without a token) and
 /// deletes the session token from the Authorization header (not the body).
 async fn handle_logout(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap) -> Response {
-    let token = bearer_token(headers).map(|s| s.to_string());
+    let token = bearer_token(headers).map(ToString::to_string);
     // authenticateToken: any method reaches the handler with is_get=false
     // for logout (POST) — API-key bearer gets the read-only 403 first.
     if let Err(res) = crate::auth::authenticate_async(pool, token.as_deref(), false).await {
@@ -668,7 +673,7 @@ async fn handle_logout(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap) -> Re
         Ok(())
     });
     match r {
-        Ok(_) => json_response(StatusCode::OK, &json!({ "message": "Logged out successfully" })),
+        Ok(()) => json_response(StatusCode::OK, &json!({ "message": "Logged out successfully" })),
         Err(e) => {
             tracing::error!(error = %e, "auth logout");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "Logout failed")
@@ -677,7 +682,7 @@ async fn handle_logout(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap) -> Re
 }
 
 async fn handle_api_key_post(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap) -> Response {
-    let token = bearer_token(headers).map(|s| s.to_string());
+    let token = bearer_token(headers).map(ToString::to_string);
     let user = match crate::auth::authenticate_async(pool, token.as_deref(), false).await {
         Ok(u) => u,
         Err(res) => return res,
@@ -691,7 +696,7 @@ async fn handle_api_key_post(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap)
         Ok(())
     });
     match r {
-        Ok(_) => json_response(StatusCode::OK, &json!({ "api_key": key })),
+        Ok(()) => json_response(StatusCode::OK, &json!({ "api_key": key })),
         Err(e) => {
             tracing::error!(error = %e, "auth api-key post");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create API key")
@@ -700,7 +705,7 @@ async fn handle_api_key_post(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap)
 }
 
 async fn handle_api_key_delete(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap) -> Response {
-    let token = bearer_token(headers).map(|s| s.to_string());
+    let token = bearer_token(headers).map(ToString::to_string);
     let user = match crate::auth::authenticate_async(pool, token.as_deref(), false).await {
         Ok(u) => u,
         Err(res) => return res,
@@ -710,7 +715,7 @@ async fn handle_api_key_delete(pool: &std::sync::Arc<DbPool>, headers: &HeaderMa
         Ok(())
     });
     match r {
-        Ok(_) => json_response(StatusCode::OK, &json!({ "message": "API key revoked" })),
+        Ok(()) => json_response(StatusCode::OK, &json!({ "message": "API key revoked" })),
         Err(e) => {
             tracing::error!(error = %e, "auth api-key delete");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to revoke API key")
@@ -718,127 +723,160 @@ async fn handle_api_key_delete(pool: &std::sync::Arc<DbPool>, headers: &HeaderMa
     }
 }
 
+/// Settings SELECT row: (username, role, share_token, share_enabled, api_key).
+type SettingsRow = (Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>);
+
+fn settings_500(ctx: &str, e: &dyn std::fmt::Display) -> Response {
+    tracing::error!(error = %e, ctx = %ctx, "auth settings");
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update settings")
+}
+
+/// One UPDATE on the users table for the given row id.
+async fn execute_user_update(
+    pool: &std::sync::Arc<DbPool>,
+    sql: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<(), rusqlite::Error> {
+    let conn = pool.get_async().await?;
+    conn.execute(sql, params)?;
+    Ok(())
+}
+
+async fn find_settings_row(pool: &std::sync::Arc<DbPool>, user_id: i64) -> Result<Option<SettingsRow>, rusqlite::Error> {
+    let conn = pool.get_async().await?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT username, role, share_token, share_enabled, api_key FROM users WHERE id = ?1",
+    )?;
+    let mut rows = stmt.query([user_id])?;
+    Ok(match rows.next()? {
+        Some(r) => Some((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2).ok().flatten(),
+            r.get(3).ok().flatten(),
+            r.get(4).ok().flatten(),
+        )),
+        None => None,
+    })
+}
+
+async fn current_password_hash(pool: &std::sync::Arc<DbPool>, user_id: i64) -> Result<Option<String>, rusqlite::Error> {
+    let conn = pool.get_async().await?;
+    let mut stmt = conn.prepare_cached("SELECT password_hash FROM users WHERE id = ?1")?;
+    let mut rows = stmt.query([user_id])?;
+    Ok(rows
+        .next()?
+        .map(|r| r.get::<_, Option<String>>(0).ok().flatten().unwrap_or_default()))
+}
+
+/// PUT /settings password branch: re-verify the current password, then
+/// replace the hash. `Err(Response)` is the fully-built failure response.
+async fn change_password(
+    pool: &std::sync::Arc<DbPool>,
+    user_id: i64,
+    body: &Value,
+) -> Result<(), Response> {
+    let newpw = body_str(body, "password");
+    let too_short = match newpw {
+        // `password: null` → `null.length` throws → catch → 500.
+        None if body.get("password").is_some_and(Value::is_null) => {
+            return Err(settings_500("password-null", &"null.length"));
+        }
+        None => true,
+        Some(p) => password_too_short(p),
+    };
+    if too_short {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Password must be at least 8 characters",
+        ));
+    }
+    let cur = match current_password_hash(pool, user_id).await {
+        Ok(Some(c)) => c,
+        Ok(None) => return Err(settings_500("no-user", &"user row vanished")),
+        Err(e) => return Err(settings_500("query", &e)),
+    };
+    let ok = match body_str(body, "current_password") {
+        None | Some("") => Ok(false),
+        Some(cp) => {
+            let cp = cp.to_string();
+            tokio::task::spawn_blocking(move || verify_password_checked(&cp, &cur))
+                .await
+                .unwrap_or(Ok(false))
+        }
+    };
+    let Ok(ok) = ok else {
+        return Err(settings_500("verify", &"pbkdf2 rejected stored iteration count"));
+    };
+    if !ok {
+        return Err(json_error(StatusCode::UNAUTHORIZED, "Current password is incorrect"));
+    }
+    // INFALLIBLE: newpw None → too_short → 400 return above, so it is Some here
+    let hash = match hash_password_blocking(newpw.expect("password presence validated above"), "settings").await {
+        Ok(h) => h,
+        Err(e) => return Err(settings_500("hash", &e)),
+    };
+    if let Err(e) = execute_user_update(
+        pool,
+        "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+        &[&hash, &user_id],
+    )
+    .await
+    {
+        return Err(settings_500("update", &e));
+    }
+    Ok(())
+}
+
+/// PUT /settings share flags: `share_enabled ? 1 : 0` and the optional
+/// share-token regeneration.
+async fn apply_share_updates(
+    pool: &std::sync::Arc<DbPool>,
+    user_id: i64,
+    body: &Value,
+) -> Result<(), Response> {
+    if body.get("share_enabled").is_some() {
+        let on = i32::from(js_truthy(body.get("share_enabled")));
+        if let Err(e) = execute_user_update(
+            pool,
+            "UPDATE users SET share_enabled = ?1 WHERE id = ?2",
+            &[&on, &user_id],
+        )
+        .await
+        {
+            return Err(settings_500("share", &e));
+        }
+    }
+    if js_truthy(body.get("regenerate_share_token")) {
+        let newtok = random_hex(16);
+        if let Err(e) = execute_user_update(
+            pool,
+            "UPDATE users SET share_token = ?1 WHERE id = ?2",
+            &[&newtok, &user_id],
+        )
+        .await
+        {
+            return Err(settings_500("regen", &e));
+        }
+    }
+    Ok(())
+}
+
 async fn handle_settings(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap, body: &Value) -> Response {
-    let token = bearer_token(headers).map(|s| s.to_string());
+    let token = bearer_token(headers).map(ToString::to_string);
     let user = match crate::auth::authenticate_async(pool, token.as_deref(), false).await {
         Ok(u) => u,
         Err(res) => return res,
     };
-    let err_500 = |ctx: &str, e: &dyn std::fmt::Display| {
-        tracing::error!(error = %e, ctx = %ctx, "auth settings");
-        json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update settings")
-    };
     if body.get("password").is_some() {
-        let newpw = body_str(body, "password");
-        let too_short = match newpw {
-            // `password: null` → `null.length` throws → catch → 500.
-            None if body.get("password").is_some_and(Value::is_null) => {
-                return err_500("password-null", &"null.length");
-            }
-            None => true,
-            Some(p) => p.encode_utf16().count() < 8,
-        };
-        if too_short {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "Password must be at least 8 characters",
-            );
-        }
-        let cur = (async {
-            let conn = pool.get_async().await?;
-            let mut stmt = conn.prepare_cached("SELECT password_hash FROM users WHERE id = ?1")?;
-            let mut rows = stmt.query([user.id])?;
-            Ok::<_, rusqlite::Error>(rows.next()?.map(|r| r.get::<_, Option<String>>(0).ok().flatten().unwrap_or_default()))
-        }).await;
-        let cur = match cur {
-            Ok(Some(c)) => c,
-            Ok(None) => return err_500("no-user", &"user row vanished"),
-            Err(e) => return err_500("query", &e),
-        };
-        let current_password = body_str(body, "current_password");
-        let ok = match current_password {
-            None | Some("") => Ok(false),
-            Some(cp) => {
-                tokio::task::spawn_blocking({
-                    let cp = cp.to_string();
-                    let c = cur.clone();
-                    move || verify_password_checked(&cp, &c)
-                })
-                .await
-                .unwrap_or(Ok(false))
-            }
-        };
-        let ok = match ok {
-            Ok(v) => v,
-            Err(Pbkdf2ParamError) => return err_500("verify", &"pbkdf2 rejected stored iteration count"),
-        };
-        if !ok {
-            return json_error(StatusCode::UNAUTHORIZED, "Current password is incorrect");
-        }
-        let hash = match tokio::task::spawn_blocking({
-            // INFALLIBLE: newpw None → too_short → 400 return above, so it is Some here
-            let p = newpw.expect("password presence validated above").to_string();
-            move || hash_password(&p)
-        })
-        .await {
-            Ok(h) => h,
-            Err(e) => return err_500("hash", &e),
-        };
-        if let Err(e) = pool.get_async().await.and_then(|c| {
-            c.execute(
-                "UPDATE users SET password_hash = ?1 WHERE id = ?2",
-                rusqlite::params![hash, user.id],
-            )?;
-            Ok(())
-        }) {
-            return err_500("update", &e);
+        if let Err(res) = change_password(pool, user.id, body).await {
+            return res;
         }
     }
-
-    if body.get("share_enabled").is_some() {
-        let on = if js_truthy(body.get("share_enabled")) { 1 } else { 0 };
-        if let Err(e) = pool.get_async().await.and_then(|c| {
-            c.execute(
-                "UPDATE users SET share_enabled = ?1 WHERE id = ?2",
-                rusqlite::params![on, user.id],
-            )?;
-            Ok(())
-        }) {
-            return err_500("share", &e);
-        }
+    if let Err(res) = apply_share_updates(pool, user.id, body).await {
+        return res;
     }
-
-    if js_truthy(body.get("regenerate_share_token")) {
-        let newtok = random_hex(16);
-        if let Err(e) = pool.get_async().await.and_then(|c| {
-            c.execute(
-                "UPDATE users SET share_token = ?1 WHERE id = ?2",
-                rusqlite::params![newtok, user.id],
-            )?;
-            Ok(())
-        }) {
-            return err_500("regen", &e);
-        }
-    }
-
-    let updated: Result<Option<(Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>)>, rusqlite::Error> = (async {
-        let conn = pool.get_async().await?;
-        let mut stmt = conn.prepare_cached(
-            "SELECT username, role, share_token, share_enabled, api_key FROM users WHERE id = ?1",
-        )?;
-        let mut rows = stmt.query([user.id])?;
-        Ok(match rows.next()? {
-            Some(r) => Some((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2).ok().flatten(),
-                r.get(3).ok().flatten(),
-                r.get(4).ok().flatten(),
-            )),
-            None => None,
-        })
-    }).await;
-    match updated {
+    match find_settings_row(pool, user.id).await {
         Ok(Some((username, role, share_token, share_enabled, api_key))) => json_response(
             StatusCode::OK,
             &json!({
@@ -852,8 +890,8 @@ async fn handle_settings(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap, bod
                 }
             }),
         ),
-        Ok(None) => err_500("gone", &"user row vanished"),
-        Err(e) => err_500("final", &e),
+        Ok(None) => settings_500("gone", &"user row vanished"),
+        Err(e) => settings_500("final", &e),
     }
 }
 
@@ -861,17 +899,26 @@ async fn handle_settings(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap, bod
 // OIDC routes
 // ---------------------------------------------------------------------------
 
-async fn handle_oidc_login(headers: &HeaderMap) -> Response {
-    if !oidc::is_oidc_enabled() {
-        return json_error(StatusCode::NOT_FOUND, "OIDC authentication is not enabled.");
-    }
-    let proto =
-        headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+/// `x-forwarded-proto` / `x-forwarded-host` (HOST fallback) as owned
+/// strings, for the oidc.js redirect-URI reconstruction.
+fn forwarded_proto_host(headers: &HeaderMap) -> (Option<String>, Option<String>) {
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
     let host = headers
         .get("x-forwarded-host")
         .or_else(|| headers.get(header::HOST))
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+        .map(ToString::to_string);
+    (proto, host)
+}
+
+async fn handle_oidc_login(headers: &HeaderMap) -> Response {
+    if !oidc::is_oidc_enabled() {
+        return json_error(StatusCode::NOT_FOUND, "OIDC authentication is not enabled.");
+    }
+    let (proto, host) = forwarded_proto_host(headers);
     match oidc::build_authorization_url(proto.as_deref(), host.as_deref()).await {
         Ok(url) => redirect(StatusCode::FOUND, &url),
         Err(e) => {
@@ -894,6 +941,98 @@ fn query_str(qs: &[(String, String)], key: &str) -> Option<String> {
     Some(first)
 }
 
+/// `(id, oidc_sub)` for the first row of a `SELECT id, oidc_sub FROM users
+/// WHERE <col> = ?1` lookup.
+async fn find_id_and_sub(pool: &std::sync::Arc<DbPool>, sql: &str, value: &str) -> Result<Option<(i64, Option<String>)>, rusqlite::Error> {
+    let conn = pool.get_async().await?;
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut rows = stmt.query([value])?;
+    Ok(match rows.next()? {
+        Some(r) => Some((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1).ok().flatten())),
+        None => None,
+    })
+}
+
+/// Append `-N` suffixes until the username is free (Node's provisioning loop).
+async fn unique_username(pool: &std::sync::Arc<DbPool>, base: &str) -> Result<String, String> {
+    let mut final_username = base.to_string();
+    let mut suffix = 1u32;
+    loop {
+        if !username_taken(pool, &final_username).await.map_err(|e| e.to_string())? {
+            break;
+        }
+        final_username = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    Ok(final_username)
+}
+
+/// Create the OIDC user: first-run owner bootstrap, or auto-provision with a
+/// collision-free username; returns the new id.
+async fn provision_oidc_user(pool: &std::sync::Arc<DbPool>, sub: &str, username: &str) -> Result<i64, String> {
+    let count = user_count(pool).await.map_err(|e| e.to_string())?;
+    let locked_hash = format!("oidc_locked:{}", random_hex(16));
+    let share_token = random_hex(16);
+    let (uname, role) = if count == 0 {
+        ("admin".to_string(), "admin")
+    } else if oidc::is_auto_provision_enabled() || registration_enabled() {
+        let final_username = unique_username(pool, username).await?;
+        (final_username, oidc::get_default_role())
+    } else {
+        return Err("No matching Scrybox account found. Auto-provisioning is disabled; ask an administrator to create your account.".into());
+    };
+    let conn = pool.get_async().await.map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO users (username, password_hash, role, share_token, share_enabled, oidc_sub) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![uname, locked_hash, role, share_token, 0, sub],
+    )
+    .map_err(|e| e.to_string())?;
+    let id = conn.last_insert_rowid();
+    drop(conn);
+    if count == 0 {
+        // First account inherits the orphan collection rows.
+        adopt_orphan_collection_rows(pool, id).await.map_err(|e| e.to_string())?;
+    }
+    Ok(id)
+}
+
+/// Node's callback user resolution: sub match → username link → provisioning.
+async fn resolve_oidc_user(pool: &std::sync::Arc<DbPool>, sub: &str, username: &str) -> Result<i64, String> {
+    // 1. Match by existing oidc_sub.
+    let by_sub = find_id_and_sub(pool, "SELECT id, oidc_sub FROM users WHERE oidc_sub = ?1", sub)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut user_id = by_sub.map(|(id, _)| id);
+
+    // 2. Username link (operator-trusted IdP usernames only).
+    if user_id.is_none() {
+        let existing = find_id_and_sub(pool, "SELECT id, oidc_sub FROM users WHERE username = ?1", username)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some((id, bound)) = existing {
+            if !oidc::is_username_link_enabled() {
+                return Err("A Scrybox account with this username already exists. An administrator must set OIDC_ALLOW_USERNAME_LINK=true to attach single sign-on to it.".into());
+            }
+            if bound.is_some() && bound.as_deref() != Some(sub) {
+                return Err("That username is already linked to a different single sign-on identity. Ask an administrator.".into());
+            }
+            let conn = pool.get_async().await.map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE users SET oidc_sub = ?1 WHERE id = ?2",
+                rusqlite::params![sub, id],
+            )
+            .map_err(|e| e.to_string())?;
+            user_id = Some(id);
+        }
+    }
+
+    // 3. Provision (first-run owner bootstrap or auto-provision).
+    if user_id.is_none() {
+        user_id = Some(provision_oidc_user(pool, sub, username).await?);
+    }
+    user_id.ok_or_else(|| "OIDC user resolution produced no user id".to_string())
+}
+
 async fn handle_oidc_callback(
     pool: &std::sync::Arc<DbPool>,
     headers: &HeaderMap,
@@ -909,161 +1048,49 @@ async fn handle_oidc_callback(
         let b = std::env::var("PUBLIC_BASE_URL").unwrap_or_default();
         if b.is_empty() { String::new() } else { trim_trailing_slashes(&b) }
     };
-    let frontend_redirect = |params: [(&str, String); 1]| -> Response {
-        let qs = params
-            .iter()
-            .map(|(k, v)| format!("{}={}", form_urlencode(k), form_urlencode(v)))
-            .collect::<Vec<_>>()
-            .join("&");
+    let frontend_redirect = |key: &str, value: String| -> Response {
+        let qs = format!("{}={}", form_urlencode(key), form_urlencode(&value));
         redirect(StatusCode::FOUND, &format!("{base}/?{qs}"))
+    };
+    let missing_code_or_state = || {
+        frontend_redirect(
+            "oidc_error",
+            "Missing authorization code or state from identity provider.".to_string(),
+        )
     };
 
     if let Some(err) = query_str(&qs, "error") {
         let desc = query_str(&qs, "error_description");
         tracing::error!("OIDC IdP error: {err} - {}", desc.clone().unwrap_or_default());
         let msg = desc.filter(|d| !d.is_empty()).unwrap_or(err);
-        return frontend_redirect([("oidc_error", msg)]);
+        return frontend_redirect("oidc_error", msg);
     }
     let code = match query_str(&qs, "code") {
         Some(c) if !c.is_empty() => c,
-        _ => {
-            return frontend_redirect([(
-                "oidc_error",
-                "Missing authorization code or state from identity provider.".to_string(),
-            )])
-        }
+        _ => return missing_code_or_state(),
     };
     let state = match query_str(&qs, "state") {
         Some(s) if !s.is_empty() => s,
-        _ => {
-            return frontend_redirect([(
-                "oidc_error",
-                "Missing authorization code or state from identity provider.".to_string(),
-            )])
-        }
+        _ => return missing_code_or_state(),
     };
-    let proto =
-        headers.get("x-forwarded-proto").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
-    let host = headers
-        .get("x-forwarded-host")
-        .or_else(|| headers.get(header::HOST))
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+    let (proto, host) = forwarded_proto_host(headers);
 
     let outcome: Result<i64, String> = async {
-        let ok = oidc::exchange_code(&code, &state, proto.as_deref(), host.as_deref())
-            .await
-            .map_err(|e| e)?;
-        let (sub, username) = (ok.sub.clone(), ok.username.clone());
-
-        // 1. Match by existing oidc_sub.
-        let by_sub = (async {
-            let conn = pool.get_async().await?;
-            let mut stmt = conn.prepare_cached("SELECT id, oidc_sub FROM users WHERE oidc_sub = ?1")?;
-            let mut rows = stmt.query([&sub])?;
-            Ok::<_, rusqlite::Error>(match rows.next()? {
-                Some(r) => Some((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1).ok().flatten())),
-                None => None,
-            })
-        }).await
-        .map_err(|e| e.to_string())?;
-        let mut user_id = by_sub.map(|(id, _)| id);
-
-        // 2. Username link (operator-trusted IdP usernames only).
-        if user_id.is_none() {
-            let existing = (async {
-                let conn = pool.get_async().await?;
-                let mut stmt = conn.prepare_cached("SELECT id, oidc_sub FROM users WHERE username = ?1")?;
-                let mut rows = stmt.query([&username])?;
-                Ok::<_, rusqlite::Error>(match rows.next()? {
-                    Some(r) => Some((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1).ok().flatten())),
-                    None => None,
-                })
-            }).await
-            .map_err(|e| e.to_string())?;
-            if let Some((id, bound)) = existing.clone() {
-                if !oidc::is_username_link_enabled() {
-                    return Err("A Scrybox account with this username already exists. An administrator must set OIDC_ALLOW_USERNAME_LINK=true to attach single sign-on to it.".into());
-                }
-                if bound.is_some() && bound.as_deref() != Some(sub.as_str()) {
-                    return Err("That username is already linked to a different single sign-on identity. Ask an administrator.".into());
-                }
-                pool.get_async().await
-                    .and_then(|c| {
-                        c.execute(
-                            "UPDATE users SET oidc_sub = ?1 WHERE id = ?2",
-                            rusqlite::params![sub, id],
-                        )?;
-                        Ok(())
-                    })
-                    .map_err(|e| e.to_string())?;
-                user_id = Some(id);
-            }
-        }
-
-        // 3. Provision (first-run owner bootstrap or auto-provision).
-        if user_id.is_none() {
-            let count = user_count(pool).await.map_err(|e| e.to_string())?;
-            let locked_hash = format!("oidc_locked:{}", random_hex(16));
-            let share_token = random_hex(16);
-            let (uname, role) = if count == 0 {
-                ("admin".to_string(), "admin")
-            } else if oidc::is_auto_provision_enabled() || registration_enabled() {
-                let mut final_username = username.clone();
-                let mut suffix = 1u32;
-                loop {
-                    let taken = (async {
-                        let conn = pool.get_async().await?;
-                        let mut stmt = conn.prepare_cached("SELECT id FROM users WHERE username = ?1")?;
-                        Ok::<_, rusqlite::Error>(stmt.query_row([&final_username], |_| Ok(())).is_ok())
-                    }).await
-                    .map_err(|e| e.to_string())?;
-                    if !taken {
-                        break;
-                    }
-                    final_username = format!("{username}-{suffix}");
-                    suffix += 1;
-                }
-                (final_username, oidc::get_default_role())
-            } else {
-                return Err("No matching Scrybox account found. Auto-provisioning is disabled; ask an administrator to create your account.".into());
-            };
-            let id = (async {
-                let conn = pool.get_async().await?;
-                conn.execute(
-                    "INSERT INTO users (username, password_hash, role, share_token, share_enabled, oidc_sub) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    rusqlite::params![uname, locked_hash, role, share_token, 0, sub],
-                )?;
-                Ok::<_, rusqlite::Error>(conn.last_insert_rowid())
-            }).await
-            .map_err(|e| e.to_string())?;
-            if count == 0 {
-                pool.get_async().await
-                    .and_then(|c| {
-                        c.execute(
-                            "UPDATE collection SET user_id = ?1 WHERE user_id IS NULL",
-                            rusqlite::params![id],
-                        )?;
-                        Ok(())
-                    })
-                    .map_err(|e| e.to_string())?;
-            }
-            user_id = Some(id);
-        }
-        user_id.ok_or_else(|| "OIDC user resolution produced no user id".to_string())
+        let ok = oidc::exchange_code(&code, &state, proto.as_deref(), host.as_deref()).await?;
+        resolve_oidc_user(pool, &ok.sub, &ok.username).await
     }
     .await;
 
     match outcome {
         Err(msg) => {
             tracing::error!("OIDC callback processing failed: {msg}");
-            frontend_redirect([("oidc_error", msg)])
+            frontend_redirect("oidc_error", msg)
         }
         Ok(uid) => match generate_session(pool, uid).await {
-            Ok(token) => frontend_redirect([("oidc_token", token)]),
+            Ok(token) => frontend_redirect("oidc_token", token),
             Err(e) => {
                 tracing::error!("OIDC callback session failed: {e}");
-                frontend_redirect([("oidc_error", e.to_string())])
+                frontend_redirect("oidc_error", e.to_string())
             }
         },
     }
