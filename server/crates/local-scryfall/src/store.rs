@@ -290,7 +290,10 @@ impl JsonStore {
     /// A reader holding one decompression context (reuse it for every
     /// document of a response).
     pub fn reader(&self) -> JsonReader<'_> {
-        JsonReader { st: self, d: None }
+        JsonReader {
+            store: self,
+            decompressor: None,
+        }
     }
 
     /// Append document `i` to `out` (exact original bytes).
