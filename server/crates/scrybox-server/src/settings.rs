@@ -178,11 +178,14 @@ pub fn is_newer(candidate: &Value, current: &str) -> bool {
     for i in 0..n {
         let av = a.get(i).copied().unwrap_or(0.0);
         let bv = b.get(i).copied().unwrap_or(0.0);
-        // parseInt results only (never NaN): total_cmp matches ==/> exactly
-        // and keeps the comparison lint-clean.
-        match av.total_cmp(&bv) {
-            std::cmp::Ordering::Equal => {}
-            other => return other == std::cmp::Ordering::Greater,
+        // Exact IEEE compare mirrors JS `!==` / `>` on parseInt outputs.
+        // total_cmp is WRONG here: parse_int_10("-0") yields -0.0 (and
+        // unwrap_or(0.0) does not normalise it), which IEEE treats as equal
+        // to 0.0 — so tag v1.-0.5 vs 1.0.4 must fall through to the next
+        // part, while total_cmp would short-circuit Less and report false.
+        #[expect(clippy::float_cmp, reason = "JS !== semantics on parseInt outputs; -0.0 must equal 0.0")]
+        if av != bv {
+            return av > bv;
         }
     }
     false
@@ -825,4 +828,26 @@ pub fn get_effective_settings_pub(pool: &DbPool, env: &SettingsEnv) -> Result<Ma
 #[doc(hidden)]
 pub async fn check_for_update_pub(env: &SettingsEnv) -> Result<Value, String> {
     check_for_update(env).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_newer;
+    use serde_json::json;
+
+    #[test]
+    fn is_newer_treats_negative_zero_part_as_equal_to_zero() {
+        // parse_int_10("-0") yields -0.0 and the `.unwrap_or(0.0)` in
+        // is_newer does not normalise it. IEEE equality (JS `!==`) treats
+        // -0.0 == 0.0, so the comparison must FALL THROUGH to the next
+        // part — an ordering-based compare (total_cmp) would short-circuit
+        // Less here and wrongly report no update.
+        assert!(is_newer(&json!("v1.-0.5"), "1.0.4"));
+        assert!(!is_newer(&json!("v1.-0.4"), "1.0.4"));
+        assert!(!is_newer(&json!("v1.0.4"), "1.-0.5"));
+        // Regular ordering still holds.
+        assert!(is_newer(&json!("v1.1.0"), "1.0.9"));
+        assert!(!is_newer(&json!("1.0.4"), "1.0.4"));
+        assert!(is_newer(&json!("1.0.5"), "1.0.4"));
+    }
 }
