@@ -32,7 +32,7 @@ impl StrArena {
     /// Append `s`; returns its id.
     pub fn push(&mut self, s: &str) -> u32 {
         self.buf.push_str(s);
-        assert!(self.buf.len() <= u32::MAX as usize, "string arena > 4 GiB");
+        assert!(u32::try_from(self.buf.len()).is_ok(), "string arena > 4 GiB");
         self.ends.push(self.buf.len() as u32);
         (self.ends.len() - 1) as u32
     }
@@ -58,8 +58,8 @@ impl StrArena {
 impl IndexOp<usize> for StrArena {
     type Output = str;
     #[inline]
-    fn index(&self, i: usize) -> &str {
-        self.get(i)
+    fn index(&self, index: usize) -> &str {
+        self.get(index)
     }
 }
 
@@ -94,7 +94,7 @@ pub fn uuid_key(s: &str) -> Option<u128> {
             b'a'..=b'f' => c - b'a' + 10,
             _ => return None,
         };
-        v = (v << 4) | d as u128;
+        v = (v << 4) | u128::from(d);
     }
     Some(v)
 }
@@ -152,6 +152,7 @@ const LEVEL: i32 = 3;
 /// Batch size for the parallel compression after training.
 const BATCH: usize = 2048;
 
+#[derive(Default)]
 pub struct JsonStore {
     blob: Vec<u8>,
     /// ends[i] = end offset of doc i's frame in `blob`.
@@ -163,44 +164,38 @@ pub struct JsonStore {
     pending: Vec<String>,
 }
 
-impl Default for JsonStore {
-    fn default() -> Self {
-        Self { blob: Vec::new(), ends: Vec::new(), raw_len: Vec::new(), dict_raw: Vec::new(), ddict: None, pending: Vec::new() }
-    }
-}
-
 pub struct JsonReader<'a> {
-    st: &'a JsonStore,
-    d: Option<zstd::bulk::Decompressor<'a>>,
+    store: &'a JsonStore,
+    decompressor: Option<zstd::bulk::Decompressor<'a>>,
 }
 
 impl JsonReader<'_> {
     /// Append document `i` to `out` (exact original bytes).
     pub fn append_to(&mut self, i: usize, out: &mut String) {
-        let st = self.st;
-        if i >= st.ends.len() {
-            out.push_str(&st.pending[i - st.ends.len()]);
+        let store = self.store;
+        if i >= store.ends.len() {
+            out.push_str(&store.pending[i - store.ends.len()]);
             return;
         }
-        let s = if i == 0 { 0 } else { st.ends[i - 1] as usize };
-        let frame = &st.blob[s..st.ends[i] as usize];
-        let n = st.raw_len[i] as usize;
-        if self.d.is_none() {
+        let start = if i == 0 { 0 } else { store.ends[i - 1] as usize };
+        let frame = &store.blob[start..store.ends[i] as usize];
+        let plain_len = store.raw_len[i] as usize;
+        if self.decompressor.is_none() {
             // INFALLIBLE: frames in `blob` only exist after training sets ddict; the dictionary was built in-process so dctx creation cannot fail on its content.
-            let dict = st.ddict.as_ref().expect("json store not trained");
-            self.d = Some(zstd::bulk::Decompressor::with_prepared_dictionary(dict).expect("zstd dctx"));
+            let dict = store.ddict.as_ref().expect("json store not trained");
+            self.decompressor = Some(zstd::bulk::Decompressor::with_prepared_dictionary(dict).expect("zstd dctx"));
         }
         // INFALLIBLE: initialised just above when None.
-        let d = self.d.as_mut().expect("decompressor initialised");
-        let mut v = std::mem::take(out).into_bytes();
-        let at = v.len();
-        v.resize(at + n, 0);
+        let decompressor = self.decompressor.as_mut().expect("decompressor initialised");
+        let mut bytes = std::mem::take(out).into_bytes();
+        let at = bytes.len();
+        bytes.resize(at + plain_len, 0);
         // INFALLIBLE: frame was produced by this store's compressor with the same dictionary; output buffer is sized to raw_len.
-        let got = d.decompress_to_buffer(frame, &mut v[at..]).expect("zstd decompress");
-        assert_eq!(got, n, "json store length mismatch");
-        // SAFETY: `v[..at]` came from a String and `v[at..]` is the exact
+        let got = decompressor.decompress_to_buffer(frame, &mut bytes[at..]).expect("zstd decompress");
+        assert_eq!(got, plain_len, "json store length mismatch");
+        // SAFETY: `bytes[..at]` came from a String and `bytes[at..]` is the exact
         // byte image of a pushed &str (zstd is lossless).
-        *out = unsafe { String::from_utf8_unchecked(v) };
+        *out = unsafe { String::from_utf8_unchecked(bytes) };
     }
 }
 
@@ -232,7 +227,7 @@ impl JsonStore {
     fn train(&mut self) {
         // Train on the buffered docs; tiny corpora (tests) fall back to a
         // raw-content dictionary (still byte-exact, just a worse ratio).
-        let samples: Vec<&[u8]> = self.pending.iter().map(|s| s.as_bytes()).collect();
+        let samples: Vec<&[u8]> = self.pending.iter().map(String::as_bytes).collect();
         let total: usize = samples.iter().map(|s| s.len()).sum();
         let dict = if samples.len() >= 64 && total >= DICT_BYTES * 4 {
             zstd::dict::from_samples(&samples, DICT_BYTES).unwrap_or_default()
@@ -244,13 +239,14 @@ impl JsonStore {
     }
 
     fn flush(&mut self) {
+        use rayon::iter::ParallelIterator;
+        use rayon::slice::ParallelSlice;
         if self.pending.is_empty() {
             return;
         }
         if self.ddict.is_none() {
             self.train();
         }
-        use rayon::prelude::*;
         let dict = &self.dict_raw;
         let frames: Vec<Vec<u8>> = self
             .pending
@@ -261,12 +257,13 @@ impl JsonStore {
                 c.include_checksum(false).ok();
                 c.include_contentsize(false).ok();
                 c.include_dictid(false).ok();
+                // INFALLIBLE: in-memory compression against an in-process dictionary; zstd's compress only errors on OOM here.
                 chunk.iter().map(move |d| c.compress(d.as_bytes()).expect("zstd compress")).collect::<Vec<_>>()
             })
             .collect();
         for (f, d) in frames.iter().zip(self.pending.iter()) {
             self.blob.extend_from_slice(f);
-            assert!(self.blob.len() <= u32::MAX as usize, "json blob > 4 GiB");
+            assert!(u32::try_from(self.blob.len()).is_ok(), "json blob > 4 GiB");
             self.ends.push(self.blob.len() as u32);
             self.raw_len.push(d.len() as u32);
         }
@@ -298,7 +295,7 @@ impl JsonStore {
 
     /// Append document `i` to `out` (exact original bytes).
     pub fn append_to(&self, i: usize, out: &mut String) {
-        self.reader().append_to(i, out)
+        self.reader().append_to(i, out);
     }
 
     pub fn get(&self, i: usize) -> String {
