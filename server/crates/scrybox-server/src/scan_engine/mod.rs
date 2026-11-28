@@ -1,7 +1,7 @@
 //! TOTORO mono scan2 — the cardscan sidecar's five Scrybox-facing endpoints
 //! served in-process (`/api/health`, `/api/detect-cards`, `/api/scan-frame`,
 //! `/api/scan-scene`, `/api/scene-complete`), ported from cardscan
-//! server.py on the real OpenCV (opencv crate) + the PP-OCRv6 recogniser
+//! `server.py` on the real OpenCV (opencv crate) + the `PP-OCRv6` recogniser
 //! already ported in `scan_ocr`.
 //!
 //! `cardscan.rs` calls [`handle`] instead of the HTTP sidecar unless
@@ -18,10 +18,12 @@ pub mod num;
 pub mod printings;
 pub mod scene;
 
-use crate::scan_ocr::{self, names::Oracle, rec};
+use crate::scan_ocr;
+use crate::scan_ocr::names::Oracle;
+use crate::scan_ocr::rec;
 use printings::Printings;
 use serde_json::{json, Map, Value};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 pub struct Engine {
@@ -34,10 +36,10 @@ pub struct Engine {
 }
 
 /// The live engine. TOTORO nightly: a hot-swappable slot instead of a
-/// OnceLock, so the daily index refresh installs a freshly built engine
+/// `OnceLock`, so the daily index refresh installs a freshly built engine
 /// without a restart (in-flight scans keep their `Arc` to the old one).
 static ENGINE: HotSlot<Engine> = HotSlot::new();
-/// Serialises the lazy first load (the OnceLock's init exclusivity).
+/// Serialises the lazy first load (the `OnceLock`'s init exclusivity).
 static LOAD: Mutex<()> = Mutex::new(());
 
 /// Explicit `CARDSCAN_URL` keeps the HTTP sidecar path.
@@ -46,11 +48,20 @@ static LOAD: Mutex<()> = Mutex::new(());
 pub const STATUS_LOAD_WAIT: Duration = Duration::from_secs(20);
 
 pub fn http_mode() -> bool {
-    std::env::var("CARDSCAN_URL").ok().is_some_and(|s| !s.is_empty())
+    std::env::var("CARDSCAN_URL").is_ok_and(|s| !s.is_empty())
+}
+
+/// A lock was poisoned: a thread panicked while holding it, so the guarded
+/// data may be mid-update. Log it and surface the failure; never read
+/// through the poison.
+fn poison<T>(label: &'static str, e: &PoisonError<T>) -> String {
+    tracing::error!("cardscan in-process: {label} lock poisoned: {e}");
+    format!("{label} lock poisoned")
 }
 
 /// A value that is either unset, failed to load, or live; `install`
 /// replaces it atomically (readers holding the old `Arc` are unaffected).
+/// A poisoned slot lock surfaces as `None`/`Err` (see [`poison`]).
 pub struct HotSlot<T> {
     inner: RwLock<Option<Result<Arc<T>, String>>>,
 }
@@ -67,21 +78,28 @@ impl<T> HotSlot<T> {
     }
     /// `None` until a load was attempted; then the live value or its error.
     pub fn get(&self) -> Option<Result<Arc<T>, String>> {
-        self.inner.read().unwrap_or_else(|e| e.into_inner()).clone()
+        match self.inner.read() {
+            Ok(guard) => guard.clone(),
+            Err(e) => {
+                poison("engine slot", &e);
+                None
+            }
+        }
     }
     pub fn live(&self) -> Option<Arc<T>> {
-        self.get().and_then(|r| r.ok())
+        self.get().and_then(Result::ok)
     }
-    /// Swap in a new value; returns the previous live one.
+    /// Swap in a new value; returns the previous live one (`None` also when
+    /// the slot lock was poisoned — nothing was swapped).
     pub fn install(&self, v: T) -> Option<Arc<T>> {
-        let prev = self.inner.write().unwrap_or_else(|e| e.into_inner()).replace(Ok(Arc::new(v)));
-        prev.and_then(|r| r.ok())
+        let mut guard = self.inner.write().map_err(|e| poison("engine slot", &e)).ok()?;
+        guard.replace(Ok(Arc::new(v))).and_then(Result::ok)
     }
     /// Drop the live value (idle unload); returns it. An error stays.
     pub fn take_live(&self) -> Option<Arc<T>> {
-        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if matches!(g.as_ref(), Some(Ok(_))) {
-            g.take().and_then(|r| r.ok())
+        let mut guard = self.inner.write().map_err(|e| poison("engine slot", &e)).ok()?;
+        if matches!(guard.as_ref(), Some(Ok(_))) {
+            guard.take().and_then(Result::ok)
         } else {
             None
         }
@@ -92,13 +110,22 @@ impl<T> HotSlot<T> {
             return r;
         }
         let r = f().map(Arc::new);
-        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = g.as_ref() {
+        let mut guard = self.inner.write().map_err(|e| poison("engine slot", &e))?;
+        if let Some(existing) = guard.as_ref() {
             return existing.clone();
         }
-        *g = Some(r.clone());
+        *guard = Some(r.clone());
         r
     }
+}
+
+/// Run `f` with the load-serialising lock held, surfacing poisoning as an
+/// error instead of reading through it.
+fn with_load<T>(label: &'static str, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let guard: MutexGuard<'static, ()> = LOAD.lock().map_err(|e| poison(label, &e))?;
+    let out = f();
+    drop(guard);
+    out
 }
 
 impl Engine {
@@ -106,7 +133,13 @@ impl Engine {
     /// recogniser.
     pub fn from_parts(oracle: Oracle, printings: Printings) -> Result<Engine, String> {
         let rec = rec::engine()?;
-        Ok(Engine { oracle, printings, rec, history: Mutex::new(Default::default()), scan: Mutex::new(Default::default()) })
+        Ok(Engine {
+            oracle,
+            printings,
+            rec,
+            history: Mutex::new(scene::History::default()),
+            scan: Mutex::new(scene::IdentityCache::default()),
+        })
     }
 }
 
@@ -122,40 +155,46 @@ pub fn load_indexes(dir: &std::path::Path) -> Result<(Oracle, Printings), String
 /// # Errors
 ///
 /// Whatever index/recogniser loading reports; the failure is cached, so
-/// later calls report it without retrying.
+/// later calls report it without retrying. A poisoned load lock also
+/// reports an error (see [`poison`]).
 pub fn engine() -> Result<Arc<Engine>, String> {
     touch_use();
     if let Some(r) = ENGINE.get() {
         return r;
     }
-    let _g = LOAD.lock().unwrap_or_else(|e| e.into_inner());
-    let r = ENGINE.init_with(|| {
-        let t0 = Instant::now();
-        let rss0 = rss_mb();
-        let dir = scan_ocr::data_dir().ok_or("SCRYBOX_CARDSCAN_DATA unset")?;
-        let mut oracle = scan_ocr::names::Oracle::load(&dir)?;
-        let rss_oracle = rss_mb();
-        let printings = printings::Printings::load(&dir, &mut oracle)?;
-        let rss_print = rss_mb();
-        let rec = rec::engine()?;
-        // `init_ocr` warm-up: pay graph setup before scan one.
-        let _ = rec.recognize(&[scan_ocr::pil::Rgb { w: 512, h: 64, px: vec![255; 512 * 64 * 3] }]);
-        let rss_rec = rss_mb();
-        tracing::info!(
-            "cardscan in-process: {} oracle titles, {} printings in {:.1}s (rss MB: start {rss0}, +oracle {}, +printings {}, +ocr {})",
-            oracle.norm_list.len(),
-            printings.len(),
-            t0.elapsed().as_secs_f64(),
-            rss_oracle - rss0,
-            rss_print - rss_oracle,
-            rss_rec - rss_print,
-        );
-        Engine::from_parts(oracle, printings)
-    });
+    let r = with_load("engine load", || ENGINE.init_with(engine_from_disk))?;
     if r.is_ok() {
         spawn_janitor();
     }
     r
+}
+
+/// The one true engine construction: index loads, recogniser warm-up and
+/// the load-attribution log.
+fn engine_from_disk() -> Result<Engine, String> {
+    let t0 = Instant::now();
+    let rss0 = rss_mb();
+    let dir = scan_ocr::data_dir().ok_or("SCRYBOX_CARDSCAN_DATA unset")?;
+    let mut oracle = Oracle::load(&dir)?;
+    let rss_oracle = rss_mb();
+    let printings = Printings::load(&dir, &mut oracle)?;
+    let rss_print = rss_mb();
+    let rec = rec::engine()?;
+    // `init_ocr` warm-up: pay graph setup before scan one.
+    if let Err(e) = rec.recognize(&[scan_ocr::pil::Rgb { w: 512, h: 64, px: vec![255; 512 * 64 * 3] }]) {
+        tracing::debug!("cardscan warm-up recogniser error: {e}");
+    }
+    let rss_rec = rss_mb();
+    tracing::info!(
+        "cardscan in-process: {} oracle titles, {} printings in {:.1}s (rss MB: start {rss0}, +oracle {}, +printings {}, +ocr {})",
+        oracle.norm_list.len(),
+        printings.len(),
+        t0.elapsed().as_secs_f64(),
+        rss_oracle - rss0,
+        rss_print - rss_oracle,
+        rss_rec - rss_print,
+    );
+    Engine::from_parts(oracle, printings)
 }
 
 /// Resident set in MB (/proc/self/statm), for the load attribution log.
@@ -163,8 +202,7 @@ fn rss_mb() -> i64 {
     std::fs::read_to_string("/proc/self/statm")
         .ok()
         .and_then(|s| s.split_whitespace().nth(1).and_then(|v| v.parse::<i64>().ok()))
-        .map(|pages| pages * 4096 / (1 << 20))
-        .unwrap_or(0)
+        .map_or(0, |pages| pages * 4096 / (1 << 20))
 }
 
 // ---------------------------------------------------------------------------
@@ -190,27 +228,55 @@ fn idle_ttl_ms() -> u64 {
     }
 }
 
-/// One janitor decision: unload when loaded, enabled and idle past the TTL.
-pub fn idle_due(now_ms: u64, last_ms: u64, ttl_ms: u64, loaded: bool) -> bool {
-    loaded && ttl_ms > 0 && now_ms.saturating_sub(last_ms) >= ttl_ms
+/// Whether the engine is resident — one of the two states the idle decision
+/// branches on (enum over bool).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EngineLoaded {
+    Yes,
+    No,
 }
 
-/// Drop the live engine + recogniser if idle (or `force`). Returns true when
-/// something was unloaded. Serialised with loads and nightly installs.
-pub fn unload_if_idle(force: bool) -> bool {
-    let _g = LOAD.lock().unwrap_or_else(|e| e.into_inner());
+/// Which engines [`unload_if_idle`] may drop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UnloadPolicy {
+    /// Only when the idle TTL has passed.
+    IfIdle,
+    /// Regardless of activity (manual eviction / tests).
+    Force,
+}
+
+/// One janitor decision: unload when loaded, enabled and idle past the TTL.
+pub fn idle_due(now_ms: u64, last_ms: u64, ttl_ms: u64, loaded: EngineLoaded) -> bool {
+    matches!(loaded, EngineLoaded::Yes) && ttl_ms > 0 && now_ms.saturating_sub(last_ms) >= ttl_ms
+}
+
+/// Drop the live engine + recogniser per `policy` (or always on
+/// [`UnloadPolicy::Force`]). Returns true when something was unloaded.
+/// Serialised with loads and nightly installs.
+pub fn unload_if_idle(policy: UnloadPolicy) -> bool {
+    let guard: MutexGuard<'static, ()> = match LOAD.lock() {
+        Ok(g) => g,
+        Err(e) => {
+            poison("engine unload", &e);
+            return false;
+        }
+    };
     let now = crate::util::now_ms_u64();
     let last = LAST_USE_MS.load(std::sync::atomic::Ordering::Relaxed);
-    if !force && !idle_due(now, last, idle_ttl_ms(), ENGINE.live().is_some()) {
-        return false;
+    let loaded = if ENGINE.live().is_some() { EngineLoaded::Yes } else { EngineLoaded::No };
+    let forced = matches!(policy, UnloadPolicy::Force);
+    let mut dropped = false;
+    if forced || idle_due(now, last, idle_ttl_ms(), loaded) {
+        dropped = ENGINE.take_live().is_some();
+        let rec_dropped = rec::unload();
+        if dropped || rec_dropped {
+            crate::collection::trim_heap();
+            tracing::info!("cardscan in-process: engine unloaded after idle (reloads on next scan)");
+        }
+        dropped = dropped || rec_dropped;
     }
-    let dropped = ENGINE.take_live().is_some();
-    let rec_dropped = rec::unload();
-    if dropped || rec_dropped {
-        crate::collection::trim_heap();
-        tracing::info!("cardscan in-process: engine unloaded after idle (reloads on next scan)");
-    }
-    dropped || rec_dropped
+    drop(guard);
+    dropped
 }
 
 fn spawn_janitor() {
@@ -219,10 +285,13 @@ fn spawn_janitor() {
         return;
     }
     let tick = Duration::from_millis((idle_ttl_ms() / 15).clamp(1_000, 60_000));
-    let _ = std::thread::Builder::new().name("cardscan-idle".into()).spawn(move || loop {
+    let spawned = std::thread::Builder::new().name("cardscan-idle".into()).spawn(move || loop {
         std::thread::sleep(tick);
-        unload_if_idle(false);
+        unload_if_idle(UnloadPolicy::IfIdle);
     });
+    if let Err(e) = spawned {
+        tracing::warn!("cardscan idle janitor did not start: {e}");
+    }
 }
 
 /// The engine if it is loaded (no lazy load).
@@ -233,8 +302,12 @@ pub fn loaded_engine() -> Option<Arc<Engine>> {
 /// Hot-swap a new engine in (nightly refresh). Clears an earlier load
 /// failure too (auto-recovery once good indexes land).
 pub fn install_engine(e: Engine) {
-    let _g = LOAD.lock().unwrap_or_else(|e| e.into_inner());
-    ENGINE.install(e);
+    if let Err(msg) = with_load("engine install", || {
+        ENGINE.install(e);
+        Ok(())
+    }) {
+        tracing::error!("cardscan in-process: engine not installed: {msg}");
+    }
 }
 
 /// Load the indexes + model in the background at boot (the sidecar loads
@@ -255,7 +328,7 @@ pub fn spawn_warm() {
 }
 
 /// Boot hook (main.rs): build missing indexes in the volume, and warm the
-/// engine only when SCRYBOX_CARDSCAN_WARM=1 (owner ruling: heavy assets load
+/// engine only when `SCRYBOX_CARDSCAN_WARM=1` (owner ruling: heavy assets load
 /// lazily; the first scan or status probe triggers the load). Default stays
 /// lazy: warm costs ~230 MB idle RSS for a feature used occasionally, and the
 /// load is ~2-4 s (≤ 9 s under CPU contention), which the first status probe
@@ -295,11 +368,114 @@ fn with_request_ms(mut m: Map<String, Value>, t0: Instant) -> Value {
     Value::Object(m)
 }
 
-fn err_map(prefix: &str, e: String) -> Map<String, Value> {
+fn err_map(prefix: &str, e: &str) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("ok".into(), json!(false));
     m.insert("error".into(), json!(format!("{prefix}: {e}")));
     m
+}
+
+/// Sanitise a scan header: alphanumerics plus `keep`, capped at `max`
+/// characters; empty (or absent) yields the empty string.
+fn clean_header(headers: &[(String, String)], name: &str, keep: &str, max: usize) -> String {
+    header(headers, name)
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_alphanumeric() || keep.contains(*c))
+        .take(max)
+        .collect()
+}
+
+/// GET `/api/health`: trigger the lazy load and probe it. `Ok(())` = the
+/// engine settled, continue routing; `Err(answer)` = respond with this
+/// (`Some`) or the proxy's 503 arm (`None`).
+///
+/// cutfix BUG-2: the sidecar loaded its models before it listened, so
+/// its health probe never saw a half-loaded engine, and FastScanner
+/// reads one status probe on mount (`setService(r.ok)`). With the
+/// lazy load (default: ~230 MB stays unallocated until someone scans)
+/// the probe itself triggers the load and waits for it (~2-4 s
+/// measured; bounded by STATUS_LOAD_WAIT) instead of answering a 503
+/// placeholder that rendered "Fast scan service is offline".
+fn health_probe() -> Result<(), Option<(u16, Value)>> {
+    if ENGINE.get().is_none() {
+        spawn_warm();
+        let deadline = Instant::now() + STATUS_LOAD_WAIT;
+        while ENGINE.get().is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    match ENGINE.get() {
+        None => Err(Some((503, json!({"ok": false, "ocr_backend": "loading", "physical_printings": 0})))),
+        Some(Err(_)) => Err(None),
+        Some(Ok(_)) => Ok(()),
+    }
+}
+
+fn route_get(path: &str, eng: &Engine) -> (u16, Value) {
+    match path {
+        "/api/health" => {
+            (200, json!({"ok": true, "ocr_backend": scene::OCR_BACKEND, "physical_printings": eng.printings.len()}))
+        }
+        _ => (404, json!({"error": "not found"})),
+    }
+}
+
+fn route_detect(eng: &Engine, body: &[u8], t0: Instant) -> (u16, Value) {
+    let Ok(_g) = eng.scan.try_lock() else { return busy() };
+    let m = if body.is_empty() {
+        let mut m = Map::new();
+        m.insert("ok".into(), json!(false));
+        m.insert("error".into(), json!("empty scene upload"));
+        m
+    } else {
+        match scene::detect_uploaded_scene(body, false) {
+            Ok(d) => scene::detection_json(&d),
+            Err(e) => err_map("invalid scene image", &e),
+        }
+    };
+    (200, with_request_ms(m, t0))
+}
+
+fn route_scan_frame(eng: &Engine, ctx: &scene::Ctx<'_>, headers: &[(String, String)], body: &[u8], t0: Instant) -> (u16, Value) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut guard = loop {
+        if let Ok(g) = eng.scan.try_lock() {
+            break g;
+        }
+        if Instant::now() >= deadline {
+            return busy();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let session: String = clean_header(headers, "x-scan-session", "_-", 60);
+    let session = (!session.is_empty()).then_some(session);
+    let m = match scene::scan_frame(ctx, &mut guard, body, session) {
+        Ok(m) => m,
+        Err(e) => err_map("invalid frame", &e),
+    };
+    drop(guard);
+    let mut v = with_request_ms(m, t0);
+    let client = clean_header(headers, "x-scan-client", "_ .:=,/-", 120);
+    if !client.is_empty() {
+        v["client"] = json!(client);
+    }
+    (200, v)
+}
+
+fn route_scan_scene(eng: &Engine, ctx: &scene::Ctx<'_>, headers: &[(String, String)], body: &[u8], t0: Instant) -> (u16, Value) {
+    if header(headers, "x-scene-protocol") != Some("3") {
+        return (409, json!({"ok": false, "error": "outdated scanner tab; reload this page"}));
+    }
+    let Ok(_g) = eng.scan.try_lock() else { return busy() };
+    let text = String::from_utf8_lossy(body);
+    let payload: Result<Value, String> =
+        if text.is_empty() { Ok(json!({})) } else { serde_json::from_str(&text).map_err(|e| e.to_string()) };
+    let m = match payload.and_then(|p| scene::scan_scene_batch(ctx, &p)) {
+        Ok(m) => m,
+        Err(e) => err_map("invalid scene batch", &e),
+    };
+    (200, with_request_ms(m, t0))
 }
 
 /// One sidecar request → (status, JSON). `None` = engine unavailable (the
@@ -310,37 +486,14 @@ pub fn handle(method: &str, path: &str, headers: &[(String, String)], body: &[u8
     }
     touch_use();
     if method == "GET" && path == "/api/health" {
-        // cutfix BUG-2: the sidecar loaded its models before it listened, so
-        // its health probe never saw a half-loaded engine, and FastScanner
-        // reads one status probe on mount (`setService(r.ok)`). With the
-        // lazy load (default: ~230 MB stays unallocated until someone scans)
-        // the probe itself triggers the load and waits for it (~2-4 s
-        // measured; bounded by STATUS_LOAD_WAIT) instead of answering a 503
-        // placeholder that rendered "Fast scan service is offline".
-        if ENGINE.get().is_none() {
-            spawn_warm();
-            let deadline = Instant::now() + STATUS_LOAD_WAIT;
-            while ENGINE.get().is_none() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-        match ENGINE.get() {
-            None => return Some((503, json!({"ok": false, "ocr_backend": "loading", "physical_printings": 0}))),
-            Some(Err(_)) => return None,
-            Some(Ok(_)) => {}
-        }
+        health_probe()?;
     }
     let eng = engine().ok()?;
     let rec_fn = |s: &[scan_ocr::pil::Rgb]| eng.rec.recognize(s);
     let call_fn = |s: &scan_ocr::pil::Rgb| eng.rec.recognize_call(s);
     let ctx = eng.ctx(&rec_fn, &call_fn);
     if method == "GET" {
-        return Some(match path {
-            "/api/health" => {
-                (200, json!({"ok": true, "ocr_backend": scene::OCR_BACKEND, "physical_printings": eng.printings.len()}))
-            }
-            _ => (404, json!({"error": "not found"})),
-        });
+        return Some(route_get(path, &eng));
     }
     if body.len() > 25 * 1024 * 1024 {
         return Some((413, json!({"ok": false, "error": "image exceeds 25 MB"})));
@@ -348,85 +501,25 @@ pub fn handle(method: &str, path: &str, headers: &[(String, String)], body: &[u8
     let t0 = Instant::now();
     Some(match path {
         "/api/scene-complete" => (200, json!({"ok": true})),
-        "/api/detect-cards" => {
-            let Ok(_g) = eng.scan.try_lock() else { return Some(busy()) };
-            let m = if body.is_empty() {
-                let mut m = Map::new();
-                m.insert("ok".into(), json!(false));
-                m.insert("error".into(), json!("empty scene upload"));
-                m
-            } else {
-                match scene::detect_uploaded_scene(body, false) {
-                    Ok(d) => scene::detection_json(&d),
-                    Err(e) => err_map("invalid scene image", e),
-                }
-            };
-            (200, with_request_ms(m, t0))
-        }
-        "/api/scan-frame" => {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            let mut guard = loop {
-                if let Ok(g) = eng.scan.try_lock() {
-                    break g;
-                }
-                if Instant::now() >= deadline {
-                    return Some(busy());
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            };
-            let session: String = header(headers, "x-scan-session")
-                .unwrap_or("")
-                .chars()
-                .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
-                .take(60)
-                .collect();
-            let session = (!session.is_empty()).then_some(session);
-            let m = match scene::scan_frame(&ctx, &mut guard, body, session) {
-                Ok(m) => m,
-                Err(e) => err_map("invalid frame", e),
-            };
-            drop(guard);
-            let mut v = with_request_ms(m, t0);
-            let client: String = header(headers, "x-scan-client")
-                .unwrap_or("")
-                .chars()
-                .filter(|c| c.is_alphanumeric() || "_ .:=,/-".contains(*c))
-                .take(120)
-                .collect();
-            if !client.is_empty() {
-                v["client"] = json!(client);
-            }
-            (200, v)
-        }
-        "/api/scan-scene" => {
-            if header(headers, "x-scene-protocol") != Some("3") {
-                return Some((409, json!({"ok": false, "error": "outdated scanner tab; reload this page"})));
-            }
-            let Ok(_g) = eng.scan.try_lock() else { return Some(busy()) };
-            let text = String::from_utf8_lossy(body);
-            let payload: Result<Value, String> =
-                if text.is_empty() { Ok(json!({})) } else { serde_json::from_str(&text).map_err(|e| e.to_string()) };
-            let m = match payload.and_then(|p| scene::scan_scene_batch(&ctx, &p)) {
-                Ok(m) => m,
-                Err(e) => err_map("invalid scene batch", e),
-            };
-            (200, with_request_ms(m, t0))
-        }
+        "/api/detect-cards" => route_detect(&eng, body, t0),
+        "/api/scan-frame" => route_scan_frame(&eng, &ctx, headers, body, t0),
+        "/api/scan-scene" => route_scan_scene(&eng, &ctx, headers, body, t0),
         _ => (404, json!({"error": "not found"})),
     })
 }
 
 #[cfg(test)]
 mod idle_tests {
-    use super::idle_due;
+    use super::{idle_due, EngineLoaded};
 
     #[test]
     fn idle_unload_decision() {
         let ttl = 900_000;
-        assert!(!idle_due(1_000_000, 500_000, ttl, true), "used 500 s ago: keep");
-        assert!(idle_due(1_400_000, 500_000, ttl, true), "idle exactly the TTL: unload");
-        assert!(!idle_due(9_000_000, 0, ttl, false), "nothing loaded: nothing to do");
-        assert!(!idle_due(9_000_000, 0, 0, true), "CARDSCAN_IDLE_SECS=0 disables");
-        assert!(!idle_due(0, 5, ttl, true), "clock skew never underflows");
+        let (yes, no) = (EngineLoaded::Yes, EngineLoaded::No);
+        assert!(!idle_due(1_000_000, 500_000, ttl, yes), "used 500 s ago: keep");
+        assert!(idle_due(1_400_000, 500_000, ttl, yes), "idle exactly the TTL: unload");
+        assert!(!idle_due(9_000_000, 0, ttl, no), "nothing loaded: nothing to do");
+        assert!(!idle_due(9_000_000, 0, 0, yes), "CARDSCAN_IDLE_SECS=0 disables");
+        assert!(!idle_due(0, 5, ttl, yes), "clock skew never underflows");
     }
 }
