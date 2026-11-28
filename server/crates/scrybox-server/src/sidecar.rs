@@ -888,8 +888,14 @@ mod tests {
         // integer (JSON.stringify prints 9007199254740992 either way, but
         // the guard must send >= 2^53 through Number::from_f64, not `as i64`
         // — a widened bound would silently saturate huge integral cmc values).
-        assert_eq!(js_number(9_007_199_254_740_991.0), json!(9007199254740991i64));
-        assert_eq!(js_number(9_007_199_254_740_992.0), json!(9007199254740992i64));
+        assert_eq!(
+            js_number(9_007_199_254_740_991.0),
+            json!(9007199254740991i64)
+        );
+        assert_eq!(
+            js_number(9_007_199_254_740_992.0),
+            json!(9007199254740992i64)
+        );
         assert_eq!(js_number(1e30), json!(1e30));
         assert_eq!(js_number(-4.0), json!(-4));
     }
