@@ -213,7 +213,7 @@ pub(crate) fn lang_codes(input: Option<&str>) -> (String, String) {
 /// that could reach Scryfall/the sidecar (raw `q`, `prints`, `image`, other
 /// scopes) or that uses query-param shapes too odd to model (repeated keys
 /// → qs produces arrays) is left to Node.
-pub fn plan(user_id: i64, raw_query: Option<&str>, engine: ScryfallEngine) -> Plan {
+pub fn plan(user_id: i64, raw_query: Option<&str>, engine: ScryfallMode) -> Plan {
     let pairs: Vec<(String, String)> = raw_query
         .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
         .unwrap_or_default();
@@ -275,23 +275,25 @@ pub fn plan(user_id: i64, raw_query: Option<&str>, engine: ScryfallEngine) -> Pl
     })
 }
 
-/// The `LOCAL_SCRYFALL` engine switch (the Node-side `local_scrayfall`
-/// flag) as a two-variant enum — the planner gates take this instead of a
-/// bool so the mode decision reads at every use site.
+/// The Rust `AppState.local_scrayfall` setting (read from
+/// `LOCAL_SCRYFALL_ENABLED`) as a two-variant enum — the planner gates
+/// take this instead of a bool so the mode decision reads at every use
+/// site. Named `ScryfallMode` deliberately: `crate::lsf::ScryfallEngine`
+/// is the unrelated transport trait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScryfallEngine {
+pub enum ScryfallMode {
     /// Engine enabled: the q path is judged by local-scryfall itself.
     Enabled,
     /// Upstream mode: Node's parser (or the sidecar) is the authority.
     Upstream,
 }
 
-impl From<bool> for ScryfallEngine {
+impl From<bool> for ScryfallMode {
     fn from(local_scrayfall: bool) -> Self {
         if local_scrayfall {
-            ScryfallEngine::Enabled
+            ScryfallMode::Enabled
         } else {
-            ScryfallEngine::Upstream
+            ScryfallMode::Upstream
         }
     }
 }
@@ -336,12 +338,12 @@ fn plan_collection_q_branch(
     pairs: &[(String, String)],
     first: impl Fn(&str) -> Option<String>,
     qraw: &str,
-    engine: ScryfallEngine,
+    engine: ScryfallMode,
 ) -> Plan {
     if first("scope").unwrap_or_else(|| "database".to_string()) != "collection" {
         return Plan::Proxy;
     }
-    let upstream = engine == ScryfallEngine::Upstream;
+    let upstream = engine == ScryfallMode::Upstream;
     if upstream && collq::definitely_invalid(qraw) {
         return Plan::InvalidQuery;
     }
@@ -742,7 +744,7 @@ pub fn plan_post(
 ///  * supportsLocalCollectionQuery → Oracle Tags leg (walk on NotReady);
 ///  * else the engine walk on `toScryfall(stripDirectives(ast))`, by
 ///    printing id when `analyze().printing`.
-pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallEngine) -> Plan {
+pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMode) -> Plan {
     let pairs: Vec<(String, String)> = raw_query
         .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
         .unwrap_or_default();
@@ -759,7 +761,7 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallEn
     let clean = crate::scryq::js_trim(&qraw).to_string();
     let parsed = match crate::scryq::analyze(&clean) {
         Ok(a) => Some(a),
-        Err(_) if engine == ScryfallEngine::Upstream => return Plan::InvalidQuery,
+        Err(_) if engine == ScryfallMode::Upstream => return Plan::InvalidQuery,
         Err(_) => None,
     };
     let page = parse_page(&first);
@@ -779,7 +781,7 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallEn
         outage_fallback: false,
     };
     if let Some(a) = &parsed {
-        if a.local && engine == ScryfallEngine::Upstream {
+        if a.local && engine == ScryfallMode::Upstream {
             return Plan::CollectionLocalRows(Arc::new(local_q(&a.ast, false)));
         }
     }
@@ -800,7 +802,7 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallEn
         include_total,
         expected_snapshot: expected_snapshot.clone(),
         by_printing: parsed.as_ref().is_some_and(|a| a.printing),
-        fallback_ast: parsed.as_ref().filter(|a| a.local && engine == ScryfallEngine::Enabled).map(|a| a.ast.clone()),
+        fallback_ast: parsed.as_ref().filter(|a| a.local && engine == ScryfallMode::Enabled).map(|a| a.ast.clone()),
     };
     if let Some(a) = parsed.as_ref().filter(|a| crate::scryq::supports_local_collection_query(a)) {
         return Plan::CollectionLocalTags { tags: Arc::new(local_q(&a.ast, true)), walk: Arc::new(walk) };
@@ -828,8 +830,8 @@ fn plan_collection_q(
     let walk_base = collq::walk_base(qraw)?;
     let (lang_code, scry_code) = lang_codes(first("lang").as_deref());
     // Route-level parsing, collection+q variant: maxLimit is 2000 here.
-    let page = normalize_page(first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0));
-    let limit = normalize_limit(first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0), 2000);
+    let page = parse_page(&first);
+    let limit = parse_limit(&first, 2000);
     let has_window = pairs.iter().any(|(k, _)| k == "page" || k == "limit");
     let include_total = first("count").as_deref() != Some("0");
     Some(collq::CollectionQ { user_id, walk_base, lang_code, scry_code, has_window, page, limit, include_total, expected_snapshot, by_printing: false, fallback_ast: None })
@@ -1886,8 +1888,8 @@ pub fn standalone_raw_q_plan(user_id: i64, raw_query: Option<&str>) -> Option<Ra
     {
         return None;
     }
-    let page = normalize_page(first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0));
-    let limit = normalize_limit(first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0), 250);
+    let page = parse_page(&first);
+    let limit = parse_limit(&first, 250);
     Some(RawQ { user_id, q, internet: scope == "internet", lang: first("lang"), page, limit })
 }
 
@@ -2200,8 +2202,8 @@ async fn standalone_search(
     };
 
     let lang_name = to_name(lang.as_deref());
-    let page = normalize_page(get("page").map(crate::precons::js_string).and_then(|v| js_parse_int(&v)).unwrap_or(0));
-    let limit = normalize_limit(get("limit").map(crate::precons::js_string).and_then(|v| js_parse_int(&v)).unwrap_or(0), if coll_q { 2000 } else { 250 });
+    let page = parse_page(|k| get(k).map(crate::precons::js_string));
+    let limit = parse_limit(|k| get(k).map(crate::precons::js_string), if coll_q { 2000 } else { 250 });
     let inm = if is_post { None } else { headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string) };
     let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(str::to_string);
 
