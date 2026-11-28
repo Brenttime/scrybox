@@ -316,12 +316,12 @@ fn build_stats(formatted: &[Map<String, Value>]) -> Result<Value, (StatusCode, &
 /// `Map.get(k) ?? (map.set(k, ...), obj[k]) = 0` twin): returns the mutable
 /// slot for `key`, appending with `make_acc()` on first sight so insertion
 /// order matches Node's key-insertion order.
-fn bump_acc<A>(
-    entries: &mut Vec<(String, A)>,
+fn bump_acc<'a, A>(
+    entries: &'a mut Vec<(String, A)>,
     idx: &mut HashMap<String, usize>,
     key: &str,
     make_acc: impl FnOnce() -> A,
-) -> &mut A {
+) -> &'a mut A {
     let existing = idx.get(key).copied();
     match existing {
         Some(i) => &mut entries[i].1,
