@@ -43,7 +43,8 @@ use axum::{
 use http_body_util::BodyExt;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
-use rusqlite::{types::Value as SqlValue, Connection};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::Connection;
 use serde_json::{Map, Number, Value};
 
 use crate::auth::bearer_token;
@@ -106,6 +107,17 @@ fn bytes_client() -> &'static BytesClient {
 // axios twins
 // ---------------------------------------------------------------------------
 
+/// One upstream leg's request bundle: everything `call_inproc` needs as a
+/// single unit (keeps the call core under the parameter budget).
+struct InprocCall<'a> {
+    method: &'static str,
+    path: &'static str,
+    body: Vec<u8>,
+    content_type: &'a str,
+    extra: &'a [(&'static str, String)],
+    timeout: Duration,
+}
+
 /// Outcome of an upstream call. `Down` = the ECONNREFUSED/ENOTFOUND/EAI_AGAIN
 /// family (503 arm); `Failed` = every other axios rejection (502 arm);
 /// `Resp` = a completed exchange, status carried through (validateStatus
@@ -122,16 +134,25 @@ enum Up {
 /// whose IO source says 'Connection refused' or a DNS name-lookup failure.
 fn is_down_error_text(t: &str) -> bool {
     let l = t.to_ascii_lowercase();
-    l.contains("connection refused") || l.contains("failed to lookup") || l.contains("name or service not known")
-        || l.contains("temporary failure in name resolution") || l.contains("no such host")
-        || l.contains("econnrefused") || l.contains("enotfound") || l.contains("eai_again")
+    const DOWN: [&str; 8] = [
+        "connection refused",
+        "failed to lookup",
+        "name or service not known",
+        "temporary failure in name resolution",
+        "no such host",
+        "econnrefused",
+        "enotfound",
+        "eai_again",
+    ];
+    DOWN.iter().any(|p| l.contains(p))
 }
 
 /// TOTORO mono scan2: without an explicit CARDSCAN_URL the sidecar's five
 /// endpoints are served in-process (`scan_engine::handle`) on the blocking
 /// pool; an engine that cannot load (no SCRYBOX_CARDSCAN_DATA / model) maps
 /// to the same 503 'not running' arm a missing sidecar produced.
-async fn call_inproc(method: &'static str, path: &str, body: Vec<u8>, content_type: &str, extra: &[(&str, String)], timeout: Duration) -> Up {
+async fn call_inproc(call: InprocCall<'_>) -> Up {
+    let InprocCall { method, path, body, content_type, extra, timeout } = call;
     let mut headers: Vec<(String, String)> = vec![("content-type".into(), content_type.to_string())];
     headers.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
     let path = path.to_string();
@@ -147,11 +168,11 @@ async fn call_json(
     path: &str,
     body: String,
     content_type: &str,
-    extra: &[(&str, String)],
-    timeout: Duration,
+    extra: &[(&'static str, String)],
+    timeout: Duration ,
 ) -> Up {
     if !crate::scan_engine::http_mode() {
-        return call_inproc("POST", path, body.into_bytes(), content_type, extra, timeout).await;
+        return call_inproc(InprocCall { method: "POST", path, body: body.into_bytes(), content_type, extra, timeout }).await;
     }
     let mut builder = hyper::Request::post(format!("{}{}", base_url(), path))
         .header(header::CONTENT_TYPE, content_type);
@@ -171,9 +192,9 @@ async fn call_json(
     }
 }
 
-async fn call_bytes(path: &str, body: Vec<u8>, content_type: &str, extra: &[(&str, String)]) -> Up {
+async fn call_bytes(path: &str, body: Vec<u8>, content_type: &str, extra: &[(&'static str, String)]) -> Up {
     if !crate::scan_engine::http_mode() {
-        return call_inproc("POST", path, body, content_type, extra, TIMEOUT).await;
+        return call_inproc(InprocCall { method: "POST", path, body, content_type, extra, timeout: TIMEOUT }).await;
     }
     let mut builder = hyper::Request::post(format!("{}{}", base_url(), path)).header(header::CONTENT_TYPE, content_type);
     for (k, v) in extra {
@@ -194,7 +215,7 @@ async fn call_bytes(path: &str, body: Vec<u8>, content_type: &str, extra: &[(&st
 
 async fn call_get(path: &str, timeout: Duration) -> Up {
     if !crate::scan_engine::http_mode() {
-        return call_inproc("GET", path, vec![], "", &[], timeout).await;
+        return call_inproc(InprocCall { method: "GET", path, body: vec![], content_type: "", extra: &[], timeout }).await;
     }
     let req = match hyper::Request::get(format!("{}{}", base_url(), path)).body(String::new()) {
         Ok(r) => r,
@@ -319,10 +340,9 @@ fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0 && !f.is_nan()).unwrap_or(true),
+        Some(Value::Number(n)) => n.as_f64().map_or(true, |f| f != 0.0 && !f.is_nan()),
         Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Array(_)) => true, // JS [] is truthy
-        Some(Value::Object(_)) => true,
+        Some(Value::Array(_) | Value::Object(_)) => true, // JS [] and {} are truthy
     }
 }
 
@@ -413,7 +433,9 @@ pub(crate) fn parse_outer_json(headers: &HeaderMap, bytes: &[u8]) -> Result<Valu
     // whitespace-only payloads are SyntaxErrors Node renders itself (HTML
     // 400 page) — verified against the container's body-parser. Forward and
     // let Node answer.
-    let v = serde_json::from_slice::<Value>(bytes).map_err(|_| ())?;
+    let v = serde_json::from_slice::<Value>(bytes).map_err(|e| {
+        tracing::debug!(error = %e, "cardscan outer bigJson rejected");
+    })?;
     if !v.is_object() && !v.is_array() {
         return Err(());
     }
@@ -449,7 +471,9 @@ fn parse_telemetry_body(headers: &HeaderMap, bytes: &[u8]) -> Result<Value, ()> 
         return Ok(Value::Object(Map::new()));
     }
     // strict:true — scalars/whitespace-only are Node's own parse failures.
-    let v = serde_json::from_slice::<Value>(bytes).map_err(|_| ())?;
+    let v = serde_json::from_slice::<Value>(bytes).map_err(|e| {
+        tracing::debug!(error = %e, "cardscan telemetry bigJson rejected");
+    })?;
     if !v.is_object() && !v.is_array() {
         return Err(());
     }
@@ -470,7 +494,10 @@ fn get_card_by_id(conn: &Connection, card_id: &str) -> Result<Option<Map<String,
         "SELECT * FROM card_cache WHERE id = ?1",
         &[SqlValue::Text(card_id.to_string())],
     )
-    .map_err(|_| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(1), None))?;
+    .map_err(|e| {
+        tracing::debug!(error = %e, card_id, "cardscan card_cache read failed");
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(1), None)
+    })?;
     Ok(row.and_then(|r| parse_card_row(&r).ok()))
 }
 
@@ -486,8 +513,8 @@ enum Hydrate {
 
 /// `(x || [])` then `.map(...)` — a truthy non-array makes .map throw a
 /// TypeError inside the route try → 502 (upstream_error's generic arm).
-fn js_or_array(data: &Value, key: &str) -> Result<Vec<Value>, ()> {
-    match data.get(key) {
+fn js_or_array(obj: &Value, key: &str) -> Result<Vec<Value>, ()> {
+    match obj.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(a)) => Ok(a.clone()),
         Some(v) if !truthy(Some(v)) => Ok(Vec::new()),
@@ -495,11 +522,20 @@ fn js_or_array(data: &Value, key: &str) -> Result<Vec<Value>, ()> {
     }
 }
 
-/// `fetch_on_miss`: scan/frame must Forward the whole request when the
-/// card row is absent (Node's getCardById would resolve it through the
-/// Scryfall lane); the /cards arm passes false — there Node's own code
-/// reaches no fetch and the 'not in the card database yet' row is exact.
-fn hydrate(conn: &Connection, result: &Value, fetch_on_miss: bool) -> Result<Hydrate, rusqlite::Error> {
+/// What a hydrate miss on a card row means. scan/frame in hybrid mode hand
+/// the WHOLE request to Node (its getCardById would resolve it through the
+/// Scryfall lane); standalone (prefetched first) and the /cards arm answer
+/// locally — there Node's own code reaches no fetch and the 'not in the
+/// card database yet' row is exact.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MissPolicy {
+    /// A row the DB does not hold → Forward the untouched request.
+    FetchUpstream,
+    /// A row the DB does not hold → the local null-row arms.
+    AnswerLocally,
+}
+
+fn hydrate(conn: &Connection, result: &Value, miss: MissPolicy) -> Result<Hydrate, rusqlite::Error> {
     if result.is_null() {
         // Node: result.scene_number on null throws TypeError → route catch
         // → upstreamError (502). Non-object non-null values are harmless:
@@ -517,22 +553,8 @@ fn hydrate(conn: &Connection, result: &Value, fetch_on_miss: bool) -> Result<Hyd
     let number = g("scene_number").cloned();
     let mut ok_out = ok_flag;
     let mut error = if ok_flag { None } else { g("error").cloned() };
-    let title = match g("title") {
-        Some(v) if truthy(Some(v)) => v.clone(),
-        _ => result
-            .get("identified")
-            .and_then(|i| i.get("name"))
-            .cloned()
-            .filter(|v| truthy(Some(v)))
-            .unwrap_or(Value::Null),
-    };
-    let via = result
-        .get("footer_ocr")
-        .and_then(|f| f.get("resolved_by"))
-        .or_else(|| result.get("identified").and_then(|i| i.get("via")))
-        .cloned()
-        .filter(|v| truthy(Some(v)))
-        .unwrap_or(Value::Null);
+    let title = hydrated_title(result, g("title"));
+    let via = hydrated_via(result);
 
     // const sid = result.ok && result.card?.id
     let sid = match (ok_flag, result.get("card").and_then(|c| c.get("id"))) {
@@ -540,71 +562,100 @@ fn hydrate(conn: &Connection, result: &Value, fetch_on_miss: bool) -> Result<Hyd
         _ => None,
     };
     if let Some(sid) = sid {
-        match get_card_by_id(conn, &format!("mtg-{sid}"))? {
-            Some(card) => {
-                let mut out = finish_hydrate(number, ok_out, error.clone(), title.clone(), via.clone(), None, None);
-                out.insert("card".into(), Value::Object(card));
-                return Ok(Hydrate::Done(out));
-            }
-            None => {
-                if fetch_on_miss {
-                    return Ok(Hydrate::Forward);
-                }
-                ok_out = false;
-                error = Some(Value::String("printing not in the card database yet".into()));
-            }
+        if let Some(card) = get_card_by_id(conn, &format!("mtg-{sid}"))? {
+            // This arm diverges (returns), so the out-row slots can move in.
+            let out = finish_hydrate(OutFields {
+                number,
+                ok: ok_out,
+                error,
+                title,
+                via,
+                card: Some(Value::Object(card)),
+                choices: None,
+            });
+            return Ok(Hydrate::Done(out));
         }
+        if miss == MissPolicy::FetchUpstream {
+            return Ok(Hydrate::Forward);
+        }
+        ok_out = false;
+        error = Some(Value::String("printing not in the card database yet".into()));
     }
     // footer twins → choices
-    let choices_arr: Option<Vec<Value>> = if !ok_flag {
-        result
-            .get("footer_ocr")
-            .and_then(|f| f.get("choices"))
-            .cloned()
-            // errors-maint L1: as_array().cloned() instead of is_array +
-            // as_array().unwrap() (same set, no panic edge).
-            .and_then(|c| c.as_array().cloned())
-    } else {
-        None
-    };
     let mut cards: Option<Vec<Value>> = None;
-    if let Some(choices) = choices_arr {
+    if let Some(choices) = choice_entries(result).filter(|_| !ok_flag) {
         if choices.len() > 1 {
-            if choices.iter().any(|c| c.is_null()) {
+            if choices.iter().any(Value::is_null) {
                 // Node: c.id on null throws TypeError → 502 arm.
                 return Ok(Hydrate::Throw);
             }
-            let ids: Vec<String> = choices
-                .iter()
-                .map(|c| {
-                    // c.id || c.scryfallId — TRUTHY-first, not present-first.
-                    match c.get("id") {
-                        Some(v) if truthy(Some(v)) => v.clone(),
-                        _ => c.get("scryfallId").cloned().unwrap_or(Value::Null),
-                    }
-                })
-                .map(|v| js_to_string(&v))
-                .collect();
-            let need = hydrate_cards_forward(conn, &ids)?;
-            match need {
-                Some(cs) => cards = Some(cs),
-                None if fetch_on_miss => {
-                    // Node's getCardById could resolve an id we cannot: it owns
-                    // the request.
-                    if ids.len() >= 2 && ids.len() <= 8 && ids.iter().all(|id| scry_id_ok(&Value::String(id.clone()))) {
-                        return Ok(Hydrate::Forward);
-                    }
-                }
-                None => {}
+            let ids = choice_ids(&choices);
+            match hydrate_ids(conn, &ids)? {
+                Choices::Cards(cs) => cards = Some(cs),
+                // Node's getCardById could resolve an id we cannot: it owns
+                // the request. Choices::Null already failed the id
+                // validation, so only NeedsFetch (a validated list) can
+                // forward — the exact gate the old explicit check enforced.
+                Choices::NeedsFetch if miss == MissPolicy::FetchUpstream => return Ok(Hydrate::Forward),
+                Choices::Null | Choices::NeedsFetch => {}
             }
         }
     }
-    Ok(Hydrate::Done(finish_hydrate(number, ok_out, error, title, via, None, cards)))
+    Ok(Hydrate::Done(finish_hydrate(OutFields { number, ok: ok_out, error, title, via, card: None, choices: cards })))
 }
 
-/// Assemble the out map in the object-literal's key order, omitting the
-/// undefined (absent) slots exactly like JSON.stringify.
-fn finish_hydrate(
+/// JS `result.title || result.identified?.name` — truthy chain, undefined
+/// falls through to the out-row's null slot.
+fn hydrated_title(result: &Value, title_v: Option<&Value>) -> Value {
+    match title_v {
+        Some(v) if truthy(Some(v)) => v.clone(),
+        _ => result
+            .get("identified")
+            .and_then(|i| i.get("name"))
+            .cloned()
+            .filter(|v| truthy(Some(v)))
+            .unwrap_or(Value::Null),
+    }
+}
+
+/// `result.footer_ocr?.resolved_by ?? result.identified?.via`, truthy only.
+fn hydrated_via(result: &Value) -> Value {
+    result
+        .get("footer_ocr")
+        .and_then(|f| f.get("resolved_by"))
+        .or_else(|| result.get("identified").and_then(|i| i.get("via")))
+        .cloned()
+        .filter(|v| truthy(Some(v)))
+        .unwrap_or(Value::Null)
+}
+
+/// `!ok && Array.isArray(result.footer_ocr?.choices)` → the choices array.
+fn choice_entries(result: &Value) -> Option<Vec<Value>> {
+    // errors-maint L1: as_array().cloned() instead of is_array +
+    // as_array().unwrap() (same set, no panic edge).
+    result
+        .get("footer_ocr")
+        .and_then(|f| f.get("choices"))
+        .and_then(Value::as_array)
+        .cloned()
+}
+
+/// `choices.map(c => String(c.id || c.scryfallId))` — TRUTHY-first, not
+/// present-first (null elements never reach here: the caller Throws).
+fn choice_ids(choices: &[Value]) -> Vec<String> {
+    choices
+        .iter()
+        .map(|c| match c.get("id") {
+            Some(v) if truthy(Some(v)) => v.clone(),
+            _ => c.get("scryfallId").cloned().unwrap_or(Value::Null),
+        })
+        .map(|v| js_to_string(&v))
+        .collect()
+}
+
+/// The out-row slots, in the object literal's key order; `None` is the
+/// undefined slot JSON.stringify drops.
+struct OutFields {
     number: Option<Value>,
     ok: bool,
     error: Option<Value>,
@@ -612,21 +663,25 @@ fn finish_hydrate(
     via: Value,
     card: Option<Value>,
     choices: Option<Vec<Value>>,
-) -> Map<String, Value> {
+}
+
+/// Assemble the out map in the object-literal's key order, omitting the
+/// undefined (absent) slots exactly like JSON.stringify.
+fn finish_hydrate(f: OutFields) -> Map<String, Value> {
     let mut out = Map::new();
-    if let Some(n) = number {
+    if let Some(n) = f.number {
         out.insert("number".into(), n);
     }
-    out.insert("ok".into(), Value::Bool(ok));
-    if let Some(e) = error {
+    out.insert("ok".into(), Value::Bool(f.ok));
+    if let Some(e) = f.error {
         out.insert("error".into(), e);
     }
-    out.insert("title".into(), title);
-    out.insert("via".into(), via);
-    if let Some(c) = card {
+    out.insert("title".into(), f.title);
+    out.insert("via".into(), f.via);
+    if let Some(c) = f.card {
         out.insert("card".into(), c);
     }
-    if let Some(c) = choices {
+    if let Some(c) = f.choices {
         out.insert("choices".into(), Value::Array(c));
     }
     out
@@ -641,8 +696,18 @@ enum Choices {
     NeedsFetch,
 }
 
-fn hydrate_choices(conn: &Connection, ids: &[String]) -> Result<Choices, rusqlite::Error> {
-    if ids.len() < 2 || ids.len() > 8 || ids.iter().any(|id| !scry_id_ok(&Value::String(id.clone()))) {
+/// The shared 2-8 validated hex id gate Node applies before any
+/// card_cache read (hydrateChoices and the fetch-lane leg alike).
+fn ids_valid(ids: &[String]) -> bool {
+    ids.len() >= 2 && ids.len() <= 8 && ids.iter().all(|id| scry_id_ok(&Value::String(id.clone())))
+}
+
+/// hydrateChoices twin (also the in-hydrate choices leg): Cards when every
+/// id resolves from the DB, Null on validation failure, NeedsFetch for any
+/// id the Scryfall lane would have to fetch (the /choices route decides
+/// 400 vs Forward; hydrate decides Forward vs the null row).
+fn hydrate_ids(conn: &Connection, ids: &[String]) -> Result<Choices, rusqlite::Error> {
+    if !ids_valid(ids) {
         return Ok(Choices::Null);
     }
     let mut cards = Vec::with_capacity(ids.len());
@@ -653,23 +718,6 @@ fn hydrate_choices(conn: &Connection, ids: &[String]) -> Result<Choices, rusqlit
         }
     }
     Ok(Choices::Cards(cards))
-}
-
-/// hydrateChoices semantics for the in-hydrate choices leg: Some(cards)
-/// when every id resolves from the DB, None on validation failure OR any
-/// id needing the fetch lane (the caller decides via fetch_on_miss).
-fn hydrate_cards_forward(conn: &Connection, ids: &[String]) -> Result<Option<Vec<Value>>, rusqlite::Error> {
-    if ids.len() < 2 || ids.len() > 8 || ids.iter().any(|id| !scry_id_ok(&Value::String(id.clone()))) {
-        return Ok(None);
-    }
-    let mut cards = Vec::with_capacity(ids.len());
-    for id in ids {
-        match get_card_by_id(conn, &format!("mtg-{id}"))? {
-            Some(c) => cards.push(Value::Object(c)),
-            None => return Ok(None),
-        }
-    }
-    Ok(Some(cards))
 }
 
 /// Standalone (no Node upstream) twin of hydrate()'s fetch lane: run
@@ -725,7 +773,15 @@ fn owns(st: &AppState) -> bool {
     st.owns("cardscan")
 }
 
-async fn authed(st: &AppState, headers: &HeaderMap, is_get: bool) -> Result<i64, Response> {
+/// authed()'s access class: GET routes take the read scope, writes bump the
+/// stats-generation counter (the invalidateOnWrite twin).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    ReadOnly,
+    Write,
+}
+
+async fn authed(st: &AppState, headers: &HeaderMap, access: Access) -> Result<i64, Response> {
     // M5 (REVIEW) same-class (iter-55): authenticate via get_async (idle-pop /
     // blocking-pool hop, never a worker park) — marketplace iter-83/84 shape,
     // cardscan_park status/detect/telemetry pins (red-before-fix measured).
@@ -733,12 +789,12 @@ async fn authed(st: &AppState, headers: &HeaderMap, is_get: bool) -> Result<i64,
         return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"));
     };
     let token = bearer_token(headers).map(|s| s.to_string());
-    let id = crate::auth::authenticate_async(&pool, token.as_deref(), is_get)
+    let id = crate::auth::authenticate_async(&pool, token.as_deref(), access == Access::ReadOnly)
         .await
         .map(|u| u.id)?;
     // statsCache.invalidateOnWrite twin: authenticated non-GET bumps the
     // user's stats gen before the handler body (REVIEW-writes L1).
-    if !is_get {
+    if access == Access::Write {
         crate::stats::on_native_write(st, id);
     }
     Ok(id)
@@ -874,7 +930,7 @@ pub async fn handle_status(State(st): State<AppState>, req: Request) -> Response
         return crate::proxy(State(st), req).await;
     }
     let (parts, _body) = req.into_parts();
-    if let Err(res) = authed(&st, &parts.headers, true).await {
+    if let Err(res) = authed(&st, &parts.headers, Access::ReadOnly).await {
         return node_exact(res).await;
     }
     // In-process: the probe may wait out the lazy engine load (BUG-2).
@@ -923,7 +979,7 @@ pub async fn handle_detect(State(st): State<AppState>, req: Request) -> Response
     if req.method() != Method::POST || !owns(&st) {
         return crate::proxy(State(st), req).await;
     }
-    if let Err(res) = authed(&st, req.headers(), false).await {
+    if let Err(res) = authed(&st, req.headers(), Access::Write).await {
         return node_exact(res).await;
     }
     // REVIEW-auth H1: capped stream read at the route's Node parser ceiling.
@@ -1012,19 +1068,16 @@ pub async fn handle_frame(State(st): State<AppState>, req: Request) -> Response 
     let t0 = now_ms();
     match call_bytes("/api/scan-frame", raw, "image/jpeg", &extra).await {
         Up::Resp { status: 200, json: Some(v), .. } if truthy(v.get("ok")) => {
-            let data = match &v {
-                Value::Object(m) => m.clone(),
-                // Node: r.data?.ok truthy on a non-object then .map on
-                // undefined → TypeError → catch → 502 arm.
-                _ => return upstream_error(&Up::Failed),
+            // Node: r.data?.ok truthy on a non-object then .map on
+            // undefined → TypeError → catch → 502 arm.
+            let Value::Object(fields) = &v else {
+                return upstream_error(&Up::Failed);
             };
-            let data_v = Value::Object(data.clone());
-            let results_in = match js_or_array(&data_v, "results") {
-                Ok(a) => a,
-                Err(()) => return upstream_error(&Up::Failed),
+            let Ok(results_in) = js_or_array(&v, "results") else {
+                return upstream_error(&Up::Failed);
             };
-            let fetch_on_miss = !standalone(&st);
-            if !fetch_on_miss {
+            let miss = if standalone(&st) { MissPolicy::AnswerLocally } else { MissPolicy::FetchUpstream };
+            if miss == MissPolicy::AnswerLocally {
                 let ids: Vec<String> = results_in.iter().flat_map(fetch_ids_of).collect();
                 prefetch_ids(&st, &ids).await;
             }
@@ -1040,7 +1093,7 @@ pub async fn handle_frame(State(st): State<AppState>, req: Request) -> Response 
                 };
                 let mut results: Vec<Value> = Vec::new();
                 for x in &results_leg {
-                    match hydrate(&conn, x, fetch_on_miss) {
+                    match hydrate(&conn, x, miss) {
                         Ok(Hydrate::Done(mut m)) => {
                             m.insert("cached".into(), Value::Bool(truthy(x.get("cached"))));
                             results.push(Value::Object(m));
@@ -1054,23 +1107,21 @@ pub async fn handle_frame(State(st): State<AppState>, req: Request) -> Response 
             .await;
             let results: Vec<Value> = match leg {
                 Ok(ScanLeg::Done(r)) => r,
-                Ok(ScanLeg::Pool) | Ok(ScanLeg::Throw) | Err(_) => return upstream_error(&Up::Failed),
+                Ok(ScanLeg::Pool | ScanLeg::Throw) | Err(_) => return upstream_error(&Up::Failed),
                 Ok(ScanLeg::Forward) => {
                     // Standalone: Hydrate::Forward cannot occur (fetch_on_miss is
                     // false); only a SQLite fault lands here.
                     return forward_or_500(&st, replay(parts, bytes, headers)).await;
                 }
             };
-            let cands = match js_or_array(&data_v, "candidates") {
-                Ok(a) => a,
-                Err(()) => return upstream_error(&Up::Failed),
+            let Ok(cands) = js_or_array(&v, "candidates") else {
+                return upstream_error(&Up::Failed);
             };
-            let candidates = match candidate_rows(&cands) {
-                Some(rows) => rows,
-                // c.number on null → TypeError → catch → 502 arm.
-                None => return upstream_error(&Up::Failed),
+            // c.number on null → TypeError → catch → 502 arm.
+            let Some(candidates) = candidate_rows(&cands) else {
+                return upstream_error(&Up::Failed);
             };
-            let mut timings = match data.get("timings") {
+            let mut timings = match fields.get("timings") {
                 Some(Value::Object(t)) => t.clone(),
                 _ => Map::new(),
             };
@@ -1078,7 +1129,7 @@ pub async fn handle_frame(State(st): State<AppState>, req: Request) -> Response 
             let mut body = Map::new();
             body.insert("ok".into(), Value::Bool(true));
             // JSON.stringify drops undefined: frame rides only when present.
-            if let Some(f) = data.get("frame") {
+            if let Some(f) = fields.get("frame") {
                 body.insert("frame".into(), f.clone());
             }
             body.insert("candidates".into(), Value::Array(candidates));
@@ -1161,8 +1212,8 @@ pub async fn handle_cards(State(st): State<AppState>, req: Request) -> Response 
         ids.push(js_to_string(&idv));
     }
     let headers = parts.headers.clone();
-    let fetch_on_miss = !standalone(&st);
-    if !fetch_on_miss {
+    let miss = if standalone(&st) { MissPolicy::AnswerLocally } else { MissPolicy::FetchUpstream };
+    if miss == MissPolicy::AnswerLocally {
         prefetch_ids(&st, &ids).await;
     }
     // M5 (REVIEW): checkout + hydrate loop in ONE blocking-pool leg
@@ -1170,7 +1221,7 @@ pub async fn handle_cards(State(st): State<AppState>, req: Request) -> Response 
     let pool_leg = pool.clone();
     let items_leg = items.clone();
     let leg = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, ()> {
-        let conn = pool_leg.get().map_err(|_| ())?;
+        let conn = pool_leg.get().map_err(|e| tracing::debug!(error = %e, "cardscan pool checkout failed"))?;
         let mut results: Vec<Value> = Vec::with_capacity(items_leg.len());
         // Node maps each item through the SAME hydrate() with a synthetic
         // result: {ok:true, scene_number:x.number, title:x.title,
@@ -1192,15 +1243,15 @@ pub async fn handle_cards(State(st): State<AppState>, req: Request) -> Response 
             synth.insert("title".into(), item.get("title").cloned().unwrap_or(Value::Null));
             synth.insert("card".into(), serde_json::json!({ "id": item.get("scryfallId").cloned().unwrap_or(Value::Null) }));
             synth.insert("footer_ocr".into(), serde_json::json!({ "resolved_by": item.get("via").cloned().unwrap_or(Value::Null) }));
-            match hydrate(&conn, &Value::Object(synth), fetch_on_miss) {
+            match hydrate(&conn, &Value::Object(synth), miss) {
                 Ok(Hydrate::Done(m)) => results.push(Value::Object(m)),
-                Ok(Hydrate::Forward) | Ok(Hydrate::Throw) | Err(_) => return Err(()),
+                Ok(Hydrate::Forward | Hydrate::Throw) | Err(_) => return Err(()),
             }
         }
         Ok(results)
     })
     .await
-    .map_err(|_| ());
+    .map_err(|e| tracing::debug!(error = %e, "cardscan hydrate leg join failed"));
     let results: Vec<Value> = match leg {
         Ok(Ok(r)) => r,
         _ => return forward_or_500(&st, replay(parts, bytes, headers)).await,
@@ -1245,11 +1296,11 @@ pub async fn handle_choices(State(st): State<AppState>, req: Request) -> Respons
     let pool_leg = pool.clone();
     let ids_leg = ids.clone();
     let outcome = tokio::task::spawn_blocking(move || -> Result<Choices, ()> {
-        let conn = pool_leg.get().map_err(|_| ())?;
-        hydrate_choices(&conn, &ids_leg).map_err(|_| ())
+        let conn = pool_leg.get().map_err(|e| tracing::debug!(error = %e, "cardscan pool checkout failed"))?;
+        hydrate_ids(&conn, &ids_leg).map_err(|e| tracing::debug!(error = %e, "choices hydrate_choices failed"))
     })
     .await
-    .map_err(|_| ());
+    .map_err(|e| tracing::debug!(error = %e, "cardscan hydrate leg join failed"));
     match outcome {
         Ok(Ok(Choices::Cards(cards))) => {
             let mut m = Map::new();
@@ -1309,16 +1360,14 @@ pub async fn handle_scan(State(st): State<AppState>, req: Request) -> Response {
     let payload = js_stringify(&serde_json::json!({ "cards": cards }));
     match call_json("/api/scan-scene", payload, "application/json", &[("x-scene-protocol", "3".into())], TIMEOUT).await {
         Up::Resp { status: 200, json: Some(v), .. } if truthy(v.get("ok")) => {
-            let data = match &v {
-                Value::Object(m) => m.clone(),
-                _ => return upstream_error(&Up::Failed),
+            let Value::Object(fields) = &v else {
+                return upstream_error(&Up::Failed);
             };
-            let results_in = match js_or_array(&Value::Object(data.clone()), "results") {
-                Ok(a) => a,
-                Err(()) => return upstream_error(&Up::Failed),
+            let Ok(results_in) = js_or_array(&v, "results") else {
+                return upstream_error(&Up::Failed);
             };
-            let fetch_on_miss = !standalone(&st);
-            if !fetch_on_miss {
+            let miss = if standalone(&st) { MissPolicy::AnswerLocally } else { MissPolicy::FetchUpstream };
+            if miss == MissPolicy::AnswerLocally {
                 let ids: Vec<String> = results_in.iter().flat_map(fetch_ids_of).collect();
                 prefetch_ids(&st, &ids).await;
             }
@@ -1333,7 +1382,7 @@ pub async fn handle_scan(State(st): State<AppState>, req: Request) -> Response {
                 };
                 let mut results: Vec<Value> = Vec::new();
                 for x in &results_leg {
-                    match hydrate(&conn, x, fetch_on_miss) {
+                    match hydrate(&conn, x, miss) {
                         Ok(Hydrate::Done(m)) => results.push(Value::Object(m)),
                         Ok(Hydrate::Forward) | Err(_) => return ScanLeg::Forward,
                         Ok(Hydrate::Throw) => return ScanLeg::Throw,
@@ -1344,7 +1393,7 @@ pub async fn handle_scan(State(st): State<AppState>, req: Request) -> Response {
             .await;
             let results: Vec<Value> = match leg {
                 Ok(ScanLeg::Done(r)) => r,
-                Ok(ScanLeg::Pool) | Ok(ScanLeg::Throw) | Err(_) => return upstream_error(&Up::Failed),
+                Ok(ScanLeg::Pool | ScanLeg::Throw) | Err(_) => return upstream_error(&Up::Failed),
                 Ok(ScanLeg::Forward) => {
                     // Standalone: Hydrate::Forward cannot occur (fetch_on_miss is
                     // false); only a SQLite fault lands here.
@@ -1355,7 +1404,7 @@ pub async fn handle_scan(State(st): State<AppState>, req: Request) -> Response {
             body.insert("ok".into(), Value::Bool(true));
             body.insert("results".into(), Value::Array(results));
             // res.json drops the undefined timings slot entirely.
-            if let Some(t) = data.get("timings") {
+            if let Some(t) = fields.get("timings") {
                 body.insert("timings".into(), t.clone());
             }
             // fire-and-forget scene-complete (Node .catch(() => {}))
@@ -1380,7 +1429,7 @@ pub async fn handle_telemetry(State(st): State<AppState>, req: Request) -> Respo
     if req.method() != Method::POST || !owns(&st) {
         return crate::proxy(State(st), req).await;
     }
-    let uid = match authed(&st, req.headers(), false).await {
+    let uid = match authed(&st, req.headers(), Access::Write).await {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
     };
@@ -1556,19 +1605,19 @@ mod tests {
 
     #[test]
     fn finish_hydrate_drops_undefined_slots_in_literal_order() {
-        let m = finish_hydrate(None, true, None, Value::Null, Value::Null, None, None);
+        let m = finish_hydrate(OutFields { number: None, ok: true, error: None, title: Value::Null, via: Value::Null, card: None, choices: None });
         let keys: Vec<&String> = m.keys().collect();
         assert_eq!(keys, vec!["ok", "title", "via"]);
         // number present + error assigned (miss branch) keeps literal slots:
-        let m = finish_hydrate(
-            Some(json!("7")),
-            false,
-            Some(json!("printing not in the card database yet")),
-            Value::Null,
-            Value::Null,
-            None,
-            None,
-        );
+        let m = finish_hydrate(OutFields {
+            number: Some(json!("7")),
+            ok: false,
+            error: Some(json!("printing not in the card database yet")),
+            title: Value::Null,
+            via: Value::Null,
+            card: None,
+            choices: None,
+        });
         let keys: Vec<&String> = m.keys().collect();
         assert_eq!(keys, vec!["number", "ok", "error", "title", "via"]);
     }
