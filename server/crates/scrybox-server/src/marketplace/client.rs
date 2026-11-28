@@ -61,21 +61,58 @@ pub trait MpHttp: Send + Sync {
 
 type MpClient = Client<HttpsConnector<HttpConnector>, String>;
 
+/// Shared HTTPS connector, cached. `with_native_roots` returns Err on hosts
+/// with no usable native root certificates (slim images, broken
+/// ca-certificates), so the OnceLock caches the whole `Result` and callers
+/// fold the error into their own 502 path instead of panicking on a request
+/// path.
+fn mp_connector() -> Result<&'static HttpsConnector<HttpConnector>, String> {
+    static CONNECTOR: OnceLock<Result<HttpsConnector<HttpConnector>, String>> = OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| {
+            HttpsConnectorBuilder::new()
+                .with_native_roots()
+                .map(|b| b.https_or_http().enable_http1().build())
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(String::clone)
+}
+
+fn mp_client_with(https: HttpsConnector<HttpConnector>) -> MpClient {
+    Client::builder(hyper_util::rt::TokioExecutor::new())
+        .pool_idle_timeout(Duration::from_secs(30))
+        .build(https)
+}
+
+/// Fallible shared client for the marketplace HTTP leg: a native-roots
+/// failure surfaces as `Err`, which `RealHttp::get` maps through `net_fail`
+/// to the existing 502 "Marketplace request failed: …" response.
+pub(crate) fn mp_client_checked() -> Result<&'static MpClient, String> {
+    static CLIENT: OnceLock<Result<MpClient, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| mp_connector().cloned().map(mp_client_with))
+        .as_ref()
+        .map_err(String::clone)
+}
+
+/// Shared client for sibling legs that carry no typed error of their own
+/// (decks_combos providers). Its signature is owned outside this lane, so on
+/// the (already certificate-broken) zero-root host the OnceLock init panics
+/// once per call (the lock stays empty and retries); the marketplace request
+/// path never touches this — it goes through `mp_client_checked` and answers
+/// the existing 502.
+#[expect(clippy::panic, reason = "zero-root host has no viable TLS connector; \
+    decks_combos (outside this lane) owns this signature and fails every TLS \
+    request identically — see doc comment")]
 pub(crate) fn mp_client() -> &'static MpClient {
     static CLIENT: OnceLock<MpClient> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        let https = HttpsConnectorBuilder::new()
-            // the runtime image installs ca-certificates (Dockerfile.rust);
-            // zero-root hosts could never complete a ManaPool handshake
-            // anyway — INFALLIBLE in practice, fail-fast like sibling legs.
-            .with_native_roots()
-            .expect("native roots")
-            .https_or_http()
-            .enable_http1()
-            .build();
-        Client::builder(hyper_util::rt::TokioExecutor::new())
-            .pool_idle_timeout(Duration::from_secs(30))
-            .build(https)
+        mp_client_with(mp_connector().cloned().unwrap_or_else(|e| {
+            // A zero-root host can build no TLS connector at all; every TLS
+            // request fails identically either way, so fail loudly here.
+            panic!("no native root certificates: {e}")
+        }))
     })
 }
 
@@ -126,7 +163,11 @@ impl MpHttp for RealHttp {
                 Err(e) => return Err(net_fail(e)),
             };
             let timeout = http_timeout_ms();
-            let res = tokio::time::timeout(Duration::from_millis(timeout), mp_client().request(req))
+            let client = match mp_client_checked() {
+                Ok(c) => c,
+                Err(e) => return Err(net_fail(e)),
+            };
+            let res = tokio::time::timeout(Duration::from_millis(timeout), client.request(req))
                 .await
                 .map_err(|e| {
                     tracing::debug!(error = ?e, elapsed_ms = timeout, "marketplace request timeout");
@@ -694,8 +735,8 @@ impl OrderLine {
 
 /// The `includeExtras` flag of the orderLines twin: sealed/junk
 /// (`__extras`) lines are always counted; this decides whether they are
-/// kept. The `From<bool>` bridge keeps the JS-side bool call sites (and the
-/// parity tests) compiling while the fold itself stays enum-driven.
+/// kept. Call sites pass the variant explicitly (enum over bool); the
+/// JS-shaped bool entry point `parse_order_payload` converts internally.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IncludeExtras {
     Yes,
@@ -706,10 +747,11 @@ impl IncludeExtras {
     fn on(self) -> bool {
         matches!(self, IncludeExtras::Yes)
     }
-}
 
-impl From<bool> for IncludeExtras {
-    fn from(on: bool) -> Self {
+    /// Bridge for the JS-shaped bool parameter of `parse_order_payload`
+    /// (truthiness, so non-zero numbers would be Yes there — Rust callers
+    /// pass the variants directly).
+    pub(crate) fn from_js_truthy(on: bool) -> Self {
         if on {
             IncludeExtras::Yes
         } else {
@@ -721,8 +763,7 @@ impl From<bool> for IncludeExtras {
 /// orderLines twin (utils/marketplaceOrders.js): `LINE_KEYS` selection,
 /// per-item product flattening, sealed/junk classification, and the
 /// `__cardCopies` / `__cardLines` fold the recent picker reads.
-pub fn order_lines(raw: &Value, include_extras: impl Into<IncludeExtras>) -> OrderLines {
-    let include_extras = include_extras.into();
+pub fn order_lines(raw: &Value, include_extras: IncludeExtras) -> OrderLines {
     let src = if raw.is_object() || raw.is_array() { raw.clone() } else { Value::Null };
     let lines = select_line_items(&src);
     let mut out: Vec<OrderLine> = Vec::new();

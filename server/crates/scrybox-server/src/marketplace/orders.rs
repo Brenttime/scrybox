@@ -12,7 +12,7 @@ use rusqlite::types::Value as SqlValue;
 
 use super::client::{
     body_keys, js_num_json, number_or_zero, order_array, order_lines, order_number_matches, pick,
-    to_str_or_empty, LINE_KEYS, MpError, OrderLine, OrderLines,
+    to_str_or_empty, IncludeExtras, LINE_KEYS, MpError, OrderLine, OrderLines,
 };
 use super::client::order_number_shape_ok;
 
@@ -119,7 +119,8 @@ pub fn parse_order_payload(
             observed_keys: Some(body_keys(body)),
         });
     };
-    let lines = order_lines(&order, include_extras);
+    // The JS entry point carries the truthy bool; the fold is enum-driven.
+    let lines = order_lines(&order, IncludeExtras::from_js_truthy(include_extras));
     // number: String(pick(order, [...]) ?? wantNumber ?? '').trim() || null
     let number_s = js_trim(
         &pick(Some(&order), &["number", "orderNumber", "order_number", "id", "orderId"])

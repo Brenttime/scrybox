@@ -2,7 +2,6 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
-use http_body_util::BodyExt;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Map, Value};
 
@@ -21,9 +20,7 @@ use super::client::{
     order_number_shape_ok, to_str_or_empty, Creds,
 };
 use super::client::manapool_recent_order_summaries;
-use super::orders::{
-    add_fold, parse_order_payload, preview_fold, AddErr, AddResult, ParsedOrder,
-};
+use super::orders::{add_fold, parse_order_payload, preview_fold, AddErr, ParsedOrder};
 use super::orders::{MP_NOT_CONNECTED_MSG, MP_SOURCES};
 
 const RECENT_LIMIT: usize = 3;
@@ -439,20 +436,6 @@ fn mp_error_json(message: String) -> Response {
     let mut out = Map::new();
     out.insert("error".into(), Value::String(message));
     json_response(StatusCode::INTERNAL_SERVER_ERROR, &Value::Object(out))
-}
-
-pub async fn route_preview(State(st): State<AppState>, req: Request) -> Response {
-    if req.method() != Method::POST {
-        return crate::proxy(State(st), req).await;
-    }
-    handle_preview(st, req).await
-}
-
-pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
-    if req.method() != Method::POST {
-        return crate::proxy(State(st), req).await;
-    }
-    handle_add(st, req).await
 }
 
 pub(super) async fn handle_preview(st: AppState, req: Request) -> Response {
