@@ -91,8 +91,8 @@ pub fn built_langs(game: &str) -> Vec<String> {
 pub(super) struct Models {
     // Session::run needs &mut; one Mutex each serialises concurrent scans
     // the way the intra=1 runtime serialises them internally anyway.
-    corn: std::sync::Mutex<ort::session::Session>,
-    milo: std::sync::Mutex<ort::session::Session>,
+    pub(super) corn: std::sync::Mutex<ort::session::Session>,
+    pub(super) milo: std::sync::Mutex<ort::session::Session>,
 }
 
 static ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
