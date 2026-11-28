@@ -98,8 +98,10 @@ fn js_string_of(v: Option<&Value>) -> String {
 fn js_truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) | Some(Value::Bool(false)) => false,
-        Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0 && !f.is_nan()).unwrap_or(true),
-        Some(Value::String(s)) => !s.is_empty(),
+        // Number: falsy exactly at 0 and NaN (JS -0 === 0; serde numbers
+        // always parse to f64).
+        Some(Value::Number(n)) if matches!(n.as_f64(), Some(f) if f == 0.0 || f.is_nan()) => false,
+        Some(Value::String(s)) if s.is_empty() => false,
         Some(_) => true,
     }
 }
@@ -359,18 +361,7 @@ impl CardTallies {
     fn collect_land(&mut self, face: &Value, card: &Value, quantity: &i64) {
         let text = string_or_chain(face, card, "oracle_text");
         let text_low = text.to_lowercase();
-        // produced_mana filtered to WUBRGC (strict === includes), then
-        // [...new Set(...)] - first-occurrence order.
-        let mut produces: Vec<String> = Vec::new();
-        if let Some(Value::Array(pm)) = card.get("produced_mana") {
-            for p in pm {
-                if let Value::String(s) = p {
-                    if pip_index(s).is_some() && !produces.iter().any(|q| q == s) {
-                        produces.push(s.clone());
-                    }
-                }
-            }
-        }
+        let produces = produced_mana_dedupe(card);
         // /enters (the battlefield )?tapped/i && !/unless/i
         let tapped = (text_low.contains("enters tapped")
             || text_low.contains("enters the battlefield tapped"))
@@ -384,6 +375,22 @@ impl CardTallies {
             "tapped": tapped,
             "conditional": conditional,
         }));
+    }
+
+    /// produced_mana filtered to WUBRGC (strict === includes), then
+    /// [...new Set(...)] - first-occurrence order.
+    fn produced_mana_dedupe(card: &Value) -> Vec<String> {
+        let mut produces: Vec<String> = Vec::new();
+        let Some(Value::Array(pm)) = card.get("produced_mana") else {
+            return produces;
+        };
+        for p in pm {
+            let Value::String(s) = p else { continue };
+            if pip_index(s).is_some() && !produces.iter().any(|q| q == s) {
+                produces.push(s.clone());
+            }
+        }
+        produces
     }
 
     /// Spell fold: `spells` plus the weighted pip / colour-card tallies for

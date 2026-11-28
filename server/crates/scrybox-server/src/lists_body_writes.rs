@@ -28,7 +28,7 @@ use axum::response::{IntoResponse, Response};
 use axum::extract::Request;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::auth::{authenticate_async, bearer_token};
 use crate::collection_writes::{
@@ -143,7 +143,7 @@ pub async fn handle_add_card(Path(id): Path<String>, State(st): State<AppState>,
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     let headers: &HeaderMap = &parts.headers;
     let body = match parse_body(headers, &bytes) {
@@ -347,7 +347,7 @@ pub async fn handle_bulk_add(Path(id): Path<String>, State(st): State<AppState>,
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     let headers: &HeaderMap = &parts.headers;
     let body = match parse_body(headers, &bytes) {
@@ -415,7 +415,7 @@ fn pre_pass_verdict(conn: &Connection, entry: &Value, fetched: Option<&HashMap<S
     };
     match get_row_map(conn, "SELECT id FROM card_cache WHERE id = ?1", &[js_bind(cid)]) {
         Ok(Some(_)) => Pre::Cached,
-        Ok(None) => pre_pass_miss_verdict(card_id, fetched),
+        Ok(None) => pre_pass_miss_verdict(cid, fetched),
         Err(_) => Pre::Error,
     }
 }
@@ -520,7 +520,7 @@ pub async fn handle_bulk_remove(Path(id): Path<String>, State(st): State<AppStat
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     let headers: &HeaderMap = &parts.headers;
     let body = match parse_body(headers, &bytes) {
@@ -615,7 +615,7 @@ pub async fn handle_remove_from_collection(Path(id): Path<String>, State(st): St
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     let headers: &HeaderMap = &parts.headers;
     let body = match parse_body(headers, &bytes) {
@@ -777,7 +777,7 @@ fn collection_removal_work(conn: &Connection, user_id: i64, id: &str, mode: Remo
             None => js_to_string(row.get("name")),
         };
         if !budget.contains_key(&key) {
-            let initial = initial_budget(status.as_ref());
+            let initial = initial_budget(status.as_ref().map(Value::as_object));
             budget.insert(key.clone(), initial);
         }
         let prepared = RemovalRow {
@@ -805,7 +805,7 @@ fn collection_removal_work(conn: &Connection, user_id: i64, id: &str, mode: Remo
 
 /// First-touch budget for a logical key: owned minus locked, floored at 0
 /// (no inventory status => no budget).
-fn initial_budget(status: Option<&Value>) -> f64 {
+fn initial_budget(status: Option<&Map<String, Value>>) -> f64 {
     match status {
         Some(s) => {
             let owned = js_num_opt(s.get("owned_qty")).unwrap_or(0.0);
@@ -827,7 +827,7 @@ pub async fn handle_cheapest_printings(Path(id): Path<String>, State(st): State<
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     let headers: &HeaderMap = &parts.headers;
     match parse_body(headers, &bytes) {
@@ -944,7 +944,7 @@ pub async fn handle_printing(
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     let headers: &HeaderMap = &parts.headers;
     let body = match parse_body(headers, &bytes) {
@@ -1070,7 +1070,7 @@ pub async fn handle_remove_card(Path((id, card_id)): Path<(String, String)>, Sta
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     let headers: &HeaderMap = &parts.headers;
     match parse_body(headers, &bytes) {
