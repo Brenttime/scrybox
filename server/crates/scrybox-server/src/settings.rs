@@ -320,20 +320,29 @@ fn get_effective_settings(pool: &DbPool, env: &SettingsEnv) -> Result<Map<String
 type HttpsClient =
     Client<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, String>;
 
-fn https_client() -> &'static HttpsClient {
-    static CLIENT: OnceLock<HttpsClient> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()
-            // INFALLIBLE: hyper-rustls bundles the webpki-roots set the
-            // container's Node also uses; root loading cannot fail on the
-            // shipped image (and nothing networked works if it did).
-            .expect("native root certificates")
-            .https_or_http()
-            .enable_http1()
-            .build();
-        Client::builder(TokioExecutor::new()).build(https)
-    })
+/// Shared HTTP client, built lazily. `with_native_roots()` uses
+/// `rustls-native-certs` (Cargo.toml feature `rustls-native-certs`, NOT
+/// webpki-roots) and returns `Err` when the system trust store is missing or
+/// empty — a real possibility in a slim image, so the failure is propagated:
+/// `fetch_releases` errors, `check_for_update` returns `Err`, and the route
+/// answers `{check_failed:true}` exactly like Node does when the GitHub
+/// fetch throws. The `Mutex` keeps a failed build retryable (Node rebuilds
+/// the axios call per request); success overwrites once and is reused.
+fn https_client() -> Result<Arc<HttpsClient>, String> {
+    static CLIENT: OnceLock<Mutex<Option<Arc<HttpsClient>>>> = OnceLock::new();
+    let slot = CLIENT.get_or_init(|| Mutex::new(None));
+    if let Some(client) = slot.lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        return Ok(client);
+    }
+    let https = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_native_roots()
+        .map_err(|e| format!("settings: native root certificates unavailable: {e}"))?
+        .https_or_http()
+        .enable_http1()
+        .build();
+    let client = Arc::new(Client::builder(TokioExecutor::new()).build(https));
+    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&client));
+    Ok(client)
 }
 
 async fn fetch_releases(url: &str) -> Result<Value, String> {
@@ -342,7 +351,7 @@ async fn fetch_releases(url: &str) -> Result<Value, String> {
         .header("user-agent", "Scrybox")
         .body(String::new())
         .map_err(|e| format!("{url}: {e}"))?;
-    let res = tokio::time::timeout(FETCH_TIMEOUT, https_client().request(req))
+    let res = tokio::time::timeout(FETCH_TIMEOUT, https_client()?.request(req))
         .await
         .map_err(|_elapsed| format!("{url}: timeout"))?
         .map_err(|e| format!("{url}: {e}"))?;
@@ -547,23 +556,28 @@ async fn handle_put(st: &AppState, pool: Arc<DbPool>, req: Request) -> Response 
     // Destructure-gated arms: `x !== undefined` — an explicit null RUNS.
     let gated = |k: &str| -> Option<&Value> { body.get(k) };
 
-    macro_rules! run_arm {
-        ($res:expr) => {
-            if let Err(res) = $res {
-                return res;
-            }
-        };
-    }
+    // Each arm returns its own error Response (400/500) to short-circuit the
+    // route; ordering matches Node's sequential db.run callbacks.
     if let Some(v) = gated("price_refresh_days") {
-        run_arm!(apply_price_refresh_days(&conn, v));
+        if let Err(res) = apply_price_refresh_days(&conn, v) {
+            return res;
+        }
     }
-    run_arm!(apply_scan_flags(&conn, &body));
-    run_arm!(apply_moxfield_intervals(&conn, &body));
+    if let Err(res) = apply_scan_flags(&conn, &body) {
+        return res;
+    }
+    if let Err(res) = apply_moxfield_intervals(&conn, &body) {
+        return res;
+    }
     if let Some(v) = gated("setup_complete") {
-        run_arm!(apply_bool_flag(&conn, "setup_complete", v));
+        if let Err(res) = apply_setup_complete(&conn, v) {
+            return res;
+        }
     }
     if let Some(v) = gated("public_base_url") {
-        run_arm!(apply_public_base_url(&conn, v));
+        if let Err(res) = apply_public_base_url(&conn, v) {
+            return res;
+        }
     }
     match get_effective_settings(&pool, &env) {
         Ok(map) => json_response(StatusCode::OK, &map),
@@ -639,10 +653,10 @@ fn apply_moxfield_intervals(conn: &rusqlite::Connection, body: &Value) -> Result
     Ok(())
 }
 
-/// PUT arm: a truthiness-folded 0/1 flag column (`setup_complete`).
-fn apply_bool_flag(conn: &rusqlite::Connection, key: &str, v: &Value) -> Result<(), Response> {
+/// PUT arm: the truthiness-folded 0/1 `setup_complete` flag column.
+fn apply_setup_complete(conn: &rusqlite::Connection, v: &Value) -> Result<(), Response> {
     conn.execute(
-        &format!("UPDATE app_settings SET {key} = ?1 WHERE id = 1"),
+        "UPDATE app_settings SET setup_complete = ?1 WHERE id = 1",
         rusqlite::params![i64::from(truthy(v))],
     )
     .map_err(|e| internal_error("settings: setup_complete update", e))
