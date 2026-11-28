@@ -35,7 +35,8 @@
 //!   the parity battery fetch whole files). Honest gap, called out.
 use axum::body::Body;
 use axum::http::header;
-use axum::http::{HeaderMap, HeaderValue, Method, Parts, Response, StatusCode, Uri};
+use axum::http::response::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
 use axum::extract::Request;
 use axum::extract::State;
 use bytes::Bytes;

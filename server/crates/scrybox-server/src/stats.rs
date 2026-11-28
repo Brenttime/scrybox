@@ -1558,7 +1558,7 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
         // (E: Clone), outer Ok wraps the stored Result<Arc<StatsEntry>, String>.
         let entry = match res {
             Ok(Ok(e)) => Arc::clone(e),
-            Ok(Err(e)) => e.clone(),
+            Ok(Err(e)) => return Err(e.clone()),
             Err(e) => return Err(e),
         };
         Ok((false, entry))
@@ -1596,7 +1596,7 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
     let raw_len = entry.raw.len();
     let use_gzip = entry.gz.is_some() && wants_encoding(ae.as_deref(), "gzip", raw_len);
     let body_bytes: Bytes = match (&entry.gz, use_gzip) {
-        (Some(gz), true) => Arc::clone(gz),
+        (Some(gz), true) => gz.clone(),
         _ => entry.raw.clone(),
     };
 
