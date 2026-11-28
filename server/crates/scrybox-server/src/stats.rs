@@ -34,7 +34,9 @@ use axum::{
     response::Response,
 };
 use bytes::Bytes;
-use rusqlite::{types::Value as SqlValue, Connection, Row};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::Connection;
+use rusqlite::Row;
 use serde_json::{Map, Value};
 use tokio::sync::{OnceCell, Semaphore};
 
@@ -43,7 +45,7 @@ use crate::collection::{
     body_etag, etag_matches, gzip_bytes, json_num, resolve_card_price, sqlite_value, truthy,
     wants_encoding,
 };
-use crate::db::{DbPool, PoolConfig};
+use crate::db::DbPool;
 use crate::stats_sql::{AGGREGATE_SQL, DECK_ROWS_SQL, OWNERSHIP_SQL, RECENT_ADDED_SQL, TOP_VALUABLE_SQL};
 use crate::AppState;
 
@@ -1104,7 +1106,8 @@ pub fn spawn_boot_warm(state: &AppState) {
         .await
         {
             Ok(Some(u)) => u,
-            _ => return,
+            // Runtime-shutdown join failure or query failure: no warm targets.
+            Ok(None) | Err(_) => return,
         };
         for user_id in users.into_iter().take(BOOT_WARM_MAX_USERS) {
             let p = Arc::clone(&pool);
@@ -1130,8 +1133,11 @@ pub fn spawn_boot_warm(state: &AppState) {
             };
             // Join-or-build through the SAME single-flight slot as the
             // request path; a warm failure is silently left for the request
-            // path to retry (no backoff needed — this runs once).
-            let _ = slot.get_or_try_init(init).await;
+            // path to retry (no backoff needed — this runs once). Every arm
+            // is deliberately a no-op: the request path recomputes.
+            match slot.get_or_try_init(init).await {
+                Ok(Ok(_)) | Ok(Err(_)) | Err(_) => {}
+            }
             drop(guard);
         }
     });
@@ -1551,8 +1557,8 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
         // get_or_try_init nests: outer Err carries a clone of the init error
         // (E: Clone), outer Ok wraps the stored Result<Arc<StatsEntry>, String>.
         let entry = match res {
-            Ok(Ok(e)) => e.clone(),
-            Ok(Err(e)) => return Err(e.clone()),
+            Ok(Ok(e)) => Arc::clone(e),
+            Ok(Err(e)) => e.clone(),
             Err(e) => return Err(e),
         };
         Ok((false, entry))
@@ -1576,21 +1582,22 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
     // before res.json runs).
     if let Some(tag) = inm.as_deref() {
         if etag_matches(Some(tag), &entry.etag) {
+            // INFALLIBLE: static status/headers plus the hex-shaped body ETag
+            // (visible ASCII); Builder::body never fails for a Body::empty().
             return Response::builder()
                 .status(StatusCode::NOT_MODIFIED)
                 .header(header::ETAG, entry.etag.as_str())
                 .header("x-stats-cache", cache_header)
                 .body(Body::empty())
-                .unwrap();
+                .expect("valid response parts");
         }
     }
 
     let raw_len = entry.raw.len();
-    let use_gzip = wants_encoding(ae.as_deref(), "gzip", raw_len) && entry.gz.is_some();
-    let body_bytes: Bytes = if use_gzip {
-        entry.gz.clone().unwrap()
-    } else {
-        entry.raw.clone()
+    let use_gzip = entry.gz.is_some() && wants_encoding(ae.as_deref(), "gzip", raw_len);
+    let body_bytes: Bytes = match (&entry.gz, use_gzip) {
+        (Some(gz), true) => Arc::clone(gz),
+        _ => entry.raw.clone(),
     };
 
     let mut resp = Response::builder()
@@ -1601,7 +1608,9 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
     if use_gzip {
         resp = resp.header(header::CONTENT_ENCODING, "gzip").header(header::VARY, "Accept-Encoding");
     }
-    resp.body(Body::from(body_bytes)).unwrap()
+    // INFALLIBLE: static status/headers (the etag is hex-shaped, visible ASCII);
+    // Builder::body never fails for a body built from Bytes.
+    resp.body(Body::from(body_bytes)).expect("valid response parts")
 }
 
 // ---------------------------------------------------------------------------
