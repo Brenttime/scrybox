@@ -56,7 +56,9 @@
 //!   and runs BEFORE the try, but it is a plain response, not a throw.
 
 use axum::extract::{Path, Request, State};
-use axum::http::{header::HeaderMap, Method, StatusCode};
+use axum::http::header::HeaderMap;
+use axum::http::Method;
+use axum::http::StatusCode;
 use axum::response::Response;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
@@ -81,8 +83,8 @@ use crate::AppState;
 /// catch-all proxy (never a local 404/405).
 pub async fn route_users(State(st): State<AppState>, req: Request) -> Response {
     match req.method().clone() {
-        axum::http::Method::GET => handle_get(State(st), req).await,
-        axum::http::Method::POST => handle_post(State(st), req).await,
+        Method::GET => handle_get(State(st), req).await,
+        Method::POST => handle_post(State(st), req).await,
         _ => crate::collection_writes::unowned(st, req).await,
     }
 }
@@ -90,8 +92,8 @@ pub async fn route_users(State(st): State<AppState>, req: Request) -> Response {
 /// `/api/admin/users/:id` — PUT update + DELETE delete; other methods proxy.
 pub async fn route_user(State(st): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
     match req.method().clone() {
-        axum::http::Method::PUT => handle_put(State(st), id, req).await,
-        axum::http::Method::DELETE => handle_delete(State(st), id, req).await,
+        Method::PUT => handle_put(State(st), id, req).await,
+        Method::DELETE => handle_delete(State(st), id, req).await,
         _ => crate::collection_writes::unowned(st, req).await,
     }
 }
@@ -228,8 +230,96 @@ async fn handle_get(State(st): State<AppState>, req: Request) -> Response {
 // POST /api/admin/users — admin.js:162
 // ---------------------------------------------------------------------------
 
-async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
+/// Validated POST body fields (admin.js destructuring + validation gates).
+struct NewUserSpec {
+    /// `js_trim` + `toLowerCase` applied.
+    username: String,
+    password: String,
+    role: String,
+}
 
+/// admin.js:162 body gates: required strings, trim/length, role whitelist.
+/// Err carries the exact Node response for the failed gate.
+fn validate_new_user(body: &Value) -> Result<NewUserSpec, Response> {
+    let username = body.get("username");
+    let password = body.get("password");
+    if js_falsy(username) || js_falsy(password) {
+        return Err(json_error(StatusCode::BAD_REQUEST, "Username and password are required"));
+    }
+    // Non-string username/password: Node throws a TypeError in the
+    // async handler (fatal rejection). Documented divergence: a
+    // plain 500 keeps the process alive.
+    let Some(raw_name) = username.and_then(Value::as_str) else {
+        return Err(fail("POST username TypeError (divergence)", StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"));
+    };
+    let Some(raw_pass) = password.and_then(Value::as_str) else {
+        return Err(fail("POST password TypeError (divergence)", StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"));
+    };
+    let clean_username = js_trim(raw_name).to_lowercase();
+    if js_len(&clean_username) < 3 {
+        return Err(json_error(StatusCode::BAD_REQUEST, "Username must be at least 3 characters"));
+    }
+    if js_len(raw_pass) < 8 {
+        return Err(json_error(StatusCode::BAD_REQUEST, "Password must be at least 8 characters"));
+    }
+    // Destructure default `role = 'member'` fires ONLY on undefined;
+    // an explicit null stays null → fails the !== 'member' && !==
+    // 'admin' pair → 400.
+    let role = match body.get("role") {
+        None => "member".to_string(),
+        Some(Value::String(r)) if r == "member" || r == "admin" => r.clone(),
+        _ => return Err(json_error(StatusCode::BAD_REQUEST, "Invalid role specification")),
+    };
+    Ok(NewUserSpec { username: clean_username, password: raw_pass.to_string(), role })
+}
+
+/// Node's pre-insert existence SELECT: duplicate → 400, lookup failure is
+/// the route-catch 500. Synchronous so the pooled connection is never held
+/// across an await (rusqlite::Connection is !Send; an async fn borrowing it
+/// across the PBKDF2 hop would make the handler future non-Send and axum
+/// would reject it as a Handler).
+fn username_available(conn: &rusqlite::Connection, username: &str) -> Result<(), Response> {
+    const FAILED: &str = "Failed to create user";
+    match get_row_map(conn, "SELECT id FROM users WHERE username = ?", &[SqlValue::Text(username.to_string())]) {
+        Ok(Some(_)) => Err(json_error(StatusCode::BAD_REQUEST, "Username is already taken")),
+        Ok(None) => Ok(()),
+        Err(e) => {
+            tracing::error!(error = ?e, "admin_users POST lookup");
+            Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED))
+        }
+    }
+}
+
+/// The expensive PBKDF2 hash, run off the connection (statement order vs
+/// Node — SELECT, hash, INSERT — is kept by the caller re-acquiring the
+/// connection after this await).
+async fn hash_new_password(p: &str) -> Result<String, Response> {
+    const FAILED: &str = "Failed to create user";
+    let pass_for_hash = p.to_string();
+    tokio::task::spawn_blocking(move || hash_password(&pass_for_hash))
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "admin_users POST hash");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
+        })
+}
+
+/// The INSERT, on a freshly acquired pooled connection.
+fn insert_user_row(conn: &rusqlite::Connection, spec: &NewUserSpec, hashed: &str) -> Result<(), Response> {
+    const FAILED: &str = "Failed to create user";
+    let share_token = random_hex(16);
+    conn.execute(
+        "INSERT INTO users (username, password_hash, role, share_token, share_enabled) VALUES (?, ?, ?, ?, ?)",
+        rusqlite::params![spec.username, hashed, spec.role, share_token, 0],
+    )
+    .map(drop)
+    .map_err(|e| {
+        tracing::error!(error = %e, "admin_users POST insert");
+        json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
+    })
+}
+
+async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     // body-parser BEFORE auth (server.js mount order).
     let (parts, bytes, oversize) = crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
@@ -237,46 +327,18 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
         return crate::collection_writes::too_large();
     }
     match parse_body(&parts.headers, &bytes) {
-        BodyOutcome::TooLarge => return too_large(),
-        BodyOutcome::Invalid => return internal_error(),
+        BodyOutcome::TooLarge => too_large(),
+        BodyOutcome::Invalid => internal_error(),
         BodyOutcome::Parsed(body) => {
             let headers = parts.headers.clone();
             let method = parts.method.clone();
             let _req2 = rebuild(parts, &bytes);
-            let user = match authorize(&st, &pool, &headers, &method, false, "/api/admin/users").await {
-                Ok(u) => u,
+            if let Err(res) = authorize(&st, &pool, &headers, &method, false, "/api/admin/users").await {
+                return res;
+            }
+            let spec = match validate_new_user(&body) {
+                Ok(s) => s,
                 Err(res) => return res,
-            };
-            let _ = &user;
-
-            let username = body.get("username");
-            let password = body.get("password");
-            if js_falsy(username) || js_falsy(password) {
-                return json_error(StatusCode::BAD_REQUEST, "Username and password are required");
-            }
-            // Non-string username/password: Node throws a TypeError in the
-            // async handler (fatal rejection). Documented divergence: a
-            // plain 500 keeps the process alive.
-            let Some(raw_name) = username.and_then(Value::as_str) else {
-                return fail("POST username TypeError (divergence)", StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
-            };
-            let Some(raw_pass) = password.and_then(Value::as_str) else {
-                return fail("POST password TypeError (divergence)", StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
-            };
-            let clean_username = js_trim(raw_name).to_lowercase();
-            if js_len(&clean_username) < 3 {
-                return json_error(StatusCode::BAD_REQUEST, "Username must be at least 3 characters");
-            }
-            if js_len(raw_pass) < 8 {
-                return json_error(StatusCode::BAD_REQUEST, "Password must be at least 8 characters");
-            }
-            // Destructure default `role = 'member'` fires ONLY on undefined;
-            // an explicit null stays null → fails the !== 'member' && !==
-            // 'admin' pair → 400.
-            let role_val = match body.get("role") {
-                None => "member",
-                Some(Value::String(r)) if r == "member" || r == "admin" => r.as_str(),
-                _ => return json_error(StatusCode::BAD_REQUEST, "Invalid role specification"),
             };
             let conn = match pool.get() {
                 Ok(c) => c,
@@ -286,38 +348,33 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
                 }
             };
             // --- route try { } catch → 'Failed to create user' ---
-            match get_row_map(&conn, "SELECT id FROM users WHERE username = ?", &[SqlValue::Text(clean_username.clone())]) {
-                Ok(Some(_)) => return json_error(StatusCode::BAD_REQUEST, "Username is already taken"),
-                Ok(None) => {}
-                Err(e) => {
-                    tracing::error!(error = ?e, "admin_users POST lookup");
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create user");
-                }
+            if let Err(res) = username_available(&conn, &spec.username) {
+                return res;
             }
-            let pass_for_hash = raw_pass.to_string();
-            let hashed = match tokio::task::spawn_blocking(move || hash_password(&pass_for_hash)).await {
+            // Release the connection for the ~200 ms PBKDF2 hop (Node runs
+            // each statement on its own pooled connection anyway), then
+            // re-acquire for the INSERT: same SELECT → hash → INSERT order.
+            drop(conn);
+            let hashed = match hash_new_password(&spec.password).await {
                 Ok(h) => h,
+                Err(res) => return res,
+            };
+            let conn = match pool.get() {
+                Ok(c) => c,
                 Err(e) => {
-                    tracing::error!(error = %e, "admin_users POST hash");
+                    tracing::error!(error = %e, "admin_users POST pool");
                     return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create user");
                 }
             };
-            let share_token = random_hex(16);
-            match conn.execute(
-                "INSERT INTO users (username, password_hash, role, share_token, share_enabled) VALUES (?, ?, ?, ?, ?)",
-                rusqlite::params![clean_username, hashed, role_val, share_token, 0],
-            ) {
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::error!(error = %e, "admin_users POST insert");
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create user");
-                }
+            if let Err(res) = insert_user_row(&conn, &spec, &hashed) {
+                return res;
             }
+            let username = &spec.username;
             json_response(
                 StatusCode::CREATED,
                 &Value::Object(Map::from_iter([(
                     "message".to_string(),
-                    Value::String(format!("User \"{}\" created successfully.", clean_username)),
+                    Value::String(format!("User \"{username}\" created successfully.")),
                 )])),
             )
         }
@@ -328,6 +385,64 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
 // PUT /api/admin/users/:id — admin.js:201
 // ---------------------------------------------------------------------------
 
+/// PUT password arm: hash + UPDATE, committed BEFORE the role arm validates
+/// (Node's separate autocommit db.runs). Errors are the route-catch 500.
+/// Owns its pooled connection: the ~200 ms PBKDF2 hop must not run while
+/// the caller holds one (rusqlite::Connection is !Send).
+async fn apply_password_update(pool: &std::sync::Arc<DbPool>, pw: &str, id: &str) -> Result<(), Response> {
+    const FAILED: &str = "Failed to update user";
+    if js_len(pw) < 8 {
+        return Err(json_error(StatusCode::BAD_REQUEST, "Password must be at least 8 characters"));
+    }
+    let pw_owned = pw.to_string();
+    let hashed = match tokio::task::spawn_blocking(move || hash_password(&pw_owned)).await {
+        Ok(h) => h,
+        Err(e) => {
+            tracing::error!(error = %e, "admin_users PUT hash");
+            return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED));
+        }
+    };
+    let conn = match pool.get() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "admin_users PUT pool");
+            return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED));
+        }
+    };
+    conn.execute(
+        "UPDATE users SET password_hash = ? WHERE id = ?",
+        rusqlite::params![hashed, id],
+    )
+    .map(drop)
+    .map_err(|e| {
+        tracing::error!(error = %e, "admin_users PUT password");
+        json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
+    })
+}
+
+/// PUT role arm: whitelist, self-demotion guard, UPDATE.
+fn apply_role_update(conn: &rusqlite::Connection, body: &Value, id: &str, actor_id: i64) -> Result<(), Response> {
+    const FAILED: &str = "Failed to update user";
+    let role = match body.get("role") {
+        Some(Value::String(r)) if r == "member" || r == "admin" => r.clone(),
+        _ => return Err(json_error(StatusCode::BAD_REQUEST, "Invalid role")),
+    };
+    if js_parse_int_v(Some(&Value::String(id.to_string()))) == Some(actor_id) && role != "admin" {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "You cannot demote yourself from Administrator role.",
+        ));
+    }
+    if let Err(e) = conn.execute(
+        "UPDATE users SET role = ? WHERE id = ?",
+        rusqlite::params![role, id],
+    ) {
+        tracing::error!(error = %e, "admin_users PUT role");
+        return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED));
+    }
+    Ok(())
+}
+
 async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Response {
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let (parts, bytes, oversize) = crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
@@ -335,8 +450,8 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
         return crate::collection_writes::too_large();
     }
     match parse_body(&parts.headers, &bytes) {
-        BodyOutcome::TooLarge => return too_large(),
-        BodyOutcome::Invalid => return internal_error(),
+        BodyOutcome::TooLarge => too_large(),
+        BodyOutcome::Invalid => internal_error(),
         BodyOutcome::Parsed(body) => {
             let headers = parts.headers.clone();
             let method = parts.method.clone();
@@ -345,27 +460,29 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
                 Ok(u) => u,
                 Err(res) => return res,
             };
-            let conn = match pool.get() {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::error!(error = %e, "admin_users PUT pool");
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
-                }
-            };
             // --- route try { } catch → 'Failed to update user' ---
-            let target = match get_row_map(
-                &conn,
-                "SELECT id, username, role FROM users WHERE id = ?",
-                &[SqlValue::Text(id.clone())],
-            ) {
-                Ok(Some(t)) => t,
-                Ok(None) => return json_error(StatusCode::NOT_FOUND, "User not found"),
-                Err(e) => {
-                    tracing::error!(error = ?e, "admin_users PUT lookup");
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
-                }
-            };
-            let _ = &target; // Node reads it only for the 404 gate
+            {
+                let conn = match pool.get() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::error!(error = %e, "admin_users PUT pool");
+                        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
+                    }
+                };
+                let target = match get_row_map(
+                    &conn,
+                    "SELECT id, username, role FROM users WHERE id = ?",
+                    &[SqlValue::Text(id.clone())],
+                ) {
+                    Ok(Some(t)) => t,
+                    Ok(None) => return json_error(StatusCode::NOT_FOUND, "User not found"),
+                    Err(e) => {
+                        tracing::error!(error = ?e, "admin_users PUT lookup");
+                        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
+                    }
+                };
+                let _ = &target; // Node reads it only for the 404 gate
+            }
             // password !== undefined gate: an explicit null RUNS the arm.
             if let Some(pw) = body.get("password") {
                 let Some(pw) = pw.as_str() else {
@@ -373,42 +490,23 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
                     // land in Node's route catch.
                     return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
                 };
-                if js_len(pw) < 8 {
-                    return json_error(StatusCode::BAD_REQUEST, "Password must be at least 8 characters");
-                }
-                let pw_owned = pw.to_string();
-                let hashed = match tokio::task::spawn_blocking(move || hash_password(&pw_owned)).await {
-                    Ok(h) => h,
-                    Err(e) => {
-                        tracing::error!(error = %e, "admin_users PUT hash");
-                        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
-                    }
-                };
-                if let Err(e) = conn.execute(
-                    "UPDATE users SET password_hash = ? WHERE id = ?",
-                    rusqlite::params![hashed, id],
-                ) {
-                    tracing::error!(error = %e, "admin_users PUT password");
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
+                // Each arm owns its pooled connection: rusqlite::Connection
+                // is !Send and the arm awaits the PBKDF2 spawn_blocking hop
+                // (autocommit arms anyway — Node used separate db.run calls).
+                if let Err(res) = apply_password_update(&pool, pw, &id).await {
+                    return res;
                 }
             }
             if body.get("role").is_some() {
-                let role = match body.get("role") {
-                    Some(Value::String(r)) if r == "member" || r == "admin" => r.as_str(),
-                    _ => return json_error(StatusCode::BAD_REQUEST, "Invalid role"),
+                let conn = match pool.get() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        tracing::error!(error = %e, "admin_users PUT pool");
+                        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
+                    }
                 };
-                if js_parse_int_v(Some(&Value::String(id.clone()))) == Some(user.id) && role != "admin" {
-                    return json_error(
-                        StatusCode::BAD_REQUEST,
-                        "You cannot demote yourself from Administrator role.",
-                    );
-                }
-                if let Err(e) = conn.execute(
-                    "UPDATE users SET role = ? WHERE id = ?",
-                    rusqlite::params![role, id],
-                ) {
-                    tracing::error!(error = %e, "admin_users PUT role");
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update user");
+                if let Err(res) = apply_role_update(&conn, &body, &id, user.id) {
+                    return res;
                 }
             }
             json_response(
@@ -425,6 +523,99 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
 // ---------------------------------------------------------------------------
 // DELETE /api/admin/users/:id — admin.js:238
 // ---------------------------------------------------------------------------
+
+/// The BEGIN IMMEDIATE transaction body (withDedicatedSqliteTransaction
+/// twin): the 404/409/vanished sentinels ride out as SQLITE_CONSTRAINT
+/// errors tagged by message; the three DELETE executes propagate with `?`.
+fn delete_user_tx(conn: &rusqlite::Connection, id: &str) -> Result<String, rusqlite::Error> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let rollback = || {
+        // Node's transaction helper ignores the rollback error; a second
+        // ROLLBACK after an explicit one is a harmless no-op.
+        if conn.execute_batch("ROLLBACK").is_err() {
+            tracing::debug!("admin_users DELETE: rollback no-op (tx already closed)");
+        }
+    };
+    let target = match get_row_map(
+        conn,
+        "SELECT id, username FROM users WHERE id = ?",
+        &[SqlValue::Text(id.to_string())],
+    ) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            rollback();
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+                Some("404".into()),
+            ));
+        }
+        Err(e) => {
+            rollback();
+            return Err(werr(e));
+        }
+    };
+    let username = target.get("username").map(|v| js_to_string(Some(v))).unwrap_or_default();
+    let checked = match get_row_map(
+        conn,
+        "SELECT COUNT(*) AS count FROM decks WHERE user_id = ? AND checked_out = 1",
+        &[SqlValue::Text(id.to_string())],
+    ) {
+        Ok(Some(c)) => c,
+        Ok(None) => Map::new(),
+        Err(e) => {
+            rollback();
+            return Err(werr(e));
+        }
+    };
+    let checked_count = checked.get("count").and_then(Value::as_i64).unwrap_or(0);
+    if checked_count > 0 {
+        rollback();
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+            Some("409".into()),
+        ));
+    }
+    conn.execute("DELETE FROM sessions WHERE user_id = ?", rusqlite::params![id])?;
+    conn.execute("DELETE FROM collection WHERE user_id = ?", rusqlite::params![id])?;
+    let deleted = conn.execute("DELETE FROM users WHERE id = ?", rusqlite::params![id])?;
+    if deleted != 1 {
+        rollback();
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+            Some("vanished".into()),
+        ));
+    }
+    conn.execute_batch("COMMIT")?;
+    Ok(username)
+}
+
+/// Map the transaction result (or sentinel error) to Node's responses.
+fn delete_outcome(result: Result<String, rusqlite::Error>) -> Response {
+    match result {
+        Ok(username) => json_response(
+            StatusCode::OK,
+            &Value::Object(Map::from_iter([(
+                "message".to_string(),
+                Value::String(format!(
+                    "User \"{username}\" and all their card collections have been permanently deleted."
+                )),
+            )])),
+        ),
+        Err(e) => match e {
+            rusqlite::Error::SqliteFailure(_, Some(tag)) if tag == "404" => {
+                json_error(StatusCode::NOT_FOUND, "User not found")
+            }
+            rusqlite::Error::SqliteFailure(_, Some(tag)) if tag == "409" => json_error(
+                StatusCode::CONFLICT,
+                "Check in all of this user's decks before deleting their account.",
+            ),
+            other => {
+                tracing::error!(error = %other, "admin_users DELETE tx");
+                json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to delete user")
+            }
+        },
+    }
+}
 
 async fn handle_delete(State(st): State<AppState>, id: String, req: Request) -> Response {
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
@@ -452,71 +643,12 @@ async fn handle_delete(State(st): State<AppState>, id: String, req: Request) -> 
     // ⇒ deleting the user CASCADES their decks/deck_cards (the sessions and
     // collection deletes Node runs explicitly are then double-safety). The
     // pragma is restored before the pooled connection returns to the pool.
-    let restore = || {
-        let _ = conn.execute_batch("PRAGMA foreign_keys = OFF;");
-    };
     if conn.execute_batch("PRAGMA foreign_keys = ON;").is_err() {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED);
     }
-    let result = (|| -> Result<String, rusqlite::Error> {
-        conn.execute_batch("BEGIN IMMEDIATE")?;
-        let rollback = || {
-            let _ = conn.execute_batch("ROLLBACK");
-        };
-        let target = match get_row_map(
-            &conn,
-            "SELECT id, username FROM users WHERE id = ?",
-            &[SqlValue::Text(id.clone())],
-        ) {
-            Ok(Some(t)) => t,
-            Ok(None) => {
-                rollback();
-                return Err(rusqlite::Error::SqliteFailure(
-                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                    Some("404".into()),
-                ));
-            }
-            Err(e) => {
-                rollback();
-                return Err(werr(e));
-            }
-        };
-        let username = target.get("username").map(|v| js_to_string(Some(v))).unwrap_or_default();
-        let checked = match get_row_map(
-            &conn,
-            "SELECT COUNT(*) AS count FROM decks WHERE user_id = ? AND checked_out = 1",
-            &[SqlValue::Text(id.clone())],
-        ) {
-            Ok(Some(c)) => c,
-            Ok(None) => Map::new(),
-            Err(e) => {
-                rollback();
-                return Err(werr(e));
-            }
-        };
-        let checked_count = checked.get("count").and_then(Value::as_i64).unwrap_or(0);
-        if checked_count > 0 {
-            rollback();
-            return Err(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some("409".into()),
-            ));
-        }
-        conn.execute("DELETE FROM sessions WHERE user_id = ?", rusqlite::params![id])?;
-        conn.execute("DELETE FROM collection WHERE user_id = ?", rusqlite::params![id])?;
-        let deleted = conn.execute("DELETE FROM users WHERE id = ?", rusqlite::params![id])?;
-        if deleted != 1 {
-            rollback();
-            return Err(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some("vanished".into()),
-            ));
-        }
-        conn.execute_batch("COMMIT")?;
-        Ok(username)
-    })();
-    // The three DELETE executes above propagate with `?` and cannot call
-    // rollback() at the site. A RAISE(ABORT) trigger (or any statement
+    let result = delete_user_tx(&conn, &id);
+    // The three DELETE executes inside the tx propagate with `?` and cannot
+    // call rollback() at the site. A RAISE(ABORT) trigger (or any statement
     // error) aborts just THAT statement — the BEGIN IMMEDIATE transaction
     // stays open — and returning that pooled connection to the r2d2 pool
     // while it still holds the WAL write lock deadlocks every later writer
@@ -524,33 +656,11 @@ async fn handle_delete(State(st): State<AppState>, id: String, req: Request) -> 
     // Node's withDedicatedSqliteTransaction always ROLLBACKs in its catch;
     // mirror that here. An extra ROLLBACK when a path already rolled back
     // is a harmless no-op error, swallowed like the others.
-    if result.is_err() {
-        let _ = conn.execute_batch("ROLLBACK");
+    if result.is_err() && conn.execute_batch("ROLLBACK").is_err() {
+        tracing::debug!("admin_users DELETE: post-tx rollback no-op (tx already closed)");
     }
-    restore();
-    match result {
-        Ok(username) => json_response(
-            StatusCode::OK,
-            &Value::Object(Map::from_iter([(
-                "message".to_string(),
-                Value::String(format!(
-                    "User \"{}\" and all their card collections have been permanently deleted.",
-                    username
-                )),
-            )])),
-        ),
-        Err(e) => match e {
-            rusqlite::Error::SqliteFailure(_, Some(tag)) if tag == "404" => {
-                json_error(StatusCode::NOT_FOUND, "User not found")
-            }
-            rusqlite::Error::SqliteFailure(_, Some(tag)) if tag == "409" => json_error(
-                StatusCode::CONFLICT,
-                "Check in all of this user's decks before deleting their account.",
-            ),
-            other => {
-                tracing::error!(error = %other, "admin_users DELETE tx");
-                json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
-            }
-        },
+    if conn.execute_batch("PRAGMA foreign_keys = OFF;").is_err() {
+        tracing::debug!("admin_users DELETE: pragma restore failed");
     }
+    delete_outcome(result)
 }
