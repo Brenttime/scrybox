@@ -589,6 +589,7 @@ fn apply_price_refresh_days(conn: &rusqlite::Connection, v: &Value) -> Result<()
         rusqlite::params![n as i64],
     )
     .map_err(|e| internal_error("settings: price refresh update", e))
+    .map(|_| ())
 }
 
 /// PUT arms: the four `scan_exclude_*` booleans (Node writes each accepted
@@ -645,6 +646,7 @@ fn apply_bool_flag(conn: &rusqlite::Connection, key: &str, v: &Value) -> Result<
         rusqlite::params![i64::from(truthy(v))],
     )
     .map_err(|e| internal_error("settings: setup_complete update", e))
+    .map(|_| ())
 }
 
 /// PUT arm: `public_base_url` — trim, http(s) scheme gate on the truthy
@@ -676,6 +678,7 @@ fn apply_public_base_url(conn: &rusqlite::Connection, v: &Value) -> Result<(), R
         rusqlite::params![cleaned],
     )
     .map_err(|e| internal_error("settings: public_base_url update", e))
+    .map(|_| ())
 }
 
 /// express.json(strict) twin for the PUT: only application/json bodies

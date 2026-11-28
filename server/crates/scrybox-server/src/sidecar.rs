@@ -297,7 +297,7 @@ fn card_image_url(obj: Option<&Map<String, Value>>, fobj: Option<&Map<String, Va
     ["normal", "large", "small"]
         .iter()
         .find_map(|k| img.get(*k).filter(|v| truthy(Some(v))).cloned())
-        .map(str_of)
+        .map(|v| str_of(&v))
         .unwrap_or_default()
 }
 
@@ -665,6 +665,7 @@ struct NamesPage {
 
 /// Whether the names-walk page request carries `include_multilingual=true`
 /// (the non-English leg of langSearch's scoping).
+#[derive(Clone, Copy)]
 enum Multilingual {
     Include,
     Omit,
