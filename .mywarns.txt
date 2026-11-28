@@ -1,0 +1,114 @@
+marketplace.rs:3: clippy::doc_lazy_continuation — doc list item without indentation
+marketplace.rs:3: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:6: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:11: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:11: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:11: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:12: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:18: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:23: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:26: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:28: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:33: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:36: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:40: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:40: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:41: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:106: clippy::fn_params_excessive_bools — more than 0 bools in function parameters
+marketplace.rs:138: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:171: unused_qualifications — unnecessary qualification
+marketplace.rs:185: clippy::map_err_ignore — `map_err(|_|...` wildcard pattern discards the original error
+marketplace.rs:192: clippy::redundant_closure_for_method_calls — redundant closure
+marketplace.rs:225: clippy::format_push_string — `format!(..)` appended to existing `String`
+marketplace.rs:322: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:326: clippy::manual_let_else — this could be rewritten as `let...else`
+marketplace.rs:363: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:369: clippy::map_unwrap_or — called `map(<f>).unwrap_or(<a>)` on an `Option` value
+marketplace.rs:388: clippy::redundant_closure_for_method_calls — redundant closure
+marketplace.rs:394: clippy::excessive_nesting — this block is too nested
+marketplace.rs:472: clippy::map_unwrap_or — called `map(<f>).unwrap_or(false)` on an `Option` value
+marketplace.rs:634: clippy::question_mark — this `match` expression can be replaced with `?`
+marketplace.rs:647: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:654: clippy::map_unwrap_or — called `map(<f>).unwrap_or(<a>)` on an `Option` value
+marketplace.rs:659: clippy::items_after_statements — adding items after statements is confusing, since items exist from the start of the scope
+marketplace.rs:733: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:736: clippy::too_many_lines — this function has too many lines (149/60)
+marketplace.rs:736: clippy::fn_params_excessive_bools — more than 0 bools in function parameters
+marketplace.rs:741: clippy::redundant_closure_for_method_calls — redundant closure
+marketplace.rs:742: clippy::assigning_clones — assigning the result of `Clone::clone()` may be inefficient
+marketplace.rs:749: clippy::assigning_clones — assigning the result of `Clone::clone()` may be inefficient
+marketplace.rs:757: clippy::explicit_iter_loop — it is more concise to loop over references to containers instead of using explicit iteration me
+marketplace.rs:809: clippy::map_unwrap_or — called `map(<f>).unwrap_or(false)` on an `Option` value
+marketplace.rs:866: clippy::map_unwrap_or — called `map(<f>).unwrap_or(<a>)` on an `Option` value
+marketplace.rs:1056: clippy::manual_let_else — this could be rewritten as `let...else`
+marketplace.rs:1083: clippy::single_match — you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let
+marketplace.rs:1085: clippy::excessive_nesting — this block is too nested
+marketplace.rs:1197: clippy::too_many_lines — this function has too many lines (100/60)
+marketplace.rs:1203: unused_qualifications — unnecessary qualification
+marketplace.rs:1224: clippy::cognitive_complexity — the function has a cognitive complexity of (36/20)
+marketplace.rs:1263: clippy::bool_to_int_with_if — boolean to int conversion using if
+marketplace.rs:1275: clippy::bool_to_int_with_if — boolean to int conversion using if
+marketplace.rs:1312: clippy::too_many_lines — this function has too many lines (93/60)
+marketplace.rs:1372: clippy::clone_on_ref_ptr — using `.clone()` on a ref-counted pointer
+marketplace.rs:1433: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:1469: clippy::redundant_closure_for_method_calls — redundant closure
+marketplace.rs:1477: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:1479: clippy::fn_params_excessive_bools — more than 0 bools in function parameters
+marketplace.rs:1519: clippy::map_unwrap_or — called `map(<f>).unwrap_or_else(<g>)` on an `Option` value
+marketplace.rs:1552: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:1552: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:1554: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:1555: clippy::fn_params_excessive_bools — more than 0 bools in function parameters
+marketplace.rs:1562: clippy::if_not_else — unnecessary boolean `not` operation
+marketplace.rs:1576: clippy::single_match_else — you seem to be trying to use `match` for destructuring a single pattern. Consider using `if let
+marketplace.rs:1651: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:1654: clippy::too_many_lines — this function has too many lines (180/60)
+marketplace.rs:1654: clippy::fn_params_excessive_bools — more than 0 bools in function parameters
+marketplace.rs:1687: clippy::clone_on_ref_ptr — using `.clone()` on a ref-counted pointer
+marketplace.rs:1689: clippy::cognitive_complexity — the function has a cognitive complexity of (36/20)
+marketplace.rs:1711: clippy::map_unwrap_or — called `map(<f>).unwrap_or(<a>)` on an `Option` value
+marketplace.rs:1806: clippy::explicit_iter_loop — it is more concise to loop over references to containers instead of using explicit iteration me
+marketplace.rs:1808: clippy::map_unwrap_or — called `map(<f>).unwrap_or(<a>)` on an `Option` value
+marketplace.rs:1887: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:1890: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:1896: clippy::large_enum_variant — large size difference between variants
+marketplace.rs:1902: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:1903: clippy::doc_markdown — item in documentation is missing backticks
+marketplace.rs:1906: clippy::cognitive_complexity — the function has a cognitive complexity of (30/20)
+marketplace.rs:1906: clippy::too_many_lines — this function has too many lines (288/60)
+marketplace.rs:1931: clippy::manual_clamp — clamp-like pattern without using clamp function
+marketplace.rs:1952: clippy::items_after_statements — adding items after statements is confusing, since items exist from the start of the scope
+marketplace.rs:1954: clippy::clone_on_ref_ptr — using `.clone()` on a ref-counted pointer
+marketplace.rs:1961: clippy::clone_on_ref_ptr — using `.clone()` on a ref-counted pointer
+marketplace.rs:1967: clippy::cognitive_complexity — the function has a cognitive complexity of (62/20)
+marketplace.rs:1995: clippy::map_unwrap_or — called `map(<f>).unwrap_or(<a>)` on an `Option` value
+marketplace.rs:2009: clippy::excessive_nesting — this block is too nested
+marketplace.rs:2011: clippy::excessive_nesting — this block is too nested
+marketplace.rs:2065: clippy::items_after_statements — adding items after statements is confusing, since items exist from the start of the scope
+marketplace.rs:2065: clippy::large_enum_variant — large size difference between variants
+marketplace.rs:2080: clippy::excessive_nesting — this block is too nested
+marketplace.rs:2082: clippy::comparison_to_empty — comparison to empty slice
+marketplace.rs:2091: clippy::unnested_or_patterns — unnested or-patterns
+marketplace.rs:2091: clippy::excessive_nesting — this block is too nested
+marketplace.rs:2105: clippy::semicolon_if_nothing_returned — consider adding a `;` to the last statement for consistent formatting
+marketplace.rs:2108: clippy::semicolon_if_nothing_returned — consider adding a `;` to the last statement for consistent formatting
+marketplace.rs:2118: clippy::unnested_or_patterns — unnested or-patterns
+marketplace.rs:2118: clippy::excessive_nesting — this block is too nested
+marketplace.rs:2124: clippy::excessive_nesting — this block is too nested
+marketplace.rs:2137: clippy::excessive_nesting — this block is too nested
+marketplace.rs:2137: unused_mut — variable does not need to be mutable
+marketplace.rs:2146: clippy::excessive_nesting — this block is too nested
+marketplace.rs:2160: clippy::map_unwrap_or — called `map(<f>).unwrap_or(<a>)` on an `Option` value
+marketplace.rs:2166: clippy::excessive_nesting — this block is too nested
+marketplace.rs:2208: clippy::items_after_statements — adding items after statements is confusing, since items exist from the start of the scope
+marketplace.rs:2257: clippy::too_many_lines — this function has too many lines (95/60)
+marketplace.rs:2262: clippy::result_large_err — the `Err`-variant returned from this function is very large
+marketplace.rs:2276: clippy::clone_on_ref_ptr — using `.clone()` on a ref-counted pointer
+marketplace.rs:2387: unused_qualifications — unnecessary qualification
+marketplace.rs:2389: let_underscore_drop — non-binding let on a type that has a destructor
+marketplace.rs:2426: clippy::too_many_lines — this function has too many lines (62/60)
+marketplace.rs:2430: unused_qualifications — unnecessary qualification
+marketplace.rs:2432: let_underscore_drop — non-binding let on a type that has a destructor
+marketplace.rs:2479: clippy::float_cmp — strict comparison of `f32` or `f64`
+marketplace.rs:2495: clippy::explicit_iter_loop — it is more concise to loop over references to containers instead of using explicit iteration me
+TOTAL 113
