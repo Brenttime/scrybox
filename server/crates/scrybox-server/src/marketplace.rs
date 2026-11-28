@@ -1,6 +1,5 @@
 //! Port of the MARKETPLACE group from `backend/src/routes/marketplaceOrders.js`
-//! + `backend/src/utils/marketplaceOrders.js` (Lane A iter-41,
-//! RUST_ROUTES=`marketplace`):
+//! + `backend/src/utils/marketplaceOrders.js` (Lane A iter-41 route group):
 //!   GET  /api/marketplace/accounts        -> masked per-provider status
 //!   PUT  /api/marketplace/accounts        -> save/clear one provider's credentials
 //!   GET  /api/marketplace/recent/:source  -> picker list (ManaPool)

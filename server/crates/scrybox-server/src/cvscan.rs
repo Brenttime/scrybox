@@ -1,6 +1,6 @@
 //! Lane B unit 6b: cvScan.js twin — the CollectorVision scan pipeline
 //! (cornelius corners → dewarp → milo embed → cosine sweep) plus
-//! POST /api/scan-match (routes/collection.js:279), behind RUST_ROUTES=scan_match.
+//! POST /api/scan-match (routes/collection.js:279).
 //!
 //! Faithful port of backend/src/cvScan.js as verified against disk this
 //! iteration (terminal cat — the file's internals are pinned by the harness

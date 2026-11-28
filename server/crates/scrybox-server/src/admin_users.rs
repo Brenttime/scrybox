@@ -1,5 +1,5 @@
 //! Port of the ADMIN USERS group from `backend/src/routes/admin.js`
-//! (Lane A iter-40, RUST_ROUTES=`admin_users`):
+//! (Lane A iter-40):
 //!   GET    /api/admin/users
 //!   POST   /api/admin/users
 //!   PUT    /api/admin/users/:id

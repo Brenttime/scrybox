@@ -1,6 +1,6 @@
 //! Rust port of the ManaBox sync (Lane B unit 3b): `backend/src/utils/manaboxSync.js`
 //! (pure planning) and `backend/src/routes/manaboxSync.js` (the four
-//! /api/manabox-sync endpoints). Gated by `RUST_ROUTES=manabox_backup`.
+//! /api/manabox-sync endpoints).
 //!
 //! Planning rules (docs/manabox-sync.md, mirrored in the Node comments):
 //! - Owned = rows whose Binder Type is binder or deck. Lists are never owned;

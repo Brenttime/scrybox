@@ -1,7 +1,6 @@
 //! Lane B unit 6c: catalog.js twin — the local scan-catalog build engine
 //! (cache phase via cardSets, embed phase via milo on ort) plus the four
-//! admin build-control routes and the weekly auto-update job behind
-//! `RUST_ROUTES=catalog_build`:
+//! admin build-control routes and the weekly auto-update job:
 //!
 //!   GET  /api/admin/catalogs          list + progress + last
 //!   GET  /api/admin/catalogs/progress in-memory counters only

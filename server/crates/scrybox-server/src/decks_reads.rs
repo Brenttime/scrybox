@@ -1,6 +1,6 @@
 //! Native port of the deck READ routes from `backend/src/routes/decks.js`:
 //! `GET /` (deck list), `GET /:id` (deck detail) and `GET /:id/locations`
-//! (checkout coverage). Mounted under the `decks_reads` name in RUST_ROUTES;
+//! (checkout coverage). Mounted as the `decks_reads` route group;
 //! everything else on /api/decks (POSTs, checkout/return, combos, synergy,
 //! register-collection) stays proxied to Node untouched. PUT/DELETE on the
 //! shared shapes delegate to `decks_writes` when that group is owned

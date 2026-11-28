@@ -798,7 +798,7 @@ pub fn app(state: AppState) -> Router {
         router
     };
     // Lane B unit 6c: catalog_build = the admin build-control group +
-    // modelAssets (RUST_ROUTES=catalog_build). The catch-all proxies these
+    // modelAssets (catalog_build group). The catch-all proxies these
     // paths while the group is off, so Node keeps its own engine there.
     let router = if state.owns("catalog_build") {
         router
@@ -1019,7 +1019,7 @@ pub fn app(state: AppState) -> Router {
         router
     };
     // Lane B unit 3a: Moxfield sync — status, author CRUD, forced syncs,
-    // per-deck enable switch, all under RUST_ROUTES=moxfield. The 20-second
+    // per-deck enable switch, all under the moxfield route group. The 20-second
     // scheduler + boot catch-up ride the same gate (Node's twin is disabled
     // with SCRYBOX_DISABLE_MOXFIELD_SCHEDULER, server.js).
     let router = if state.owns("moxfield") {
@@ -1050,7 +1050,7 @@ pub fn app(state: AppState) -> Router {
         router
     };
     // Lane B unit 3b: ManaBox sync + backup job, both under
-    // RUST_ROUTES=manabox_backup. iter-49 cutover: the live 24h timer is
+    // manabox_backup route group. iter-49 cutover: the live 24h timer is
     // Rust-owned — restart-rust-b.sh defaults SCRYBOX_DISABLE_AUTO_BACKUP=0
     // and the Node container boots with /app/auto-backup.disabled
     // (docker-cp overlay on server.js). Set the env to 1 to quiesce this
@@ -1136,7 +1136,7 @@ pub fn app(state: AppState) -> Router {
         router
     };
     // Lane B unit 6b: cvScan.js twin + POST /api/scan-match, behind
-    // RUST_ROUTES=scan_match. Same compression() twin treatment as the
+    // scan_match route group. Same compression() twin treatment as the
     // cardscan group (Node's global compression() gzips this JSON too).
     let router = if state.owns("scan_match") {
         let sm = axum::Router::new()

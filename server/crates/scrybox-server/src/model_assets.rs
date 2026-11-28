@@ -1,6 +1,5 @@
 //! Lane B unit 6c: utils/modelAssets.js twin — the scan engine's
-//! downloadable pieces (models + published catalog) behind
-//! `RUST_ROUTES=catalog_build`:
+//! downloadable pieces (models + published catalog):
 //!
 //!   GET  /api/admin/models          status (assets, progress, last)
 //!   POST /api/admin/models/download start (409 'already running'/unknown what)

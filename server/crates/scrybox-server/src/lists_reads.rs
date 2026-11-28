@@ -1,7 +1,7 @@
 //! Native port of the card-list READ routes from `backend/src/routes/lists.js`:
 //! `GET /` (list collection, routes/lists.js:33), `GET /card-matches` (:71),
 //! `GET /:id` (detail, :153) and `GET /:id/cardlist` (text export, :233).
-//! Mounted under the `lists_reads` name in RUST_ROUTES; every other
+//! Mounted as the `lists_reads` route group; every other
 //! /api/lists route (POSTs, PUTs, DELETEs, /order, cheapest-printings,
 //! printing, bulk, remove-from-collection) stays proxied to Node untouched —
 //! the /api/lists/{id} dispatcher answers GET natively and forwards every
