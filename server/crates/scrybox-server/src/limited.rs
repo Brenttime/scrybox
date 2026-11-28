@@ -48,10 +48,7 @@ const BATCH: usize = 75;
 fn is_js_ws(c: char) -> bool {
     matches!(
         c,
-        '\t' | '\n'
-            | '\u{b}'
-            | '\u{c}'
-            | '\r'
+        '\t'..='\r'
             | ' '
             | '\u{a0}'
             | '\u{1680}'
@@ -315,101 +312,147 @@ fn basics_lookup(name_lower: &str) -> Option<usize> {
     })
 }
 
-/// utils/limitedMana.js analyzeCards over resolved (quantity, raw) pairs,
-/// returning the res.json payload WITHOUT `notFound` (the route appends it —
-/// insertion order matches Node's `{ ...analyzeCards(cards), notFound }`).
-pub fn analyze_cards(cards: &[(i64, Value)]) -> Map<String, Value> {
-    let mut pips = [0.0f64; 6];
-    let mut color_cards = [0i64; 6];
-    let mut basics = [0i64; 6];
-    let mut lands: Vec<Value> = Vec::new();
-    let mut spells: i64 = 0;
+/// The per-card accumulator fold (Head First: a parameter object carries the
+/// mutable tallies, so the fold helpers stay small and param-light).
+#[derive(Default)]
+struct CardTallies {
+    pips: [f64; 6],
+    color_cards: [i64; 6],
+    basics: [i64; 6],
+    lands: Vec<Value>,
+    spells: i64,
+}
 
-    for (quantity, card) in cards {
-        // frontFace: card_faces non-empty array → [0], else the card itself.
-        let face: &Value = match card.get("card_faces") {
-            Some(Value::Array(a)) if !a.is_empty() => &a[0],
-            _ => card,
-        };
-        let type_line = string_or_chain(face, card, "type_line");
+/// Did this card's whole cost come from exactly one colour identity?
+#[derive(Clone, Copy)]
+enum CostOrigin {
+    Basic,
+    Other,
+}
+
+fn front_face<'a>(card: &'a Value) -> &'a Value {
+    // frontFace: card_faces non-empty array -> [0], else the card itself.
+    match card.get("card_faces") {
+        Some(Value::Array(a)) if !a.is_empty() => &a[0],
+        _ => card,
+    }
+}
+
+impl CardTallies {
+    /// Basic-land fold: a known basic name that is a Land counts into
+    /// `basics` and is fully accounted for.
+    fn collect_basics(&mut self, card: &Value, quantity: &i64) -> CostOrigin {
+        let type_line = string_or_chain(card, card, "type_line");
         let is_land = word_test(&type_line, "Land");
         let name_lower = js_string_of(card.get("name")).to_lowercase();
-        if let Some(bi) = basics_lookup(&name_lower) {
-            if is_land {
-                basics[bi] += quantity;
-                continue;
+        match basics_lookup(&name_lower) {
+            Some(bi) if is_land => {
+                self.basics[bi] += quantity;
+                CostOrigin::Basic
             }
+            _ => CostOrigin::Other,
         }
-        if is_land {
-            let text = string_or_chain(face, card, "oracle_text");
-            let text_low = text.to_lowercase();
-            // produced_mana filtered to WUBRGC (strict === includes), then
-            // [...new Set(…)] — first-occurrence order.
-            let mut produces: Vec<String> = Vec::new();
-            if let Some(Value::Array(pm)) = card.get("produced_mana") {
-                for p in pm {
-                    if let Value::String(s) = p {
-                        if pip_index(s).is_some() && !produces.iter().any(|q| q == s) {
-                            produces.push(s.clone());
-                        }
+    }
+
+    /// Non-basic land fold: produced-mana dedupe (first-occurrence order),
+    /// the enters-tapped / conditional oracle-text probes, the land row.
+    fn collect_land(&mut self, face: &Value, card: &Value, quantity: &i64) {
+        let text = string_or_chain(face, card, "oracle_text");
+        let text_low = text.to_lowercase();
+        // produced_mana filtered to WUBRGC (strict === includes), then
+        // [...new Set(...)] - first-occurrence order.
+        let mut produces: Vec<String> = Vec::new();
+        if let Some(Value::Array(pm)) = card.get("produced_mana") {
+            for p in pm {
+                if let Value::String(s) = p {
+                    if pip_index(s).is_some() && !produces.iter().any(|q| q == s) {
+                        produces.push(s.clone());
                     }
                 }
             }
-            // /enters (the battlefield )?tapped/i && !/unless/i
-            let tapped = (text_low.contains("enters tapped")
-                || text_low.contains("enters the battlefield tapped"))
-                && !text_low.contains("unless");
-            let conditional = text_low.contains("spend this mana only")
-                || text_low.contains("search your library");
-            lands.push(json!({
-                "name": card.get("name").cloned().unwrap_or(Value::Null),
-                "quantity": quantity,
-                "produces": produces,
-                "tapped": tapped,
-                "conditional": conditional,
-            }));
-            continue;
         }
-        spells += quantity;
+        // /enters (the battlefield )?tapped/i && !/unless/i
+        let tapped = (text_low.contains("enters tapped")
+            || text_low.contains("enters the battlefield tapped"))
+            && !text_low.contains("unless");
+        let conditional =
+            text_low.contains("spend this mana only") || text_low.contains("search your library");
+        self.lands.push(json!({
+            "name": card.get("name").cloned().unwrap_or(Value::Null),
+            "quantity": quantity,
+            "produces": produces,
+            "tapped": tapped,
+            "conditional": conditional,
+        }));
+    }
+
+    /// Spell fold: `spells` plus the weighted pip / colour-card tallies for
+    /// this card's effective mana cost (face first, card fallback, falsy -> '').
+    fn collect_spell(&mut self, face: &Value, card: &Value, quantity: &i64) {
+        self.spells += quantity;
         // face.mana_cost != null ? face.mana_cost : card.mana_cost
         let mc_val = match face.get("mana_cost") {
             Some(Value::Null) | None => card.get("mana_cost"),
             Some(v) => Some(v),
         };
-        // costPips(String(cost || '')) — falsy costs stringify to ''.
+        // costPips(String(cost || '')) - falsy costs stringify to ''.
         let mc_str = if js_truthy(mc_val) { js_string_of(mc_val) } else { String::new() };
         let p = cost_pips(&mc_str);
         for id in 0..6 {
-            pips[id] += p[id] * (*quantity as f64);
+            self.pips[id] += p[id] * (*quantity as f64);
             if p[id] > 0.0 {
-                color_cards[id] += quantity;
+                self.color_cards[id] += quantity;
             }
         }
     }
 
-    let mut pips_out = Map::new();
-    let mut cc_out = Map::new();
-    let mut basics_out = Map::new();
-    for (i, id) in ["W", "U", "B", "R", "G", "C"].iter().enumerate() {
-        // Math.round over non-negative sums == Rust's round (half away from
-        // zero agrees with JS's half-up for values >= 0) — and JSON.stringify
-        // of an integral f64 never shows ".0", so emit i64.
-        pips_out.insert((*id).to_string(), json!(pips[i].round() as i64));
-        cc_out.insert((*id).to_string(), json!(color_cards[i]));
-        basics_out.insert((*id).to_string(), json!(basics[i]));
+    /// The pips/colorCards/basics maps, in Node's W U B R G C key order.
+    fn tally_maps(&self) -> (Map<String, Value>, Map<String, Value>, Map<String, Value>) {
+        let mut pips_out = Map::new();
+        let mut cc_out = Map::new();
+        let mut basics_out = Map::new();
+        for (i, id) in ["W", "U", "B", "R", "G", "C"].iter().enumerate() {
+            // Math.round over non-negative sums == Rust's round (half away
+            // from zero agrees with JS's half-up for values >= 0) - and
+            // JSON.stringify of an integral f64 never shows ".0", so emit i64.
+            pips_out.insert((*id).to_string(), json!(self.pips[i].round() as i64));
+            cc_out.insert((*id).to_string(), json!(self.color_cards[i]));
+            basics_out.insert((*id).to_string(), json!(self.basics[i]));
+        }
+        (pips_out, cc_out, basics_out)
     }
-    let basic_count: i64 = basics.iter().sum();
+}
+
+pub fn analyze_cards(cards: &[(i64, Value)]) -> Map<String, Value> {
+    let mut t = CardTallies::default();
+    for (quantity, card) in cards {
+        let face = front_face(card);
+        if matches!(t.collect_basics(card, quantity), CostOrigin::Basic) {
+            continue;
+        }
+        let type_line = string_or_chain(face, card, "type_line");
+        let is_land = word_test(&type_line, "Land");
+        if is_land {
+            t.collect_land(face, card, quantity);
+            continue;
+        }
+        t.collect_spell(face, card, quantity);
+    }
+
+    let (pips_out, cc_out, basics_out) = t.tally_maps();
+    let basic_count: i64 = t.basics.iter().sum();
     let land_count = basic_count
-        + lands
+        + t.lands
             .iter()
             .filter_map(|l| l.get("quantity").and_then(Value::as_i64))
             .sum::<i64>();
+    let spells = t.spells;
 
     let mut out = Map::new();
     out.insert("pips".into(), Value::Object(pips_out));
     out.insert("colorCards".into(), Value::Object(cc_out));
     out.insert("basics".into(), Value::Object(basics_out));
-    out.insert("lands".into(), Value::Array(lands));
+    out.insert("lands".into(), Value::Array(t.lands));
     out.insert("spells".into(), json!(spells));
     out.insert("landCount".into(), json!(land_count));
     out.insert("basicCount".into(), json!(basic_count));
@@ -492,19 +535,8 @@ pub async fn handle(
     // verified — malformed JSON 500s and >1mb 413s with no token at all.
     let body = match parse_normal_json(&headers, &bytes) {
         BodyOutcome::Parsed(m) => m,
-        BodyOutcome::Invalid => {
-            tracing::error!("limited analyze: invalid JSON body (express.json strict)");
-            return json_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &json!({ "error": "Internal server error" }),
-            );
-        }
-        BodyOutcome::TooLarge => {
-            return json_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                &json!({ "error": "Upload too large. Try exporting/importing in smaller batches." }),
-            )
-        }
+        BodyOutcome::Invalid => return invalid_json_500(),
+        BodyOutcome::TooLarge => return upload_too_large_413(),
     };
 
     // (2) authenticateToken — POST kills the API-key leg (is_get=false).
@@ -520,96 +552,147 @@ pub async fn handle(
         Some(Value::String(s)) => s.clone(),
         _ => String::new(), // typeof req.body.list !== 'string' → ''
     };
-    if text.encode_utf16().count() > 20000 {
-        return json_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            &json!({ "error": "Decklist is too long" }),
-        );
-    }
-    let entries = parse_decklist(&text);
-    if entries.is_empty() {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &json!({ "error": "No cards found in the list" }),
-        );
-    }
-    if entries.len() > 120 {
-        return json_response(
-            StatusCode::BAD_REQUEST,
-            &json!({ "error": "Too many distinct cards (max 120)" }),
-        );
-    }
+    let entries = match decklist_gate(&text) {
+        Ok(entries) => entries,
+        Err(res) => return res,
+    };
 
-    let mut found: HashMap<String, Value> = HashMap::new();
-    let mut not_found: Vec<Value> = Vec::new();
-    let opts = ScryOpts::default();
-    for chunk in entries.chunks(BATCH) {
-        let identifiers: Vec<Value> =
-            chunk.iter().map(|e| json!({ "name": e.name })).collect();
-        let resp = match st
-            .scry
-            .post_retried("/cards/collection", json!({ "identifiers": identifiers }), &opts, 4)
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                // Node logs err.message and answers the generic 502.
-                tracing::error!("limited analyze failed {}", e);
-                return lookup_failed();
-            }
-        };
-        // Node guards with `(resp.data && resp.data.data) || []`: a
-        // non-JSON body (None here) reads as no keys; a NON-iterable
-        // data/not_found throws inside the route's try → the same 502.
-        let obj: Option<&Map<String, Value>> = resp.as_ref().and_then(Value::as_object);
-        match obj.and_then(|o| o.get("data")) {
-            None | Some(Value::Null) => {}
-            Some(Value::Array(arr)) => {
-                for raw in arr {
-                    let full = js_string_of(raw.get("name"));
-                    found.insert(full.to_lowercase(), raw.clone());
-                    // Double-faced cards answer to their front face name too.
-                    let front = full.split(" // ").next().unwrap_or("").to_lowercase();
-                    found.entry(front).or_insert_with(|| raw.clone());
-                }
-            }
-            // for..of over a string iterates code points; raw.name on a char
-            // is undefined → every char lands under the "undefined" key
-            // (last wins). No decklist entry ever resolves through it.
-            Some(Value::String(s)) => {
-                if !s.is_empty() {
-                    found.insert("undefined".to_string(), Value::Null);
-                }
-            }
-            Some(_) => return lookup_failed(),
-        }
-        match obj.and_then(|o| o.get("not_found")) {
-            None | Some(Value::Null) => {}
-            Some(Value::Array(arr)) => {
-                for item in arr {
-                    // nf.name — absent → undefined → null through stringify.
-                    not_found.push(item.get("name").cloned().unwrap_or(Value::Null));
-                }
-            }
-            Some(Value::String(s)) => {
-                for _ in s.chars() {
-                    not_found.push(Value::Null);
-                }
-            }
-            Some(_) => return lookup_failed(),
-        }
-    }
-
-    let mut cards: Vec<(i64, Value)> = Vec::new();
-    for e in &entries {
-        if let Some(raw) = found.get(&e.name.to_lowercase()) {
-            cards.push((e.quantity, raw.clone()));
-        }
-    }
+    let (found, not_found) = match resolve_entries(&st.scry, &entries).await {
+        Ok(pair) => pair,
+        Err(res) => return res,
+    };
+    let cards = matched_cards(&entries, &found);
 
     let mut out = analyze_cards(&cards);
     out.insert("notFound".into(), Value::Array(not_found));
     // res.json twin: application/json; charset=utf-8 + Express's default weak
     // body ETag (POST never replays as 304 — revalidation is GET/HEAD-only).
     json_response(StatusCode::OK, &Value::Object(out))
+}
+
+/// normalJson strict-parse failures (the pre-auth 500 / 413 pair).
+fn invalid_json_500() -> Response {
+    tracing::error!("limited analyze: invalid JSON body (express.json strict)");
+    json_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &json!({ "error": "Internal server error" }),
+    )
+}
+
+fn upload_too_large_413() -> Response {
+    json_response(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        &json!({ "error": "Upload too large. Try exporting/importing in smaller batches." }),
+    )
+}
+
+/// The route's own input gates: 413 >20000 UTF-16 units, 400 no entries,
+/// 400 >120 distinct. Err = the exact Node answer for the failed gate.
+fn decklist_gate(text: &str) -> Result<Vec<DeckEntry>, Response> {
+    if text.encode_utf16().count() > 20000 {
+        return Err(json_response(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            &json!({ "error": "Decklist is too long" }),
+        ));
+    }
+    let entries = parse_decklist(text);
+    if entries.is_empty() {
+        return Err(json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "No cards found in the list" }),
+        ));
+    }
+    if entries.len() > 120 {
+        return Err(json_response(
+            StatusCode::BAD_REQUEST,
+            &json!({ "error": "Too many distinct cards (max 120)" }),
+        ));
+    }
+    Ok(entries)
+}
+
+/// BATCH=75 chunks through scryPostRetried (4 attempts, 429 re-queue only).
+/// Err = the route-catch's generic 502 (any scry throw or non-iterable
+/// data/not_found shape).
+async fn resolve_entries(scry: &crate::scryfall::Scry, entries: &[DeckEntry]) -> Result<(HashMap<String, Value>, Vec<Value>), Response> {
+    let mut found: HashMap<String, Value> = HashMap::new();
+    let mut not_found: Vec<Value> = Vec::new();
+    let opts = ScryOpts::default();
+    for chunk in entries.chunks(BATCH) {
+        let identifiers: Vec<Value> = chunk.iter().map(|e| json!({ "name": e.name })).collect();
+        let resp = match scry
+            .post_retried("/cards/collection", json!({ "identifiers": identifiers }), &opts, 4)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                // Node logs err.message and answers the generic 502.
+                tracing::error!("limited analyze failed {e}");
+                return Err(lookup_failed());
+            }
+        };
+        // Node guards with `(resp.data && resp.data.data) || []`: a
+        // non-JSON body (None here) reads as no keys; a NON-iterable
+        // data/not_found throws inside the route's try → the same 502.
+        let obj: Option<&Map<String, Value>> = resp.as_ref().and_then(Value::as_object);
+        merge_found_data(obj, &mut found)?;
+        merge_not_found(obj, &mut not_found)?;
+    }
+    Ok((found, not_found))
+}
+
+fn merge_found_data(obj: Option<&Map<String, Value>>, found: &mut HashMap<String, Value>) -> Result<(), Response> {
+    match obj.and_then(|o| o.get("data")) {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(arr)) => {
+            for raw in arr {
+                let full = js_string_of(raw.get("name"));
+                found.insert(full.to_lowercase(), raw.clone());
+                // Double-faced cards answer to their front face name too.
+                let front = full.split(" // ").next().unwrap_or("").to_lowercase();
+                found.entry(front).or_insert_with(|| raw.clone());
+            }
+        }
+        // for..of over a string iterates code points; raw.name on a char
+        // is undefined → every char lands under the "undefined" key
+        // (last wins). No decklist entry ever resolves through it.
+        Some(Value::String(s)) => {
+            if !s.is_empty() {
+                found.insert("undefined".to_string(), Value::Null);
+            }
+        }
+        Some(_) => return Err(lookup_failed()),
+    }
+    Ok(())
+}
+
+fn merge_not_found(obj: Option<&Map<String, Value>>, not_found: &mut Vec<Value>) -> Result<(), Response> {
+    match obj.and_then(|o| o.get("not_found")) {
+        None | Some(Value::Null) => {}
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                // nf.name — absent → undefined → null through stringify.
+                not_found.push(item.get("name").cloned().unwrap_or(Value::Null));
+            }
+        }
+        Some(Value::String(s)) => {
+            for _ in s.chars() {
+                not_found.push(Value::Null);
+            }
+        }
+        Some(_) => return Err(lookup_failed()),
+    }
+    Ok(())
+}
+
+/// Entries that resolved through the lookup map (lowercased full name),
+/// keeping decklist order and per-entry quantities.
+fn matched_cards(entries: &[DeckEntry], found: &HashMap<String, Value>) -> Vec<(i64, Value)> {
+    let mut cards: Vec<(i64, Value)> = Vec::new();
+    for e in entries {
+        if let Some(raw) = found.get(&e.name.to_lowercase()) {
+            cards.push((e.quantity, raw.clone()));
+        }
+    }
+    cards
 }
