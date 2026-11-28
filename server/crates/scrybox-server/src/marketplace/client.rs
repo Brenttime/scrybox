@@ -735,12 +735,26 @@ impl OrderLine {
 
 /// The `includeExtras` flag of the orderLines twin: sealed/junk
 /// (`__extras`) lines are always counted; this decides whether they are
-/// kept. Call sites pass the variant explicitly (enum over bool); the
-/// JS-shaped bool entry point `parse_order_payload` converts internally.
+/// kept. Rust call sites pass the variant explicitly (enum over bool);
+/// bool call sites (the integration test and the JS-shaped bool entry
+/// point) convert via the `From<bool>` bridge below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IncludeExtras {
     Yes,
     No,
+}
+
+impl From<bool> for IncludeExtras {
+    /// Bridge kept for the bool-shaped call sites (integration tests and
+    /// the JS-shaped `parse_order_payload` parameter); new Rust call sites
+    /// pass the variants directly.
+    fn from(on: bool) -> Self {
+        if on {
+            IncludeExtras::Yes
+        } else {
+            IncludeExtras::No
+        }
+    }
 }
 
 impl IncludeExtras {
@@ -763,7 +777,11 @@ impl IncludeExtras {
 /// orderLines twin (utils/marketplaceOrders.js): `LINE_KEYS` selection,
 /// per-item product flattening, sealed/junk classification, and the
 /// `__cardCopies` / `__cardLines` fold the recent picker reads.
-pub fn order_lines(raw: &Value, include_extras: IncludeExtras) -> OrderLines {
+///
+/// Takes `impl Into<IncludeExtras>` so the bool-shaped integration-test
+/// call sites keep compiling while Rust callers pass the variants.
+pub fn order_lines(raw: &Value, include_extras: impl Into<IncludeExtras>) -> OrderLines {
+    let include_extras = include_extras.into();
     let src = if raw.is_object() || raw.is_array() { raw.clone() } else { Value::Null };
     let lines = select_line_items(&src);
     let mut out: Vec<OrderLine> = Vec::new();
