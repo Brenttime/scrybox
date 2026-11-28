@@ -111,7 +111,7 @@ fn bytes_client() -> &'static BytesClient {
 /// single unit (keeps the call core under the parameter budget).
 struct InprocCall<'a> {
     method: &'static str,
-    path: &'static str,
+    path: &'a str,
     body: Vec<u8>,
     content_type: &'a str,
     extra: &'a [(&'static str, String)],
@@ -495,7 +495,7 @@ fn get_card_by_id(conn: &Connection, card_id: &str) -> Result<Option<Map<String,
         &[SqlValue::Text(card_id.to_string())],
     )
     .map_err(|e| {
-        tracing::debug!(error = %e, card_id, "cardscan card_cache read failed");
+        tracing::debug!(error = ?e, card_id, "cardscan card_cache read failed");
         rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(1), None)
     })?;
     Ok(row.and_then(|r| parse_card_row(&r).ok()))
