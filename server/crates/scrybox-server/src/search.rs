@@ -254,21 +254,22 @@ pub fn plan(user_id: i64, raw_query: Option<&str>, engine: ScryfallEngine) -> Pl
     let name = first("name").unwrap_or_default();
     let number = clean_number(first("number").as_deref().unwrap_or(""));
     let set = first("set").unwrap_or_default();
+    // The walked leg exists only for the name-only English branch; an
+    // empty name has no query to walk (Node answers [] from the cache
+    // path with no sidecar call — the build path's proxy covers it).
+    let walkable = !name.trim().is_empty()
+        && number.is_empty()
+        && set.is_empty()
+        && to_name(first("lang").as_deref()) == "English";
     Plan::Native(SearchQuery {
         user_id,
         name: name.trim().to_string(),
-        number: number.clone(),
-        set: set.clone(),
+        number,
+        set,
         lang_name: to_name(first("lang").as_deref()),
         page,
         limit,
-        // The walked leg exists only for the name-only English branch; an
-        // empty name has no query to walk (Node answers [] from the cache
-        // path with no sidecar call — the build path's proxy covers it).
-        walkable: !name.trim().is_empty()
-            && number.is_empty()
-            && set.is_empty()
-            && to_name(first("lang").as_deref()) == "English",
+        walkable,
         lang: first("lang"),
         internet,
     })
@@ -295,17 +296,28 @@ impl From<bool> for ScryfallEngine {
     }
 }
 
-/// Route-level `page = Math.max(1, parseInt(page, 10) || 1)`, shared by the
-/// three planning gates.
-fn parse_page(first: impl Fn(&str) -> Option<String>) -> i64 {
-    let page = first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0);
+/// Route-level `page = Math.max(1, parseInt(page, 10) || 1)` applied to an
+/// already-parsed value — the single home of the page default/clamp.
+fn normalize_page(page: i64) -> i64 {
     if page == 0 { 1 } else { page }.max(1)
+}
+
+/// Route-level `limit = min(max_limit, max(1, parseInt(limit, 10) || 60))`
+/// applied to an already-parsed value — the single home of the limit
+/// default/clamp.
+fn normalize_limit(limit: i64, max_limit: i64) -> i64 {
+    if limit == 0 { 60 } else { limit }.clamp(1, max_limit)
+}
+
+/// Route-level `page = Math.max(1, parseInt(page, 10) || 1)`, shared by the
+/// query-param planning gates.
+fn parse_page(first: impl Fn(&str) -> Option<String>) -> i64 {
+    normalize_page(first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0))
 }
 
 /// Route-level `limit = min(max_limit, max(1, parseInt(limit, 10) || 60))`.
 fn parse_limit(first: impl Fn(&str) -> Option<String>, max_limit: i64) -> i64 {
-    let limit = first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    if limit == 0 { 60 } else { limit }.clamp(1, max_limit)
+    normalize_limit(first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0), max_limit)
 }
 
 /// JS `if (query[key])` gate on a string param: present and non-empty.
@@ -668,15 +680,13 @@ pub fn plan_post(
     }
 
     let page = match pm.parse_int("page") {
-        Some(v) => v.unwrap_or(0),
+        Some(v) => normalize_page(v.unwrap_or(0)),
         None => return Plan::Proxy,
     };
-    let page = if page == 0 { 1 } else { page }.max(1);
     let limit = match pm.parse_int("limit") {
-        Some(v) => v.unwrap_or(0),
+        Some(v) => normalize_limit(v.unwrap_or(0), 250),
         None => return Plan::Proxy,
     };
-    let limit = if limit == 0 { 60 } else { limit }.clamp(1, 250);
 
     let Ok(name) = merged_param(pm.mv("name")) else { return Plan::Proxy };
     let Ok(number_raw) = merged_param(pm.mv("number")) else { return Plan::Proxy };
@@ -818,10 +828,8 @@ fn plan_collection_q(
     let walk_base = collq::walk_base(qraw)?;
     let (lang_code, scry_code) = lang_codes(first("lang").as_deref());
     // Route-level parsing, collection+q variant: maxLimit is 2000 here.
-    let page = first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let page = if page == 0 { 1 } else { page }.max(1);
-    let limit = first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let limit = if limit == 0 { 60 } else { limit }.clamp(1, 2000);
+    let page = normalize_page(first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0));
+    let limit = normalize_limit(first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0), 2000);
     let has_window = pairs.iter().any(|(k, _)| k == "page" || k == "limit");
     let include_total = first("count").as_deref() != Some("0");
     Some(collq::CollectionQ { user_id, walk_base, lang_code, scry_code, has_window, page, limit, include_total, expected_snapshot, by_printing: false, fallback_ast: None })
@@ -1878,10 +1886,8 @@ pub fn standalone_raw_q_plan(user_id: i64, raw_query: Option<&str>) -> Option<Ra
     {
         return None;
     }
-    let page = first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let page = if page == 0 { 1 } else { page }.max(1);
-    let limit = first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let limit = if limit == 0 { 60 } else { limit }.clamp(1, 250);
+    let page = normalize_page(first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0));
+    let limit = normalize_limit(first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0), 250);
     Some(RawQ { user_id, q, internet: scope == "internet", lang: first("lang"), page, limit })
 }
 
@@ -2194,10 +2200,8 @@ async fn standalone_search(
     };
 
     let lang_name = to_name(lang.as_deref());
-    let page = get("page").map(crate::precons::js_string).and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let page = if page == 0 { 1 } else { page }.max(1);
-    let limit = get("limit").map(crate::precons::js_string).and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let limit = if limit == 0 { 60 } else { limit }.clamp(1, if coll_q { 2000 } else { 250 });
+    let page = normalize_page(get("page").map(crate::precons::js_string).and_then(|v| js_parse_int(&v)).unwrap_or(0));
+    let limit = normalize_limit(get("limit").map(crate::precons::js_string).and_then(|v| js_parse_int(&v)).unwrap_or(0), if coll_q { 2000 } else { 250 });
     let inm = if is_post { None } else { headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string) };
     let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(str::to_string);
 
