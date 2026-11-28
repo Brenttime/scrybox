@@ -4,6 +4,8 @@
 
 use std::sync::OnceLock;
 
+use super::CROP_QUALITY;
+
 // ---------------------------------------------------------------------------
 // Image twin: decode + lanczos3 resize + jpeg encode (sharp/libvips)
 // ---------------------------------------------------------------------------
@@ -52,7 +54,7 @@ type ScryDecode = unsafe extern "C" fn(
 static SCRY_DECODE: OnceLock<Option<ScryDecode>> = OnceLock::new();
 
 fn mozjpeg_decode(bytes: &[u8]) -> Option<RawRgb> {
-    let dec = match SCRY_DECODE.get_or_init(|| {
+    let slot = SCRY_DECODE.get_or_init(|| {
         let path = std::env::var("SCRYBOX_JPEG_LIB").ok().filter(|s| !s.is_empty()).or_else(|| {
             std::env::current_exe()
                 .ok()
@@ -75,29 +77,26 @@ fn mozjpeg_decode(bytes: &[u8]) -> Option<RawRgb> {
                 // SAFETY: errp is non-null (checked) and points to dlerror's NUL-terminated message, copied out before it can be invalidated.
                 unsafe { std::ffi::CStr::from_ptr(errp).to_string_lossy().into_owned() }
             };
-            eprintln!("[scryjpeg] dlopen FAILED for {path}: {err}");
-            tracing::warn!("scryjpeg unavailable: JPEG decodes use the image crate (LSB drift vs mozjpeg)");
+            tracing::warn!("[scryjpeg] dlopen FAILED for {path}: {err}; JPEG decodes use the image crate (LSB drift vs mozjpeg)");
             return None;
         }
         let name = std::ffi::CString::new("scry_jpeg_decode").ok()?;
         // SAFETY: h is a non-null handle from a successful dlopen; name is a valid NUL-terminated CString.
         let p = unsafe { libc::dlsym(h, name.as_ptr()) };
         if p.is_null() {
-            eprintln!("[scryjpeg] dlsym FAILED");
+            tracing::warn!("[scryjpeg] dlsym FAILED; JPEG decodes use the image crate (LSB drift vs mozjpeg)");
             return None;
         }
         // SAFETY: resolved symbol has the ScryDecode signature from scryjpeg.c.
         Some(unsafe { std::mem::transmute::<*mut libc::c_void, ScryDecode>(p) })
-    }) {
-        Some(d) => *d,
-        None => return None,
-    };
+    });
+    let dec = *slot.as_ref()?;
     let mut w = 0i32;
     let mut h = 0i32;
     let mut px: *mut u8 = std::ptr::null_mut();
     // scry_jpeg_decode copies in via jpeg_mem_src (no borrow outlives the call).
     // SAFETY: dec has the scry_jpeg_decode ABI; bytes is a live slice of the given length and w/h/px are valid out-pointers for the call.
-    let rc = unsafe { dec(bytes.as_ptr(), bytes.len() as libc::c_long, &mut w, &mut h, &mut px) };
+    let rc = unsafe { dec(bytes.as_ptr(), bytes.len() as libc::c_long, &raw mut w, &raw mut h, &raw mut px) };
     if rc != 0 || px.is_null() || w <= 0 || h <= 0 {
         return None;
     }
@@ -105,7 +104,7 @@ fn mozjpeg_decode(bytes: &[u8]) -> Option<RawRgb> {
     // SAFETY: on rc == 0 the shim returns a non-null malloc'd buffer of w*h*3 bytes (w, h > 0 checked); copied before free.
     let owned = unsafe { std::slice::from_raw_parts_mut(px, len) }.to_vec();
     // SAFETY: px was malloc'd by the shim, ownership is ours, and it is not used after this free.
-    unsafe { libc::free(px as *mut libc::c_void) };
+    unsafe { libc::free(px.cast::<libc::c_void>()) };
     Some(RawRgb { w: w as usize, h: h as usize, px: owned })
 }
 
@@ -149,7 +148,7 @@ fn sinc(x: f64) -> f64 {
 
 #[inline]
 fn lanczos3_filter(x: f64) -> f64 {
-    if x >= -3.0 && x <= 3.0 {
+    if (-3.0..=3.0).contains(&x) {
         sinc(x) * sinc(x / 3.0)
     } else {
         0.0
@@ -162,7 +161,7 @@ fn reduce_points(shrink: f64) -> usize {
 }
 
 /// One axis of vips_reduce (uchar path): pre-quantised tap tables, one per
-/// TRANSFORM_SCALE+1 sub-pixel positions.
+/// `TRANSFORM_SCALE+1` sub-pixel positions.
 struct ReduceAxis {
     out: usize,
     offset: f64,
@@ -171,34 +170,37 @@ struct ReduceAxis {
 }
 
 fn reduce_axis_build(in_size: usize, shrink: f64) -> ReduceAxis {
-    // vips_reduceh_build: width = ROUND_UINT(in / shrink); the "centre"
+    // vips_reduceh_build: width = `ROUND_UINT(in / shrink)`; the "centre"
     // offset shifts so discarded pixels split evenly across the ends.
     let out = ((in_size as f64 / shrink) + 0.5) as usize;
     let extra = out as f64 * shrink - in_size as f64;
+    // The vips twin needs the exact (1.0 + extra) / 2.0 rounding:
+    // f64::midpoint can round differently, and these offsets are
+    // bit-parity-critical for the kernel tables.
+    #[expect(clippy::manual_midpoint, reason = "bit-exact vips twin: keep the (1.0 + extra) / 2.0 rounding")]
     let offset = (1.0 + extra) / 2.0 - 1.0;
     let n = reduce_points(shrink);
     let mut matrixs = vec![0i16; (TRANSFORM_SCALE as usize + 1) * n];
     for tx in 0..=TRANSFORM_SCALE {
-        let x = tx as f64 / TRANSFORM_SCALE as f64;
+        let x = f64::from(tx) / f64::from(TRANSFORM_SCALE);
         let half = x + n as f64 / 2.0 - 1.0;
         let mut c = vec![0f64; n];
         let mut sum = 0f64;
-        for i in 0..n {
+        for (i, cell) in c.iter_mut().enumerate() {
             let xp = (i as f64 - half) / shrink;
             let l = lanczos3_filter(xp);
-            c[i] = l;
+            *cell = l;
             sum += l;
         }
-        for i in 0..n {
-            c[i] /= sum;
+        for (i, &coeff) in c.iter().enumerate() {
             // (short)(double * 4096) — C cast truncates toward zero.
-            matrixs[tx as usize * n + i] = (c[i] * INTERP_SCALE) as i16;
+            matrixs[tx as usize * n + i] = (coeff / sum * INTERP_SCALE) as i16;
         }
     }
     ReduceAxis { out, offset, n, matrixs }
 }
 
-/// vips_reduceh uchar path over the whole image (per output row, per pixel).
+/// `vips_reduceh` uchar path over the whole image (per output row, per pixel).
 fn reduceh_uchar(src: &RawRgb, ax: &ReduceAxis, shrink: f64) -> RawRgb {
     let mut out = vec![0u8; ax.out * src.h * 3];
     let emb = (ax.n as f64 / 2.0).ceil() as isize - 1; // vips_embed left margin
@@ -206,14 +208,14 @@ fn reduceh_uchar(src: &RawRgb, ax: &ReduceAxis, shrink: f64) -> RawRgb {
         let mut bigx = 0.5 * shrink - 0.5 - ax.offset;
         for x in 0..ax.out {
             let ix = bigx as isize; // C (int) cast: toward zero (bigx >= 0)
-            let six = (bigx * (TRANSFORM_SCALE as f64) * 2.0) as i32 & (TRANSFORM_SCALE * 2 - 1);
+            let six = (bigx * f64::from(TRANSFORM_SCALE) * 2.0) as i32 & (TRANSFORM_SCALE * 2 - 1);
             let tx = ((six + 1) >> 1) as usize;
             let m = &ax.matrixs[tx * ax.n..tx * ax.n + ax.n];
             for ch in 0..3 {
                 let mut sum: i32 = 0;
-                for i in 0..ax.n {
+                for (i, &coeff) in m.iter().enumerate() {
                     let sxp = (ix + i as isize - emb).clamp(0, src.w as isize - 1) as usize;
-                    sum += src.px[(y * src.w + sxp) * 3 + ch] as i32 * m[i] as i32;
+                    sum += i32::from(src.px[(y * src.w + sxp) * 3 + ch]) * i32::from(coeff);
                 }
                 let v = ((sum + INTERP_ROUND) >> 12).clamp(0, 255) as u8;
                 out[(y * ax.out + x) * 3 + ch] = v;
@@ -224,22 +226,22 @@ fn reduceh_uchar(src: &RawRgb, ax: &ReduceAxis, shrink: f64) -> RawRgb {
     RawRgb { w: ax.out, h: src.h, px: out }
 }
 
-/// vips_reducev uchar path.
+/// `vips_reducev` uchar path.
 fn reducev_uchar(src: &RawRgb, ax: &ReduceAxis, shrink: f64) -> RawRgb {
     let mut out = vec![0u8; src.w * ax.out * 3];
     let emb = (ax.n as f64 / 2.0).ceil() as isize - 1;
     let mut bigy = 0.5 * shrink - 0.5 - ax.offset; // vips_reducev_gen Y += vshrink
     for y in 0..ax.out {
         let iy = bigy as isize;
-        let siy = (bigy * (TRANSFORM_SCALE as f64) * 2.0) as i32 & (TRANSFORM_SCALE * 2 - 1);
+        let siy = (bigy * f64::from(TRANSFORM_SCALE) * 2.0) as i32 & (TRANSFORM_SCALE * 2 - 1);
         let ty = ((siy + 1) >> 1) as usize;
         let m = &ax.matrixs[ty * ax.n..ty * ax.n + ax.n];
         for x in 0..src.w {
             for ch in 0..3 {
                 let mut sum: i32 = 0;
-                for i in 0..ax.n {
+                for (i, &coeff) in m.iter().enumerate() {
                     let syp = (iy + i as isize - emb).clamp(0, src.h as isize - 1) as usize;
-                    sum += src.px[(syp * src.w + x) * 3 + ch] as i32 * m[i] as i32;
+                    sum += i32::from(src.px[(syp * src.w + x) * 3 + ch]) * i32::from(coeff);
                 }
                 let v = ((sum + INTERP_ROUND) >> 12).clamp(0, 255) as u8;
                 out[(y * src.w + x) * 3 + ch] = v;
@@ -250,7 +252,7 @@ fn reducev_uchar(src: &RawRgb, ax: &ReduceAxis, shrink: f64) -> RawRgb {
     RawRgb { w: src.w, h: ax.out, px: out }
 }
 
-/// vips_resize(scale, vscale, kernel='lanczos3') twin for the downscale
+/// `vips_resize(scale, vscale, kernel='lanczos3')` twin for the downscale
 /// regime (every size the scan pipeline produces is a downscale).
 pub fn resize_lanczos3(src: &RawRgb, ow: usize, oh: usize) -> RawRgb {
     let scale_x = ow as f64 / src.w as f64;
@@ -293,10 +295,10 @@ pub fn resize_lanczos3(src: &RawRgb, ow: usize, oh: usize) -> RawRgb {
                 let wx = fx - x0 as f64;
                 let wy = fy - y0 as f64;
                 for ch in 0..3 {
-                    let p00 = cur.px[(y0 * cur.w + x0) * 3 + ch] as f64;
-                    let p01 = cur.px[(y0 * cur.w + x1) * 3 + ch] as f64;
-                    let p10 = cur.px[(y1 * cur.w + x0) * 3 + ch] as f64;
-                    let p11 = cur.px[(y1 * cur.w + x1) * 3 + ch] as f64;
+                    let p00 = f64::from(cur.px[(y0 * cur.w + x0) * 3 + ch]);
+                    let p01 = f64::from(cur.px[(y0 * cur.w + x1) * 3 + ch]);
+                    let p10 = f64::from(cur.px[(y1 * cur.w + x0) * 3 + ch]);
+                    let p11 = f64::from(cur.px[(y1 * cur.w + x1) * 3 + ch]);
                     out[(y * owu + x) * 3 + ch] =
                         ((p00 * (1.0 - wx) + p01 * wx) * (1.0 - wy) + (p10 * (1.0 - wx) + p11 * wx) * wy) as u8;
                 }
