@@ -134,17 +134,19 @@ pub fn js_parse_float(s: &str) -> Option<f64> {
     normalized.parse::<f64>().ok()
 }
 
-/// JS `Number.MAX_SAFE_INTEGER` (2^53) — the integral-double cutoff above
-/// which `v as i64` is no longer exact, so the value must go through
-/// `Number::from_f64` like any non-integral double.
-const MAX_SAFE_INTEGER: f64 = (1u64 << 53) as f64;
+/// 2^53 — the integral-double cutoff above which `v as i64` is no longer
+/// exact, so the value must go through `Number::from_f64` like any
+/// non-integral double. (JS `Number.MAX_SAFE_INTEGER` is 2^53−1; the guard
+/// below uses `abs() < TWO_POW_53`, which admits exactly the JS-safe
+/// integers up to 2^53−1.)
+const TWO_POW_53: f64 = (1u64 << 53) as f64;
 
 /// A JS number serialized the way `JSON.stringify` prints it: integral
 /// doubles lose the `.0` `serde_json` would add (Node's `ETag` is computed on
 /// `3`, not `3.0`, and while parity compares parsed JSON, byte-identical
 /// bodies are the contract the `ETag` cross-check expects).
 fn js_number(v: f64) -> Value {
-    if v.fract() == 0.0 && v.abs() < MAX_SAFE_INTEGER {
+    if v.fract() == 0.0 && v.abs() < TWO_POW_53 {
         Value::from(v as i64)
     } else {
         serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number)
@@ -884,17 +886,28 @@ mod tests {
         // Integral doubles below 2^53 print without `.0` (Node ETag parity).
         assert_eq!(js_number(3.0), json!(3));
         assert_eq!(js_number(3.5), json!(3.5));
-        // The MAX_SAFE_INTEGER cutoff: 2^53 itself is NOT printed as an
-        // integer (JSON.stringify prints 9007199254740992 either way, but
-        // the guard must send >= 2^53 through Number::from_f64, not `as i64`
-        // — a widened bound would silently saturate huge integral cmc values).
+        // The 2^53 cutoff: 2^53 itself is NOT printed as an integer — it
+        // fails the `abs() < TWO_POW_53` guard and goes through
+        // Number::from_f64, staying a *float* Number. serde_json compares an
+        // f64 Number and an i64 Number as different (no arbitrary_precision
+        // feature), so asserting against json!(...i64) here would fail; a
+        // widened bound would silently route huge integral cmc values
+        // through `as i64`.
         assert_eq!(
             js_number(9_007_199_254_740_991.0),
-            json!(9007199254740991i64)
+            json!(9_007_199_254_740_991i64)
+        );
+        let at_cutoff = js_number(9_007_199_254_740_992.0);
+        assert!(
+            at_cutoff.is_f64(),
+            "2^53 must stay a float Number, got {at_cutoff}"
         );
         assert_eq!(
-            js_number(9_007_199_254_740_992.0),
-            json!(9007199254740992i64)
+            at_cutoff,
+            Value::Number(
+                serde_json::Number::from_f64(9_007_199_254_740_992.0)
+                    .expect("9007199254740992.0 is finite")
+            )
         );
         assert_eq!(js_number(1e30), json!(1e30));
         assert_eq!(js_number(-4.0), json!(-4));
