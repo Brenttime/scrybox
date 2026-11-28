@@ -65,10 +65,9 @@ pub(crate) fn mp_client() -> &'static MpClient {
     static CLIENT: OnceLock<MpClient> = OnceLock::new();
     CLIENT.get_or_init(|| {
         let https = HttpsConnectorBuilder::new()
-            // INFALLIBLE: the shipped runtime image installs ca-certificates
-            // (Dockerfile.rust); a host with zero platform roots could never
-            // complete a ManaPool TLS handshake anyway — same fail-fast as
-            // the nine sibling https clients in this crate.
+            // INFALLIBLE: the runtime image installs ca-certificates
+            // (Dockerfile.rust); zero-root hosts could never complete a
+            // ManaPool handshake anyway — fail-fast like sibling clients.
             .with_native_roots()
             .expect("native roots")
             .https_or_http()
