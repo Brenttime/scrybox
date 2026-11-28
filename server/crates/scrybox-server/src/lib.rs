@@ -693,9 +693,10 @@ async fn express_routing(
     Response::from_parts(parts, Body::empty())
 }
 
-/// Background housekeeping tasks the router relies on (spawning lives with
+/// Base router: spawns the background housekeeping tasks the router relies
+/// on and returns the router seeded with /api/health (spawning lives with
 /// the router build; order matches the historical inline sequence).
-fn spawn_router_housekeeping(state: &AppState) -> Router<AppState> {
+fn base_router_with_housekeeping(state: &AppState) -> Router<AppState> {
     // Health cache prober (iter 17): keeps the last healthy Node response
     // warm so the handler answers from memory while fresh. SCRYBOX_HEALTH_CACHE=0
     // disables both the prober and the cache lookup (iter-16 live proxy).
@@ -720,7 +721,9 @@ fn mount_core_routes(router: Router<AppState>, state: &AppState) -> Router<AppSt
         // rides the blocking build. Bodies come from the identical
         // build path — strict parity untouched. Ops kill switch:
         // SCRYBOX_COLLECTION_PREWARM=0 restores iter-12 behavior exactly.
-        if std::env::var("SCRYBOX_COLLECTION_PREWARM").is_ok_and(|v| v != "0") {
+        // Unset (Err) must prewarm, same as the original
+        // `.map(|v| v != "0").unwrap_or(true)`.
+        if std::env::var("SCRYBOX_COLLECTION_PREWARM").map_or(true, |v| v != "0") {
             collection::spawn_refresher(&state);
         }
         router.rroute("/api/collection", any(collection::handle))
@@ -933,7 +936,7 @@ fn mount_catalog_routes(router: Router<AppState>, state: &AppState) -> Router<Ap
     router
 }
 
-/// Decks (reads/writes/combos), settings, precons, rules.
+/// Decks (reads/writes/combos).
 fn mount_decks_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane A iter-28/29/30: deck writes (PUT/DELETE + POST/checkout/return,
     // `decks_writes`) and deck reads (GET list / detail / locations,
@@ -1048,8 +1051,11 @@ fn mount_reads_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
     router
 }
 
-/// Marketplace, lists (reads + body writes), Moxfield, ManaBox/backup.
-fn mount_integrations_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
+/// Marketplace (accounts/recent/preview/add). Registered before the lists
+/// group to preserve the historical ROUTE_PATS registration sequence
+/// (marketplace → lists → moxfield → manabox): express_canonical_path's
+/// max_by resolves equal route keys to the last-registered pattern.
+fn mount_marketplace_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane A iter-41: MARKETPLACE slice 1 (GET/PUT /api/marketplace/accounts,
     // GET /api/marketplace/recent/:source) under `marketplace`. POST
     // /preview and POST /add (orderFromRequest + parseOrderPayload + the
@@ -1064,6 +1070,11 @@ fn mount_integrations_routes(router: Router<AppState>, state: &AppState) -> Rout
     } else {
         router
     };
+    router
+}
+
+/// Moxfield sync, ManaBox sync + backup job.
+fn mount_moxfield_manabox_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane B unit 3a: Moxfield sync — status, author CRUD, forced syncs,
     // per-deck enable switch, all under RUST_ROUTES=moxfield. The 20-second
     // scheduler + boot catch-up ride the same gate (Node's twin is disabled
@@ -1253,8 +1264,9 @@ fn mount_scan_routes(router: Router<AppState>, state: &AppState) -> Router<AppSt
     router
 }
 
-/// Native-route layer stack (traffic gate, panic->500, secheaders) plus the
-/// Node/static fallback. axum applies .layer() only to routes registered
+/// Node/static fallback. The native-route layers (traffic gate, panic->500,
+/// secheaders) are applied separately in apply_native_layers, BEFORE this
+/// fallback is registered: axum applies .layer() only to routes registered
 /// above it, so this ordering is load-bearing.
 fn mount_layers_and_fallback(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     let router = match state.cfg.static_dir.clone() {
@@ -1349,15 +1361,18 @@ fn apply_native_layers(router: Router<AppState>, state: AppState) -> Router<AppS
 /// Build the router. Ported routes are mounted explicitly; everything else
 /// falls back to Node (optionally after a static-file lookup).
 pub fn app(state: AppState) -> Router {
-    let router = spawn_router_housekeeping(&state);
+    let router = base_router_with_housekeeping(&state);
     let router = mount_core_routes(router, &state);
     let router = mount_stats_auth_routes(router, &state);
     let router = mount_catalog_routes(router, &state);
     let router = mount_decks_routes(router, &state);
     let router = mount_settings_routes(router, &state);
     let router = mount_reads_routes(router, &state);
+    // Registration order is load-bearing for ROUTE_PATS (see
+    // mount_marketplace_routes): marketplace → lists → moxfield → manabox.
+    let router = mount_marketplace_routes(router, &state);
     let router = mount_lists_routes(router, &state);
-    let router = mount_integrations_routes(router, &state);
+    let router = mount_moxfield_manabox_routes(router, &state);
     let router = mount_static_routes(router, &state);
     let router = mount_scan_routes(router, &state);
     let router = apply_native_layers(router, state.clone());

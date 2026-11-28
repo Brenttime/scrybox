@@ -333,11 +333,11 @@ struct CardTallies {
     spells: i64,
 }
 
-/// Did this card's whole cost come from exactly one colour identity?
+/// Did this card count as a basic land in the `basics` tally?
 #[derive(Clone, Copy)]
-enum CostOrigin {
-    Basic,
-    Other,
+enum BasicFold {
+    Counted,
+    NotBasic,
 }
 
 fn front_face(card: &Value) -> &Value {
@@ -350,17 +350,20 @@ fn front_face(card: &Value) -> &Value {
 
 impl CardTallies {
     /// Basic-land fold: a known basic name that is a Land counts into
-    /// `basics` and is fully accounted for.
-    fn collect_basics(&mut self, card: &Value, quantity: i64) -> CostOrigin {
-        let type_line = string_or_chain(card, card, "type_line");
-        let is_land = word_test(&type_line, "Land");
+    /// `basics` and is fully accounted for. `is_land` is the caller's
+    /// front-face-first Land test (Node reads `face.type_line ||
+    /// card.type_line` once for both folds). The bool is a deliberate
+    /// SB011 exception: it mirrors Node's single shared isLand test; an
+    /// enum would only duplicate BasicFold one layer down.
+    #[expect(clippy::fn_params_excessive_bools, reason = "single derived predicate shared with the land fold")]
+    fn collect_basics(&mut self, card: &Value, quantity: i64, is_land: bool) -> BasicFold {
         let name_lower = js_string_of(card.get("name")).to_lowercase();
         match basics_lookup(&name_lower) {
             Some(bi) if is_land => {
                 self.basics[bi] += quantity;
-                CostOrigin::Basic
+                BasicFold::Counted
             }
-            _ => CostOrigin::Other,
+            _ => BasicFold::NotBasic,
         }
     }
 
@@ -442,11 +445,13 @@ pub fn analyze_cards(cards: &[(i64, Value)]) -> Map<String, Value> {
     let mut t = CardTallies::default();
     for (quantity, card) in cards {
         let face = front_face(card);
-        if matches!(t.collect_basics(card, *quantity), CostOrigin::Basic) {
-            continue;
-        }
+        // One front-face-first type_line test feeds both folds (Node
+        // computes isLand once before the basic-land branch).
         let type_line = string_or_chain(face, card, "type_line");
         let is_land = word_test(&type_line, "Land");
+        if matches!(t.collect_basics(card, *quantity, is_land), BasicFold::Counted) {
+            continue;
+        }
         if is_land {
             t.collect_land(face, card, *quantity);
             continue;

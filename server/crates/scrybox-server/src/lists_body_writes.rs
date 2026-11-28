@@ -673,15 +673,20 @@ async fn remove_from_collection(pool: &Arc<DbPool>, id: &str, user_id: i64, mode
 }
 
 /// One positive-quantity list row prepared for the removal pass: its
-/// identity, demand, logical inventory key, and budget-capped want.
+/// identity, demand, logical inventory key, and the budget-capped take
+/// target (`quantity.min(available)`, Node's `want`).
 struct RemovalRow<'a> {
     conn: &'a Connection,
     user_id: i64,
     card_id: Value,
     name: Value,
+    /// Raw `lc.quantity` column value, echoed unchanged into the shortage
+    /// row's `wanted` (Node passes the row value through verbatim).
+    raw_quantity: Value,
     quantity: f64,
     key: String,
-    available: f64,
+    /// Budget-capped demand: `quantity.min(available)`.
+    want: f64,
 }
 
 /// One list row's collection take: drain the matching owned rows (exact
@@ -691,7 +696,7 @@ struct RemovalRow<'a> {
 fn take_from_owned(t: &RemovalRow<'_>, mode: RemovalMode, budget: &mut HashMap<String, f64>) -> Result<(f64, Option<Value>), WriteError> {
     let conn = t.conn;
     let quantity = t.quantity;
-    let mut want = t.available;
+    let mut want = t.want;
     let got = want;
     if want > 0.0 {
         // Node's owned query joins the target row to resolve the
@@ -745,7 +750,7 @@ fn take_from_owned(t: &RemovalRow<'_>, mode: RemovalMode, budget: &mut HashMap<S
         json!({
             "card_id": t.card_id.clone(),
             "name": t.name.clone(),
-            "wanted": num_out(quantity),
+            "wanted": t.raw_quantity.clone(),
             "removed": num_out(taken),
         })
     });
@@ -768,6 +773,7 @@ fn collection_removal_work(conn: &Connection, user_id: i64, id: &str, mode: Remo
     let mut removed: f64 = 0.0;
     let mut short: Vec<Value> = Vec::new();
     for row in &rows {
+        let raw_quantity = row.get("quantity").cloned().unwrap_or(Value::Null);
         let quantity = js_num_opt(row.get("quantity")).unwrap_or(0.0);
         requested += quantity;
         let card_id_v = row.get("card_id").cloned().unwrap_or(Value::Null);
@@ -785,9 +791,10 @@ fn collection_removal_work(conn: &Connection, user_id: i64, id: &str, mode: Remo
             user_id,
             card_id: card_id_v,
             name: row.get("name").cloned().unwrap_or(Value::Null),
+            raw_quantity,
             quantity,
             key: key.clone(),
-            available: budget.get(&key).copied().unwrap_or(0.0),
+            want: quantity.min(budget.get(&key).copied().unwrap_or(0.0)),
         };
         let (taken, short_row) = take_from_owned(&prepared, mode, &mut budget)?;
         removed += taken;
@@ -986,8 +993,6 @@ pub async fn handle_printing(
     }
 }
 
-/// Ok(None) = hydration Forward (target printing not cached; Node hydrates
-/// or 404s `Card <id> not found on any card provider.`).
 /// One cheapest-printing swap, bundled as a parameter object (SB010) with
 /// the hydration state as an enum (SB011).
 struct PrintingOp<'a> {
@@ -998,6 +1003,8 @@ struct PrintingOp<'a> {
     hydration: Hydration,
 }
 
+/// Ok(None) = hydration Forward (target printing not cached; Node hydrates
+/// or 404s `Card <id> not found on any card provider.`).
 async fn change_printing(pool: &Arc<DbPool>, op: &PrintingOp<'_>) -> Result<Option<Response>, WriteError> {
     let conn = pool.get_async().await?;
     let PrintingOp { list_id: id, from_id, user_id, to_id, hydration: fetched } = *op;
