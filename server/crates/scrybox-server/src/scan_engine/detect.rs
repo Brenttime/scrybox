@@ -1041,22 +1041,24 @@ impl CubicWarp<'_> {
         }
     }
 
-    /// Remap one output row: the dst→src float coordinates per column.
-    fn row_map(&self, y: usize, ow: usize) -> (Vec<f32>, Vec<f32>) {
+    /// Remap one output row into the caller-owned scratch buffers `xs`/`ys`
+    /// (the dst→src float coordinates per column); resizes them to `ow`.
+    /// The caller reuses the buffers across rows to keep the hot warp loop
+    /// allocation-free.
+    fn row_map(&self, y: usize, ow: usize, xs: &mut Vec<f32>, ys: &mut Vec<f32>) {
         let m = self.m;
         let yf = y as f32;
         let mx = yf * m[1] + m[2];
         let my = yf * m[4] + m[5];
         let mz = yf * m[7] + m[8];
-        let mut xs = vec![0f32; ow];
-        let mut ys = vec![0f32; ow];
+        xs.resize(ow, 0.0);
+        ys.resize(ow, 0.0);
         for (x, (xv, yv)) in xs.iter_mut().zip(ys.iter_mut()).enumerate() {
             let xf = f64::from(x as u32);
             let invz = 1.0 / (f64::from(mz) + f64::from(m[6]) * xf);
             *xv = ((f64::from(mx) + f64::from(m[0]) * xf) * invz) as f32;
             *yv = ((f64::from(my) + f64::from(m[3]) * xf) * invz) as f32;
         }
-        (xs, ys)
     }
 
     /// Lane `k` of the batch at `base`, zero-filled past `dlen`.
@@ -1086,15 +1088,16 @@ impl CubicWarp<'_> {
         let (vx, vy) = Self::lane(lanes.0, lanes.1, base, k, dlen);
         let (vx, vy) = (vx.clamp(self.minx, self.maxx), vy.clamp(self.miny, self.maxy));
         let (fx, fy) = (vx.floor() as i32, vy.floor() as i32);
-        // INFALLIBLE-class note: i32→f32 is lossy only past 2^24; fx/fy are
-        // clamped pixel coords, and OpenCV's kernel did the same `int`→float.
+        // The i32→f32 sub-pixel conversion below is exact here: f32 loses
+        // integers only past 2^24, and fx/fy are clamped pixel coords —
+        // OpenCV's kernel made the same `int`→float conversion.
         let wx = Self::weights(vx - fx as f32);
         let wy = Self::weights(vy - fy as f32);
         let (x0, y0) = (fx - 1, fy - 1);
         for c in 0..3 {
             let mut acc = 0f32;
-            for (r, &wyr) in wy.iter().enumerate() {
-                let yy = y0 + i32::try_from(r).unwrap_or(i32::MAX);
+            for (r, &wyr) in (0i32..).zip(&wy) {
+                let yy = y0 + r;
                 let mut sw = self.px(x0, yy, c) * wx[0];
                 sw = self.px(x0 + 1, yy, c).mul_add(wx[1], sw);
                 sw = self.px(x0 + 2, yy, c).mul_add(wx[2], sw);
@@ -1143,8 +1146,10 @@ pub fn warp_cubic_cv5(img: &Rgb, minv: &[f64; 9], ow: usize, oh: usize, bval: Op
         bval,
     };
     let mut out = vec![0u8; ow * oh * 3];
+    let mut xs = Vec::new();
+    let mut ys = Vec::new();
     for y in 0..oh {
-        let (xs, ys) = warp.row_map(y, ow);
+        warp.row_map(y, ow, &mut xs, &mut ys);
         warp.run_row(&xs, &ys, &mut out[y * ow * 3..(y + 1) * ow * 3]);
     }
     Rgb { w: ow, h: oh, px: out }
