@@ -221,6 +221,7 @@ def rust_files(only: list[str] | None) -> list[Path]:
 
 def clippy_counts(path: Path) -> Counter:
     counts: Counter = Counter()
+    seen: set = set()
     for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             msg = json.loads(line)
@@ -234,6 +235,11 @@ def clippy_counts(path: Path) -> Counter:
         if not spans:
             continue
         fname = spans[0]["file_name"]
+        # --all-targets checks a lib twice (lib + its test harness): count each site once.
+        site = (fname, spans[0]["line_start"], spans[0]["column_start"], code)
+        if site in seen:
+            continue
+        seen.add(site)
         rel = "server/" + fname if not fname.startswith("server/") else fname
         counts[(rel, code)] += 1
     return counts

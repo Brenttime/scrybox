@@ -1,0 +1,20 @@
+name: rust-standards
+on:
+  pull_request:
+    paths: ["server/**", "scripts/rust_lint.py", "docs/RUST-STANDARDS.md"]
+  push:
+    branches: [main]
+    paths: ["server/**"]
+jobs:
+  sb-rules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Custom SB rules (ratcheted against server/lint-baseline.json)
+        run: python3 scripts/rust_lint.py
+      - name: rustfmt on changed Rust files
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --depth=1 origin "${{ github.base_ref }}"
+          files=$(git diff --name-only --diff-filter=AM "origin/${{ github.base_ref }}" -- 'server/**/*.rs' || true)
+          [ -z "$files" ] || rustfmt --edition 2021 --check $files
