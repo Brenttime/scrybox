@@ -16,8 +16,8 @@
 //!      distinct, then BATCH=75 chunks through scryPostRetried (4 attempts,
 //!      429 re-queue only) and analyzeCards; any scry throw → 502.
 //!
-//! With LOCAL_SCRYFALL_ENABLED the axios baseURL swap lands the lookups on
-//! the scryfall-local sidecar (no pacing), mirrored by Scry::resolve — the
+//! With `LOCAL_SCRYFALL_ENABLED` the axios baseURL swap lands the lookups on
+//! the scryfall-local sidecar (no pacing), mirrored by `Scry::resolve` — the
 //! parity harness therefore exercises the same data source on both sides.
 
 use std::collections::HashMap;
@@ -43,8 +43,8 @@ const BATCH: usize = 75;
 // JS-string primitives (limitedMana.js works on raw JS strings)
 // ---------------------------------------------------------------------------
 
-/// JS WhiteSpace ∪ LineTerminator for String.prototype.trim — notably
-/// INCLUDES U+FEFF and EXCLUDES U+0085, unlike Rust's char::is_whitespace.
+/// JS WhiteSpace ∪ LineTerminator for `String.prototype.trim` — notably
+/// INCLUDES U+FEFF and EXCLUDES U+0085, unlike Rust's `char::is_whitespace`.
 fn is_js_ws(c: char) -> bool {
     matches!(
         c,
@@ -95,18 +95,26 @@ fn js_string_of(v: Option<&Value>) -> String {
 }
 
 /// JS truthiness on a JSON value (the `a || b || ''` chains in limitedMana).
-fn js_truthy(v: Option<&Value>) -> bool {
+fn js_falsy_value(v: &Value) -> bool {
     match v {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Value::Null => true,
         // Number: falsy exactly at 0 and NaN (JS -0 === 0; serde numbers
         // always parse to f64).
-        Some(Value::Number(n)) if matches!(n.as_f64(), Some(f) if f == 0.0 || f.is_nan()) => false,
-        Some(Value::String(s)) if s.is_empty() => false,
-        Some(_) => true,
+        Value::Number(n) => matches!(n.as_f64(), Some(f) if f == 0.0 || f.is_nan()),
+        Value::Bool(b) => !*b,
+        Value::String(s) => s.is_empty(),
+        _ => false,
     }
 }
 
-/// `String(face.x || card.x || '')` for the type_line/oracle_text chains.
+fn js_truthy(v: Option<&Value>) -> bool {
+    match v {
+        None => false,
+        Some(v) => !js_falsy_value(v),
+    }
+}
+
+/// `String(face.x || card.x || '')` for the `type_line`/`oracle_text` chains.
 fn string_or_chain(face: &Value, card: &Value, key: &str) -> String {
     for src in [face, card] {
         let v = src.get(key);
@@ -332,7 +340,7 @@ enum CostOrigin {
     Other,
 }
 
-fn front_face<'a>(card: &'a Value) -> &'a Value {
+fn front_face(card: &Value) -> &Value {
     // frontFace: card_faces non-empty array -> [0], else the card itself.
     match card.get("card_faces") {
         Some(Value::Array(a)) if !a.is_empty() => &a[0],
@@ -343,7 +351,7 @@ fn front_face<'a>(card: &'a Value) -> &'a Value {
 impl CardTallies {
     /// Basic-land fold: a known basic name that is a Land counts into
     /// `basics` and is fully accounted for.
-    fn collect_basics(&mut self, card: &Value, quantity: &i64) -> CostOrigin {
+    fn collect_basics(&mut self, card: &Value, quantity: i64) -> CostOrigin {
         let type_line = string_or_chain(card, card, "type_line");
         let is_land = word_test(&type_line, "Land");
         let name_lower = js_string_of(card.get("name")).to_lowercase();
@@ -358,10 +366,10 @@ impl CardTallies {
 
     /// Non-basic land fold: produced-mana dedupe (first-occurrence order),
     /// the enters-tapped / conditional oracle-text probes, the land row.
-    fn collect_land(&mut self, face: &Value, card: &Value, quantity: &i64) {
+    fn collect_land(&mut self, face: &Value, card: &Value, quantity: i64) {
         let text = string_or_chain(face, card, "oracle_text");
         let text_low = text.to_lowercase();
-        let produces = produced_mana_dedupe(card);
+        let produces = Self::produced_mana_dedupe(card);
         // /enters (the battlefield )?tapped/i && !/unless/i
         let tapped = (text_low.contains("enters tapped")
             || text_low.contains("enters the battlefield tapped"))
@@ -377,7 +385,7 @@ impl CardTallies {
         }));
     }
 
-    /// produced_mana filtered to WUBRGC (strict === includes), then
+    /// `produced_mana` filtered to WUBRGC (strict === includes), then
     /// [...new Set(...)] - first-occurrence order.
     fn produced_mana_dedupe(card: &Value) -> Vec<String> {
         let mut produces: Vec<String> = Vec::new();
@@ -395,7 +403,7 @@ impl CardTallies {
 
     /// Spell fold: `spells` plus the weighted pip / colour-card tallies for
     /// this card's effective mana cost (face first, card fallback, falsy -> '').
-    fn collect_spell(&mut self, face: &Value, card: &Value, quantity: &i64) {
+    fn collect_spell(&mut self, face: &Value, card: &Value, quantity: i64) {
         self.spells += quantity;
         // face.mana_cost != null ? face.mana_cost : card.mana_cost
         let mc_val = match face.get("mana_cost") {
@@ -405,9 +413,9 @@ impl CardTallies {
         // costPips(String(cost || '')) - falsy costs stringify to ''.
         let mc_str = if js_truthy(mc_val) { js_string_of(mc_val) } else { String::new() };
         let p = cost_pips(&mc_str);
-        for id in 0..6 {
-            self.pips[id] += p[id] * (*quantity as f64);
-            if p[id] > 0.0 {
+        for (id, weight) in p.iter().enumerate() {
+            self.pips[id] += weight * (quantity as f64);
+            if *weight > 0.0 {
                 self.color_cards[id] += quantity;
             }
         }
@@ -434,16 +442,16 @@ pub fn analyze_cards(cards: &[(i64, Value)]) -> Map<String, Value> {
     let mut t = CardTallies::default();
     for (quantity, card) in cards {
         let face = front_face(card);
-        if matches!(t.collect_basics(card, quantity), CostOrigin::Basic) {
+        if matches!(t.collect_basics(card, *quantity), CostOrigin::Basic) {
             continue;
         }
         let type_line = string_or_chain(face, card, "type_line");
         let is_land = word_test(&type_line, "Land");
         if is_land {
-            t.collect_land(face, card, quantity);
+            t.collect_land(face, card, *quantity);
             continue;
         }
-        t.collect_spell(face, card, quantity);
+        t.collect_spell(face, card, *quantity);
     }
 
     let (pips_out, cc_out, basics_out) = t.tally_maps();
@@ -483,12 +491,11 @@ fn parse_normal_json(headers: &HeaderMap, bytes: &[u8]) -> BodyOutcome {
     let ct_ok = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|ct| {
+        .is_some_and(|ct| {
             let main = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
             main == "application/json"
                 || (main.starts_with("application/") && main.ends_with("+json"))
-        })
-        .unwrap_or(false);
+        });
     if !ct_ok {
         // Parser skipped: req.body stays undefined → `req.body && …` is falsy.
         return BodyOutcome::Parsed(Map::new());
@@ -565,8 +572,8 @@ pub async fn handle(
     };
 
     let (found, not_found) = match resolve_entries(&st.scry, &entries).await {
-        Ok(pair) => pair,
-        Err(res) => return res,
+        Some(pair) => pair,
+        None => return lookup_failed(),
     };
     let cards = matched_cards(&entries, &found);
 
@@ -620,8 +627,8 @@ fn decklist_gate(text: &str) -> Result<Vec<DeckEntry>, Response> {
 
 /// BATCH=75 chunks through scryPostRetried (4 attempts, 429 re-queue only).
 /// Err = the route-catch's generic 502 (any scry throw or non-iterable
-/// data/not_found shape).
-async fn resolve_entries(scry: &crate::scryfall::Scry, entries: &[DeckEntry]) -> Result<(HashMap<String, Value>, Vec<Value>), Response> {
+/// `data`/`not_found` shape).
+async fn resolve_entries(scry: &crate::scryfall::Scry, entries: &[DeckEntry]) -> Option<(HashMap<String, Value>, Vec<Value>)> {
     let mut found: HashMap<String, Value> = HashMap::new();
     let mut not_found: Vec<Value> = Vec::new();
     let opts = ScryOpts::default();
@@ -635,7 +642,7 @@ async fn resolve_entries(scry: &crate::scryfall::Scry, entries: &[DeckEntry]) ->
             Err(e) => {
                 // Node logs err.message and answers the generic 502.
                 tracing::error!("limited analyze failed {e}");
-                return Err(lookup_failed());
+                return None;
             }
         };
         // Node guards with `(resp.data && resp.data.data) || []`: a
@@ -645,10 +652,10 @@ async fn resolve_entries(scry: &crate::scryfall::Scry, entries: &[DeckEntry]) ->
         merge_found_data(obj, &mut found)?;
         merge_not_found(obj, &mut not_found)?;
     }
-    Ok((found, not_found))
+    Some((found, not_found))
 }
 
-fn merge_found_data(obj: Option<&Map<String, Value>>, found: &mut HashMap<String, Value>) -> Result<(), Response> {
+fn merge_found_data(obj: Option<&Map<String, Value>>, found: &mut HashMap<String, Value>) -> Option<()> {
     match obj.and_then(|o| o.get("data")) {
         None | Some(Value::Null) => {}
         Some(Value::Array(arr)) => {
@@ -668,12 +675,12 @@ fn merge_found_data(obj: Option<&Map<String, Value>>, found: &mut HashMap<String
                 found.insert("undefined".to_string(), Value::Null);
             }
         }
-        Some(_) => return Err(lookup_failed()),
+        Some(_) => return None,
     }
-    Ok(())
+    Some(())
 }
 
-fn merge_not_found(obj: Option<&Map<String, Value>>, not_found: &mut Vec<Value>) -> Result<(), Response> {
+fn merge_not_found(obj: Option<&Map<String, Value>>, not_found: &mut Vec<Value>) -> Option<()> {
     match obj.and_then(|o| o.get("not_found")) {
         None | Some(Value::Null) => {}
         Some(Value::Array(arr)) => {
@@ -687,9 +694,9 @@ fn merge_not_found(obj: Option<&Map<String, Value>>, not_found: &mut Vec<Value>)
                 not_found.push(Value::Null);
             }
         }
-        Some(_) => return Err(lookup_failed()),
+        Some(_) => return None,
     }
-    Ok(())
+    Some(())
 }
 
 /// Entries that resolved through the lookup map (lowercased full name),

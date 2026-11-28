@@ -334,7 +334,7 @@ enum Pre {
     Cached,
     Hydrate,
     /// Non-string card_id on a cache miss: Node's inner catch turns the
-    /// getCardById TypeError into failed.push(cardId).
+    /// `getCardById` TypeError into `failed.push(cardId)`.
     Failed,
     /// Probe errored (driver bind explosion etc.) — inner-catch failure.
     Error,
@@ -415,7 +415,7 @@ fn pre_pass_verdict(conn: &Connection, entry: &Value, fetched: Option<&HashMap<S
     };
     match get_row_map(conn, "SELECT id FROM card_cache WHERE id = ?1", &[js_bind(cid)]) {
         Ok(Some(_)) => Pre::Cached,
-        Ok(None) => pre_pass_miss_verdict(cid, fetched),
+        Ok(None) => pre_pass_miss_verdict(card_id, fetched),
         Err(_) => Pre::Error,
     }
 }
@@ -423,7 +423,7 @@ fn pre_pass_verdict(conn: &Connection, entry: &Value, fetched: Option<&HashMap<S
 /// Cache-miss verdict: a non-string id is Node's getCardById TypeError
 /// (inner catch -> failed.push); a string id either needs hydration or, on
 /// the standalone replay, reads its recorded fetch verdict.
-fn pre_pass_miss_verdict(card_id: &Value, fetched: Option<&HashMap<String, bool>>) -> Pre {
+fn pre_pass_miss_verdict(card_id: Option<&Value>, fetched: Option<&HashMap<String, bool>>) -> Pre {
     let Some(Value::String(s)) = card_id else {
         return Pre::Failed;
     };
@@ -777,7 +777,7 @@ fn collection_removal_work(conn: &Connection, user_id: i64, id: &str, mode: Remo
             None => js_to_string(row.get("name")),
         };
         if !budget.contains_key(&key) {
-            let initial = initial_budget(status.as_ref().map(Value::as_object));
+            let initial = initial_budget(status.as_ref());
             budget.insert(key.clone(), initial);
         }
         let prepared = RemovalRow {

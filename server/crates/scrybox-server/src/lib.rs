@@ -23,11 +23,11 @@ use axum::{
     middleware,
     response::{IntoResponse, Response},
     routing::{self, any, get, post},
+    routing::MethodRouter,
     Router,
 };
 use axum::body::HttpBody;
 use http_body_util::BodyExt;
-use hyper::body::Frame;
 use hyper_util::{
     client::legacy::{connect::HttpConnector, Client},
     rt::TokioExecutor,
@@ -423,21 +423,18 @@ pub(crate) async fn drain_request_body(body: &mut Body) {
         if read >= CAP || started.elapsed() > WINDOW {
             return;
         }
-        let Some(frame) = next_drain_frame(body, WINDOW).await else {
+        let Some(chunk) = next_drain_frame(body, WINDOW).await else {
             return;
         };
-        match frame.into_data() {
-            Ok(d) => read += d.len() as u64,
-            Err(_) => return,
-        }
+        read += chunk.len() as u64;
     }
 }
 
 /// One timeout-guarded frame read for the discard loop; None = stop draining
 /// (error, EOF, or timeout).
-async fn next_drain_frame(body: &mut Body, window: Duration) -> Option<Frame> {
+async fn next_drain_frame(body: &mut Body, window: Duration) -> Option<axum::body::Bytes> {
     match tokio::time::timeout(window, BodyExt::frame(body)).await {
-        Ok(Some(Ok(f))) => Some(f),
+        Ok(Some(Ok(f))) => f.into_data().ok(),
         _ => None,
     }
 }
@@ -698,7 +695,7 @@ async fn express_routing(
 
 /// Background housekeeping tasks the router relies on (spawning lives with
 /// the router build; order matches the historical inline sequence).
-fn spawn_router_housekeeping(state: &AppState) {
+fn spawn_router_housekeeping(state: &AppState) -> Router<AppState> {
     // Health cache prober (iter 17): keeps the last healthy Node response
     // warm so the handler answers from memory while fresh. SCRYBOX_HEALTH_CACHE=0
     // disables both the prober and the cache lookup (iter-16 live proxy).
@@ -709,11 +706,11 @@ fn spawn_router_housekeeping(state: &AppState) {
     // independent of route-group ownership so the kill switches can't
     // disable it. Idempotent with the collection/search paths.
     collection::spawn_idle_trim_timer(&state);
-    let router = Router::new().rroute("/api/health", get(health::handle));
+    Router::new().rroute("/api/health", get(health::handle))
 }
 
 /// Collection/search/stats groups: the hot read+write core.
-fn mount_core_routes(router: Router, state: &AppState) -> Router {
+fn mount_core_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Ported API routes behind the per-route kill switch. Non-GET methods on
     // an owned path still proxy to Node (the handler dispatches internally).
     let router = if state.owns("collection") {
@@ -789,7 +786,7 @@ fn mount_core_routes(router: Router, state: &AppState) -> Router {
 }
 
 /// Stats sub-endpoints, auth, sets, tags, search-history, shared.
-fn mount_stats_auth_routes(router: Router, state: &AppState) -> Router {
+fn mount_stats_auth_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     let router = if state.owns("stats_subs") {
         // GET /api/stats/history, /api/stats/networth, /api/stats/top-mover
         // (iter 25). commander-of-the-day stays on Node (Scryfall leg is
@@ -854,7 +851,7 @@ fn mount_stats_auth_routes(router: Router, state: &AppState) -> Router {
 }
 
 /// Settings, precons, rules.
-fn mount_settings_routes(router: Router, state: &AppState) -> Router {
+fn mount_settings_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane A iter-34: settings group (GET/PUT /api/settings,
     // GET /api/settings/version) under `settings`. Other methods ride the
     // catch-all proxy — never 405.
@@ -889,7 +886,7 @@ fn mount_settings_routes(router: Router, state: &AppState) -> Router {
 }
 
 /// Catalog reads/builds, model assets, admin seeding.
-fn mount_catalog_routes(router: Router, state: &AppState) -> Router {
+fn mount_catalog_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane B unit 2b: catalog_art = the stateless card-art reads and the
     // two DB/FS-only catalog views. Unit 6d: the mutating card-art legs
     // (POST upload, DELETE) joined them natively via route_card; the
@@ -937,7 +934,7 @@ fn mount_catalog_routes(router: Router, state: &AppState) -> Router {
 }
 
 /// Decks (reads/writes/combos), settings, precons, rules.
-fn mount_decks_routes(router: Router, state: &AppState) -> Router {
+fn mount_decks_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane A iter-28/29/30: deck writes (PUT/DELETE + POST/checkout/return,
     // `decks_writes`) and deck reads (GET list / detail / locations,
     // `decks_reads`). Both groups share the /api/decks and /api/decks/{id}
@@ -990,7 +987,7 @@ fn mount_decks_routes(router: Router, state: &AppState) -> Router {
 }
 
 /// Limited, secret lair, import/export, card meta, admin users.
-fn mount_reads_routes(router: Router, state: &AppState) -> Router {
+fn mount_reads_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane A iter-48: POST /api/limited/analyze (routes/limited.js) under
     // `limited`. The handler self-checks the method; anything else rides the
     // proxy so Node's final-handler 404 (router.post does not match) is kept.
@@ -1052,7 +1049,7 @@ fn mount_reads_routes(router: Router, state: &AppState) -> Router {
 }
 
 /// Marketplace, lists (reads + body writes), Moxfield, ManaBox/backup.
-fn mount_integrations_routes(router: Router, state: &AppState) -> Router {
+fn mount_integrations_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane A iter-41: MARKETPLACE slice 1 (GET/PUT /api/marketplace/accounts,
     // GET /api/marketplace/recent/:source) under `marketplace`. POST
     // /preview and POST /add (orderFromRequest + parseOrderPayload + the
@@ -1125,7 +1122,7 @@ fn mount_integrations_routes(router: Router, state: &AppState) -> Router {
 }
 
 /// Card-list reads + body writes.
-fn mount_lists_routes(router: Router, state: &AppState) -> Router {
+fn mount_lists_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane A iter-31: card-list READS (GET /, /card-matches, /:id,
     // /:id/cardlist) under `lists_reads`. The write routes (POST/PUT/DELETE,
     // /order, cheapest-printings, printing, bulk*) stay proxied: the
@@ -1175,7 +1172,7 @@ fn mount_lists_routes(router: Router, state: &AppState) -> Router {
 }
 
 /// Static assets, the local portal, and the SPA wildcard.
-fn mount_static_routes(router: Router, state: &AppState) -> Router {
+fn mount_static_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane B unit 5b: the static trio (see static_assets.rs). Kill-switch
     // group `static_assets`: off => everything proxies to Node's own
     // handlers. The portal leg additionally mirrors Node's registration
@@ -1220,7 +1217,7 @@ fn mount_static_routes(router: Router, state: &AppState) -> Router {
 }
 
 /// Cardscan and scan-match sub-routers (compression-wrapped twins).
-fn mount_scan_routes(router: Router, state: &AppState) -> Router {
+fn mount_scan_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane B unit 6a: cardscan sidecar-proxy group (see cardscan.rs). All
     // eleven router.js routes; unowned methods/paths fall through to the
     // router-level proxy, so a kill-switched group is invisible. Merged as a
@@ -1259,7 +1256,7 @@ fn mount_scan_routes(router: Router, state: &AppState) -> Router {
 /// Native-route layer stack (traffic gate, panic->500, secheaders) plus the
 /// Node/static fallback. axum applies .layer() only to routes registered
 /// above it, so this ordering is load-bearing.
-fn mount_layers_and_fallback(router: Router, state: AppState) -> Router {
+fn mount_layers_and_fallback(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     let router = match state.cfg.static_dir.clone() {
         Some(dir) => {
             // Static hits are served by Rust; misses (API, SPA deep links,
@@ -1289,7 +1286,7 @@ fn mount_layers_and_fallback(router: Router, state: AppState) -> Router {
 /// secheaders twin: the layers that wrap ONLY the native routes (layers
 /// added later are outer in axum; the fallback registered afterwards stays
 /// outside them, exactly like Node's middleware split).
-fn apply_native_layers(router: Router, state: AppState) -> Router {
+fn apply_native_layers(router: Router<AppState>, state: AppState) -> Router<AppState> {
     // Lane B unit 5a: security-header stack (COEP/helmet-8/cors twins) over
     // the NATIVE routes only. Attached before the fallback is registered so
     // proxied traffic keeps Node's own header output untouched — axum
@@ -1352,8 +1349,7 @@ fn apply_native_layers(router: Router, state: AppState) -> Router {
 /// Build the router. Ported routes are mounted explicitly; everything else
 /// falls back to Node (optionally after a static-file lookup).
 pub fn app(state: AppState) -> Router {
-    spawn_router_housekeeping(&state);
-    let router = Router::new();
+    let router = spawn_router_housekeeping(&state);
     let router = mount_core_routes(router, &state);
     let router = mount_stats_auth_routes(router, &state);
     let router = mount_catalog_routes(router, &state);
@@ -1365,7 +1361,7 @@ pub fn app(state: AppState) -> Router {
     let router = mount_static_routes(router, &state);
     let router = mount_scan_routes(router, &state);
     let router = apply_native_layers(router, state.clone());
-    let router = mount_layers_and_fallback(router, state);
+    let router = mount_layers_and_fallback(router, &state);
     let pats = Arc::new(ROUTE_PATS.with(|v| std::mem::take(&mut *v.borrow_mut())));
     let standalone = state.cfg.node_upstream.is_empty();
     let router = router
