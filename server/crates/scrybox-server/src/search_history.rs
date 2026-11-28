@@ -7,7 +7,7 @@
 //! read-back-verified by Node).
 //!
 //! Parity contract (BRIEF rule 1): byte-identical body for the same DB
-//! state, Express default ETag + If-None-Match 304 replay on GET, identical
+//! state, Express default `ETag` + `If-None-Match` 304 replay on GET, identical
 //! 400/401/403/413/500 bodies. Like Node, the JSON body is parsed BEFORE
 //! authentication (body-parser runs above the gate in server.js), so a
 //! malformed-JSON POST answers 500 `Internal server error` even without a
@@ -28,16 +28,16 @@ use std::sync::{Arc, Mutex};
 use axum::{
     body::Body,
     extract::{Request, State},
-    http::{header, HeaderValue, Method, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::Response,
 };
 use http_body_util::BodyExt;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::collection::{body_etag, etag_matches, gzip_bytes, json_num, wants_encoding};
 use crate::db::DbPool;
-use crate::AppState;
 use crate::poison::LockExt;
+use crate::AppState;
 
 const MAX_ITEMS: usize = 100;
 /// JS `slice(0, 500)` — UTF-16 CODE units, not chars.
@@ -49,7 +49,7 @@ const BODY_LIMIT: usize = 1024 * 1024;
 // deflate-raw codec (zlib.deflateRawSync {level:9} / inflateRawSync twin)
 // ---------------------------------------------------------------------------
 
-fn deflate_raw(data: &[u8]) -> Vec<u8> {
+fn deflate_raw(input: &[u8]) -> Vec<u8> {
     use flate2::{Compress, FlushCompress, Status};
     let mut d = Compress::new(flate2::Compression::new(9), false);
     let mut out = Vec::new();
@@ -58,7 +58,7 @@ fn deflate_raw(data: &[u8]) -> Vec<u8> {
     loop {
         let (in0, out0) = (d.total_in() as usize, d.total_out() as usize);
         let status = d
-            .compress(&data[pos..], &mut buf, FlushCompress::Finish)
+            .compress(&input[pos..], &mut buf, FlushCompress::Finish)
             // INFALLIBLE: compressing into an in-memory Vec<u8> cannot hit an IO error
             .expect("deflate");
         let (in1, out1) = (d.total_in() as usize, d.total_out() as usize);
@@ -68,6 +68,9 @@ fn deflate_raw(data: &[u8]) -> Vec<u8> {
             return out;
         }
         if out1 == out0 && in1 == in0 {
+            // INFALLIBLE: with room left in buf and unconsumed input, zlib
+            // cannot return !StreamEnd without advancing in or out — reaching
+            // here would mean flate2 itself is broken.
             unreachable!("deflate made no progress");
         }
     }
@@ -94,18 +97,20 @@ fn inflate_raw(blob: &[u8]) -> Option<Vec<u8>> {
                     return None;
                 }
             }
-            _ => return None,
+            Status::BufError => return None,
         }
     }
 }
 
-/// decode() from the Node route: any parse/inflate failure or non-array
+/// `decode()` from the Node route: any parse/inflate failure or non-array
 /// yields []; entries keep only `[string, ...]` pairs. `at` is kept as
 /// Option<f64> (a non-numeric stored value would render `undefined*1000`
 /// as JSON null in Node; our own writes only store integers).
 fn decode(blob: Option<&[u8]>) -> Vec<(String, Option<f64>)> {
     let Some(blob) = blob else { return Vec::new() };
-    let Some(text) = inflate_raw(blob) else { return Vec::new() };
+    let Some(text) = inflate_raw(blob) else {
+        return Vec::new();
+    };
     match serde_json::from_slice::<Vec<Value>>(&text) {
         Ok(list) => list
             .into_iter()
@@ -130,9 +135,7 @@ fn decode(blob: Option<&[u8]>) -> Vec<(String, Option<f64>)> {
 fn encode(list: &[(String, Option<f64>)]) -> Vec<u8> {
     let items: Vec<Value> = list
         .iter()
-        .map(|(q, at)| {
-            json!([q, at.map(json_num).unwrap_or(Value::Null)])
-        })
+        .map(|(q, at)| json!([q, at.map_or(Value::Null, json_num)]))
         .collect();
     deflate_raw(&serde_json::to_vec(&items).unwrap_or_default())
 }
@@ -141,16 +144,25 @@ fn encode(list: &[(String, Option<f64>)]) -> Vec<u8> {
 // JS-semantics helpers
 // ---------------------------------------------------------------------------
 
-/// ECMAScript WhiteSpace ∪ LineTerminator (String.prototype.trim's set) —
+/// `ECMAScript WhiteSpace` ∪ `LineTerminator` (`String.prototype.trim`'s set) —
 /// exactly the Zs category + TAB VT FF SP NBSP ZWNBSP + LS PS + CR LF.
-/// NOT identical to Rust's char::is_whitespace (which adds NEL U+0085 and
+/// NOT identical to Rust's `char::is_whitespace` (which adds NEL U+0085 and
 /// others JS keeps), so this set is enumerated.
 fn js_ws(c: char) -> bool {
     matches!(
         c,
-        '\u{0009}' | '\u{000B}' | '\u{000C}' | '\u{0020}' | '\u{00A0}' | '\u{FEFF}'
-            | '\u{000A}' | '\u{000D}' | '\u{2028}' | '\u{2029}'
-            | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
+        '\u{0009}'
+            | '\u{000B}'
+            | '\u{000C}'
+            | '\u{0020}'
+            | '\u{00A0}'
+            | '\u{FEFF}'
+            | '\u{000A}'
+            | '\u{000D}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}'
     )
 }
 
@@ -161,7 +173,9 @@ fn js_trim(s: &str) -> &str {
 /// `typeof q === 'string' ? q.trim().slice(0, MAX_QUERY) : ''` — slice
 /// counts UTF-16 code units (astral chars cost 2, like V8).
 fn clean_query(v: Option<&Value>) -> String {
-    let Some(Value::String(s)) = v else { return String::new() };
+    let Some(Value::String(s)) = v else {
+        return String::new();
+    };
     let t = js_trim(s);
     let mut units = 0usize;
     let mut end = t.len();
@@ -180,7 +194,13 @@ fn clean_query(v: Option<&Value>) -> String {
 fn js_number(v: &Value) -> f64 {
     match v {
         Value::Null => 0.0,
-        Value::Bool(b) => if *b { 1.0 } else { 0.0 },
+        Value::Bool(b) => {
+            if *b {
+                1.0
+            } else {
+                0.0
+            }
+        }
         Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
         Value::String(s) => {
             let t = js_trim(s);
@@ -194,14 +214,14 @@ fn js_number(v: &Value) -> f64 {
                 return f64::NEG_INFINITY;
             }
             if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-                return i64::from_str_radix(hex, 16).map(|v| v as f64).unwrap_or(f64::NAN);
+                return i64::from_str_radix(hex, 16).map_or(f64::NAN, |v| v as f64);
             }
             // ES2015 numeric literals: Number('0b101')=5, Number('0o17')=15.
             if let Some(bin) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) {
-                return i64::from_str_radix(bin, 2).map(|v| v as f64).unwrap_or(f64::NAN);
+                return i64::from_str_radix(bin, 2).map_or(f64::NAN, |v| v as f64);
             }
             if let Some(oct) = t.strip_prefix("0o").or_else(|| t.strip_prefix("0O")) {
-                return i64::from_str_radix(oct, 8).map(|v| v as f64).unwrap_or(f64::NAN);
+                return i64::from_str_radix(oct, 8).map_or(f64::NAN, |v| v as f64);
             }
             t.parse::<f64>().unwrap_or(f64::NAN)
         }
@@ -262,30 +282,34 @@ fn user_lock(user_id: i64) -> Arc<tokio::sync::Mutex<()>> {
     static CHAINS: Mutex<Option<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
     let mut map = CHAINS.guard();
     let map = map.get_or_insert_with(HashMap::new);
-    Arc::clone(map.entry(user_id).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))))
+    Arc::clone(
+        map.entry(user_id)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
 }
 
-fn merge_lists(cur: Vec<(String, Option<f64>)>, add: Vec<(String, Option<f64>)>) -> Vec<(String, Option<f64>)> {
+fn merge_lists(
+    cur: Vec<(String, Option<f64>)>,
+    add: Vec<(String, Option<f64>)>,
+) -> Vec<(String, Option<f64>)> {
     let mut out: Vec<(String, Option<f64>)> = Vec::new();
     let mut idx: HashMap<String, usize> = HashMap::new();
     for (q, at) in add.into_iter().chain(cur) {
-        match idx.get(&q) {
-            Some(&i) => {
-                // JS: `if (!merged.has(q) || merged.get(q) < at) merged.set(q, at)`
-                // — strict `<`, insertion position kept; non-numeric compares
-                // false (NaN) and keeps the existing value.
-                let replace = match (out[i].1, at) {
-                    (Some(e), Some(n)) => e < n,
-                    _ => false,
-                };
-                if replace {
-                    out[i].1 = at;
-                }
+        if let Some(&i) = idx.get(&q) {
+            // JS: `if (!merged.has(q) || merged.get(q) < at) merged.set(q, at)`
+            // — strict `<`, insertion position kept; non-numeric compares
+            // false (NaN) and keeps the existing value.
+            let replace = if let (Some(e), Some(n)) = (out[i].1, at) {
+                e < n
+            } else {
+                false
+            };
+            if replace {
+                out[i].1 = at;
             }
-            None => {
-                idx.insert(q.clone(), out.len());
-                out.push((q, at));
-            }
+        } else {
+            idx.insert(q.clone(), out.len());
+            out.push((q, at));
         }
     }
     // `[...merged.entries()].sort((a, b) => b[1] - a[1])` — stable, ties
@@ -302,9 +326,9 @@ fn merge_lists(cur: Vec<(String, Option<f64>)>, add: Vec<(String, Option<f64>)>)
 fn view(list: &[(String, Option<f64>)]) -> Value {
     Value::Array(
         list.iter()
-            .map(|(q, at)| {
-                json!({ "q": q, "at": at.map(|a| json_num(a * 1000.0)).unwrap_or(Value::Null) })
-            })
+            .map(
+                |(q, at)| json!({ "q": q, "at": at.map_or(Value::Null, |a| json_num(a * 1000.0)) }),
+            )
             .collect(),
     )
 }
@@ -328,41 +352,9 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
     // Body parsing runs BEFORE auth (server.js mounts normalJson above the
     // authentication gate). Only when content-type is JSON; anything else
     // leaves the body `{}` like a skipped parser.
-    let body: Value = if matches!(method, Method::POST | Method::DELETE) {
-        let is_json = headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v.to_ascii_lowercase().replace(' ', "").contains("application/json"))
-            .unwrap_or(false);
-        if !is_json {
-            Value::Object(Default::default())
-        } else {
-            // body-parser limit semantics WITH Node's post-response socket
-            // dump: once over 1 MiB we stop buffering but keep draining the
-            // stream, otherwise the half-read request makes hyper reset the
-            // connection while the client is still writing (EPIPE).
-            let (b, too_big) = read_capped(req.into_body()).await;
-            if too_big {
-                return too_large();
-            }
-            if b.is_empty() {
-                // body-parser's empty-buffer shortcut: req.body = {}.
-                Value::Object(Default::default())
-            } else {
-                match serde_json::from_slice::<Value>(&b) {
-                    // express.json strict mode: only objects/arrays
-                    // parse; a primitive throws and the generic
-                    // error handler answers 500.
-                    Ok(v @ (Value::Object(_) | Value::Array(_))) => v,
-                    _ => {
-                        tracing::error!("search-history: invalid JSON body");
-                        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
-                    }
-                }
-            }
-        }
-    } else {
-        Value::Object(Default::default())
+    let body = match parse_pre_auth_body(&method, &headers, req).await {
+        Ok(v) => v,
+        Err(res) => return res,
     };
 
     let token = crate::auth::bearer_token(&headers).map(str::to_string);
@@ -370,7 +362,9 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
     // runtime worker on the DbPool live-cap Condvar — under the bench's
     // 16-way mixed load that park deadlocked the whole runtime behind
     // user_lock (ALL_mixed stall, iter-78/81 note). Same SQL either way.
-    let user = match crate::auth::authenticate_async(&pool, token.as_deref(), method == Method::GET).await {
+    let user = match crate::auth::authenticate_async(&pool, token.as_deref(), method == Method::GET)
+        .await
+    {
         Ok(u) => u,
         Err(res) => return res,
     };
@@ -384,7 +378,7 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
     let result: Result<Value, (&'static str, String)> = match method {
         Method::GET => {
             // Off-worker (M5 class): pool.get() may park on the live cap.
-            let lpool = pool.clone();
+            let lpool = Arc::clone(&pool);
             match tokio::task::spawn_blocking(move || load(&lpool, user_id)).await {
                 Ok(Ok(list)) => Ok(view(&list)),
                 Ok(Err(e)) => Err(("Failed to load search history", e)),
@@ -392,72 +386,144 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
             }
         }
         Method::POST => {
-            let now = crate::stats::now_ms()
-                .div_euclid(1000);
-            let incoming: Vec<(String, Option<f64>)> = match body.get("items") {
-                Some(Value::Array(items)) => items
-                    .iter()
-                    .map(|i| {
-                        let obj = i.as_object().cloned().unwrap_or_default();
-                        (clean_query(obj.get("q")), Some(item_at(&Value::Object(obj), now) as f64))
-                    })
-                    .collect(),
-                // `[[cleanQuery(req.body.q), now]]` — at is ALWAYS now here.
-                _ => vec![(clean_query(body.get("q")), Some(now as f64))],
-            };
-            let add: Vec<(String, Option<f64>)> =
-                incoming.into_iter().filter(|(q, _)| !q.is_empty()).collect();
+            let now = crate::stats::now_ms().div_euclid(1000);
+            let add = incoming_items(&body, now);
             if add.is_empty() {
                 return json_error(StatusCode::BAD_REQUEST, "q is required");
             }
-            let guard = user_lock(user_id).lock_owned().await;
-            // Off-worker (M5 class, iter-70): load/save run pool.get(), which
-            // may park on the live-cap Condvar — on the blocking pool that
-            // park is harmless, inline on the worker it deadlocked the whole
-            // runtime behind user_lock (bench ALL_mixed stall, iter-78/81).
-            // Guard stays held across the hop: Node's promise-chain RMW
-            // serialisation is unchanged.
-            let wpool = pool.clone();
-            let res = match tokio::task::spawn_blocking(move || -> Result<Value, String> {
-                let cur = load(&wpool, user_id)?;
-                let list = merge_lists(cur, add);
-                save(&wpool, user_id, &list)?;
-                Ok(view(&list))
-            })
-            .await
-            {
-                Ok(r) => r,
-                Err(e) => Err(e.to_string()),
-            };
-            drop(guard);
-            res.map_err(|e| ("Failed to save search history", e))
+            merge_and_save(Arc::clone(&pool), user_id, add)
+                .await
+                .map_err(|e| ("Failed to save search history", e))
         }
         Method::DELETE => {
             let q = clean_query(body.get("q"));
-            let guard = user_lock(user_id).lock_owned().await;
-            // Off-worker RMW — see POST arm.
-            let wpool = pool.clone();
-            let res = match tokio::task::spawn_blocking(move || -> Result<Value, String> {
-                let cur = load(&wpool, user_id)?;
-                let list = if q.is_empty() {
-                    Vec::new()
-                } else {
-                    cur.into_iter().filter(|(x, _)| *x != q).collect()
-                };
-                save(&wpool, user_id, &list)?;
-                Ok(view(&list))
-            })
-            .await
-            {
-                Ok(r) => r,
-                Err(e) => Err(e.to_string()),
-            };
-            drop(guard);
-            res.map_err(|e| ("Failed to update search history", e))
+            clear_or_filter(Arc::clone(&pool), user_id, q)
+                .await
+                .map_err(|e| ("Failed to update search history", e))
         }
+        // INFALLIBLE: the proxy guard above admits only GET/POST/DELETE.
         _ => unreachable!(),
     };
 
+    render_result(&method, &headers, result)
+}
+
+/// body-parser twin that runs ABOVE the auth gate: non-JSON content types
+/// and GET leave `req.body = {}`; oversize answers 413; malformed or
+/// primitive JSON answers the generic 500 (express.json strict mode).
+#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+async fn parse_pre_auth_body(
+    method: &Method,
+    headers: &HeaderMap,
+    req: Request,
+) -> Result<Value, Response> {
+    let is_json = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.to_ascii_lowercase()
+                .replace(' ', "")
+                .contains("application/json")
+        });
+    if !matches!(*method, Method::POST | Method::DELETE) || !is_json {
+        return Ok(Value::Object(Map::default()));
+    }
+    // body-parser limit semantics WITH Node's post-response socket dump:
+    // once over 1 MiB we stop buffering but keep draining the stream,
+    // otherwise the half-read request makes hyper reset the connection
+    // while the client is still writing (EPIPE).
+    let (b, too_big) = read_capped(req.into_body()).await;
+    if too_big {
+        return Err(too_large());
+    }
+    if b.is_empty() {
+        // body-parser's empty-buffer shortcut: req.body = {}.
+        return Ok(Value::Object(Map::default()));
+    }
+    // express.json strict mode: only objects/arrays parse; a primitive
+    // throws and the generic error handler answers 500.
+    serde_json::from_slice::<Value>(&b)
+        .ok()
+        .filter(|v| matches!(v, Value::Object(_) | Value::Array(_)))
+        .ok_or_else(|| {
+            tracing::error!("search-history: invalid JSON body");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+        })
+}
+
+/// POST items[] twin: clean the queries, stamp `at`, drop empties. The
+/// single-q leg ALWAYS stamps `now` ([[cleanQuery(req.body.q), now]]).
+fn incoming_items(body: &Value, now: i64) -> Vec<(String, Option<f64>)> {
+    let incoming: Vec<(String, Option<f64>)> = match body.get("items") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|i| {
+                let obj = i.as_object().cloned().unwrap_or_default();
+                (
+                    clean_query(obj.get("q")),
+                    Some(item_at(&Value::Object(obj), now) as f64),
+                )
+            })
+            .collect(),
+        _ => vec![(clean_query(body.get("q")), Some(now as f64))],
+    };
+    incoming
+        .into_iter()
+        .filter(|(q, _)| !q.is_empty())
+        .collect()
+}
+
+/// POST read-modify-write, serialised per user like Node's promise chain.
+/// Off-worker (`M5` class, iter-70): load/save run `pool.get()`, which may park
+/// on the live-cap `Condvar` — on the blocking pool that park is harmless,
+/// inline on the worker it deadlocked the whole runtime behind `user_lock`
+/// (bench `ALL_mixed` stall, iter-78/81). The guard stays held across the hop:
+/// Node's promise-chain RMW serialisation is unchanged.
+async fn merge_and_save(
+    pool: Arc<DbPool>,
+    user_id: i64,
+    add: Vec<(String, Option<f64>)>,
+) -> Result<Value, String> {
+    let guard = user_lock(user_id).lock_owned().await;
+    let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let cur = load(&pool, user_id)?;
+        let list = merge_lists(cur, add);
+        save(&pool, user_id, &list)?;
+        Ok(view(&list))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    drop(guard);
+    res
+}
+
+/// DELETE twin: empty q clears the list, otherwise filter it. Same
+/// off-worker RMW story as `merge_and_save`.
+async fn clear_or_filter(pool: Arc<DbPool>, user_id: i64, q: String) -> Result<Value, String> {
+    let guard = user_lock(user_id).lock_owned().await;
+    let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let cur = load(&pool, user_id)?;
+        let list = if q.is_empty() {
+            Vec::new()
+        } else {
+            cur.into_iter().filter(|(x, _)| *x != q).collect()
+        };
+        save(&pool, user_id, &list)?;
+        Ok(view(&list))
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    drop(guard);
+    res
+}
+
+/// Node's res.json + error-middleware tail: 500 on Err, else ETag/304
+/// replay (GET only, npm-fresh semantics) and gzip-or-identity 200.
+fn render_result(
+    method: &Method,
+    headers: &HeaderMap,
+    result: Result<Value, (&'static str, String)>,
+) -> Response {
     let body_json = match result {
         Ok(v) => v,
         Err((msg, detail)) => {
@@ -466,14 +532,13 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
         }
     };
 
-    let mut raw = serde_json::to_vec(&body_json).unwrap_or_else(|_| b"null".to_vec());
+    let raw = serde_json::to_vec(&body_json).unwrap_or_else(|_| b"null".to_vec());
     // Node res.json emits Uint8Array-typed numbers via JSON.stringify, which
     // matches serde's shortest round-trip path for these magnitudes; nothing
     // here produces integral-REAL floats except json_num (already integers).
     let tag = body_etag(&raw);
-    let _ = &mut raw;
 
-    if method == Method::GET && fresh_allows_304(&headers) {
+    if *method == Method::GET && fresh_allows_304(headers) {
         if let Some(inm) = headers.get("if-none-match").and_then(|v| v.to_str().ok()) {
             if etag_matches(Some(inm), &tag) {
                 return Response::builder()
@@ -486,9 +551,15 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
         }
     }
 
-    let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok());
+    let ae = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
     let use_gzip = wants_encoding(ae, "gzip", raw.len());
-    let bytes = if use_gzip { gzip_bytes(&raw) } else { axum::body::Bytes::from(raw) };
+    let bytes = if use_gzip {
+        gzip_bytes(&raw)
+    } else {
+        axum::body::Bytes::from(raw)
+    };
     let mut resp = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
@@ -511,48 +582,54 @@ fn too_large() -> Response {
 }
 
 /// npm `fresh` (Express req.fresh): a request Cache-Control carrying the
-/// standalone `no-cache` directive disables the ETag 304 entirely —
+/// standalone `no-cache` directive disables the `ETag` 304 entirely —
 /// verified live against the container's fresh@0.5.2
-/// (CACHE_CONTROL_NO_CACHE_REGEXP: case-sensitive comma-delimited
+/// (`CACHE_CONTROL_NO_CACHE_REGEXP`: case-sensitive comma-delimited
 /// directive match; no-store/max-age=0 do NOT match).
-fn fresh_allows_304(headers: &axum::http::HeaderMap) -> bool {
-    match headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()) {
+fn fresh_allows_304(headers: &HeaderMap) -> bool {
+    match headers
+        .get(header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+    {
         Some(cc) => !cc.split(',').any(|d| d.trim() == "no-cache"),
         None => true,
     }
 }
 
-/// Read the request body, buffering at most BODY_LIMIT bytes. Once over
+/// Read the request body, buffering at most `BODY_LIMIT` bytes. The second
 /// the cap (or on a stream error) the remainder is DRAINED before we
 /// answer — Node's http auto-dumps the request after the response ends,
 /// so a keep-alive client (undici) never sees a reset mid-write; answering
 /// 413 with ~0.2 MB still queued makes hyper RST the socket (EPIPE).
 async fn read_capped(mut body: Body) -> (Vec<u8>, bool) {
     let mut buf: Vec<u8> = Vec::new();
-    loop {
-        match body.frame().await {
-            Some(Ok(f)) => {
-                if !f.is_data() {
-                    continue; // trailers etc — not bytes
-                }
-                match f.into_data() {
-                    Ok(b) if buf.len() + b.len() <= BODY_LIMIT => buf.extend_from_slice(&b),
-                    _ => {
-                        let mut frames = 0usize;
-                        while body.frame().await.is_some() {
-                            frames += 1;
-                            if frames > 8192 {
-                                break; // misbehaving client: give up draining (~64 MB)
-                            }
-                        }
-                        return (buf, true);
-                    }
-                }
+    while let Some(Ok(f)) = body.frame().await {
+        if !f.is_data() {
+            continue; // trailers etc — not bytes
+        }
+        match f.into_data() {
+            Ok(b) if buf.len() + b.len() <= BODY_LIMIT => buf.extend_from_slice(&b),
+            // Answered early: keep draining like Node does with the auto
+            // socket dump after the response.
+            _ => {
+                drain_rest(&mut body).await;
+                return (buf, true);
             }
-            Some(Err(_)) | None => break,
         }
     }
     (buf, false)
+}
+
+/// Drain the remaining stream after an early answer. Give up on a
+/// misbehaving client after ~64 MiB of frames.
+async fn drain_rest(body: &mut Body) {
+    let mut frames = 0usize;
+    while body.frame().await.is_some() {
+        frames += 1;
+        if frames > 8192 {
+            break;
+        }
+    }
 }
 
 use crate::util::json_error;
@@ -588,7 +665,7 @@ mod tests {
         ];
         // If the fixture above ever mismatches, decode must fail soft to [] —
         // never panic.
-        let _ = decode(Some(node_blob));
+        decode(Some(node_blob));
         assert_eq!(decode(Some(&[0x00, 0x01, 0x02])), Vec::new());
         assert_eq!(decode(None), Vec::new());
     }
@@ -624,7 +701,10 @@ mod tests {
         assert_eq!(clean_query(Some(&json!("  spaced \n"))), "spaced");
         assert_eq!(clean_query(Some(&json!(" \u{A0}\u{FEFF}x "))), "x");
         // Zs trims; NEL (U+0085) is NOT JS whitespace and must survive.
-        assert_eq!(clean_query(Some(&json!("\u{85} \u{2009}x\u{3000}"))), "\u{85} \u{2009}x");
+        assert_eq!(
+            clean_query(Some(&json!("\u{85} \u{2009}x\u{3000}"))),
+            "\u{85} \u{2009}x"
+        );
         assert_eq!(clean_query(Some(&json!(42))), "");
         // 500 UTF-16 code units = 250 astral chars (each is 2 units).
         let astral = "\u{1F600}".repeat(300);
@@ -662,8 +742,9 @@ mod tests {
         assert_eq!(merged[1], ("dup".to_string(), Some(60.0)));
         assert_eq!(merged[2], ("new".to_string(), Some(10.0)));
 
-        let many: Vec<(String, Option<f64>)> =
-            (0..150).map(|i| (format!("q{i}"), Some(i as f64))).collect();
+        let many: Vec<(String, Option<f64>)> = (0..150)
+            .map(|i| (format!("q{i}"), Some(f64::from(i))))
+            .collect();
         assert_eq!(merge_lists(many, Vec::new()).len(), MAX_ITEMS);
 
         // Strict '<' update: equal at keeps the existing value.
