@@ -14,11 +14,11 @@
 //!
 //! Response shape (verified against live Node): bare JSON array of
 //! `parseCardRow`-shaped rows with `owned_qty` appended, plus the headers
-//! `X-Source: cache` and `Access-Control-Expose-Headers: X-Total-Count,
-//! X-Source`, and Express's default body ETag (replays as 304).
+//! `X-Source: cache` and `Access-Control-Expose-Headers:
+//! X-Total-Count, X-Source`, and Express's default body ETag (replays as 304).
 //!
 //! Cache: serialized raw+gzip keyed by (user, normalized params) x
-//! `collection_read_revision`, whose triggers cover every card_cache and
+//! `collection_read_revision`, whose triggers cover every `card_cache` and
 //! collection write Node can make.
 
 use std::{
@@ -175,17 +175,17 @@ pub enum Plan {
     Native(SearchQuery),
     /// Collection-scope free-text `q` leg (collq.rs).
     CollectionQ(Arc<collq::CollectionQ>),
-    /// Collection-scope field-filter leg (this file, collection_owned_sql).
+    /// Collection-scope field-filter leg (this file, `collection_owned_sql`).
     CollectionOwned(Box<CollectionOwned>),
-    /// resolveCollectionQuery's answerLocally (mode 'local', upstream mode
-    /// only): every term is data-backed, the owned rows ARE the answer.
+    /// `resolveCollectionQuery`'s `answerLocally` (mode 'local', upstream
+    /// mode only): every term is data-backed, the owned rows ARE the answer.
     CollectionLocalRows(Arc<collq::LocalQ>),
-    /// supportsLocalCollectionQuery: otag + LOCAL_COLLECTION_OPERATORS only,
-    /// answered from the tag index when isReady holds — `walk` is the walk
-    /// path Node falls through to when the readiness gate fails.
+    /// `supportsLocalCollectionQuery`: otag + `LOCAL_COLLECTION_OPERATORS`
+    /// only, answered from the tag index when isReady holds — `walk` is the
+    /// walk path Node falls through to when the readiness gate fails.
     CollectionLocalTags { tags: Arc<collq::LocalQ>, walk: Arc<collq::CollectionQ> },
     /// Upstream mode only: a query Node's own parser provably rejects
-    /// (route: classifyQuery throw → 400 INVALID_QUERY).
+    /// (route: `classifyQuery` throw → 400 `INVALID_QUERY`).
     InvalidQuery,
     Proxy,
 }
@@ -213,7 +213,7 @@ pub(crate) fn lang_codes(input: Option<&str>) -> (String, String) {
 /// that could reach Scryfall/the sidecar (raw `q`, `prints`, `image`, other
 /// scopes) or that uses query-param shapes too odd to model (repeated keys
 /// → qs produces arrays) is left to Node.
-pub fn plan(user_id: i64, raw_query: Option<&str>, local_scrayfall: bool) -> Plan {
+pub fn plan(user_id: i64, raw_query: Option<&str>, engine: ScryfallMode) -> Plan {
     let pairs: Vec<(String, String)> = raw_query
         .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
         .unwrap_or_default();
@@ -226,89 +226,13 @@ pub fn plan(user_id: i64, raw_query: Option<&str>, local_scrayfall: bool) -> Pla
     // `q` present and non-blank: Node takes the raw-query path (parser +
     // sidecar). A blank q is trimmed to '' and behaves as absent — same here.
     if let Some(qraw) = first("q").filter(|v| !v.trim().is_empty()) {
-        // Collection scope routes to resolveCollectionQuery BEFORE the
-        // field-filter path; the name-only branch is ported in collq.rs,
-        // everything else (any operator syntax, other scopes) proxies.
-        let scope0 = first("scope").unwrap_or_else(|| "database".to_string());
-        if scope0 == "collection" {
-            // Route order: classifyQuery pre-reject → answerLocally (mode
-            // 'local', upstream mode only) → supportsLocalCollectionQuery →
-            // walk. All three Rust-served legs live in collq.rs; anything
-            // outside their accepted subsets keeps the walk/proxy contract.
-            if !local_scrayfall && collq::definitely_invalid(&qraw) {
-                return Plan::InvalidQuery;
-            }
-            let dup_count = pairs.iter().filter(|(kk, _)| kk == "count").count() > 1;
-            if !dup_count {
-                // maxLimit for the collection+q path is 2000 (route line 91).
-                let page = first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-                let page = if page == 0 { 1 } else { page }.max(1);
-                let limit = first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-                let limit = if limit == 0 { 60 } else { limit }.clamp(1, 2000);
-                let has_window =
-                    pairs.iter().any(|(kk, _)| kk == "page" || kk == "limit");
-                let include_total = first("count").as_deref() != Some("0");
-                // Route line 140: `typeof query.snapshot === 'string' ?
-                // query.snapshot : null` — a duplicated key parses as an
-                // array in qs, so Node performs NO snapshot check anywhere
-                // (and does not proxy on it).
-                let dup_snapshot =
-                    pairs.iter().filter(|(kk, _)| kk == "snapshot").count() > 1;
-                let expected_snapshot =
-                    if dup_snapshot { None } else { first("snapshot") };
-                if !local_scrayfall {
-                    if let Some(lq) = collq::local_plan(
-                        user_id, &qraw, has_window, page, limit, include_total,
-                        expected_snapshot.clone(), false,
-                    ) {
-                        return Plan::CollectionLocalRows(Arc::new(lq));
-                    }
-                }
-                if let Some(walk) =
-                    plan_collection_q(user_id, &pairs, &qraw, first, expected_snapshot.clone())
-                {
-                    if let Some(tags) = collq::local_plan(
-                        user_id, &qraw, has_window, page, limit, include_total,
-                        expected_snapshot, true,
-                    ) {
-                        return Plan::CollectionLocalTags {
-                            tags: Arc::new(tags),
-                            walk: Arc::new(walk),
-                        };
-                    }
-                    return Plan::CollectionQ(Arc::new(walk));
-                }
-            }
-        }
-        return Plan::Proxy;
+        return plan_collection_q_branch(user_id, &pairs, first, &qraw, engine);
     }
     // Destructure default only fires when the key is absent; `scope=` (empty)
     // stays '' and is neither collection nor internet — same as Node.
     let scope = first("scope").unwrap_or_else(|| "database".to_string());
     if scope == "collection" {
-        // F8-TC5: the field-filter collection leg. Node answers it with ONE
-        // pure-SQL cardSearchSql.collectionQuery (runSearch line 732): owned
-        // rows joined across every language the user owns them in, with
-        // owned_qty from the logical-key SUM. No Scryfall, no sidecar, no
-        // lang filter, and empty rows are the answer (not a fall-through).
-        // `image` still gets cvScan ranking in the ROUTE after the search
-        // (routes/collection.js), so that stays on Node.
-        if first("image").map(|s| !s.is_empty()).unwrap_or(false) {
-            return Plan::Proxy;
-        }
-        // Route-level parse; maxLimit stays 250 (2000 belongs to the q path).
-        let page = first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-        let page = if page == 0 { 1 } else { page }.max(1);
-        let limit = first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-        let limit = if limit == 0 { 60 } else { limit }.clamp(1, 250);
-        return Plan::CollectionOwned(Box::new(CollectionOwned {
-            user_id,
-            name: first("name").unwrap_or_default().trim().to_string(),
-            number: clean_number(first("number").as_deref().unwrap_or("")),
-            set: first("set").unwrap_or_default(),
-            page,
-            limit,
-        }));
+        return plan_collection_owned(user_id, first);
     }
     // scope=internet skips queryLocal (Node's `if (scope !== 'internet')`
     // gate at scryfallApi.js:752) and answers from the live merge block
@@ -318,36 +242,168 @@ pub fn plan(user_id: i64, raw_query: Option<&str>, local_scrayfall: bool) -> Pla
     if first("prints").as_deref() == Some("1") {
         return Plan::Proxy; // allPrints can reach the live printing walk
     }
-    if first("image").map(|s| !s.is_empty()).unwrap_or(false) {
+    if has_nonempty_param(&first, "image") {
         return Plan::Proxy; // cvScan ranking lives in Node
     }
 
     // page = Math.max(1, parseInt(page, 10) || 1); limit = min(250, max(1,
     // parseInt(limit,10) || 60)) — maxLimit is 250 for every scope this gate
     // admits (2000 belongs to the proxied collection+q path).
-    let page = first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let page = if page == 0 { 1 } else { page }.max(1);
-    let limit = first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let limit = if limit == 0 { 60 } else { limit }.clamp(1, 250);
-
+    let page = parse_page(&first);
+    let limit = parse_limit(&first, 250);
+    let name = first("name").unwrap_or_default();
+    let number = clean_number(first("number").as_deref().unwrap_or(""));
+    let set = first("set").unwrap_or_default();
+    // The walked leg exists only for the name-only English branch; an
+    // empty name has no query to walk (Node answers [] from the cache
+    // path with no sidecar call — the build path's proxy covers it).
+    let walkable = !name.trim().is_empty()
+        && number.is_empty()
+        && set.is_empty()
+        && to_name(first("lang").as_deref()) == "English";
     Plan::Native(SearchQuery {
+        user_id,
+        name: name.trim().to_string(),
+        number,
+        set,
+        lang_name: to_name(first("lang").as_deref()),
+        page,
+        limit,
+        walkable,
+        lang: first("lang"),
+        internet,
+    })
+}
+
+/// The Rust `AppState.local_scrayfall` setting (read from
+/// `LOCAL_SCRYFALL_ENABLED`) as a two-variant enum — the planner gates
+/// take this instead of a bool so the mode decision reads at every use
+/// site. Named `ScryfallMode` deliberately: `crate::lsf::ScryfallEngine`
+/// is the unrelated transport trait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScryfallMode {
+    /// Engine enabled: the q path is judged by local-scryfall itself.
+    Enabled,
+    /// Upstream mode: Node's parser (or the sidecar) is the authority.
+    Upstream,
+}
+
+impl From<bool> for ScryfallMode {
+    fn from(local_scrayfall: bool) -> Self {
+        if local_scrayfall {
+            ScryfallMode::Enabled
+        } else {
+            ScryfallMode::Upstream
+        }
+    }
+}
+
+/// Route-level `page = Math.max(1, parseInt(page, 10) || 1)` applied to an
+/// already-parsed value — the single home of the page default/clamp.
+fn normalize_page(page: i64) -> i64 {
+    if page == 0 { 1 } else { page }.max(1)
+}
+
+/// Route-level `limit = min(max_limit, max(1, parseInt(limit, 10) || 60))`
+/// applied to an already-parsed value — the single home of the limit
+/// default/clamp.
+fn normalize_limit(limit: i64, max_limit: i64) -> i64 {
+    if limit == 0 { 60 } else { limit }.clamp(1, max_limit)
+}
+
+/// Route-level `page = Math.max(1, parseInt(page, 10) || 1)`, shared by the
+/// query-param planning gates.
+fn parse_page(first: impl Fn(&str) -> Option<String>) -> i64 {
+    normalize_page(first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0))
+}
+
+/// Route-level `limit = min(max_limit, max(1, parseInt(limit, 10) || 60))`.
+fn parse_limit(first: impl Fn(&str) -> Option<String>, max_limit: i64) -> i64 {
+    normalize_limit(first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0), max_limit)
+}
+
+/// JS `if (query[key])` gate on a string param: present and non-empty.
+fn has_nonempty_param(first: impl Fn(&str) -> Option<String>, key: &str) -> bool {
+    first(key).is_some_and(|s| !s.is_empty())
+}
+
+/// The collection-scope `q` branch of [`plan`]: Node routes it to
+/// resolveCollectionQuery BEFORE the field-filter path. Route order:
+/// classifyQuery pre-reject → answerLocally (mode 'local', upstream mode
+/// only) → supportsLocalCollectionQuery → walk. All three Rust-served legs
+/// live in collq.rs; anything outside their accepted subsets (any operator
+/// syntax, other scopes) keeps the walk/proxy contract.
+fn plan_collection_q_branch(
+    user_id: i64,
+    pairs: &[(String, String)],
+    first: impl Fn(&str) -> Option<String>,
+    qraw: &str,
+    engine: ScryfallMode,
+) -> Plan {
+    if first("scope").unwrap_or_else(|| "database".to_string()) != "collection" {
+        return Plan::Proxy;
+    }
+    let upstream = engine == ScryfallMode::Upstream;
+    if upstream && collq::definitely_invalid(qraw) {
+        return Plan::InvalidQuery;
+    }
+    if pairs.iter().filter(|(kk, _)| kk == "count").count() > 1 {
+        return Plan::Proxy;
+    }
+    // maxLimit for the collection+q path is 2000 (route line 91).
+    let page = parse_page(&first);
+    let limit = parse_limit(&first, 2000);
+    let has_window = pairs.iter().any(|(kk, _)| kk == "page" || kk == "limit");
+    let include_total = first("count").as_deref() != Some("0");
+    // Route line 140: `typeof query.snapshot === 'string' ?
+    // query.snapshot : null` — a duplicated key parses as an
+    // array in qs, so Node performs NO snapshot check anywhere
+    // (and does not proxy on it).
+    let dup_snapshot = pairs.iter().filter(|(kk, _)| kk == "snapshot").count() > 1;
+    let expected_snapshot = if dup_snapshot { None } else { first("snapshot") };
+    if upstream {
+        if let Some(lq) = collq::local_plan(
+            user_id, qraw, has_window, page, limit, include_total,
+            expected_snapshot.clone(), false,
+        ) {
+            return Plan::CollectionLocalRows(Arc::new(lq));
+        }
+    }
+    let Some(walk) = plan_collection_q(user_id, pairs, qraw, first, expected_snapshot.clone())
+    else {
+        return Plan::Proxy;
+    };
+    if let Some(tags) = collq::local_plan(
+        user_id, qraw, has_window, page, limit, include_total,
+        expected_snapshot, true,
+    ) {
+        return Plan::CollectionLocalTags { tags: Arc::new(tags), walk: Arc::new(walk) };
+    }
+    Plan::CollectionQ(Arc::new(walk))
+}
+
+/// The field-filter collection leg of [`plan`] (F8-TC5). Node answers it
+/// with ONE pure-SQL cardSearchSql.collectionQuery (runSearch line 732):
+/// owned rows joined across every language the user owns them in, with
+/// owned_qty from the logical-key SUM. No Scryfall, no sidecar, no lang
+/// filter, and empty rows are the answer (not a fall-through). `image`
+/// still gets cvScan ranking in the ROUTE after the search
+/// (routes/collection.js), so that stays on Node.
+fn plan_collection_owned(user_id: i64, first: impl Fn(&str) -> Option<String>) -> Plan {
+    if has_nonempty_param(&first, "image") {
+        return Plan::Proxy;
+    }
+    // Route-level parse; maxLimit stays 250 (2000 belongs to the q path).
+    let page = parse_page(&first);
+    let limit = parse_limit(&first, 250);
+    Plan::CollectionOwned(Box::new(CollectionOwned {
         user_id,
         name: first("name").unwrap_or_default().trim().to_string(),
         number: clean_number(first("number").as_deref().unwrap_or("")),
         set: first("set").unwrap_or_default(),
-        lang_name: to_name(first("lang").as_deref()),
         page,
         limit,
-        // The walked leg exists only for the name-only English branch; an
-        // empty name has no query to walk (Node answers [] from the cache
-        // path with no sidecar call — the build path's proxy covers it).
-        walkable: !first("name").unwrap_or_default().trim().is_empty()
-            && clean_number(first("number").as_deref().unwrap_or("")).is_empty()
-            && first("set").unwrap_or_default().is_empty()
-            && to_name(first("lang").as_deref()) == "English",
-        lang: first("lang"),
-        internet,
-    })
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -407,34 +463,43 @@ fn parse_big_json(headers: &HeaderMap, bytes: &[u8]) -> BigBody {
 }
 
 /// `String(n)` for JSON numbers, JS-faithful on the shapes the native gate
-/// can consume. Returns None for values deliberately left to Node
-/// (0/NaN-as-falsy callers check truthiness first; |n| >= 1e21 switches to
-/// JS exponential notation we do not model).
-fn js_number_to_string(n: &serde_json::Number) -> Option<Option<String>> {
+/// can consume. Tri-state instead of `Option<Option<String>>`: stringified
+/// text, a falsy number (the `if (x)` / `|| ''` gates never let String()
+/// see it), or an exotic we deliberately leave to Node.
+enum JsNumStr {
+    Text(String),
+    Falsy,
+    /// |n| >= 1e21 switches to JS exponential notation we do not model.
+    Exotic,
+}
+
+fn js_number_to_string(n: &serde_json::Number) -> JsNumStr {
     // JS truthiness first: +0 and -0 are falsy, so the `if (x)` / `|| ''`
     // gates never let String() see them (checked BEFORE as_i64, which would
     // otherwise hand "0" to the LIKE param and answer a `%0%` search Node
     // runs as no-name-at-all — live probe {"name":0} vs :3312).
     if n.as_f64() == Some(0.0) {
-        return Some(None); // falsy → String() never gates a clause
+        return JsNumStr::Falsy;
     }
     if let Some(i) = n.as_i64() {
-        return Some(Some(i.to_string()));
+        return JsNumStr::Text(i.to_string());
     }
-    let f = n.as_f64()?;
+    let Some(f) = n.as_f64() else {
+        return JsNumStr::Exotic;
+    };
     if f.is_nan() {
-        return Some(None); // falsy → String() never gates a clause
+        return JsNumStr::Falsy;
     }
     if !f.is_finite() {
-        return Some(Some("Infinity".to_string())); // parseInt → NaN → defaults
+        return JsNumStr::Text("Infinity".to_string()); // parseInt → NaN → defaults
     }
     if f.abs() >= 1e21 {
-        return None; // "1e+21" exponential form — exotic, leave to Node
+        return JsNumStr::Exotic; // "1e+21" exponential form — leave to Node
     }
     if f.fract() == 0.0 {
-        return Some(Some(format!("{}", f as i64)));
+        return JsNumStr::Text(format!("{}", f as i64));
     }
-    Some(Some(format!("{f}"))) // shortest round-trip, same as JS
+    JsNumStr::Text(format!("{f}")) // shortest round-trip, same as JS
 }
 
 /// Merge lookup for POST: a JSON-object body property wins over the FIRST
@@ -465,6 +530,135 @@ fn merged_param(m: Option<Merged<'_>>) -> Result<String, ()> {
     }
 }
 
+/// The `{...query, ...body}` merge view for POST planning: a JSON-object
+/// body property wins over the FIRST query value for the key, otherwise the
+/// qs first-value rule applies. Encapsulates every shape probe the gate
+/// needs so `plan_post` reads as the Node route it mirrors.
+struct PostMerge<'a> {
+    pairs: Vec<(String, String)>,
+    body: Option<&'a Map<String, Value>>,
+}
+
+impl<'a> PostMerge<'a> {
+    fn new(raw_query: Option<&'a str>, body: Option<&'a Map<String, Value>>) -> Self {
+        Self {
+            pairs: raw_query
+                .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
+                .unwrap_or_default(),
+            body,
+        }
+    }
+
+    fn bq(&self, k: &str) -> Option<&'a Value> {
+        self.body.and_then(|b| b.get(k))
+    }
+
+    fn qq(&self, k: &str) -> Option<&str> {
+        self.pairs.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str())
+    }
+
+    /// A repeated query key only matters while the body does not define the
+    /// key (the spread wins).
+    fn dup_unshadowed(&self, k: &str) -> bool {
+        self.pairs.iter().filter(|(kk, _)| kk == k).count() > 1 && self.bq(k).is_none()
+    }
+
+    /// Merge lookup: body first, then the qs first value. Returns `Exotic`
+    /// for value shapes deliberately left to Node (arrays/objects on
+    /// stringified keys, |n| >= 1e21).
+    fn mv(&self, k: &str) -> Option<Merged<'_>> {
+        match self.bq(k) {
+            Some(Value::String(s)) => Some(Merged::Str(s.clone())),
+            Some(Value::Null | Value::Bool(false)) => Some(Merged::Falsy),
+            Some(Value::Bool(true)) => Some(Merged::Str("true".to_string())),
+            Some(v @ Value::Number(_)) => {
+                // INFALLIBLE: v is bound by the Value::Number(_) pattern
+                match js_number_to_string(v.as_number().expect("matched Number above")) {
+                    JsNumStr::Text(s) => Some(Merged::Str(s)),
+                    JsNumStr::Falsy => Some(Merged::Falsy),
+                    JsNumStr::Exotic => Some(Merged::Exotic),
+                }
+            }
+            Some(_) => Some(Merged::Exotic), // array / object
+            None => self.qq(k).map(Merged::Query),
+        }
+    }
+
+    /// JS `String(x) === target` gate on the raw (unmerged) values.
+    fn raw_is(&self, k: &str, target: &str) -> bool {
+        match self.bq(k) {
+            Some(Value::String(s)) => s == target,
+            Some(_) => false,
+            None => self.qq(k) == Some(target),
+        }
+    }
+
+    /// The route's try/catch behaviour: a TRUTHY non-string on a key the
+    /// route `.trim()`s throws inside the route's try and the catch answers
+    /// the generic 500 {"error":"Search failed"} — Rust must not answer
+    /// those natively. Falsy non-strings (0/-0/false/null) take the `|| ''`
+    /// leg and survive.
+    fn node_crashes(&self, k: &str) -> bool {
+        match self.bq(k) {
+            Some(Value::String(_)) | Some(Value::Null) | None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(Value::Number(n)) => n.as_f64().is_none_or(|f| f != 0.0),
+            Some(_) => true, // array / object
+        }
+    }
+
+    /// `parseInt(x, 10)` semantics over the merged value: `None` = exotic
+    /// (proxy), `Some(None)` = absent/NaN (the `|| default` leg), `Some(Some)`
+    /// = parsed digits. parseInt is ToString-first, so numbers stringify
+    /// exactly like JS before the digit scan.
+    fn parse_int(&self, k: &str) -> Option<Option<i64>> {
+        match self.mv(k) {
+            None => Some(None), // absent key: parseInt(undefined) → NaN → ||-default
+            Some(Merged::Query(s)) => Some(js_parse_int(s)),
+            Some(Merged::Str(s)) => Some(js_parse_int(&s)),
+            Some(Merged::Falsy) => Some(None), // parseInt("null"/"false"/"0"…) gates to ||-default
+            Some(Merged::Exotic) => None,      // parseInt([5]) etc. — exotic
+        }
+    }
+
+    /// Every gate that keeps a POST away from the native path: a non-blank
+    /// q (parser/sidecar leg is GET-only), collection/internet scopes,
+    /// prints=1, an `image` string (cvScan ranking lives in Node), and a
+    /// truthy non-string on a route-`.trim()`d key (must ride Node's own
+    /// 500). `None` = Rust may answer natively.
+    fn proxy_gates(&self) -> Option<Plan> {
+        // q: `typeof query.q === 'string' ? query.q.trim() : ''`.
+        let q_nonblank = match self.mv("q") {
+            Some(Merged::Str(s)) => !s.trim().is_empty(),
+            Some(Merged::Query(s)) => !s.trim().is_empty(),
+            _ => false,
+        };
+        // scope: only the raw === 'collection' / 'internet' comparisons
+        // gate; any other value (non-strings included) behaves like
+        // 'database'.
+        if q_nonblank
+            || self.raw_is("scope", "collection")
+            || self.raw_is("scope", "internet")
+            || self.raw_is("prints", "1")
+        {
+            return Some(Plan::Proxy);
+        }
+        // image: `image && typeof image === 'string' && image.length > 0`.
+        let image_leg = match self.bq("image") {
+            Some(Value::String(s)) => !s.is_empty(),
+            Some(_) => false,
+            None => self.qq("image").is_some_and(|s| !s.is_empty()),
+        };
+        if image_leg {
+            return Some(Plan::Proxy);
+        }
+        if ["name", "number", "set"].iter().any(|k| self.node_crashes(k)) {
+            return Some(Plan::Proxy);
+        }
+        None
+    }
+}
+
 /// Decide whether Rust may answer a POST, mirroring `searchCards`'
 /// `query = { ...req.query, ...req.body }` merge on top of the GET gate.
 /// Deliberate exclusions (proxy): a non-blank `q` — the collq/sidecar q-leg
@@ -475,131 +669,33 @@ fn merged_param(m: Option<Merged<'_>>) -> Result<String, ()> {
 pub fn plan_post(
     user_id: i64,
     raw_query: Option<&str>,
-    body: Option<&serde_json::Map<String, Value>>,
+    body: Option<&Map<String, Value>>,
 ) -> Plan {
-    let pairs: Vec<(String, String)> = raw_query
-        .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
-        .unwrap_or_default();
-    let bq = |k: &str| body.and_then(|b| b.get(k));
-    let qq = |k: &str| pairs.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str());
-    let mv = |k: &str| -> Option<Merged<'_>> {
-        match bq(k) {
-            Some(Value::String(s)) => Some(Merged::Str(s.clone())),
-            Some(Value::Null) | Some(Value::Bool(false)) => Some(Merged::Falsy),
-            Some(Value::Bool(true)) => Some(Merged::Str("true".to_string())),
-            Some(v @ Value::Number(_)) => {
-                // INFALLIBLE: v is bound by the Value::Number(_) pattern
-                match js_number_to_string(v.as_number().expect("matched Number above")) {
-                    Some(Some(s)) => Some(Merged::Str(s)),
-                    Some(None) => Some(Merged::Falsy),
-                    None => Some(Merged::Exotic),
-                }
-            }
-            Some(_) => Some(Merged::Exotic), // array / object
-            None => qq(k).map(Merged::Query),
-        }
-    };
+    let pm = PostMerge::new(raw_query, body);
     for k in ["name", "number", "set", "q", "scope", "lang", "prints", "image", "page", "limit"] {
-        // A body property replaces the whole key, so repeated query keys
-        // stop mattering once the body defines it (the spread wins).
-        if pairs.iter().filter(|(kk, _)| kk == k).count() > 1 && bq(k).is_none() {
+        if pm.dup_unshadowed(k) {
             return Plan::Proxy;
         }
     }
-
-    // q: `typeof query.q === 'string' ? query.q.trim() : ''`. A non-blank q
-    // sends Node down the parser/sidecar path — pinned to GET, so proxy.
-    match mv("q") {
-        Some(Merged::Str(s)) if !s.trim().is_empty() => return Plan::Proxy,
-        Some(Merged::Query(s)) if !s.trim().is_empty() => return Plan::Proxy,
-        _ => {}
+    if let Some(proxy) = pm.proxy_gates() {
+        return proxy;
     }
 
-    // scope: only the raw === 'collection' / 'internet' comparisons gate;
-    // any other value (non-strings included) behaves like 'database'.
-    let scope_is = |t: &str| match bq("scope") {
-        Some(Value::String(s)) => s == t,
-        Some(_) => false,
-        None => qq("scope") == Some(t),
-    };
-    if scope_is("collection") || scope_is("internet") {
-        return Plan::Proxy;
-    }
-    let prints_is_1 = match bq("prints") {
-        Some(Value::String(s)) => s == "1",
-        Some(_) => false,
-        None => qq("prints") == Some("1"),
-    };
-    if prints_is_1 {
-        return Plan::Proxy;
-    }
-    // image: `image && typeof image === 'string' && image.length > 0`.
-    let image_leg = match bq("image") {
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => false,
-        None => qq("image").map(|s| !s.is_empty()).unwrap_or(false),
-    };
-    if image_leg {
-        return Plan::Proxy;
-    }
-
-    // Stringified-with-truthiness-gate keys: name/number/set are consumed by
-    // runSearch as `(x || '').trim()` — any TRUTHY non-string (number, true,
-    // array, object) throws `.trim is not a function` inside the route's try
-    // and the catch answers the generic 500 {"error":"Search failed"}. Rust
-    // must not answer those natively: whole-request forward lets Node's own
-    // 500 ride verbatim. Falsy non-strings (0/-0/false/null) still take the
-    // `|| ''` leg; page/limit parseInt ToString's numbers without crashing;
-    // languages.resolve String()'s lang (utils/languages.js:28).
-    let node_crashes = |k: &str| match bq(k) {
-        Some(Value::String(_)) | Some(Value::Null) | None => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().map_or(true, |f| f != 0.0),
-        Some(_) => true, // array / object
-    };
-    if ["name", "number", "set"].iter().any(|k| node_crashes(k)) {
-        return Plan::Proxy;
-    }
-
-    // page = Math.max(1, parseInt(page, 10) || 1); limit = min(250, max(1,
-    // parseInt(limit, 10) || 60)) — parseInt is ToString-first, so numbers
-    // stringify exactly like JS before the digit scan.
-    let pi = |k: &str| -> Option<Option<i64>> {
-        match mv(k) {
-            None => Some(None), // absent key: parseInt(undefined) → NaN → ||-default
-            Some(Merged::Query(s)) => Some(js_parse_int(s)),
-            Some(Merged::Str(s)) => Some(js_parse_int(&s)),
-            Some(Merged::Falsy) => Some(None), // parseInt("null"/"false"/"0"…) gates to ||-default
-            Some(Merged::Exotic) => None,      // parseInt([5]) etc. — exotic
-        }
-    };
-    let page = match pi("page") {
-        Some(v) => v.unwrap_or(0),
+    let page = match pm.parse_int("page") {
+        Some(v) => normalize_page(v.unwrap_or(0)),
         None => return Plan::Proxy,
     };
-    let page = if page == 0 { 1 } else { page }.max(1);
-    let limit = match pi("limit") {
-        Some(v) => v.unwrap_or(0),
+    let limit = match pm.parse_int("limit") {
+        Some(v) => normalize_limit(v.unwrap_or(0), 250),
         None => return Plan::Proxy,
     };
-    let limit = if limit == 0 { 60 } else { limit }.clamp(1, 250);
 
-    let name = match merged_param(mv("name")) {
-        Ok(s) => s,
-        Err(()) => return Plan::Proxy,
-    };
-    let number_raw = match merged_param(mv("number")) {
-        Ok(s) => s,
-        Err(()) => return Plan::Proxy,
-    };
-    let set = match merged_param(mv("set")) {
-        Ok(s) => s,
-        Err(()) => return Plan::Proxy,
-    };
+    let Ok(name) = merged_param(pm.mv("name")) else { return Plan::Proxy };
+    let Ok(number_raw) = merged_param(pm.mv("number")) else { return Plan::Proxy };
+    let Ok(set) = merged_param(pm.mv("set")) else { return Plan::Proxy };
     // languages.resolve(): falsy → DEFAULT; else String(input).trim().lower.
-    let lang_name = match mv("lang") {
-        None => to_name(None),
-        Some(Merged::Falsy) => to_name(None),
+    let lang_name = match pm.mv("lang") {
+        None | Some(Merged::Falsy) => to_name(None),
         Some(Merged::Query(s)) => to_name(Some(s)),
         Some(Merged::Str(s)) => to_name(Some(&s)),
         Some(Merged::Exotic) => return Plan::Proxy,
@@ -609,7 +705,7 @@ pub fn plan_post(
     // sidecar leg for them is unproven — conservative: never walk those).
     let all_strings = ["name", "number", "set", "lang"]
         .iter()
-        .all(|k| matches!(mv(k), None | Some(Merged::Query(_)) | Some(Merged::Str(_)) | Some(Merged::Falsy)));
+        .all(|k| matches!(pm.mv(k), None | Some(Merged::Query(_)) | Some(Merged::Str(_)) | Some(Merged::Falsy)));
     let walkable = all_strings
         && !name.trim().is_empty()
         && clean_number(&number_raw).is_empty()
@@ -630,7 +726,7 @@ pub fn plan_post(
         // langSearch resolve + rawPageCache key (`lang || ''`): Falsy shapes
         // key as '' (== absent), Exotic already returned Plan::Proxy above.
         internet: false,
-        lang: match mv("lang") {
+        lang: match pm.mv("lang") {
             Some(Merged::Query(s)) => Some(s.to_string()),
             Some(Merged::Str(s)) => Some(s),
             _ => None,
@@ -648,13 +744,13 @@ pub fn plan_post(
 ///  * supportsLocalCollectionQuery → Oracle Tags leg (walk on NotReady);
 ///  * else the engine walk on `toScryfall(stripDirectives(ast))`, by
 ///    printing id when `analyze().printing`.
-pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, local_scrayfall: bool) -> Plan {
+pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMode) -> Plan {
     let pairs: Vec<(String, String)> = raw_query
         .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
         .unwrap_or_default();
     let first = |k: &str| pairs.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone());
     let dup = |k: &str| pairs.iter().filter(|(kk, _)| kk == k).count() > 1;
-    let fallback = || plan(user_id, raw_query, local_scrayfall);
+    let fallback = || plan(user_id, raw_query, engine);
     if ["name", "number", "set", "q", "scope", "lang", "prints", "image", "page", "limit", "count"].iter().any(|k| dup(k)) {
         return fallback();
     }
@@ -665,13 +761,11 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, local_scrayfall: b
     let clean = crate::scryq::js_trim(&qraw).to_string();
     let parsed = match crate::scryq::analyze(&clean) {
         Ok(a) => Some(a),
-        Err(_) if !local_scrayfall => return Plan::InvalidQuery,
+        Err(_) if engine == ScryfallMode::Upstream => return Plan::InvalidQuery,
         Err(_) => None,
     };
-    let page = first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let page = if page == 0 { 1 } else { page }.max(1);
-    let limit = first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let limit = if limit == 0 { 60 } else { limit }.clamp(1, 2000);
+    let page = parse_page(&first);
+    let limit = parse_limit(&first, 2000);
     let has_window = pairs.iter().any(|(kk, _)| kk == "page" || kk == "limit");
     let include_total = first("count").as_deref() != Some("0");
     let expected_snapshot = if dup("snapshot") { None } else { first("snapshot") };
@@ -687,7 +781,7 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, local_scrayfall: b
         outage_fallback: false,
     };
     if let Some(a) = &parsed {
-        if a.local && !local_scrayfall {
+        if a.local && engine == ScryfallMode::Upstream {
             return Plan::CollectionLocalRows(Arc::new(local_q(&a.ast, false)));
         }
     }
@@ -708,7 +802,7 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, local_scrayfall: b
         include_total,
         expected_snapshot: expected_snapshot.clone(),
         by_printing: parsed.as_ref().is_some_and(|a| a.printing),
-        fallback_ast: parsed.as_ref().filter(|a| a.local && local_scrayfall).map(|a| a.ast.clone()),
+        fallback_ast: parsed.as_ref().filter(|a| a.local && engine == ScryfallMode::Enabled).map(|a| a.ast.clone()),
     };
     if let Some(a) = parsed.as_ref().filter(|a| crate::scryq::supports_local_collection_query(a)) {
         return Plan::CollectionLocalTags { tags: Arc::new(local_q(&a.ast, true)), walk: Arc::new(walk) };
@@ -736,10 +830,8 @@ fn plan_collection_q(
     let walk_base = collq::walk_base(qraw)?;
     let (lang_code, scry_code) = lang_codes(first("lang").as_deref());
     // Route-level parsing, collection+q variant: maxLimit is 2000 here.
-    let page = first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let page = if page == 0 { 1 } else { page }.max(1);
-    let limit = first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let limit = if limit == 0 { 60 } else { limit }.clamp(1, 2000);
+    let page = parse_page(&first);
+    let limit = parse_limit(&first, 2000);
     let has_window = pairs.iter().any(|(k, _)| k == "page" || k == "limit");
     let include_total = first("count").as_deref() != Some("0");
     Some(collq::CollectionQ { user_id, walk_base, lang_code, scry_code, has_window, page, limit, include_total, expected_snapshot, by_printing: false, fallback_ast: None })
@@ -1065,7 +1157,7 @@ fn build_body(
     idx: &NameIndex,
     owned: &OwnedCache,
     p: &SearchQuery,
-) -> Result<Option<(Vec<u8>, Option<u64>, Vec<Value>)>, String> {
+) -> Result<Option<CachedBuild>, String> {
     let conn = pool.get().map_err(|e| e.to_string())?;
     // Pin one read transaction over probe + card query + owned attach: WAL
     // fixes every statement's view at the probe, so the revision we compare
@@ -1082,31 +1174,11 @@ fn build_body(
     let now = crate::db::current_revision(&conn).ok().flatten();
     // Name-index fast path: any miss (cold index, metacharacter pattern,
     // revision moved mid-build) falls through to today's plain scan.
-    let mut candidates_json: Option<String> = None;
-    if !p.name.is_empty() {
-        if let Some(pat) = name_index::indexable_pattern(&p.name) {
-            if let Some(r) = now {
-                idx.ensure_fresh(pool, r);
-                if let Some(snap) = idx.snapshot_for(r) {
-                    let ids = snap.candidate_rowids(&pat);
-                    tracing::debug!(name = %p.name, candidates = ids.len(), "search build: name index");
-                    if ids.is_empty() {
-                        return Ok(None); // LIKE finds nothing either → Node's live path
-                    }
-                    let mut cj = String::with_capacity(ids.len() * 8 + 2);
-                    cj.push('[');
-                    for (i, id) in ids.iter().enumerate() {
-                        if i > 0 {
-                            cj.push(',');
-                        }
-                        cj.push_str(&id.to_string());
-                    }
-                    cj.push(']');
-                    candidates_json = Some(cj);
-                }
-            }
-        }
-    }
+    let candidates_json = match name_index_probe(idx, pool, now, &p.name) {
+        IndexProbe::Empty => return Ok(None), // LIKE finds nothing either → Node's live path
+        IndexProbe::Candidates(cj) => Some(cj),
+        IndexProbe::Unusable => None,
+    };
     let (sql, params) = local_cache_query(p, candidates_json.as_deref());
     let mut cards: Vec<Value> = {
         let mut stmt = conn.prepare_cached(&sql).map_err(|e| format!("prepare: {e}"))?;
@@ -1119,7 +1191,7 @@ fn build_body(
             }
         };
         let mut out = Vec::new();
-        while let Some(row) = rows.next().map_err(|_| "cache scan failed".to_string())? {
+        while let Some(row) = rows.next().map_err(|e| format!("cache scan failed: {e}"))? {
             out.push(Value::Object(row_to_object(row)?));
         }
         out
@@ -1127,28 +1199,16 @@ fn build_body(
     if cards.is_empty() {
         return Ok(None); // Node keeps going: specific/broad Scryfall query.
     }
-    // Stale background refresh (scryfallApi.js queryLocal → stale filter +
-    // floating bulkFetchByIdentifier, CACHE_AGE_LIMIT_MS = 3 days): rows
-    // older than 3 days get re-fetched AFTER the cached answer is served.
-    // Unparseable/NULL last_updated is NaN in Node's comparison → never
-    // stale, hence unwrap_or(false). The identifier rows ride to `handle`,
-    // which spawns the fetch — Node re-fires per request while rows stay
-    // stale; the response cache serves this entry only until the refresh's
-    // card_cache write bumps the revision (trigger) and the entry rebuilds
-    // on fresh rows, which bounds the divergence to the failing-fetch case.
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+    // Stale background refresh (see is_stale_row). The identifier rows ride
+    // to `handle`, which spawns the fetch — Node re-fires per request while
+    // rows stay stale; the response cache serves this entry only until the
+    // refresh's card_cache write bumps the revision (trigger) and the entry
+    // rebuilds on fresh rows, which bounds the divergence to the
+    // failing-fetch case.
+    let now_ms = now_ms();
     let stale: Vec<Value> = cards
         .iter()
-        .filter(|c| {
-            c.get("last_updated")
-                .and_then(|v| v.as_str())
-                .and_then(crate::card_cache::parse_sqlite_utc)
-                .map(|at| now_ms - at.timestamp_millis() > 3 * 24 * 60 * 60 * 1000)
-                .unwrap_or(false)
-        })
+        .filter(|c| c.as_object().is_some_and(|m| is_stale_row(now_ms, m)))
         .cloned()
         .collect();
     // Owned quantities from the per-rev snapshot when it holds; any
@@ -1166,7 +1226,70 @@ fn build_body(
     let body = serde_json::to_vec(&cards).map_err(|e| e.to_string())?;
     // This path never sets meta.total (only the live paths do) → no
     // X-Total-Count header on the native response.
-    Ok(Some((body, None, stale)))
+    Ok(Some(CachedBuild { body, stale }))
+}
+
+/// Serialized payload of one native cache build (named instead of a
+/// 3-tuple so the call sites read).
+struct CachedBuild {
+    body: Vec<u8>,
+    stale: Vec<Value>,
+}
+
+/// Outcome of the [`build_body`] name-index fast path.
+enum IndexProbe {
+    /// Index unusable (cold, metacharacter pattern, revision moved
+    /// mid-build): fall through to the plain scan.
+    Unusable,
+    /// The index found no candidates — LIKE finds nothing either, so Node
+    /// would take its live path.
+    Empty,
+    /// Candidate rowids as the JSON array literal the scan consumes.
+    Candidates(String),
+}
+
+/// One shot at the name index for a build (extracted so the probe's four
+/// guard conditions are guard clauses, not a nesting pyramid).
+fn name_index_probe(idx: &NameIndex, pool: &DbPool, now: Option<i64>, name: &str) -> IndexProbe {
+    if name.is_empty() {
+        return IndexProbe::Unusable;
+    }
+    let Some(pat) = name_index::indexable_pattern(name) else {
+        return IndexProbe::Unusable;
+    };
+    let Some(r) = now else {
+        return IndexProbe::Unusable;
+    };
+    idx.ensure_fresh(pool, r);
+    let Some(snap) = idx.snapshot_for(r) else {
+        return IndexProbe::Unusable;
+    };
+    let ids = snap.candidate_rowids(&pat);
+    tracing::debug!(name = %name, candidates = ids.len(), "search build: name index");
+    if ids.is_empty() {
+        return IndexProbe::Empty;
+    }
+    let mut cj = String::with_capacity(ids.len() * 8 + 2);
+    cj.push('[');
+    for (i, id) in ids.iter().enumerate() {
+        if i > 0 {
+            cj.push(',');
+        }
+        cj.push_str(&id.to_string());
+    }
+    cj.push(']');
+    IndexProbe::Candidates(cj)
+}
+
+/// The queryLocal stale predicate (scryfallApi.js, CACHE_AGE_LIMIT_MS =
+/// 3 days): rows older than 3 days get re-fetched AFTER the cached answer
+/// is served. Unparseable/NULL last_updated is NaN in Node's comparison →
+/// never stale.
+fn is_stale_row(now_ms: i64, row: &Map<String, Value>) -> bool {
+    row.get("last_updated")
+        .and_then(|v| v.as_str())
+        .and_then(crate::card_cache::parse_sqlite_utc)
+        .is_some_and(|at| now_ms - at.timestamp_millis() > 3 * 24 * 60 * 60 * 1000)
 }
 
 /// `bulkFetchByIdentifier` (scryfallApi.js) as the queryLocal background
@@ -1765,10 +1888,8 @@ pub fn standalone_raw_q_plan(user_id: i64, raw_query: Option<&str>) -> Option<Ra
     {
         return None;
     }
-    let page = first("page").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let page = if page == 0 { 1 } else { page }.max(1);
-    let limit = first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let limit = if limit == 0 { 60 } else { limit }.clamp(1, 250);
+    let page = parse_page(&first);
+    let limit = parse_limit(&first, 250);
     Some(RawQ { user_id, q, internet: scope == "internet", lang: first("lang"), page, limit })
 }
 
@@ -1937,16 +2058,10 @@ async fn raw_answer_locally(
         let n: Option<i64> = conn
             .query_row(&count_sql, rusqlite::params_from_iter(count_params.iter()), |r| r.get::<_, Option<i64>>(0))
             .map_err(|e| e.to_string())?;
-        let now = now_ms() as i64;
+        let now = now_ms();
         let stale: Vec<Value> = rows
             .iter()
-            .filter(|r| {
-                r.get("last_updated")
-                    .and_then(|v| v.as_str())
-                    .and_then(crate::card_cache::parse_sqlite_utc)
-                    .map(|at| now - at.timestamp_millis() > 3 * 24 * 60 * 60 * 1000)
-                    .unwrap_or(false)
-            })
+            .filter(|r| is_stale_row(now, r))
             .map(|r| Value::Object(r.clone()))
             .collect();
         let mut cards: Vec<Value> = Vec::with_capacity(rows.len());
@@ -2087,10 +2202,8 @@ async fn standalone_search(
     };
 
     let lang_name = to_name(lang.as_deref());
-    let page = get("page").map(crate::precons::js_string).and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let page = if page == 0 { 1 } else { page }.max(1);
-    let limit = get("limit").map(crate::precons::js_string).and_then(|v| js_parse_int(&v)).unwrap_or(0);
-    let limit = if limit == 0 { 60 } else { limit }.clamp(1, if coll_q { 2000 } else { 250 });
+    let page = parse_page(|k| get(k).map(crate::precons::js_string));
+    let limit = parse_limit(|k| get(k).map(crate::precons::js_string), if coll_q { 2000 } else { 250 });
     let inm = if is_post { None } else { headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string) };
     let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(str::to_string);
 
@@ -2907,9 +3020,9 @@ pub async fn handle(
         plan_post(user.id, raw_query.as_deref(), body_map.as_ref())
     } else {
         if st.cfg.node_upstream.is_empty() {
-            plan_standalone(user.id, raw_query.as_deref(), st.local_scrayfall)
+            plan_standalone(user.id, raw_query.as_deref(), st.local_scrayfall.into())
         } else {
-            plan(user.id, raw_query.as_deref(), st.local_scrayfall)
+            plan(user.id, raw_query.as_deref(), st.local_scrayfall.into())
         }
     } {
         Plan::Native(p) => p,
@@ -3012,12 +3125,13 @@ pub async fn handle(
                         // so sidecar walks never queue behind builds.
                         let _permit = init_cache.build_permit().await;
                         let built = tokio::task::spawn_blocking(move || {
-                        let Some((body, _total, stale)) =
+                        let Some(built) =
                             build_body(&build_pool, &build_idx, &build_owned, &p2)?
                         else {
                             return Ok::<_, String>(None);
                         };
-                        let body = bytes::Bytes::from(body);
+                        let stale = built.stale;
+                        let body = bytes::Bytes::from(built.body);
                         let etag = body_etag(&body);
                         let gz = gzip_bytes(&body);
                         Ok(Some((body, gz, etag, None, "cache", rev_i, stale)))

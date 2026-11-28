@@ -189,7 +189,7 @@ fn js(out: &mut String, s: &str) {
     out.push_str(&serde_json::to_string(s).expect("string json"));
 }
 
-fn js_opt(out: &mut String, s: &Option<String>) {
+fn js_opt(out: &mut String, s: Option<&str>) {
     match s {
         Some(s) => js(out, s),
         None => out.push_str("null"),
@@ -211,67 +211,9 @@ pub struct ClientIndex {
 /// Index assembly failures (only structural ones; row building is total).
 pub fn build_index_json(oracle: &Oracle, printings: &Printings, meta: &CardMeta) -> Result<(Vec<u8>, usize, usize), String> {
     let names = &oracle.norm_list;
-    let mut pid: HashMap<Option<String>, usize> = HashMap::new();
-    let mut rows: Vec<String> = Vec::new();
-    let mut pidx = |i: u32| -> Result<usize, String> {
-        let p = &printings.list[i as usize];
-        if let Some(&n) = pid.get(&p.id) {
-            return Ok(n);
-        }
-        let cols = PrintingCols::parse(&printings.raw(i))?;
-        let mut r = String::with_capacity(96);
-        r.push('[');
-        js_opt(&mut r, &p.id);
-        r.push(',');
-        match &cols.set {
-            Value::Null => r.push_str("null"),
-            v => r.push_str(&v.to_string()),
-        }
-        r.push(',');
-        js(&mut r, p.num.as_deref().unwrap_or(""));
-        r.push_str(&format!(",{},{}]", released(&cols.released_at), variant_flags(&cols, &p.id, meta)));
-        pid.insert(p.id.clone(), rows.len());
-        rows.push(r);
-        Ok(rows.len() - 1)
-    };
-    let mut by_title = String::with_capacity(8 << 20);
-    by_title.push('{');
-    for (k, (title, ids)) in printings.by_title.iter().enumerate() {
-        if k > 0 {
-            by_title.push(',');
-        }
-        js(&mut by_title, title);
-        by_title.push_str(":[");
-        for (j, &i) in ids.iter().enumerate() {
-            if j > 0 {
-                by_title.push(',');
-            }
-            by_title.push_str(&pidx(i)?.to_string());
-        }
-        by_title.push(']');
-    }
-    by_title.push('}');
-    let mut ua = String::with_capacity(1 << 20);
-    ua.push('{');
-    for (k, (c, lst)) in printings.unique_aliases.iter().enumerate() {
-        if k > 0 {
-            ua.push(',');
-        }
-        js(&mut ua, c);
-        ua.push_str(":[");
-        for (j, (a, i)) in lst.iter().enumerate() {
-            if j > 0 {
-                ua.push(',');
-            }
-            ua.push('[');
-            js(&mut ua, a);
-            ua.push(',');
-            ua.push_str(&pidx(*i)?.to_string());
-            ua.push(']');
-        }
-        ua.push(']');
-    }
-    ua.push('}');
+    let mut table = RowTable::default();
+    let by_title = by_title_json(printings, &mut table, meta)?;
+    let ua = unique_alias_json(printings, &mut table, meta)?;
 
     let mut o = String::with_capacity(16 << 20);
     o.push_str("{\"v\":1,\"names\":[");
@@ -311,13 +253,93 @@ pub fn build_index_json(oracle: &Oracle, printings: &Printings, meta: &CardMeta)
         js(&mut o, n);
     }
     o.push_str("],\"printings\":[");
-    o.push_str(&rows.join(","));
+    o.push_str(&table.rows.join(","));
     o.push_str("],\"byTitle\":");
     o.push_str(&by_title);
     o.push_str(",\"uniqueAlias\":");
     o.push_str(&ua);
     o.push('}');
-    Ok((o.into_bytes(), names.len(), rows.len()))
+    Ok((o.into_bytes(), names.len(), table.rows.len()))
+}
+
+/// Printing rows (`[id,set,num,released,flags]` JSON) with an id-keyed
+/// index cache, built lazily as the title/alias maps reference them.
+#[derive(Default)]
+struct RowTable {
+    pid: HashMap<Option<String>, usize>,
+    rows: Vec<String>,
+}
+
+impl RowTable {
+    fn index_of(&mut self, printings: &Printings, i: u32, meta: &CardMeta) -> Result<usize, String> {
+        let p = &printings.list[i as usize];
+        if let Some(&n) = self.pid.get(&p.id) {
+            return Ok(n);
+        }
+        let cols = PrintingCols::parse(&printings.raw(i))?;
+        let mut r = String::with_capacity(96);
+        r.push('[');
+        js_opt(&mut r, p.id.as_deref());
+        r.push(',');
+        match &cols.set {
+            Value::Null => r.push_str("null"),
+            v => r.push_str(&v.to_string()),
+        }
+        r.push(',');
+        js(&mut r, p.num.as_deref().unwrap_or(""));
+        r.push_str(&format!(",{},{}]", released(&cols.released_at), variant_flags(&cols, &p.id, meta)));
+        self.pid.insert(p.id.clone(), self.rows.len());
+        self.rows.push(r);
+        Ok(self.rows.len() - 1)
+    }
+}
+
+/// The `"byTitle"` map: title -> printing row indices.
+fn by_title_json(printings: &Printings, table: &mut RowTable, meta: &CardMeta) -> Result<String, String> {
+    let mut out = String::with_capacity(8 << 20);
+    out.push('{');
+    for (k, (title, ids)) in printings.by_title.iter().enumerate() {
+        if k > 0 {
+            out.push(',');
+        }
+        js(&mut out, title);
+        out.push_str(":[");
+        for (j, &i) in ids.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push_str(&table.index_of(printings, i, meta)?.to_string());
+        }
+        out.push(']');
+    }
+    out.push('}');
+    Ok(out)
+}
+
+/// The `"uniqueAlias"` map: canon -> [alias, printingIndex] lists.
+fn unique_alias_json(printings: &Printings, table: &mut RowTable, meta: &CardMeta) -> Result<String, String> {
+    let mut out = String::with_capacity(1 << 20);
+    out.push('{');
+    for (k, (c, lst)) in printings.unique_aliases.iter().enumerate() {
+        if k > 0 {
+            out.push(',');
+        }
+        js(&mut out, c);
+        out.push_str(":[");
+        for (j, (a, i)) in lst.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push('[');
+            js(&mut out, a);
+            out.push(',');
+            out.push_str(&table.index_of(printings, *i, meta)?.to_string());
+            out.push(']');
+        }
+        out.push(']');
+    }
+    out.push('}');
+    Ok(out)
 }
 
 /// CPython 3.12 `gzip.compress(raw, 9, mtime=0)` = `zlib.compress(raw, 9,
@@ -327,10 +349,28 @@ pub fn build_index_json(oracle: &Oracle, printings: &Printings, meta: &CardMeta)
 pub fn gzip_py(raw: &[u8]) -> Vec<u8> {
     use libz_sys as z;
     let mut out: Vec<u8> = Vec::with_capacity(raw.len() / 3 + 1024);
-    // SAFETY: `s` is a stack z_stream initialised by deflateInit2_ (rc checked)
-    // and ended exactly once; next_in/avail_in describe the live `raw` slice;
-    // next_out/avail_out describe the uninitialised spare capacity of `out`,
-    // and set_len only covers the `produced` bytes zlib reports writing.
+    // SAFETY — the invariants justifying *every* operation in the block
+    // below (one block, one joint justification; see each part below):
+    // (1) `s` is a z_stream fully initialised field-by-field (all zlib
+    // fields, `state` null until `deflateInit2_` succeeds), handed exactly
+    // once to `deflateInit2_` (return code asserted `Z_OK` before any use,
+    // so `state` is valid thereafter) and ended exactly once via
+    // `deflateEnd` on every loop exit; the `zalloc`/`zfree` we register are
+    // the libc `calloc`/`free` pair zlib documents as compatible, and zlib
+    // only frees pointers `zalloc` returned. (2) `next_in`/`avail_in`
+    // describe the live `raw` slice, borrowed immutably for the whole loop
+    // and never mutated while zlib reads it. (3) `next_out`/`avail_out`
+    // always describe unwritten spare capacity of `out` (≥ 64 KiB is
+    // reserved before every `deflate` call, and `reserve` only ever grows
+    // the buffer, keeping prior bytes and the pointer valid); `out.set_len`
+    // is only ever called with `produced`, the byte count zlib reported
+    // writing into exactly that window, so no uninitialised bytes become
+    // readable. (4) The `as` casts only convert `*const u8` to `*mut u8`
+    // for zlib's signature and `usize` lengths to the `u32` zlib struct
+    // fields for windows the loop bounds by construction.
+    // SAFETY: the numbered invariants (1)-(4) immediately above hold for
+    // this block in full — they cover init/end, the alloc pair, and every
+    // pointer, length and `set_len` operation below.
     unsafe {
         extern "C" fn zalloc(_: z::voidpf, items: z::uInt, size: z::uInt) -> z::voidpf {
             // SAFETY: plain libc allocation; zlib frees the result via zfree.

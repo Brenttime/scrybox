@@ -7,7 +7,9 @@
 //! SCRYFALL_GAP_SCALE). Prints a JSON summary line; exit 0 on success.
 
 use rusqlite::Connection;
-use scrybox_server::{scryfall::{Scry, ScryEnv}, scry_jobs};
+use scrybox_server::scryfall::Scry;
+use scrybox_server::scryfall::ScryEnv;
+use scrybox_server::scry_jobs;
 
 #[tokio::main]
 async fn main() {

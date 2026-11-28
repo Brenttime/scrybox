@@ -53,6 +53,11 @@ const API_KEY_SQL: &str = concat!(
     "FROM users u WHERE u.api_key = ?1"
 );
 
+tokio::task_local! {
+    /// Set by the standalone HEAD->GET routing layer for the request's task.
+    pub static HEAD_AS_GET: bool;
+}
+
 /// Run the two Node lookups (session, then API key) on a pooled connection.
 /// `is_get` mirrors the `req.method !== 'GET'` API-key rejection; ported
 /// routes are GET-only so it never fires there, kept for exactness.
@@ -65,11 +70,12 @@ const API_KEY_SQL: &str = concat!(
 /// cap, both of which block the calling thread. Callers on async-runtime
 /// workers on the hot request path should prefer [`authenticate_async`];
 /// this sync form stays for code already on a blocking thread.
-tokio::task_local! {
-    /// Set by the standalone HEAD->GET routing layer for the request's task.
-    pub static HEAD_AS_GET: bool;
-}
-
+///
+/// NOTE (SB011, deferred — TODO(#194)): `is_get` is a bool flag on a
+/// multi-parameter function. The standard's fix is a two-variant enum
+/// (`enum ApiKeyPolicy { GetOnly, Any }`), but this pub signature is shared
+/// by many call sites outside this crate lane, so the enum conversion is
+/// tracked in Brenttime/scrybox#194 for a dedicated all-call-sites diff.
 pub fn authenticate(pool: &DbPool, token: Option<&str>, is_get: bool) -> Result<AuthUser, Response> {
     let Some(token) = token else {
         return Err(json_error(StatusCode::UNAUTHORIZED, "Access denied. No token provided."));
@@ -109,16 +115,19 @@ pub async fn authenticate_async(
 
 /// The shared lookup body: Node's exact two queries, in order, on an
 /// already-held connection.
+///
+/// NOTE (SB011, deferred — TODO(#194)): `is_get` bool flag kept for the same
+/// reason as [`authenticate`] — deferred enum conversion, see the note there.
 fn authenticate_on(conn: &rusqlite::Connection, token: &str, is_get: bool) -> Result<AuthUser, Response> {
-    // A HEAD re-dispatched as GET (standalone routing layer) is still
-    // `req.method === 'HEAD'` to Node's API-key GET-only rule.
-    let is_get = is_get && !HEAD_AS_GET.try_with(|v| *v).unwrap_or(false);
     // Node's exact two queries, in order. All seven columns come back
     // (middleware/auth.js selects them for req.user); the tuple maps
     // (user_id, username, role, share_token, share_enabled, api_key, oidc_sub).
     type Row = (i64, Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>);
+    // A HEAD re-dispatched as GET (standalone routing layer) is still
+    // `req.method === 'HEAD'` to Node's API-key GET-only rule.
+    let is_get = is_get && !HEAD_AS_GET.try_with(|v| *v).unwrap_or(false);
     let lookup = (|| -> rusqlite::Result<Option<(Row, bool)>> {
-        let map = |r: &rusqlite::Row| -> rusqlite::Result<Row> {
+        let map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Row> {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
         };
         let mut stmt = conn.prepare_cached(SESSION_SQL)?;
