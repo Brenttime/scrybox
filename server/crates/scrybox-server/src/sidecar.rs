@@ -134,12 +134,17 @@ pub fn js_parse_float(s: &str) -> Option<f64> {
     normalized.parse::<f64>().ok()
 }
 
+/// JS `Number.MAX_SAFE_INTEGER` (2^53) — the integral-double cutoff above
+/// which `v as i64` is no longer exact, so the value must go through
+/// `Number::from_f64` like any non-integral double.
+const MAX_SAFE_INTEGER: f64 = (1u64 << 53) as f64;
+
 /// A JS number serialized the way `JSON.stringify` prints it: integral
 /// doubles lose the `.0` `serde_json` would add (Node's `ETag` is computed on
 /// `3`, not `3.0`, and while parity compares parsed JSON, byte-identical
 /// bodies are the contract the `ETag` cross-check expects).
 fn js_number(v: f64) -> Value {
-    if v.fract() == 0.0 && v.abs() < 9_007_199_254_740_992e15 {
+    if v.fract() == 0.0 && v.abs() < MAX_SAFE_INTEGER {
         Value::from(v as i64)
     } else {
         serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number)
@@ -873,6 +878,21 @@ fn js_int_key(v: Option<&Value>) -> i64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn js_number_matches_json_stringify() {
+        // Integral doubles below 2^53 print without `.0` (Node ETag parity).
+        assert_eq!(js_number(3.0), json!(3));
+        assert_eq!(js_number(3.5), json!(3.5));
+        // The MAX_SAFE_INTEGER cutoff: 2^53 itself is NOT printed as an
+        // integer (JSON.stringify prints 9007199254740992 either way, but
+        // the guard must send >= 2^53 through Number::from_f64, not `as i64`
+        // — a widened bound would silently saturate huge integral cmc values).
+        assert_eq!(js_number(9_007_199_254_740_991.0), json!(9007199254740991i64));
+        assert_eq!(js_number(9_007_199_254_740_992.0), json!(9007199254740992i64));
+        assert_eq!(js_number(1e30), json!(1e30));
+        assert_eq!(js_number(-4.0), json!(-4));
+    }
 
     #[test]
     fn encode_uri_component_matches_js() {
