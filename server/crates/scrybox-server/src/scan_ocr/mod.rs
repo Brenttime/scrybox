@@ -27,7 +27,7 @@ pub fn oracle() -> Result<&'static Oracle, String> {
     static O: OnceLock<Result<Oracle, String>> = OnceLock::new();
     O.get_or_init(|| Oracle::load(&data_dir().ok_or("SCRYBOX_CARDSCAN_DATA unset")?))
         .as_ref()
-        .map_err(|e| e.clone())
+        .map_err(Clone::clone)
 }
 
 fn env_flag(k: &str, default: &str) -> String {
@@ -39,7 +39,8 @@ fn py_round(x: f64) -> i64 {
     x.round_ties_even() as i64
 }
 
-/// crop by fractions + autocontrast + LANCZOS to target_h (server.py idiom).
+/// crop by fractions + autocontrast + LANCZOS to `target_h` (`server.py` idiom).
+#[expect(clippy::too_many_arguments, reason = "the four crop fractions + target height are the server.py strip signature, kept stable for the eval binary and scene engine")]
 pub fn title_strip(img: &Rgb, x0: f64, x1: f64, y0: f64, y1: f64, target_h: usize) -> Option<Rgb> {
     let (w, h) = (img.w as f64, img.h as f64);
     let s = img.crop((w * x0) as i64, (h * y0) as i64, (w * x1) as i64, (h * y1) as i64);
@@ -62,6 +63,10 @@ pub struct Title {
 }
 
 type Cand = (f64, f64, String, String, i32);
+
+/// Batch recognizer over RGB strips (the engine's rec session, or the eval
+/// binary's stand-in), returning (raw text, confidence) per strip.
+type Recognize<'a> = &'a dyn Fn(&[Rgb]) -> Result<Vec<(String, f64)>, String>;
 
 /// (x0, x1, y0, y1) of the first and second line of a wrapped title
 /// (measured on Zeta Set scans: line one 0.040-0.095, line two 0.100-0.150).
@@ -92,53 +97,86 @@ fn better(a: &Cand, b: &Cand) -> bool {
 
 /// `_batch_scene_titles(images)`; `recognize` is `_recognize_scene_strips`
 /// minus the BGR swap (done here).
-pub fn batch_scene_titles(
-    images: &[Rgb],
-    oracle: &Oracle,
-    recognize: &dyn Fn(&[Rgb]) -> Result<Vec<(String, f64)>, String>,
-) -> Result<Vec<Title>, String> {
-    let variants = [(0.030, 0.82, 0.025, 0.100, 96usize), (0.040, 0.80, 0.055, 0.120, 96)];
-    let fast = env_flag("CARDSCAN_TITLE_FAST", "0") == "1";
-    let first: &[_] = if fast { &variants[..1] } else { &variants[..] };
-    let rec_bgr = |strips: &[Rgb]| -> Result<Vec<(String, f64)>, String> {
-        if strips.is_empty() {
-            return Ok(vec![]);
-        }
-        let bgr: Vec<Rgb> = strips.iter().map(|s| s.swap_rb()).collect();
-        recognize(&bgr)
-    };
+pub fn batch_scene_titles(images: &[Rgb], oracle: &Oracle, recognize: Recognize<'_>) -> Result<Vec<Title>, String> {
     let mut results: Vec<Vec<Cand>> = vec![vec![]; images.len()];
-    let mut strips = vec![];
-    let mut owners = vec![];
+    let (strips, owners) = first_pass_strips(images);
+    absorb(oracle, &owners, &vec![0; owners.len()], recognize_bgr(recognize, &strips)?, &mut results);
+
+    let tight_h: usize = env_flag("CARDSCAN_TIGHT_H", "128").parse().unwrap_or(128);
+    let first_len = if env_flag("CARDSCAN_TITLE_FAST", "0") == "1" { 1 } else { TITLE_VARIANTS.len() };
+    let (ts, to) = tight_pass_strips(images, &results, tight_h, first_len);
+    if !ts.is_empty() {
+        absorb(oracle, &to, &vec![0; to.len()], recognize_bgr(recognize, &ts)?, &mut results);
+    }
+
+    let (ws, wo) = two_line_strips(images, &results, tight_h);
+    if !ws.is_empty() {
+        // ws is extended TWO strips at a time (lines.len() == 2 gate) and
+        // recognize_bgr maps 1:1, so out has even length and every chunk is 2.
+        let joined = join_line_pairs(recognize_bgr(recognize, &ws)?);
+        absorb(oracle, &wo, &vec![0; wo.len()], joined, &mut results);
+    }
+
+    let (rs, ro, ra) = rotated_strips(images, &results);
+    if !rs.is_empty() {
+        absorb(oracle, &ro, &ra, recognize_bgr(recognize, &rs)?, &mut results);
+    }
+
+    Ok(results.into_iter().map(pick_title).collect())
+}
+
+/// Batch recognizer over RGB strips, including the PIL->cv2 channel swap.
+fn recognize_bgr(recognize: Recognize<'_>, strips: &[Rgb]) -> Result<Vec<(String, f64)>, String> {
+    if strips.is_empty() {
+        return Ok(vec![]);
+    }
+    let bgr: Vec<Rgb> = strips.iter().map(Rgb::swap_rb).collect();
+    recognize(&bgr)
+}
+
+/// Python `absorb`: keep candidate tuples that pass the raw/confidence gate.
+fn absorb(oracle: &Oracle, owners: &[usize], angles: &[i32], out: Vec<(String, f64)>, results: &mut [Vec<Cand>]) {
+    for ((&o, &a), (raw, conf)) in owners.iter().zip(angles).zip(out) {
+        if raw.is_empty() || conf < 0.60 {
+            continue;
+        }
+        if let (Some(name), score) = oracle.find_card_by_ocr(&raw, names::NAME_MATCH_MIN) {
+            results[o].push((score, conf, name, raw, a));
+        }
+    }
+}
+
+/// The two standard title strips (x0, x1, y0, y1, target_h).
+const TITLE_VARIANTS: [(f64, f64, f64, f64, usize); 2] = [(0.030, 0.82, 0.025, 0.100, 96), (0.040, 0.80, 0.055, 0.120, 96)];
+/// Extra bands tried on cards whose first-pass title came back short
+/// (<12 normalized chars) or empty, at `CARDSCAN_TIGHT_H`.
+const TIGHT_EXTRA_BANDS: [(f64, f64, f64, f64); 3] = [(0.045, 0.80, 0.045, 0.140), (0.050, 0.80, 0.090, 0.170), (0.010, 0.95, 0.000, 0.090)];
+
+/// First pass: the standard strips (one variant with `CARDSCAN_TITLE_FAST`).
+fn first_pass_strips(images: &[Rgb]) -> (Vec<Rgb>, Vec<usize>) {
+    let variants: &[_] = if env_flag("CARDSCAN_TITLE_FAST", "0") == "1" { &TITLE_VARIANTS[..1] } else { &TITLE_VARIANTS[..] };
+    let (mut strips, mut owners) = (vec![], vec![]);
     for (o, im) in images.iter().enumerate() {
-        for &(x0, x1, y0, y1, th) in first {
+        for &(x0, x1, y0, y1, th) in variants {
             if let Some(s) = title_strip(im, x0, x1, y0, y1, th) {
                 strips.push(s);
                 owners.push(o);
             }
         }
     }
-    let mut absorb = |owners: &[usize], angles: &[i32], out: Vec<(String, f64)>, results: &mut Vec<Vec<Cand>>| {
-        for ((&o, &a), (raw, conf)) in owners.iter().zip(angles).zip(out) {
-            if raw.is_empty() || conf < 0.60 {
-                continue;
-            }
-            if let (Some(name), score) = oracle.find_card_by_ocr(&raw, names::NAME_MATCH_MIN) {
-                results[o].push((score, conf, name, raw, a));
-            }
-        }
-    };
-    let out = rec_bgr(&strips)?;
-    absorb(&owners, &vec![0; owners.len()], out, &mut results);
+    (strips, owners)
+}
 
-    let tight_h: usize = env_flag("CARDSCAN_TIGHT_H", "128").parse().unwrap_or(128);
+/// Tight pass: cards whose accepted title is still short (Python
+/// norm_name char count < 12) get narrow strips at CARDSCAN_TIGHT_H.
+fn tight_pass_strips(images: &[Rgb], results: &[Vec<Cand>], tight_h: usize, first_len: usize) -> (Vec<Rgb>, Vec<usize>) {
     let (mut ts, mut to) = (vec![], vec![]);
     for (o, cands) in results.iter().enumerate() {
         if !cands.is_empty() && cands.iter().map(|c| names::norm_name(&c.2).chars().count()).max().unwrap_or(0) >= 12 {
             continue;
         }
-        let mut extra: Vec<(f64, f64, f64, f64)> = variants[first.len()..].iter().map(|v| (v.0, v.1, v.2, v.3)).collect();
-        extra.extend([(0.045, 0.80, 0.045, 0.140), (0.050, 0.80, 0.090, 0.170), (0.010, 0.95, 0.000, 0.090)]);
+        let mut extra: Vec<(f64, f64, f64, f64)> = TITLE_VARIANTS[first_len..].iter().map(|v| (v.0, v.1, v.2, v.3)).collect();
+        extra.extend(TIGHT_EXTRA_BANDS);
         for (x0, x1, y0, y1) in extra {
             if let Some(s) = title_strip(&images[o], x0, x1, y0, y1, tight_h) {
                 ts.push(s);
@@ -146,17 +184,16 @@ pub fn batch_scene_titles(
             }
         }
     }
-    if !ts.is_empty() {
-        let out = rec_bgr(&ts)?;
-        absorb(&to, &vec![0; to.len()], out, &mut results);
-    }
+    (ts, to)
+}
 
-    // Two-line titles. Frames that print the name in a large font with no
-    // title bar (Secret Lair "The Zeta Set": "Oboro, Palace in / the
-    // Clouds") wrap a long name onto a second line, so every single-line
-    // strip reads only a fragment that matches no oracle name. Only cards
-    // still unnamed pay for it: read the two line bands separately and match
-    // their joined text.
+/// Two-line titles. Frames that print the name in a large font with no
+/// title bar (Secret Lair "The Zeta Set": "Oboro, Palace in / the
+/// Clouds") wrap a long name onto a second line, so every single-line
+/// strip reads only a fragment that matches no oracle name. Only cards
+/// still unnamed pay for it: read the two line bands separately and match
+/// their joined text (see [`join_line_pairs`]).
+fn two_line_strips(images: &[Rgb], results: &[Vec<Cand>], tight_h: usize) -> (Vec<Rgb>, Vec<usize>) {
     let (mut ws, mut wo) = (vec![], vec![]);
     for (o, cands) in results.iter().enumerate() {
         if !cands.is_empty() {
@@ -169,22 +206,30 @@ pub fn batch_scene_titles(
             wo.push(o);
         }
     }
-    if !ws.is_empty() {
-        let out = rec_bgr(&ws)?;
-        let mut joined = vec![];
-        // ws is extended TWO strips at a time (lines.len() == 2 gate) and
-        // rec_bgr maps 1:1, so out has even length and every chunk is 2.
-        for pair in out.chunks(2) {
-            let ((a, ca), (b, cb)) = (&pair[0], &pair[1]);
-            let ok = !a.trim().is_empty() && !b.trim().is_empty() && *ca >= 0.60 && *cb >= 0.60;
-            joined.push(if ok { (format!("{} {}", a.trim(), b.trim()), ca.min(*cb)) } else { (String::new(), 0.0) });
-        }
-        absorb(&wo, &vec![0; wo.len()], joined, &mut results);
-    }
+    (ws, wo)
+}
 
+/// Join the two per-line rec results of a wrapped title ("A B", min conf),
+/// or blank the pair when either line failed to read.
+fn join_line_pairs(out: Vec<(String, f64)>) -> Vec<(String, f64)> {
+    let mut joined = vec![];
+    for pair in out.chunks(2) {
+        let ((a, ca), (b, cb)) = (&pair[0], &pair[1]);
+        let ok = !a.trim().is_empty() && !b.trim().is_empty() && *ca >= 0.60 && *cb >= 0.60;
+        joined.push(if ok { (format!("{} {}", a.trim(), b.trim()), ca.min(*cb)) } else { (String::new(), 0.0) });
+    }
+    joined
+}
+
+/// Rotation pass: cards that never matched, at 90/-90/180
+/// (`CARDSCAN_TITLE_ROTATE`, on by default).
+fn rotated_strips(images: &[Rgb], results: &[Vec<Cand>]) -> (Vec<Rgb>, Vec<usize>, Vec<i32>) {
     let (mut rs, mut ro, mut ra) = (vec![], vec![], vec![]);
+    if env_flag("CARDSCAN_TITLE_ROTATE", "1") != "1" {
+        return (rs, ro, ra);
+    }
     for (o, cands) in results.iter().enumerate() {
-        if !cands.is_empty() || env_flag("CARDSCAN_TITLE_ROTATE", "1") != "1" {
+        if !cands.is_empty() {
             continue;
         }
         for angle in [90, -90, 180] {
@@ -201,26 +246,21 @@ pub fn batch_scene_titles(
             ra.push(angle);
         }
     }
-    if !rs.is_empty() {
-        let out = rec_bgr(&rs)?;
-        absorb(&ro, &ra, out, &mut results);
-    }
+    (rs, ro, ra)
+}
 
-    Ok(results
-        .into_iter()
-        .map(|cands| {
-            let mut best: Option<Cand> = None;
-            for c in cands {
-                if best.as_ref().is_none_or(|b| better(&c, b)) {
-                    best = Some(c);
-                }
-            }
-            match best {
-                None => Title { name: None, score: 0.0, raw: None, angle: 0 },
-                Some((score, _c, name, raw, angle)) => Title { name: Some(name), score, raw: Some(raw), angle },
-            }
-        })
-        .collect())
+/// Per-card winner: Python tuple max (see [`better`]) over the candidates.
+fn pick_title(cands: Vec<Cand>) -> Title {
+    let mut best: Option<Cand> = None;
+    for c in cands {
+        if best.as_ref().is_none_or(|b| better(&c, b)) {
+            best = Some(c);
+        }
+    }
+    match best {
+        None => Title { name: None, score: 0.0, raw: None, angle: 0 },
+        Some((score, _c, name, raw, angle)) => Title { name: Some(name), score, raw: Some(raw), angle },
+    }
 }
 
 #[cfg(test)]

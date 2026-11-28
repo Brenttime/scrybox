@@ -84,15 +84,164 @@ pub fn normalize_collector(value: &str) -> String {
 }
 
 /// `physical_footer(printing, set_codes)`.
-fn physical_footer(set: &Option<String>, num: &Option<String>, codes: &HashSet<String>) -> (String, String) {
-    let n = num.clone().unwrap_or_default();
-    if let Some(m) = SHEET.captures(&n) {
+fn physical_footer(set: Option<&str>, num: Option<&str>, codes: &HashSet<String>) -> (String, String) {
+    let n = num.unwrap_or_default();
+    if let Some(m) = SHEET.captures(n) {
         let pre = m[1].to_lowercase();
-        if Some(pre.as_str()) != set.as_deref() && codes.contains(&pre) {
+        if Some(pre.as_str()) != set && codes.contains(&pre) {
             return (pre, normalize_collector(&m[2]));
         }
     }
-    (set.clone().unwrap_or_default(), normalize_collector(&n))
+    (set.unwrap_or_default().to_string(), normalize_collector(n))
+}
+
+/// One entry of `printing_index.json` (the `_phys` span is filled later).
+fn parse_printing(v: &Map<String, Value>, raw_off: u64, raw_len: u32) -> Printing {
+    let aliases = v.get("aliases").and_then(|a| a.as_array()).map(|a| a.iter().map(|x| s_opt(Some(x))).collect());
+    let faces = v.get("faces").and_then(|f| f.as_array()).map(|f| f.iter().map(parse_face_names).collect()).unwrap_or_default();
+    Printing {
+        id: s_opt(v.get("id")),
+        name: s_opt(v.get("name")),
+        set: s_opt(v.get("set")),
+        num: parse_num(v.get("num")),
+        aliases,
+        faces,
+        phys: None,
+        raw_off,
+        raw_len,
+    }
+}
+
+fn parse_face_names(face: &Value) -> FaceNames {
+    FaceNames {
+        name: s_opt(face.get("name")),
+        printed_name: s_opt(face.get("printed_name")),
+        flavor_name: s_opt(face.get("flavor_name")),
+    }
+}
+
+/// `str(printing["num"])` unless null/missing (Python's `num` coercion).
+fn parse_num(n: Option<&Value>) -> Option<String> {
+    match n {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Null) | None => None,
+        Some(other) => Some(other.to_string()),
+    }
+}
+
+/// Extend `oracle` with paper titles, exactly like the Python globals.
+fn add_paper_titles(oracle: &mut Oracle, list: &[Printing]) {
+    for pr in list {
+        let faces: Vec<&String> = pr.faces.iter().filter_map(|f| f.name.as_ref()).filter(|n| !n.is_empty()).collect();
+        let titles: Vec<Option<&String>> = if faces.is_empty() { vec![pr.name.as_ref()] } else { faces.into_iter().map(Some).collect() };
+        for t in titles.into_iter().flatten() {
+            if t.is_empty() || oracle.names.contains(t) {
+                continue;
+            }
+            let n = norm_name(t);
+            if n.is_empty() || oracle.norm_map.contains_key(&n) {
+                continue;
+            }
+            oracle.names.insert(t.clone());
+            oracle.excluded.remove(&n);
+            oracle.push(n, t.clone());
+        }
+    }
+}
+
+/// Fill `by_title`; return the alias -> canonical-target map (printed and
+/// flavour names that differ from their face title).
+fn index_titles(p: &mut Printings, oracle: &Oracle) -> IndexMap<String, IndexSet<String>> {
+    let mut alias_targets: IndexMap<String, IndexSet<String>> = IndexMap::new();
+    for (i, pr) in p.list.iter().enumerate() {
+        let canonical = pr.name.clone();
+        let mut titles = HashSet::new();
+        let aliases: Vec<Option<String>> = match &pr.aliases {
+            Some(a) if !a.is_empty() => a.clone(),
+            _ => vec![canonical.clone()],
+        };
+        for alias in aliases.iter().flatten().filter(|a| !a.is_empty()) {
+            let na = norm_name(alias);
+            if titles.insert(na.clone()) {
+                p.by_title.entry(na.clone()).or_default().push(i as Pid);
+            }
+            if let Some(c) = &canonical {
+                if oracle.names.contains(c) && na != norm_name(c) {
+                    alias_targets.entry(na).or_default().insert(c.clone());
+                }
+            }
+        }
+        for face in &pr.faces {
+            let Some(fname) = &face.name else { continue };
+            if !oracle.names.contains(fname) {
+                continue;
+            }
+            for alias in [&face.printed_name, &face.flavor_name].into_iter().flatten() {
+                if !alias.is_empty() && norm_name(alias) != norm_name(fname) {
+                    alias_targets.entry(norm_name(alias)).or_default().insert(fname.clone());
+                }
+            }
+        }
+    }
+    alias_targets
+}
+
+/// Titles that alias exactly one printing, grouped by canonical name.
+fn index_unique_aliases(p: &mut Printings) {
+    let by_title = std::mem::take(&mut p.by_title);
+    for (na, ids) in &by_title {
+        if ids.len() != 1 {
+            continue;
+        }
+        let pr = &p.list[ids[0] as usize];
+        let cn = norm_name(pr.name.as_deref().unwrap_or("None"));
+        if *na != cn {
+            p.unique_aliases.entry(cn).or_default().push((na.clone(), ids[0]));
+        }
+    }
+    p.by_title = by_title;
+}
+
+/// `set_codes` from the index meta file, falling back to the index keys.
+fn load_set_codes(dir: &Path, keys_sets: Vec<String>) -> Result<Vec<String>, String> {
+    let mut codes: Vec<String> = match std::fs::read(dir.join("printing_index.meta.json")) {
+        Ok(b) => serde_json::from_slice::<Value>(&b)
+            .map_err(|e| e.to_string())?
+            .get("set_codes")
+            .and_then(|a| a.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .unwrap_or_default(),
+        Err(_) => {
+            let s: IndexSet<String> = keys_sets.into_iter().collect();
+            s.into_iter().collect()
+        }
+    };
+    codes.sort_by_key(|c| std::cmp::Reverse(c.chars().count())); // stable, like sorted(key=len, reverse=True)
+    Ok(codes)
+}
+
+/// Stamp `_phys` on every title-reachable printing, build
+/// `by_title_physical`, and derive per-set collector maxima.
+fn assign_physical(p: &mut Printings) {
+    let mut all: HashSet<String> = p.set_lookup.clone();
+    all.extend(p.list.iter().filter_map(|x| x.set.clone()));
+    let titles: Vec<(String, Vec<Pid>)> = p.by_title.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (title, ids) in titles {
+        for id in ids {
+            let pr = &mut p.list[id as usize];
+            let ph = physical_footer(pr.set.as_deref(), pr.num.as_deref(), &all);
+            pr.phys = Some(ph.clone());
+            p.by_title_physical.entry((title.clone(), ph.0, ph.1)).or_default().push(id);
+        }
+    }
+    for pr in &p.list {
+        let (ps, pn) = pr.phys.clone().unwrap_or_else(|| physical_footer(pr.set.as_deref(), pr.num.as_deref(), &all));
+        if !pn.is_empty() && pn.chars().all(|c| c.is_ascii_digit()) {
+            let n: i64 = pn.parse().unwrap_or(0);
+            let e = p.set_max.entry(ps).or_insert(0);
+            *e = (*e).max(n);
+        }
+    }
 }
 
 impl Printings {
@@ -112,103 +261,21 @@ impl Printings {
         for (key, rv) in raw {
             let text = rv.get();
             let raw_off = (text.as_ptr() as usize - base) as u64;
-            let raw_len = u32::try_from(text.len()).map_err(|_| "printing object over 4 GiB".to_string())?;
+            let raw_len = u32::try_from(text.len()).map_err(|e| format!("printing object over 4 GiB: {e}"))?;
             let v: Map<String, Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
-            let aliases = v.get("aliases").and_then(|a| a.as_array()).map(|a| a.iter().map(|x| s_opt(Some(x))).collect());
-            let faces = v
-                .get("faces")
-                .and_then(|f| f.as_array())
-                .map(|f| {
-                    f.iter()
-                        .map(|face| FaceNames {
-                            name: s_opt(face.get("name")),
-                            printed_name: s_opt(face.get("printed_name")),
-                            flavor_name: s_opt(face.get("flavor_name")),
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
             keys_sets.push(key.split(':').next().unwrap_or("").to_string());
-            list.push(Printing {
-                id: s_opt(v.get("id")),
-                name: s_opt(v.get("name")),
-                set: s_opt(v.get("set")),
-                num: v.get("num").and_then(|n| match n {
-                    Value::String(s) => Some(s.clone()),
-                    Value::Null => None,
-                    other => Some(other.to_string()),
-                }),
-                aliases,
-                faces,
-                phys: None,
-                raw_off,
-                raw_len,
-            });
+            list.push(parse_printing(&v, raw_off, raw_len));
         }
         drop(bytes);
         list.shrink_to_fit();
         let mut p = Printings { list, raw_src: Some(std::sync::Arc::new(RawSrc(file))), ..Default::default() };
 
         if std::env::var("CARDSCAN_PAPER_TITLES").unwrap_or_else(|_| "1".into()) != "0" {
-            for pr in &p.list {
-                let faces: Vec<&String> = pr.faces.iter().filter_map(|f| f.name.as_ref()).filter(|n| !n.is_empty()).collect();
-                let titles: Vec<Option<&String>> = if faces.is_empty() { vec![pr.name.as_ref()] } else { faces.into_iter().map(Some).collect() };
-                for t in titles.into_iter().flatten() {
-                    if t.is_empty() || oracle.names.contains(t) {
-                        continue;
-                    }
-                    let n = norm_name(t);
-                    if n.is_empty() || oracle.norm_map.contains_key(&n) {
-                        continue;
-                    }
-                    oracle.names.insert(t.clone());
-                    oracle.excluded.remove(&n);
-                    oracle.push(n, t.clone());
-                }
-            }
+            add_paper_titles(oracle, &p.list);
         }
 
-        let mut alias_targets: IndexMap<String, IndexSet<String>> = IndexMap::new();
-        for (i, pr) in p.list.iter().enumerate() {
-            let canonical = pr.name.clone();
-            let mut titles = HashSet::new();
-            let aliases: Vec<Option<String>> = match &pr.aliases {
-                Some(a) if !a.is_empty() => a.clone(),
-                _ => vec![canonical.clone()],
-            };
-            for alias in aliases.iter().flatten().filter(|a| !a.is_empty()) {
-                let na = norm_name(alias);
-                if titles.insert(na.clone()) {
-                    p.by_title.entry(na.clone()).or_default().push(i as Pid);
-                }
-                if let Some(c) = &canonical {
-                    if oracle.names.contains(c) && na != norm_name(c) {
-                        alias_targets.entry(na).or_default().insert(c.clone());
-                    }
-                }
-            }
-            for face in &pr.faces {
-                let Some(fname) = &face.name else { continue };
-                if !oracle.names.contains(fname) {
-                    continue;
-                }
-                for alias in [&face.printed_name, &face.flavor_name].into_iter().flatten() {
-                    if !alias.is_empty() && norm_name(alias) != norm_name(fname) {
-                        alias_targets.entry(norm_name(alias)).or_default().insert(fname.clone());
-                    }
-                }
-            }
-        }
-        for (na, ids) in &p.by_title {
-            if ids.len() != 1 {
-                continue;
-            }
-            let pr = &p.list[ids[0] as usize];
-            let cn = norm_name(pr.name.as_deref().unwrap_or("None"));
-            if *na != cn {
-                p.unique_aliases.entry(cn).or_default().push((na.clone(), ids[0]));
-            }
-        }
+        let alias_targets = index_titles(&mut p, oracle);
+        index_unique_aliases(&mut p);
         for (n, targets) in alias_targets {
             if targets.len() != 1 || oracle.norm_map.contains_key(&n) {
                 continue;
@@ -217,44 +284,14 @@ impl Printings {
             let t = targets.into_iter().next().expect("one target");
             oracle.push(n, t);
         }
-        let mut codes: Vec<String> = match std::fs::read(dir.join("printing_index.meta.json")) {
-            Ok(b) => serde_json::from_slice::<Value>(&b)
-                .map_err(|e| e.to_string())?
-                .get("set_codes")
-                .and_then(|a| a.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-                .unwrap_or_default(),
-            Err(_) => {
-                let s: IndexSet<String> = keys_sets.into_iter().collect();
-                s.into_iter().collect()
-            }
-        };
-        codes.sort_by_key(|c| std::cmp::Reverse(c.chars().count())); // stable, like sorted(key=len, reverse=True)
+        let codes = load_set_codes(dir, keys_sets)?;
         p.set_lookup = codes.iter().cloned().collect();
         let mut lens: Vec<usize> = codes.iter().map(|c| c.len()).collect::<HashSet<_>>().into_iter().collect();
         lens.sort_unstable_by(|a, b| b.cmp(a));
         p.set_lengths = lens;
         p.set_rank = codes.iter().enumerate().map(|(r, c)| (c.clone(), r)).collect();
         p.set_codes = codes;
-        let mut all: HashSet<String> = p.set_lookup.clone();
-        all.extend(p.list.iter().filter_map(|x| x.set.clone()));
-        let titles: Vec<(String, Vec<Pid>)> = p.by_title.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        for (title, ids) in titles {
-            for id in ids {
-                let pr = &mut p.list[id as usize];
-                let ph = physical_footer(&pr.set, &pr.num, &all);
-                pr.phys = Some(ph.clone());
-                p.by_title_physical.entry((title.clone(), ph.0, ph.1)).or_default().push(id);
-            }
-        }
-        for pr in &p.list {
-            let (ps, pn) = pr.phys.clone().unwrap_or_else(|| physical_footer(&pr.set, &pr.num, &all));
-            if !pn.is_empty() && pn.chars().all(|c| c.is_ascii_digit()) {
-                let n: i64 = pn.parse().unwrap_or(0);
-                let e = p.set_max.entry(ps).or_insert(0);
-                *e = (*e).max(n);
-            }
-        }
+        assign_physical(&mut p);
         Ok(p)
     }
 
@@ -285,7 +322,7 @@ impl Printings {
 
     fn phys(&self, id: Pid) -> (String, String) {
         let pr = &self.list[id as usize];
-        pr.phys.clone().unwrap_or_else(|| physical_footer(&pr.set, &pr.num, &self.set_lookup))
+        pr.phys.clone().unwrap_or_else(|| physical_footer(pr.set.as_deref(), pr.num.as_deref(), &self.set_lookup))
     }
 
     pub fn field(&self, id: Pid, key: &str) -> Value {

@@ -1,4 +1,4 @@
-//! NumPy / Python numeric twins the sidecar's arithmetic relies on.
+//! `NumPy` / Python numeric twins the sidecar's arithmetic relies on.
 
 /// numpy `pairwise_sum` for float32 (the add.reduce inner kernel).
 pub fn pairwise_sum_f32(a: &[f32]) -> f32 {
@@ -37,7 +37,7 @@ pub fn mean_f32(a: &[f32]) -> f64 {
     if a.is_empty() {
         return f64::NAN;
     }
-    (pairwise_sum_f32(a) / a.len() as f32) as f64
+    f64::from(pairwise_sum_f32(a) / a.len() as f32)
 }
 
 /// `np.percentile(uint8_values, q)` (method="linear") from a histogram.
@@ -47,7 +47,8 @@ pub fn percentile_hist(hist: &[u64; 256], n: u64, q: f64) -> f64 {
     }
     let qq = q / 100.0;
     let nf = n as f64;
-    let virt = nf * qq + (1.0 + qq * (1.0 - 1.0 - 1.0)) - 1.0;
+    // numpy: idx = q/100 * (n - 1); written as nf*qq + (1 - qq) - 1 for bit-parity.
+    let virt = nf * qq + (1.0 - qq) - 1.0;
     let virt = virt.clamp(0.0, nf - 1.0);
     let prev = virt.floor();
     let gamma = virt - prev;
@@ -106,7 +107,7 @@ pub fn py_round_int(x: f64) -> i64 {
 
 /// numpy float32 `.round(1)`.
 pub fn np_round1_f32(x: f32) -> f64 {
-    ((x * 10.0f32).round_ties_even() / 10.0f32) as f64
+    f64::from((x * 10.0f32).round_ties_even() / 10.0f32)
 }
 
 pub struct Hist {
@@ -160,15 +161,15 @@ mod tests {
 
     #[test]
     fn rounding() {
-        assert_eq!(py_round(4.4499999, 3), 4.45);
+        assert_eq!(py_round(4.449_999_9, 3), 4.45);
         assert_eq!(py_round_int(2.5), 2);
-        assert_eq!(np_round1_f32(123.44f32), 123.4f32 as f64);
+        assert_eq!(np_round1_f32(123.4_4f32), f64::from(123.4f32));
     }
 
     #[test]
     fn pairwise_is_numpy_order() {
         let v: Vec<f32> = (0..300).map(|i| 0.1f32 * i as f32).collect();
         let s = pairwise_sum_f32(&v);
-        assert!((s as f64 - 4485.0).abs() < 0.01);
+        assert!((f64::from(s) - 4_485.0).abs() < 0.01);
     }
 }
