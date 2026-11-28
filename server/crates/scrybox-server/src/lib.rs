@@ -8,16 +8,26 @@
 //! produces. Static frontend serving from Rust is opt-in
 //! (`SCRYBOX_STATIC_DIR`); misses fall through to Node.
 
-use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Duration;
 
 use axum::{
     body::Body,
     extract::{ConnectInfo, Request, State},
-    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri},
+    middleware,
     response::{IntoResponse, Response},
-    routing::{any, get, post},
+    routing::{self, any, get, post},
     Router,
 };
+use axum::body::HttpBody;
+use http_body_util::BodyExt;
+use hyper::body::Frame;
 use hyper_util::{
     client::legacy::{connect::HttpConnector, Client},
     rt::TokioExecutor,
@@ -129,7 +139,7 @@ impl Config {
         // locally with Node's own handler shape instead of probing a peer
         // that does not exist. Unset still means the classic test-lane
         // default :3002.
-        let standalone = std::env::var("SCRYBOX_NODE_UPSTREAM").map(|v| v.trim().is_empty()).unwrap_or(false);
+        let standalone = std::env::var("SCRYBOX_NODE_UPSTREAM").is_ok_and(|v| v.trim().is_empty());
         if !standalone && !node_upstream.starts_with("http://") {
             return Err("SCRYBOX_NODE_UPSTREAM must be an http:// URL".into());
         }
@@ -151,6 +161,14 @@ impl Config {
 }
 
 type HttpClient = Client<HttpConnector, Body>;
+
+/// Memoized deck bodies: deck row id -> (deck revision, cached res.json
+/// bytes); the revision is compared against the row's updated_at on read.
+type DeckListCache = Mutex<HashMap<i64, (i64, Vec<u8>)>>;
+/// In-process EDHREC synergy map: deck slug -> fetched entry.
+type EdhrecMem = Mutex<HashMap<String, decks_combos::EdhrecEntry>>;
+/// In-process JSON document cache (rules / keywords).
+type MemJson = Mutex<Option<serde_json::Value>>;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -218,14 +236,14 @@ pub struct AppState {
     /// Repo `shared/` directory (SCRYBOX_SHARED_DIR): the layers
     /// `cardArt.BUNDLED_DIR` and `utils/languages.js` read. None makes the
     /// catalog_art file-dependent handlers proxy instead of guessing.
-    pub shared_dir: Option<std::path::PathBuf>,
+    pub shared_dir: Option<PathBuf>,
     /// CV_MODEL_DIR — catalog meta/model dir catalog.js/cvScan.js stat.
     /// None => catalog-read handlers proxy (no silent empty answers).
-    pub model_dir: Option<std::path::PathBuf>,
+    pub model_dir: Option<PathBuf>,
     /// utils/deckListCache.js `store` twin (decks_reads): userId ->
     /// (deck_list_revision, built body bytes). Per process like Node's
     /// module-level Map; per AppState in tests keeps fixtures isolated.
-    pub deck_list_cache: Arc<std::sync::Mutex<std::collections::HashMap<i64, (i64, Vec<u8>)>>>,
+    pub deck_list_cache: Arc<DeckListCache>,
     /// Spellbook/EDHREC client (decks_combos fetch twin). Trait-typed so
     /// route tests inject a stub, exactly like `mp_http` (provider-leg
     /// ruling: URLs are Node module constants, so the real legs are
@@ -234,14 +252,14 @@ pub struct AppState {
     /// routes/decks.js `edhrecMem` Map twin: slug -> { t, cards } (bounded
     /// twin, MEM_CACHE_CAP). Per process like Node's module-level Map; per
     /// AppState in tests keeps fixtures isolated.
-    pub edhrec_mem: Arc<std::sync::Mutex<std::collections::HashMap<String, decks_combos::EdhrecEntry>>>,
+    pub edhrec_mem: Arc<EdhrecMem>,
     /// EDHREC_CACHE_DIR; default dirname(DB)/edhrec-cache — the same shared
     /// bind-mounted database volume precons_index_path uses.
-    pub edhrec_cache_dir: Option<std::path::PathBuf>,
+    pub edhrec_cache_dir: Option<PathBuf>,
     /// preconData.js `indexFile` — the shared MTGJSON mirror
     /// (dirname(DB)/precons.json), the SAME file the Node container reads
     /// through its /app/database bind mount. Tests point it at a temp dir.
-    pub precons_index_path: std::path::PathBuf,
+    pub precons_index_path: PathBuf,
     /// preconData.MTGJSON_BASE; SCRYBOX_MTGJSON_BASE overrides for tests
     /// only (snapshot at boot, like SettingsEnv — an env read per request
     /// would race across parallel integration tests).
@@ -249,7 +267,7 @@ pub struct AppState {
     /// rules.js CACHE — the shared rules doc (dirname(DB)/mtg-rules.json,
     /// same bind-mounted file the Node container reads). RULES_CACHE env
     /// override like the Node twin.
-    pub rules_cache_path: std::path::PathBuf,
+    pub rules_cache_path: PathBuf,
     /// rules.js hard-coded upstream URLs (test hooks; production keeps the
     /// JS constants — same snapshot pattern as `mtgjson_base`).
     pub rules_index_url: String,
@@ -257,8 +275,8 @@ pub struct AppState {
     pub rules_cr_base: String,
     /// rules.js module-level `mem` + `kwMem` (per-process), + the `inflight`
     /// build-dedup twin. Per AppState so fixtures stay isolated.
-    pub rules_mem: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
-    pub kw_mem: Arc<std::sync::Mutex<Option<serde_json::Value>>>,
+    pub rules_mem: Arc<MemJson>,
+    pub kw_mem: Arc<MemJson>,
     pub rules_build: Arc<tokio::sync::Mutex<()>>,
     /// Memory queue item 6 (MEMORY.md #9): set once by the native-route
     /// traffic layer when the FIRST real (non-health) request arrives.
@@ -308,7 +326,7 @@ impl AppState {
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
             .or_else(|| precons_index_path.parent().map(|d| d.join("edhrec-cache")));
-        Self { cfg, client, db, collection_cache: Arc::new(collection::CollectionCache::new()), search_cache: Arc::new(search::SearchCache::new()), name_index: Arc::new(name_index::NameIndex::new()), owned_index: Arc::new(name_index::OwnedCache::new()), stats_cache: Arc::new(stats::StatsCache::new()), collq_cache: Arc::new(collq::CollQCache::new()), prewarm_min_cost_ms: std::env::var("SCRYBOX_PREWARM_MIN_COST_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(collection::PREWARM_MIN_COST_MS_DEFAULT), stale_refresh: !std::env::var("SCRYBOX_DISABLE_STALE_REFRESH").map(|v| v == "true" || v == "1").unwrap_or(false), health_cache: Arc::new(health::HealthCache::new_from_env()), trust_proxy: std::env::var("TRUST_PROXY").map(|v| ip_limit::Trust::from_env_value(&v)).unwrap_or(ip_limit::Trust::None), local_scrayfall: std::env::var("LOCAL_SCRYFALL_ENABLED").map(|v| v == "true").unwrap_or(false), auth_limiter: Arc::new(ip_limit::FixedWindowLimiter::new(20, 15 * 60 * 1000)), scry: Arc::new(scryfall::Scry::new(scryfall::ScryEnv::from_env())), mfx: std::sync::Arc::new(crate::moxfield_api::MfxApi::from_env()), scryfall_sets: std::sync::Arc::new(std::sync::Mutex::new(None)), mp_http: std::sync::Arc::new(crate::marketplace::RealHttp), shared_dir: std::env::var_os("SCRYBOX_SHARED_DIR").map(std::path::PathBuf::from), model_dir: std::env::var_os("CV_MODEL_DIR").map(std::path::PathBuf::from), deck_list_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())), deck_http: std::sync::Arc::new(crate::decks_combos::RealDecksProviders), edhrec_mem: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())), edhrec_cache_dir, precons_index_path, mtgjson_base, rules_cache_path, rules_index_url: crate::rules::DEFAULT_INDEX_URL.to_string(), rules_commander_url: crate::rules::DEFAULT_COMMANDER_URL.to_string(), rules_cr_base: crate::rules::DEFAULT_CR_BASE.to_string(), rules_mem: Arc::new(std::sync::Mutex::new(None)), kw_mem: Arc::new(std::sync::Mutex::new(None)), rules_build: Arc::new(tokio::sync::Mutex::new(())), traffic_seen: Arc::new(std::sync::atomic::AtomicBool::new(false)), traffic_notify: Arc::new(tokio::sync::Notify::new()) }
+        Self { cfg, client, db, collection_cache: Arc::new(collection::CollectionCache::new()), search_cache: Arc::new(search::SearchCache::new()), name_index: Arc::new(name_index::NameIndex::new()), owned_index: Arc::new(name_index::OwnedCache::new()), stats_cache: Arc::new(stats::StatsCache::new()), collq_cache: Arc::new(collq::CollQCache::new()), prewarm_min_cost_ms: std::env::var("SCRYBOX_PREWARM_MIN_COST_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(collection::PREWARM_MIN_COST_MS_DEFAULT), stale_refresh: !std::env::var("SCRYBOX_DISABLE_STALE_REFRESH").is_ok_and(|v| v == "true" || v == "1"), health_cache: Arc::new(health::HealthCache::new_from_env()), trust_proxy: std::env::var("TRUST_PROXY").map_or(ip_limit::Trust::None, |v| ip_limit::Trust::from_env_value(&v)), local_scrayfall: std::env::var("LOCAL_SCRYFALL_ENABLED").is_ok_and(|v| v == "true"), auth_limiter: Arc::new(ip_limit::FixedWindowLimiter::new(20, 15 * 60 * 1000)), scry: Arc::new(scryfall::Scry::new(scryfall::ScryEnv::from_env())), mfx: Arc::new(crate::moxfield_api::MfxApi::from_env()), scryfall_sets: Arc::new(Mutex::new(None)), mp_http: Arc::new(crate::marketplace::RealHttp), shared_dir: std::env::var_os("SCRYBOX_SHARED_DIR").map(PathBuf::from), model_dir: std::env::var_os("CV_MODEL_DIR").map(PathBuf::from), deck_list_cache: Arc::new(Mutex::new(HashMap::new())), deck_http: Arc::new(crate::decks_combos::RealDecksProviders), edhrec_mem: Arc::new(Mutex::new(HashMap::new())), edhrec_cache_dir, precons_index_path, mtgjson_base, rules_cache_path, rules_index_url: crate::rules::DEFAULT_INDEX_URL.to_string(), rules_commander_url: crate::rules::DEFAULT_COMMANDER_URL.to_string(), rules_cr_base: crate::rules::DEFAULT_CR_BASE.to_string(), rules_mem: Arc::new(Mutex::new(None)), kw_mem: Arc::new(Mutex::new(None)), rules_build: Arc::new(tokio::sync::Mutex::new(())), traffic_seen: Arc::new(std::sync::atomic::AtomicBool::new(false)), traffic_notify: Arc::new(tokio::sync::Notify::new()) }
     }
 
     /// Kill-switch decision for a route name (`collection`, `stats`, ...).
@@ -405,14 +423,22 @@ pub(crate) async fn drain_request_body(body: &mut Body) {
         if read >= CAP || started.elapsed() > WINDOW {
             return;
         }
-        let frame = match tokio::time::timeout(WINDOW, http_body_util::BodyExt::frame(body)).await {
-            Ok(Some(Ok(f))) => f,
-            _ => return,
+        let Some(frame) = next_drain_frame(body, WINDOW).await else {
+            return;
         };
         match frame.into_data() {
             Ok(d) => read += d.len() as u64,
             Err(_) => return,
         }
+    }
+}
+
+/// One timeout-guarded frame read for the discard loop; None = stop draining
+/// (error, EOF, or timeout).
+async fn next_drain_frame(body: &mut Body, window: Duration) -> Option<Frame> {
+    match tokio::time::timeout(window, BodyExt::frame(body)).await {
+        Ok(Some(Ok(f))) => Some(f),
+        _ => None,
     }
 }
 
@@ -501,7 +527,7 @@ pub fn node_panic_500(err: Box<dyn std::any::Any + Send>) -> Response {
 /// Original request method, recorded by the standalone HEAD layer before it
 /// re-dispatches HEAD as GET (finalhandler's `Cannot HEAD /x` needs it).
 #[derive(Clone, Debug)]
-pub struct OrigMethod(pub axum::http::Method);
+pub struct OrigMethod(pub Method);
 
 thread_local! {
     /// Route patterns registered while `app()` builds (see `RRoute`).
@@ -512,10 +538,10 @@ thread_local! {
 /// can resolve Express's case-insensitive / non-strict matches against
 /// exactly the routes this process registered.
 trait RRoute<S> {
-    fn rroute(self, path: &str, m: axum::routing::MethodRouter<S>) -> Self;
+    fn rroute(self, path: &str, m: MethodRouter<S>) -> Self;
 }
 impl<S: Clone + Send + Sync + 'static> RRoute<S> for Router<S> {
-    fn rroute(self, path: &str, m: axum::routing::MethodRouter<S>) -> Self {
+    fn rroute(self, path: &str, m: MethodRouter<S>) -> Self {
         ROUTE_PATS.with(|v| v.borrow_mut().push(path.to_string()));
         self.route(path, m)
     }
@@ -529,13 +555,18 @@ enum Seg<'a> {
     Lit(&'a str),
 }
 
+/// axum wildcard-segment prefix (`{*rest}`).
+const CATCH_SEGMENT_PREFIX: &str = "{*";
+/// axum param-segment opener (`{id}`).
+const PARAM_SEGMENT_PREFIX: char = '{';
+
 fn pat_segs(p: &str) -> Vec<Seg<'_>> {
     p.split('/')
         .skip(1)
         .map(|s| {
-            if s.starts_with("{*") {
+            if s.starts_with(CATCH_SEGMENT_PREFIX) {
                 Seg::Catch
-            } else if s.starts_with('{') {
+            } else if s.starts_with(PARAM_SEGMENT_PREFIX) {
                 Seg::Param
             } else {
                 Seg::Lit(s)
@@ -544,9 +575,16 @@ fn pat_segs(p: &str) -> Vec<Seg<'_>> {
         .collect()
 }
 
-/// Match `segs` against `pat`; `ci` = case-insensitive literals. Returns
-/// the per-segment priority key (higher = more specific) on a match.
-fn seg_match(pat: &[Seg<'_>], segs: &[&str], ci: bool) -> Option<Vec<u8>> {
+/// Literal-segment case policy for Express loose matching.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaseFold {
+    Sensitive,
+    Insensitive,
+}
+
+/// Match `segs` against `pat`; `fold` = literal case policy. Returns the
+/// per-segment priority key (higher = more specific) on a match.
+fn seg_match(pat: &[Seg<'_>], segs: &[&str], fold: CaseFold) -> Option<Vec<u8>> {
     let mut key = Vec::new();
     for (i, ps) in pat.iter().enumerate() {
         match ps {
@@ -566,7 +604,11 @@ fn seg_match(pat: &[Seg<'_>], segs: &[&str], ci: bool) -> Option<Vec<u8>> {
                 key.push(1);
             }
             Seg::Lit(l) => {
-                let ok = if ci { l.eq_ignore_ascii_case(segs[i]) } else { *l == segs[i] };
+                let ok = if fold == CaseFold::Insensitive {
+                    l.eq_ignore_ascii_case(segs[i])
+                } else {
+                    *l == segs[i]
+                };
                 if !ok {
                     return None;
                 }
@@ -591,14 +633,14 @@ pub(crate) fn express_canonical_path(path: &str, pats: &[String]) -> Option<Stri
     }
     let exact: Vec<&str> = path.split('/').skip(1).collect();
     let parsed: Vec<Vec<Seg<'_>>> = pats.iter().filter(|p| p.starts_with("/api")).map(|p| pat_segs(p)).collect();
-    if parsed.iter().any(|p| seg_match(p, &exact, false).is_some()) {
+    if parsed.iter().any(|p| seg_match(p, &exact, CaseFold::Sensitive).is_some()) {
         return None;
     }
     let trimmed = if path.len() > 1 && path.ends_with('/') { &path[..path.len() - 1] } else { path };
     let segs: Vec<&str> = trimmed.split('/').skip(1).collect();
     let best = parsed
         .iter()
-        .filter_map(|p| seg_match(p, &segs, true).map(|k| (k, p)))
+        .filter_map(|p| seg_match(p, &segs, CaseFold::Insensitive).map(|k| (k, p)))
         .max_by(|a, b| a.0.cmp(&b.0))?
         .1;
     let mut out = String::new();
@@ -623,7 +665,7 @@ pub(crate) fn express_canonical_path(path: &str, pats: &[String]) -> Option<Stri
 async fn express_routing(
     State(pats): State<Arc<Vec<String>>>,
     mut req: Request,
-    next: axum::middleware::Next,
+    next: middleware::Next,
 ) -> Response {
     if let Some(canon) = express_canonical_path(req.uri().path(), &pats) {
         let pq = match req.uri().query() {
@@ -640,23 +682,23 @@ async fn express_routing(
     }
     let orig = req.method().clone();
     req.extensions_mut().insert(OrigMethod(orig.clone()));
-    if orig != axum::http::Method::HEAD {
+    if orig != Method::HEAD {
         return next.run(req).await;
     }
-    *req.method_mut() = axum::http::Method::GET;
+    *req.method_mut() = Method::GET;
     let res = auth::HEAD_AS_GET.scope(true, next.run(req)).await;
     let (mut parts, body) = res.into_parts();
     if !parts.headers.contains_key(header::CONTENT_LENGTH) {
-        if let Some(n) = axum::body::HttpBody::size_hint(&body).exact() {
+        if let Some(n) = HttpBody::size_hint(&body).exact() {
             parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(n));
         }
     }
     Response::from_parts(parts, Body::empty())
 }
 
-/// Build the router. Ported routes are mounted explicitly; everything else
-/// falls back to Node (optionally after a static-file lookup).
-pub fn app(state: AppState) -> Router {
+/// Background housekeeping tasks the router relies on (spawning lives with
+/// the router build; order matches the historical inline sequence).
+fn spawn_router_housekeeping(state: &AppState) {
     // Health cache prober (iter 17): keeps the last healthy Node response
     // warm so the handler answers from memory while fresh. SCRYBOX_HEALTH_CACHE=0
     // disables both the prober and the cache lookup (iter-16 live proxy).
@@ -668,6 +710,10 @@ pub fn app(state: AppState) -> Router {
     // disable it. Idempotent with the collection/search paths.
     collection::spawn_idle_trim_timer(&state);
     let router = Router::new().rroute("/api/health", get(health::handle));
+}
+
+/// Collection/search/stats groups: the hot read+write core.
+fn mount_core_routes(router: Router, state: &AppState) -> Router {
     // Ported API routes behind the per-route kill switch. Non-GET methods on
     // an owned path still proxy to Node (the handler dispatches internally).
     let router = if state.owns("collection") {
@@ -677,7 +723,7 @@ pub fn app(state: AppState) -> Router {
         // rides the blocking build. Bodies come from the identical
         // build path — strict parity untouched. Ops kill switch:
         // SCRYBOX_COLLECTION_PREWARM=0 restores iter-12 behavior exactly.
-        if std::env::var("SCRYBOX_COLLECTION_PREWARM").map(|v| v != "0").unwrap_or(true) {
+        if std::env::var("SCRYBOX_COLLECTION_PREWARM").is_ok_and(|v| v != "0") {
             collection::spawn_refresher(&state);
         }
         router.rroute("/api/collection", any(collection::handle))
@@ -721,7 +767,7 @@ pub fn app(state: AppState) -> Router {
         let adds = if state.owns("collection") {
             post(collection_writes::handle_add)
         } else {
-            post(collection_writes::handle_add).fallback(crate::proxy)
+            post(collection_writes::handle_add).fallback(proxy)
         };
         router
             .rroute("/api/collection", adds)
@@ -739,6 +785,11 @@ pub fn app(state: AppState) -> Router {
     } else {
         router
     };
+    router
+}
+
+/// Stats sub-endpoints, auth, sets, tags, search-history, shared.
+fn mount_stats_auth_routes(router: Router, state: &AppState) -> Router {
     let router = if state.owns("stats_subs") {
         // GET /api/stats/history, /api/stats/networth, /api/stats/top-mover
         // (iter 25). commander-of-the-day stays on Node (Scryfall leg is
@@ -799,6 +850,46 @@ pub fn app(state: AppState) -> Router {
     } else {
         router
     };
+    router
+}
+
+/// Settings, precons, rules.
+fn mount_settings_routes(router: Router, state: &AppState) -> Router {
+    // Lane A iter-34: settings group (GET/PUT /api/settings,
+    // GET /api/settings/version) under `settings`. Other methods ride the
+    // catch-all proxy — never 405.
+    let router = if state.owns("settings") {
+        router
+            .rroute("/api/settings", any(settings::route_settings))
+            .rroute("/api/settings/version", any(settings::route_version))
+    } else {
+        router
+    };
+    // Lane A iter-35: precons group (GET /api/precons, POST
+    // /api/precons/import) under `precons`. Handlers self-check
+    // group+method and forward anything else — never 405/404 locally.
+    let router = if state.owns("precons") {
+        router
+            .rroute("/api/precons", any(precons::route_precons))
+            .rroute("/api/precons/import", any(precons::route_import))
+    } else {
+        router
+    };
+    // Lane A iter-36: rules group (GET /api/rules, GET /api/rules/keywords)
+    // under `rules`. Handlers self-check group+method and forward anything
+    // else — never 405/404 locally.
+    let router = if state.owns("rules") {
+        router
+            .rroute("/api/rules", any(rules::route_rules))
+            .rroute("/api/rules/keywords", any(rules::route_keywords))
+    } else {
+        router
+    };
+    router
+}
+
+/// Catalog reads/builds, model assets, admin seeding.
+fn mount_catalog_routes(router: Router, state: &AppState) -> Router {
     // Lane B unit 2b: catalog_art = the stateless card-art reads and the
     // two DB/FS-only catalog views. Unit 6d: the mutating card-art legs
     // (POST upload, DELETE) joined them natively via route_card; the
@@ -842,6 +933,11 @@ pub fn app(state: AppState) -> Router {
     } else {
         router
     };
+    router
+}
+
+/// Decks (reads/writes/combos), settings, precons, rules.
+fn mount_decks_routes(router: Router, state: &AppState) -> Router {
     // Lane A iter-28/29/30: deck writes (PUT/DELETE + POST/checkout/return,
     // `decks_writes`) and deck reads (GET list / detail / locations,
     // `decks_reads`). Both groups share the /api/decks and /api/decks/{id}
@@ -890,36 +986,11 @@ pub fn app(state: AppState) -> Router {
     } else {
         router
     };
-    // Lane A iter-34: settings group (GET/PUT /api/settings,
-    // GET /api/settings/version) under `settings`. Other methods ride the
-    // catch-all proxy — never 405.
-    let router = if state.owns("settings") {
-        router
-            .rroute("/api/settings", any(settings::route_settings))
-            .rroute("/api/settings/version", any(settings::route_version))
-    } else {
-        router
-    };
-    // Lane A iter-35: precons group (GET /api/precons, POST
-    // /api/precons/import) under `precons`. Handlers self-check
-    // group+method and forward anything else — never 405/404 locally.
-    let router = if state.owns("precons") {
-        router
-            .rroute("/api/precons", any(precons::route_precons))
-            .rroute("/api/precons/import", any(precons::route_import))
-    } else {
-        router
-    };
-    // Lane A iter-36: rules group (GET /api/rules, GET /api/rules/keywords)
-    // under `rules`. Handlers self-check group+method and forward anything
-    // else — never 405/404 locally.
-    let router = if state.owns("rules") {
-        router
-            .rroute("/api/rules", any(rules::route_rules))
-            .rroute("/api/rules/keywords", any(rules::route_keywords))
-    } else {
-        router
-    };
+    router
+}
+
+/// Limited, secret lair, import/export, card meta, admin users.
+fn mount_reads_routes(router: Router, state: &AppState) -> Router {
     // Lane A iter-48: POST /api/limited/analyze (routes/limited.js) under
     // `limited`. The handler self-checks the method; anything else rides the
     // proxy so Node's final-handler 404 (router.post does not match) is kept.
@@ -977,6 +1048,11 @@ pub fn app(state: AppState) -> Router {
     } else {
         router
     };
+    router
+}
+
+/// Marketplace, lists (reads + body writes), Moxfield, ManaBox/backup.
+fn mount_integrations_routes(router: Router, state: &AppState) -> Router {
     // Lane A iter-41: MARKETPLACE slice 1 (GET/PUT /api/marketplace/accounts,
     // GET /api/marketplace/recent/:source) under `marketplace`. POST
     // /preview and POST /add (orderFromRequest + parseOrderPayload + the
@@ -991,6 +1067,65 @@ pub fn app(state: AppState) -> Router {
     } else {
         router
     };
+    // Lane B unit 3a: Moxfield sync — status, author CRUD, forced syncs,
+    // per-deck enable switch, all under RUST_ROUTES=moxfield. The 20-second
+    // scheduler + boot catch-up ride the same gate (Node's twin is disabled
+    // with SCRYBOX_DISABLE_MOXFIELD_SCHEDULER, server.js).
+    let router = if state.owns("moxfield") {
+        // Scheduler twin of Node's server.js kill switch. Lane-B iter-49
+        // cutover: the live tick is Rust-owned — restart-rust-b.sh defaults
+        // SCRYBOX_DISABLE_MOXFIELD_SCHEDULER=0 and the Node container boots
+        // with the /app/moxfield.disabled flag file (docker-cp overlay on
+        // server.js) so exactly one side ticks. Set the env to 1 (e.g.
+        // SCRYBOX_DISABLE_MOXFIELD_SCHEDULER_B=1) to quiesce this instance;
+        // tick/boot-catch-up semantics are also proven by cargo tests.
+        let sched_off = std::env::var("SCRYBOX_DISABLE_MOXFIELD_SCHEDULER")
+            .is_ok_and(|v| v == "true" || v == "1");
+        if sched_off {
+            tracing::info!("Moxfield scheduler disabled (SCRYBOX_DISABLE_MOXFIELD_SCHEDULER) — no tick runs on this instance");
+        } else {
+            moxfield::spawn_scheduler(&state);
+        }
+        router
+            .rroute("/api/moxfield", any(moxfield::handle_status))
+            .rroute("/api/moxfield/authors", any(moxfield::handle_add_author))
+            .rroute("/api/moxfield/authors/{id}", any(moxfield::handle_delete_author))
+            .rroute("/api/moxfield/authors/{id}/sync-decklist", any(moxfield::handle_sync_decklist))
+            .rroute("/api/moxfield/authors/{id}/sync-contents", any(moxfield::handle_sync_contents))
+            .rroute("/api/moxfield/decks/{publicId}/sync", any(moxfield::handle_deck_sync))
+            .rroute("/api/moxfield/decks/{publicId}", any(moxfield::handle_deck_update))
+    } else {
+        router
+    };
+    // Lane B unit 3b: ManaBox sync + backup job, both under
+    // RUST_ROUTES=manabox_backup. iter-49 cutover: the live 24h timer is
+    // Rust-owned — restart-rust-b.sh defaults SCRYBOX_DISABLE_AUTO_BACKUP=0
+    // and the Node container boots with /app/auto-backup.disabled
+    // (docker-cp overlay on server.js). Set the env to 1 to quiesce this
+    // instance for a quiesced-DB run.
+    let router = if state.owns("manabox_backup") {
+        let backup_off = std::env::var("SCRYBOX_DISABLE_AUTO_BACKUP")
+            .is_ok_and(|v| v == "true" || v == "1");
+        if backup_off {
+            tracing::info!("Auto-backup disabled (SCRYBOX_DISABLE_AUTO_BACKUP) — no timer runs on this instance");
+        } else {
+            backup::spawn_auto_backup(&state);
+        }
+        router
+            .rroute("/api/manabox-sync/preview", any(manabox::handle_preview))
+            .rroute("/api/manabox-sync/apply", any(manabox::handle_apply))
+            .rroute("/api/manabox-sync/runs", any(manabox::handle_runs))
+            .rroute("/api/manabox-sync/runs/{id}/report", any(manabox::handle_report))
+            .rroute("/api/admin/backups", any(backup::handle_backups_collection))
+            .rroute("/api/admin/backups/{file}/download", any(backup::handle_backup_download))
+    } else {
+        router
+    };
+    router
+}
+
+/// Card-list reads + body writes.
+fn mount_lists_routes(router: Router, state: &AppState) -> Router {
     // Lane A iter-31: card-list READS (GET /, /card-matches, /:id,
     // /:id/cardlist) under `lists_reads`. The write routes (POST/PUT/DELETE,
     // /order, cheapest-printings, printing, bulk*) stay proxied: the
@@ -1036,62 +1171,11 @@ pub fn app(state: AppState) -> Router {
     } else {
         router
     };
-    // Lane B unit 3a: Moxfield sync — status, author CRUD, forced syncs,
-    // per-deck enable switch, all under RUST_ROUTES=moxfield. The 20-second
-    // scheduler + boot catch-up ride the same gate (Node's twin is disabled
-    // with SCRYBOX_DISABLE_MOXFIELD_SCHEDULER, server.js).
-    let router = if state.owns("moxfield") {
-        // Scheduler twin of Node's server.js kill switch. Lane-B iter-49
-        // cutover: the live tick is Rust-owned — restart-rust-b.sh defaults
-        // SCRYBOX_DISABLE_MOXFIELD_SCHEDULER=0 and the Node container boots
-        // with the /app/moxfield.disabled flag file (docker-cp overlay on
-        // server.js) so exactly one side ticks. Set the env to 1 (e.g.
-        // SCRYBOX_DISABLE_MOXFIELD_SCHEDULER_B=1) to quiesce this instance;
-        // tick/boot-catch-up semantics are also proven by cargo tests.
-        let sched_off = std::env::var("SCRYBOX_DISABLE_MOXFIELD_SCHEDULER")
-            .map(|v| v == "true" || v == "1")
-            .unwrap_or(false);
-        if sched_off {
-            tracing::info!("Moxfield scheduler disabled (SCRYBOX_DISABLE_MOXFIELD_SCHEDULER) — no tick runs on this instance");
-        } else {
-            moxfield::spawn_scheduler(&state);
-        }
-        router
-            .rroute("/api/moxfield", any(moxfield::handle_status))
-            .rroute("/api/moxfield/authors", any(moxfield::handle_add_author))
-            .rroute("/api/moxfield/authors/{id}", any(moxfield::handle_delete_author))
-            .rroute("/api/moxfield/authors/{id}/sync-decklist", any(moxfield::handle_sync_decklist))
-            .rroute("/api/moxfield/authors/{id}/sync-contents", any(moxfield::handle_sync_contents))
-            .rroute("/api/moxfield/decks/{publicId}/sync", any(moxfield::handle_deck_sync))
-            .rroute("/api/moxfield/decks/{publicId}", any(moxfield::handle_deck_update))
-    } else {
-        router
-    };
-    // Lane B unit 3b: ManaBox sync + backup job, both under
-    // RUST_ROUTES=manabox_backup. iter-49 cutover: the live 24h timer is
-    // Rust-owned — restart-rust-b.sh defaults SCRYBOX_DISABLE_AUTO_BACKUP=0
-    // and the Node container boots with /app/auto-backup.disabled
-    // (docker-cp overlay on server.js). Set the env to 1 to quiesce this
-    // instance for a quiesced-DB run.
-    let router = if state.owns("manabox_backup") {
-        let backup_off = std::env::var("SCRYBOX_DISABLE_AUTO_BACKUP")
-            .map(|v| v == "true" || v == "1")
-            .unwrap_or(false);
-        if backup_off {
-            tracing::info!("Auto-backup disabled (SCRYBOX_DISABLE_AUTO_BACKUP) — no timer runs on this instance");
-        } else {
-            backup::spawn_auto_backup(&state);
-        }
-        router
-            .rroute("/api/manabox-sync/preview", any(manabox::handle_preview))
-            .rroute("/api/manabox-sync/apply", any(manabox::handle_apply))
-            .rroute("/api/manabox-sync/runs", any(manabox::handle_runs))
-            .rroute("/api/manabox-sync/runs/{id}/report", any(manabox::handle_report))
-            .rroute("/api/admin/backups", any(backup::handle_backups_collection))
-            .rroute("/api/admin/backups/{file}/download", any(backup::handle_backup_download))
-    } else {
-        router
-    };
+    router
+}
+
+/// Static assets, the local portal, and the SPA wildcard.
+fn mount_static_routes(router: Router, state: &AppState) -> Router {
     // Lane B unit 5b: the static trio (see static_assets.rs). Kill-switch
     // group `static_assets`: off => everything proxies to Node's own
     // handlers. The portal leg additionally mirrors Node's registration
@@ -1132,6 +1216,11 @@ pub fn app(state: AppState) -> Router {
     } else {
         router
     };
+    router
+}
+
+/// Cardscan and scan-match sub-routers (compression-wrapped twins).
+fn mount_scan_routes(router: Router, state: &AppState) -> Router {
     // Lane B unit 6a: cardscan sidecar-proxy group (see cardscan.rs). All
     // eleven router.js routes; unowned methods/paths fall through to the
     // router-level proxy, so a kill-switched group is invisible. Merged as a
@@ -1139,7 +1228,7 @@ pub fn app(state: AppState) -> Router {
     // (axum .layer covers every route registered on that Router at the
     // time — a direct .layer here would also buffer other lanes' bodies).
     let router = if state.owns("cardscan") {
-        let cs = axum::Router::new()
+        let cs = Router::new()
             .rroute("/api/cardscan/status", any(cardscan::handle_status))
             .rroute("/api/cardscan/detect", any(cardscan::handle_detect))
             .rroute("/api/cardscan/frame", any(cardscan::handle_frame))
@@ -1148,7 +1237,7 @@ pub fn app(state: AppState) -> Router {
             .rroute("/api/cardscan/telemetry", any(cardscan::handle_telemetry))
             .rroute("/api/cardscan", any(cardscan::handle_scan))
             .rroute("/api/cardscan/scan", any(cardscan::handle_scan))
-            .layer(axum::middleware::from_fn(cardscan::compress));
+            .layer(middleware::from_fn(cardscan::compress));
         router.merge(cs)
     } else {
         router
@@ -1157,13 +1246,50 @@ pub fn app(state: AppState) -> Router {
     // RUST_ROUTES=scan_match. Same compression() twin treatment as the
     // cardscan group (Node's global compression() gzips this JSON too).
     let router = if state.owns("scan_match") {
-        let sm = axum::Router::new()
+        let sm = Router::new()
             .rroute("/api/scan-match", any(cvscan::handle_scan_match))
-            .layer(axum::middleware::from_fn(cardscan::compress));
+            .layer(middleware::from_fn(cardscan::compress));
         router.merge(sm)
     } else {
         router
     };
+    router
+}
+
+/// Native-route layer stack (traffic gate, panic->500, secheaders) plus the
+/// Node/static fallback. axum applies .layer() only to routes registered
+/// above it, so this ordering is load-bearing.
+fn mount_layers_and_fallback(router: Router, state: AppState) -> Router {
+    let router = match state.cfg.static_dir.clone() {
+        Some(dir) => {
+            // Static hits are served by Rust; misses (API, SPA deep links,
+            // /scan-assets, portal) go to Node unchanged.
+            let fallback = routing::any(proxy).with_state(state.clone());
+            if state.cfg.node_upstream.is_empty() {
+                // Node-free: no Node stamps helmet/COEP/cors on the
+                // fallback's replies (unknown /api 401/404, static misses),
+                // so the secheaders twin must cover the fallback too.
+                let fallback = fallback.layer(middleware::from_fn(secheaders::guard));
+                router.fallback_service(ServeDir::new(dir).fallback(fallback))
+            } else {
+                router.fallback_service(ServeDir::new(dir).fallback(fallback))
+            }
+        }
+        None if state.cfg.node_upstream.is_empty() => router.fallback_service(
+            routing::any(proxy)
+                .with_state(state.clone())
+                .layer(middleware::from_fn(secheaders::guard)),
+        ),
+        None => router.fallback(proxy),
+    };
+    router
+}
+
+/// Panic-route test hook, first-traffic gate, panic->500 catcher, and the
+/// secheaders twin: the layers that wrap ONLY the native routes (layers
+/// added later are outer in axum; the fallback registered afterwards stays
+/// outside them, exactly like Node's middleware split).
+fn apply_native_layers(router: Router, state: AppState) -> Router {
     // Lane B unit 5a: security-header stack (COEP/helmet-8/cors twins) over
     // the NATIVE routes only. Attached before the fallback is registered so
     // proxied traffic keeps Node's own header output untouched — axum
@@ -1195,9 +1321,9 @@ pub fn app(state: AppState) -> Router {
     // forever, and a health-only process is by definition still idle.
     // Mounted with the routes above the fallback (like secheaders), so
     // proxied/static traffic never touches it.
-    let router = router.layer(axum::middleware::from_fn_with_state(
+    let router = router.layer(middleware::from_fn_with_state(
         state.clone(),
-        |State(st): State<AppState>, req: Request, next: axum::middleware::Next| async move {
+        |State(st): State<AppState>, req: Request, next: middleware::Next| async move {
             if req.uri().path() != "/api/health" {
                 st.note_traffic();
             }
@@ -1219,29 +1345,27 @@ pub fn app(state: AppState) -> Router {
     let router = router.layer(tower_http::catch_panic::CatchPanicLayer::custom(
         node_panic_500,
     ));
-    let router = router.layer(axum::middleware::from_fn(crate::secheaders::guard));
-    let router = match state.cfg.static_dir.clone() {
-        Some(dir) => {
-            // Static hits are served by Rust; misses (API, SPA deep links,
-            // /scan-assets, portal) go to Node unchanged.
-            let fallback = axum::routing::any(proxy).with_state(state.clone());
-            if state.cfg.node_upstream.is_empty() {
-                // Node-free: no Node stamps helmet/COEP/cors on the
-                // fallback's replies (unknown /api 401/404, static misses),
-                // so the secheaders twin must cover the fallback too.
-                let fallback = fallback.layer(axum::middleware::from_fn(crate::secheaders::guard));
-                router.fallback_service(ServeDir::new(dir).fallback(fallback))
-            } else {
-                router.fallback_service(ServeDir::new(dir).fallback(fallback))
-            }
-        }
-        None if state.cfg.node_upstream.is_empty() => router.fallback_service(
-            axum::routing::any(proxy)
-                .with_state(state.clone())
-                .layer(axum::middleware::from_fn(crate::secheaders::guard)),
-        ),
-        None => router.fallback(proxy),
-    };
+    let router = router.layer(middleware::from_fn(secheaders::guard));
+    router
+}
+
+/// Build the router. Ported routes are mounted explicitly; everything else
+/// falls back to Node (optionally after a static-file lookup).
+pub fn app(state: AppState) -> Router {
+    spawn_router_housekeeping(&state);
+    let router = Router::new();
+    let router = mount_core_routes(router, &state);
+    let router = mount_stats_auth_routes(router, &state);
+    let router = mount_catalog_routes(router, &state);
+    let router = mount_decks_routes(router, &state);
+    let router = mount_settings_routes(router, &state);
+    let router = mount_reads_routes(router, &state);
+    let router = mount_lists_routes(router, &state);
+    let router = mount_integrations_routes(router, &state);
+    let router = mount_static_routes(router, &state);
+    let router = mount_scan_routes(router, &state);
+    let router = apply_native_layers(router, state.clone());
+    let router = mount_layers_and_fallback(router, state);
     let pats = Arc::new(ROUTE_PATS.with(|v| std::mem::take(&mut *v.borrow_mut())));
     let standalone = state.cfg.node_upstream.is_empty();
     let router = router
@@ -1264,6 +1388,6 @@ pub fn app(state: AppState) -> Router {
     }
     // URI rewrite must happen BEFORE routing, so the layer wraps the whole
     // inner Router as a service under an empty outer Router.
-    let svc = tower::Layer::layer(&axum::middleware::from_fn_with_state(pats, express_routing), router);
+    let svc = tower::Layer::layer(&middleware::from_fn_with_state(pats, express_routing), router);
     Router::new().fallback_service(svc)
 }
