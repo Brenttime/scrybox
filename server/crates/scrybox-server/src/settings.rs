@@ -1,20 +1,21 @@
 //! Port of `backend/src/routes/settings.js` (route group `settings`):
 //! GET /api/settings, PUT /api/settings, GET /api/settings/version. All
 //! three sit behind the global `app.use('/api', authenticateToken)` mount
-//! (server.js:454); the PUT additionally runs requireAdmin in-router.
+//! (server.js:454); the PUT additionally runs `requireAdmin` in-router.
 //!
 //! Byte-parity surface (BRIEF rule 1): Express `res.json` body shape and
 //! key ORDER. GET/PUT-OK answer `getEffectiveSettings()` — exactly 11 keys
-//! in source order (public_base_url, price_refresh_days, scan_exclude_*,
-//! setup_complete, moxfield_*_interval_min, scryfall_local,
-//! scryfall_portal_enabled). GET /version answers `{version, releases_url}`
+//! in source order (`public_base_url`, `price_refresh_days`, `scan_exclude_*`,
+//! `setup_complete`, `moxfield_*_interval_min`, `scryfall_local`,
+//! `scryfall_portal_enabled`). GET /version answers `{version, releases_url}`
 //! and, with `?check=1`, spreads the cached update-check object (latest,
-//! update_available, release_url, published_at) — or `{check_failed:true}`
+//! `update_available`, `release_url`, `published_at`) — or
+//! `{check_failed:true}`
 //! when the GitHub call throws. The env half reads the SAME env names the
-//! Node container reads (PUBLIC_BASE_URL, LOCAL_SCRYFALL_ENABLED,
-//! LOCAL_WEB_PORTAL_ENABLED; the two flags are strict `=== 'true'`, no trim
+//! Node container reads (`PUBLIC_BASE_URL`, `LOCAL_SCRYFALL_ENABLED`,
+//! `LOCAL_WEB_PORTAL_ENABLED`; the two flags are strict `=== 'true'`, no trim
 //! or lowercasing) — restart-rust.sh mirrors the container values. The
-//! version string mirrors frontend/package.json (cargo-pinned).
+//! version string mirrors `frontend/package.json` (cargo-pinned).
 //!
 //! Node behaviours reproduced exactly:
 //! - body-parser parses BEFORE authentication (malformed JSON PUT answers
@@ -26,15 +27,15 @@
 //!   rejected price/moxfield/base-url arm returns 400 EARLY, after the
 //!   earlier arms already committed (Node runs each db.run as its own
 //!   autocommit statement — no transaction here, deliberately).
-//! - public_base_url: trim; truthy trimmed must match /^https?:\/\//i;
+//! - public_base_url: trim; truthy trimmed must match `/^https?:\/\//i`;
 //!   trailing '/' runs are stripped; an empty-after-trim value WRITES ''.
-//!   A non-string value is a TypeError in Node's `.trim()` — OUTSIDE the
+//!   A non-string value is a `TypeError` in Node's `.trim()` — OUTSIDE the
 //!   route try — so Node dies (async-handler rejection is fatal on Node 22,
 //!   the lists.js accent precedent). The Rust twin answers the route-catch
 //!   500 instead; such a body cannot exist in a live parity run.
 //! - update check caches the BUILT data object for 6 h in module state
 //!   (`{at, data}`); failed fetches are not cached and answer
-//!   check_failed. Cache is keyed by the (overridable) releases URL so a
+//!   `check_failed`. Cache is keyed by the (overridable) releases URL so a
 //!   test pointing at its own mock never shares the entry.
 //!
 //! `GET /api/settings` on a DB whose app_settings row is MISSING is not an
@@ -62,16 +63,16 @@ use crate::collection::truthy;
 use crate::db::DbPool;
 use crate::AppState;
 
-/// settings.js RELEASES_API (module const; SCRYBOX_RELEASES_API_URL
+/// `settings.js` `RELEASES_API` (module const; `SCRYBOX_RELEASES_API_URL`
 /// overrides for tests only).
 pub const DEFAULT_RELEASES_API: &str = "https://api.github.com/repos/Brenttime/scrybox/releases/latest";
-/// settings.js RELEASES_PAGE — the literal string in every body.
+/// `settings.js` `RELEASES_PAGE` — the literal string in every body.
 pub const RELEASES_PAGE: &str = "https://github.com/Brenttime/scrybox/releases";
-/// settings.js: `const APP_VERSION = require('../../package.json').version`.
+/// `settings.js`: `const APP_VERSION = require('../../package.json').version`.
 pub const DEFAULT_APP_VERSION: &str = "1.8.5";
-/// settings.js UPDATE_CACHE_MS.
+/// `settings.js` `UPDATE_CACHE_MS`.
 const UPDATE_CACHE_MS: i64 = 1000 * 60 * 60 * 6;
-/// settings.js axios.get timeout.
+/// `settings.js` axios.get timeout.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 /// express.json({ limit: '1mb' }) — normalJson in server.js.
 const BODY_LIMIT: usize = 1024 * 1024;
@@ -177,14 +178,17 @@ pub fn is_newer(candidate: &Value, current: &str) -> bool {
     for i in 0..n {
         let av = a.get(i).copied().unwrap_or(0.0);
         let bv = b.get(i).copied().unwrap_or(0.0);
-        if av != bv {
-            return av > bv;
+        // parseInt results only (never NaN): total_cmp matches ==/> exactly
+        // and keeps the comparison lint-clean.
+        match av.total_cmp(&bv) {
+            std::cmp::Ordering::Equal => {}
+            other => return other == std::cmp::Ordering::Greater,
         }
     }
     false
 }
 
-/// Number.isFinite + Number.isInteger on a js_number result.
+/// `Number.isFinite` + `Number.isInteger` on a js_number result.
 fn js_is_integer(n: f64) -> bool {
     n.is_finite() && n.fract() == 0.0
 }
@@ -212,7 +216,7 @@ fn internal_error(context: &str, e: impl std::fmt::Display) -> Response {
 // updateCache twin (module-level `let updateCache = {at, data}`)
 // ---------------------------------------------------------------------------
 
-/// releases-url -> (at_ms, built data object). Node keeps ONE slot; keying
+/// releases-url -> (`at_ms`, built data object). Node keeps ONE slot; keying
 /// by URL is unobservable in production (single URL) and keeps cargo tests
 /// from racing over the shared process state.
 fn update_cache() -> &'static Mutex<HashMap<String, (i64, Value)>> {
@@ -239,7 +243,7 @@ fn sql_value(v: rusqlite::types::Value) -> Value {
     match v {
         RV::Null => Value::Null,
         RV::Integer(i) => Value::from(i),
-        RV::Real(f) => Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null),
+        RV::Real(f) => Number::from_f64(f).map_or(Value::Null, Value::Number),
         RV::Text(s) => Value::String(s),
         RV::Blob(b) => Value::String(String::from_utf8_lossy(&b).into_owned()),
     }
@@ -257,7 +261,7 @@ fn get_effective_settings(pool: &DbPool, env: &SettingsEnv) -> Result<Map<String
         })
         .and_then(|mut rows| rows.next().transpose())
         .map_err(|e| format!("{e}"))?;
-    let col = |i: usize| -> Value { row.as_ref().map(|r| r[i].clone()).unwrap_or(Value::Null) };
+    let col = |i: usize| -> Value { row.as_ref().map_or(Value::Null, |r| r[i].clone()) };
 
     let mut map = Map::new();
     // `(row && row.public_base_url) || process.env.PUBLIC_BASE_URL || ''`
@@ -321,6 +325,9 @@ fn https_client() -> &'static HttpsClient {
     CLIENT.get_or_init(|| {
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_native_roots()
+            // INFALLIBLE: hyper-rustls bundles the webpki-roots set the
+            // container's Node also uses; root loading cannot fail on the
+            // shipped image (and nothing networked works if it did).
             .expect("native root certificates")
             .https_or_http()
             .enable_http1()
@@ -337,7 +344,7 @@ async fn fetch_releases(url: &str) -> Result<Value, String> {
         .map_err(|e| format!("{url}: {e}"))?;
     let res = tokio::time::timeout(FETCH_TIMEOUT, https_client().request(req))
         .await
-        .map_err(|_| format!("{url}: timeout"))?
+        .map_err(|_elapsed| format!("{url}: timeout"))?
         .map_err(|e| format!("{url}: {e}"))?;
     let status = res.status().as_u16();
     if !(200..300).contains(&status) {
@@ -345,7 +352,7 @@ async fn fetch_releases(url: &str) -> Result<Value, String> {
         // check_failed either way — the text only reaches the console.
         return Err(format!("Request failed with status code {status}"));
     }
-    let body = http_body_util::BodyExt::collect(res.into_body())
+    let body = BodyExt::collect(res.into_body())
         .await
         .map_err(|e| format!("{url}: {e}"))?
         .to_bytes();
@@ -356,12 +363,12 @@ async fn check_for_update(env: &SettingsEnv) -> Result<Value, String> {
     let now = crate::stats::now_ms();
     let hit = update_cache()
         .lock()
-        .map_err(|_| "update cache poisoned".to_string())?
+        .map_err(|_poisoned| "update cache poisoned".to_string())?
         .get(&env.releases_api_url)
         .filter(|(at, _)| now - *at < UPDATE_CACHE_MS)
         .map(|(_, d)| d.clone());
-    if let Some(data) = hit {
-        return Ok(data);
+    if let Some(cached) = hit {
+        return Ok(cached);
     }
     let resp = fetch_releases(&env.releases_api_url).await?;
     // `String(resp.data.tag_name || '').replace(/^v/i,'')` — falsy
@@ -372,25 +379,25 @@ async fn check_for_update(env: &SettingsEnv) -> Result<Value, String> {
     } else {
         String::new()
     };
-    let mut data = Map::new();
-    data.insert("latest".into(), Value::String(latest.clone()));
-    data.insert(
+    let mut payload = Map::new();
+    payload.insert("latest".into(), Value::String(latest.clone()));
+    payload.insert(
         "update_available".into(),
         Value::Bool(!latest.is_empty() && is_newer(&Value::String(latest), &env.app_version)),
     );
     let html = resp.get("html_url").cloned().unwrap_or(Value::Null);
-    data.insert(
+    payload.insert(
         "release_url".into(),
         if truthy(&html) { html } else { Value::String(RELEASES_PAGE.to_string()) },
     );
     let pub_at = resp.get("published_at").cloned().unwrap_or(Value::Null);
-    data.insert("published_at".into(), if truthy(&pub_at) { pub_at } else { Value::Null });
-    let data = Value::Object(data);
+    payload.insert("published_at".into(), if truthy(&pub_at) { pub_at } else { Value::Null });
+    let payload = Value::Object(payload);
     update_cache()
         .lock()
-        .map_err(|_| "update cache poisoned".to_string())?
-        .insert(env.releases_api_url.clone(), (now, data.clone()));
-    Ok(data)
+        .map_err(|_poisoned| "update cache poisoned".to_string())?
+        .insert(env.releases_api_url.clone(), (now, payload.clone()));
+    Ok(payload)
 }
 
 // ---------------------------------------------------------------------------
@@ -430,7 +437,7 @@ pub async fn route_settings(State(st): State<AppState>, req: Request) -> Respons
 
 /// GET /api/settings/version. `req.query.check !== '1'` short-circuits the
 /// update check; a qs array (repeated key) is !== '1' too — mirrored by
-/// requiring exactly one occurrence (see check_param_is_one).
+/// requiring exactly one occurrence (see `check_param_is_one`).
 pub async fn route_version(State(st): State<AppState>, req: Request) -> Response {
     if !st.owns("settings") {
         return crate::proxy(State(st), req).await;
@@ -454,9 +461,9 @@ pub async fn route_version(State(st): State<AppState>, req: Request) -> Response
         return json_response(StatusCode::OK, &base);
     }
     match check_for_update(&env).await {
-        Ok(Value::Object(data)) => {
+        Ok(Value::Object(check)) => {
             // `{ ...base, ...(await checkForUpdate()) }`
-            for (k, v) in data {
+            for (k, v) in check {
                 base.insert(k, v);
             }
             json_response(StatusCode::OK, &base)
@@ -470,16 +477,18 @@ pub async fn route_version(State(st): State<AppState>, req: Request) -> Response
     }
 }
 
+#[expect(clippy::result_large_err, reason = "Response is the shared auth error shape callers return verbatim; boxing would force a deref at every call site")]
 pub(crate) fn authenticate(pool: &DbPool, headers: &HeaderMap, is_get: bool) -> Result<auth::AuthUser, Response> {
     let token = auth::bearer_token(headers).map(str::to_string);
     auth::authenticate(pool, token.as_deref(), is_get)
 }
 
 /// M5 twin of [`authenticate`]: checks out through `DbPool::get_async`
-/// (see auth::authenticate_async), so a pool stall cannot freeze the
+/// (see `auth::authenticate_async`), so a pool stall cannot freeze the
 /// runtime worker. Same token extraction, same SQL, same bodies.
+#[expect(clippy::result_large_err, reason = "Response is the shared auth error shape callers return verbatim; boxing would force a deref at every call site")]
 pub(crate) async fn authenticate_async(
-    pool: &std::sync::Arc<DbPool>,
+    pool: &Arc<DbPool>,
     headers: &HeaderMap,
     is_get: bool,
 ) -> Result<auth::AuthUser, Response> {
@@ -487,8 +496,8 @@ pub(crate) async fn authenticate_async(
     auth::authenticate_async(pool, token.as_deref(), is_get).await
 }
 
-/// middleware/auth.js requireAdmin (API keys are never admin credentials).
-/// Shared with admin_users (iter-40).
+/// `middleware/auth.js` `requireAdmin` (API keys are never admin credentials).
+/// Shared with `admin_users` (iter-40).
 pub(crate) fn admin_gate(user: &auth::AuthUser) -> Option<Response> {
     if user.via_api_key {
         return Some(json_error(
@@ -505,7 +514,7 @@ pub(crate) fn admin_gate(user: &auth::AuthUser) -> Option<Response> {
     None
 }
 
-async fn handle_put(st: &crate::AppState, pool: Arc<DbPool>, req: Request) -> Response {
+async fn handle_put(st: &AppState, pool: Arc<DbPool>, req: Request) -> Response {
     // body-parser first (normalJson is mounted above the router): malformed
     // JSON answers the generic 500 before auth; >1 MiB the 413 shape. The
     // headers are cloned up front — body-parser consumes the stream only,
@@ -538,36 +547,73 @@ async fn handle_put(st: &crate::AppState, pool: Arc<DbPool>, req: Request) -> Re
     // Destructure-gated arms: `x !== undefined` — an explicit null RUNS.
     let gated = |k: &str| -> Option<&Value> { body.get(k) };
 
+    macro_rules! run_arm {
+        ($res:expr) => {
+            if let Err(res) = $res {
+                return res;
+            }
+        };
+    }
     if let Some(v) = gated("price_refresh_days") {
-        let n = crate::decks_reads::js_number(Some(v));
-        if !js_is_integer(n) || n < 0.0 || n > 30.0 {
-            return json_error(
-                StatusCode::BAD_REQUEST,
-                "Price refresh interval must be a whole number of days from 0 (off) to 30.",
-            );
-        }
-        if let Err(e) = conn.execute(
-            "UPDATE app_settings SET price_refresh_days = ?1 WHERE id = 1",
-            rusqlite::params![n as i64],
-        ) {
-            return internal_error("settings: price refresh update", e);
+        run_arm!(apply_price_refresh_days(&conn, v));
+    }
+    run_arm!(apply_scan_flags(&conn, &body));
+    run_arm!(apply_moxfield_intervals(&conn, &body));
+    if let Some(v) = gated("setup_complete") {
+        run_arm!(apply_bool_flag(&conn, "setup_complete", v));
+    }
+    if let Some(v) = gated("public_base_url") {
+        run_arm!(apply_public_base_url(&conn, v));
+    }
+    match get_effective_settings(&pool, &env) {
+        Ok(map) => json_response(StatusCode::OK, &map),
+        Err(e) => {
+            tracing::error!(error = %e, "settings: failed to load after update");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update settings")
         }
     }
+}
+
+/// PUT arm: `price_refresh_days` — reject (not clamp) non-integers and
+/// values outside 0..=30, then write. Err is the response to return.
+fn apply_price_refresh_days(conn: &rusqlite::Connection, v: &Value) -> Result<(), Response> {
+    let n = crate::decks_reads::js_number(Some(v));
+    if !js_is_integer(n) || n < 0.0 || n > 30.0 {
+        return Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "Price refresh interval must be a whole number of days from 0 (off) to 30.",
+        ));
+    }
+    conn.execute(
+        "UPDATE app_settings SET price_refresh_days = ?1 WHERE id = 1",
+        rusqlite::params![n as i64],
+    )
+    .map_err(|e| internal_error("settings: price refresh update", e))
+}
+
+/// PUT arms: the four `scan_exclude_*` booleans (Node writes each accepted
+/// one as its own autocommit UPDATE, in source order).
+fn apply_scan_flags(conn: &rusqlite::Connection, body: &Value) -> Result<(), Response> {
     for key in [
         "scan_exclude_tokens",
         "scan_exclude_art_cards",
         "scan_exclude_jumpstart",
         "scan_exclude_promos",
     ] {
-        if let Some(v) = gated(key) {
-            if let Err(e) = conn.execute(
+        if let Some(v) = body.get(key) {
+            conn.execute(
                 &format!("UPDATE app_settings SET {key} = ?1 WHERE id = 1"),
-                rusqlite::params![if truthy(v) { 1 } else { 0 }],
-            ) {
-                return internal_error("settings: scan flag update", e);
-            }
+                rusqlite::params![i64::from(truthy(v))],
+            )
+            .map_err(|e| internal_error("settings: scan flag update", e))?;
         }
     }
+    Ok(())
+}
+
+/// PUT arms: the two moxfield interval keys — `parseInt(v,10)` prefix parse,
+/// whole number ≥ 1, capped at 24*60; rejected arm answers 400 EARLY.
+fn apply_moxfield_intervals(conn: &rusqlite::Connection, body: &Value) -> Result<(), Response> {
     for (key, msg) in [
         (
             "moxfield_decklist_interval_min",
@@ -578,63 +624,58 @@ async fn handle_put(st: &crate::AppState, pool: Arc<DbPool>, req: Request) -> Re
             "Moxfield content interval must be a whole number of minutes (1–1440)",
         ),
     ] {
-        if let Some(v) = gated(key) {
-            let n = match parse_int_10(v) {
-                Some(n) if js_is_integer(n) && n >= 1.0 => n.min(24.0 * 60.0) as i64,
-                _ => return json_error(StatusCode::BAD_REQUEST, msg),
-            };
-            if let Err(e) = conn.execute(
-                &format!("UPDATE app_settings SET {key} = ?1 WHERE id = 1"),
-                rusqlite::params![n],
-            ) {
-                return internal_error("settings: moxfield interval update", e);
-            }
-        }
-    }
-    if let Some(v) = gated("setup_complete") {
-        if let Err(e) = conn.execute(
-            "UPDATE app_settings SET setup_complete = ?1 WHERE id = 1",
-            rusqlite::params![if truthy(v) { 1 } else { 0 }],
-        ) {
-            return internal_error("settings: setup_complete update", e);
-        }
-    }
-    if let Some(v) = gated("public_base_url") {
-        // Node: `public_base_url.trim()` outside the try — a non-string is
-        // a TypeError => process death. Rust answers the route-catch 500.
-        let Some(s) = v.as_str() else {
-            return internal_error(
-                "settings: public_base_url non-string (Node twin dies with .trim TypeError)",
-                js_string(v),
-            );
+        let Some(v) = body.get(key) else { continue };
+        let n = match parse_int_10(v) {
+            Some(n) if js_is_integer(n) && n >= 1.0 => n.min(24.0 * 60.0) as i64,
+            _ => return Err(json_error(StatusCode::BAD_REQUEST, msg)),
         };
-        let trimmed = js_trim(s);
-        if !trimmed.is_empty() {
-            let lower = trimmed.to_ascii_lowercase();
-            if !lower.starts_with("http://") && !lower.starts_with("https://") {
-                return json_error(
-                    StatusCode::BAD_REQUEST,
-                    "Public base URL must start with http:// or https://",
-                );
-            }
-        }
-        // `trimmed.replace(/\/+$/,'')` — strip a trailing slash run; an
-        // empty trimmed value still WRITES ''.
-        let cleaned = trimmed.trim_end_matches('/');
-        if let Err(e) = conn.execute(
-            "UPDATE app_settings SET public_base_url = ?1 WHERE id = 1",
-            rusqlite::params![cleaned],
-        ) {
-            return internal_error("settings: public_base_url update", e);
+        conn.execute(
+            &format!("UPDATE app_settings SET {key} = ?1 WHERE id = 1"),
+            rusqlite::params![n],
+        )
+        .map_err(|e| internal_error("settings: moxfield interval update", e))?;
+    }
+    Ok(())
+}
+
+/// PUT arm: a truthiness-folded 0/1 flag column (`setup_complete`).
+fn apply_bool_flag(conn: &rusqlite::Connection, key: &str, v: &Value) -> Result<(), Response> {
+    conn.execute(
+        &format!("UPDATE app_settings SET {key} = ?1 WHERE id = 1"),
+        rusqlite::params![i64::from(truthy(v))],
+    )
+    .map_err(|e| internal_error("settings: setup_complete update", e))
+}
+
+/// PUT arm: `public_base_url` — trim, http(s) scheme gate on the truthy
+/// trimmed value, strip a trailing slash run, write (possibly '').
+fn apply_public_base_url(conn: &rusqlite::Connection, v: &Value) -> Result<(), Response> {
+    // Node: `public_base_url.trim()` outside the try — a non-string is
+    // a TypeError => process death. Rust answers the route-catch 500.
+    let Some(s) = v.as_str() else {
+        return Err(internal_error(
+            "settings: public_base_url non-string (Node twin dies with .trim TypeError)",
+            js_string(v),
+        ));
+    };
+    let trimmed = js_trim(s);
+    if !trimmed.is_empty() {
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.starts_with("http://") && !lower.starts_with("https://") {
+            return Err(json_error(
+                StatusCode::BAD_REQUEST,
+                "Public base URL must start with http:// or https://",
+            ));
         }
     }
-    match get_effective_settings(&pool, &env) {
-        Ok(map) => json_response(StatusCode::OK, &map),
-        Err(e) => {
-            tracing::error!(error = %e, "settings: failed to load after update");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update settings")
-        }
-    }
+    // `trimmed.replace(/\/+$/,'')` — strip a trailing slash run; an
+    // empty trimmed value still WRITES ''.
+    let cleaned = trimmed.trim_end_matches('/');
+    conn.execute(
+        "UPDATE app_settings SET public_base_url = ?1 WHERE id = 1",
+        rusqlite::params![cleaned],
+    )
+    .map_err(|e| internal_error("settings: public_base_url update", e))
 }
 
 /// express.json(strict) twin for the PUT: only application/json bodies
