@@ -1,0 +1,23 @@
+# Clippy (JSON) for the standards ratchet. Built by scripts/rust-lint.sh; the opencv
+# stage comes from Dockerfile.rust (tagged scrybox-opencv) so this never builds release.
+ARG RUST_IMAGE=rust:1.99-trixie
+FROM scrybox-opencv AS cv
+FROM ${RUST_IMAGE} AS clippy
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends clang libclang-dev \
+  && rm -rf /var/lib/apt/lists/* && rustup component add clippy
+COPY --from=cv /opt/opencv /opt/opencv
+ENV OPENCV_INCLUDE_PATHS=/opt/opencv/include/opencv4 \
+    OPENCV_LINK_PATHS=/opt/opencv/lib,/opt/opencv/lib/opencv4/3rdparty \
+    OPENCV_LINK_LIBS=static=opencv_imgproc,static=opencv_core,static=ippiw,static=ippicv,static=zlib
+COPY shared/ /src/shared/
+COPY server/ /src/server/
+WORKDIR /src/server
+RUN --mount=type=cache,id=scrybox-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=scrybox-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=scrybox-target-clippy,target=/src/server/target \
+    mkdir -p /out && cargo clippy --locked --workspace --all-targets --message-format=json \
+      > /out/clippy.json 2>/out/clippy.stderr; echo "clippy exit $?" >> /out/clippy.stderr
+
+FROM scratch
+COPY --from=clippy /out/ /
