@@ -405,7 +405,7 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
 
 /// GET /api/admin/models + POST /api/admin/models/download.
 pub async fn handle_models(State(st): State<AppState>, mut req: Request) -> Response {
-    if !(st.db.is_some() && (st.cfg.rust_routes.contains("*") || st.cfg.rust_routes.contains("catalog_build"))) {
+    if !st.owns("catalog_build") {
         return crate::proxy(State(st), req).await;
     }
     let path = req.uri().path().to_string();

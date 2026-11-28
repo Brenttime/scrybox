@@ -304,7 +304,7 @@ async fn run() {
             std::process::exit(2);
         }
     };
-    tracing::info!(bind = %cfg.bind, upstream = %cfg.node_upstream, static_dir = ?cfg.static_dir, rust_routes = ?cfg.rust_routes, "scrybox-server P0 starting");
+    tracing::info!(bind = %cfg.bind, upstream = %cfg.node_upstream, static_dir = ?cfg.static_dir, "scrybox-server starting");
     // Lane B unit 4: Rust-owned schema baseline + migrations (twin of
     // backend/src/db.js initDb). Off unless RUST_MIGRATIONS=true; the test
     // container pairs it with SCRYBOX_SKIP_DB_INIT=true on Node so exactly

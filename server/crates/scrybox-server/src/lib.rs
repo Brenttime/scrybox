@@ -1,12 +1,6 @@
-//! Scrybox front server (strangler fig).
-//!
-//! `/api/health` is answered natively (backed by a cached Node health ping,
-//! health.rs). Routes
-//! listed in `RUST_ROUTES` are served by their ported Rust handlers; every
-//! other request is reverse-proxied to the Node backend unchanged, so
-//! behaviour (headers, status codes, bodies) stays exactly what Node
-//! produces. Static frontend serving from Rust is opt-in
-//! (`SCRYBOX_STATIC_DIR`); misses fall through to Node.
+//! Scrybox server. Rust routes are enabled when the database is available.
+//! An optional Node upstream remains for explicit compatibility/testing;
+//! without it, unmatched requests are handled locally.
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
@@ -97,11 +91,12 @@ pub mod util;
 pub struct Config {
     /// Address the Rust server binds (front door).
     pub bind: SocketAddr,
-    /// Base URL of the Node backend, e.g. `http://127.0.0.1:3002` (no trailing slash).
+    /// Optional Node backend URL (no trailing slash); unset defaults to standalone mode.
     pub node_upstream: String,
     /// Optional built frontend (`frontend/dist`). None = Node serves static too.
     pub static_dir: Option<PathBuf>,
-    /// Routes Rust owns (per-route kill switch, plan section 3). Empty in P0.
+    /// Legacy configuration field retained for existing Config construction sites.
+    /// Route ownership is based on database availability, not this field.
     pub rust_routes: BTreeSet<String>,
     /// The SQLite copy shared with Node (`SCRYBOX_DB_PATH`). Ported routes
     /// read through it; without it they stay disabled and everything proxies.
@@ -120,17 +115,10 @@ impl Config {
             .parse()
             .map_err(|e| format!("SCRYBOX_BIND: {e}"))?;
         let node_upstream = std::env::var("SCRYBOX_NODE_UPSTREAM")
-            .unwrap_or_else(|_| "http://127.0.0.1:3002".into())
+            .unwrap_or_default()
             .trim_end_matches('/')
             .to_string();
-        // Lane B unit 7: an EXPLICITLY EMPTY upstream declares a Node-free
-        // deployment (the scrybox-rust image). Unported routes then answer
-        // 502 (there is nothing to proxy to), and /api/health is answered
-        // locally with Node's own handler shape instead of probing a peer
-        // that does not exist. Unset still means the classic test-lane
-        // default :3002.
-        let standalone = std::env::var("SCRYBOX_NODE_UPSTREAM").map(|v| v.trim().is_empty()).unwrap_or(false);
-        if !standalone && !node_upstream.starts_with("http://") {
+        if !node_upstream.is_empty() && !node_upstream.starts_with("http://") {
             return Err("SCRYBOX_NODE_UPSTREAM must be an http:// URL".into());
         }
         let static_dir = std::env::var_os("SCRYBOX_STATIC_DIR")
@@ -140,13 +128,7 @@ impl Config {
             // Rust-unregistered API path would die 405 (allow: GET,HEAD)
             // instead of reaching the proxy.
             .filter(|p| !p.as_os_str().is_empty());
-        let rust_routes = std::env::var("RUST_ROUTES")
-            .unwrap_or_default()
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-        Ok(Self { bind, node_upstream, static_dir, rust_routes, db_path: std::env::var_os("SCRYBOX_DB_PATH").map(PathBuf::from), sidecar_url: lsf::resolve_sidecar_url(std::env::var("SCRYBOX_SIDECAR_URL").ok().map(|s| s.trim_end_matches('/').to_string()).filter(|s| !s.is_empty())) })
+        Ok(Self { bind, node_upstream, static_dir, rust_routes: BTreeSet::new(), db_path: std::env::var_os("SCRYBOX_DB_PATH").map(PathBuf::from), sidecar_url: lsf::resolve_sidecar_url(std::env::var("SCRYBOX_SIDECAR_URL").ok().map(|s| s.trim_end_matches('/').to_string()).filter(|s| !s.is_empty())) })
     }
 }
 
@@ -311,9 +293,9 @@ impl AppState {
         Self { cfg, client, db, collection_cache: Arc::new(collection::CollectionCache::new()), search_cache: Arc::new(search::SearchCache::new()), name_index: Arc::new(name_index::NameIndex::new()), owned_index: Arc::new(name_index::OwnedCache::new()), stats_cache: Arc::new(stats::StatsCache::new()), collq_cache: Arc::new(collq::CollQCache::new()), prewarm_min_cost_ms: std::env::var("SCRYBOX_PREWARM_MIN_COST_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(collection::PREWARM_MIN_COST_MS_DEFAULT), stale_refresh: !std::env::var("SCRYBOX_DISABLE_STALE_REFRESH").map(|v| v == "true" || v == "1").unwrap_or(false), health_cache: Arc::new(health::HealthCache::new_from_env()), trust_proxy: std::env::var("TRUST_PROXY").map(|v| ip_limit::Trust::from_env_value(&v)).unwrap_or(ip_limit::Trust::None), local_scrayfall: std::env::var("LOCAL_SCRYFALL_ENABLED").map(|v| v == "true").unwrap_or(false), auth_limiter: Arc::new(ip_limit::FixedWindowLimiter::new(20, 15 * 60 * 1000)), scry: Arc::new(scryfall::Scry::new(scryfall::ScryEnv::from_env())), mfx: std::sync::Arc::new(crate::moxfield_api::MfxApi::from_env()), scryfall_sets: std::sync::Arc::new(std::sync::Mutex::new(None)), mp_http: std::sync::Arc::new(crate::marketplace::RealHttp), shared_dir: std::env::var_os("SCRYBOX_SHARED_DIR").map(std::path::PathBuf::from), model_dir: std::env::var_os("CV_MODEL_DIR").map(std::path::PathBuf::from), deck_list_cache: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())), deck_http: std::sync::Arc::new(crate::decks_combos::RealDecksProviders), edhrec_mem: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())), edhrec_cache_dir, precons_index_path, mtgjson_base, rules_cache_path, rules_index_url: crate::rules::DEFAULT_INDEX_URL.to_string(), rules_commander_url: crate::rules::DEFAULT_COMMANDER_URL.to_string(), rules_cr_base: crate::rules::DEFAULT_CR_BASE.to_string(), rules_mem: Arc::new(std::sync::Mutex::new(None)), kw_mem: Arc::new(std::sync::Mutex::new(None)), rules_build: Arc::new(tokio::sync::Mutex::new(())), traffic_seen: Arc::new(std::sync::atomic::AtomicBool::new(false)), traffic_notify: Arc::new(tokio::sync::Notify::new()) }
     }
 
-    /// Kill-switch decision for a route name (`collection`, `stats`, ...).
-    pub fn owns(&self, route: &str) -> bool {
-        self.db.is_some() && (self.cfg.rust_routes.contains("*") || self.cfg.rust_routes.contains(route))
+    /// Native route availability depends on the database handle.
+    pub fn owns(&self, _route: &str) -> bool {
+        self.db.is_some()
     }
 
     /// Memory queue item 6 (MEMORY.md #9): record that the process has seen
@@ -654,8 +636,8 @@ async fn express_routing(
     Response::from_parts(parts, Body::empty())
 }
 
-/// Build the router. Ported routes are mounted explicitly; everything else
-/// falls back to Node (optionally after a static-file lookup).
+/// Build the router. Native routes are mounted when a database is available;
+/// unmatched requests use the optional upstream or local fallback.
 pub fn app(state: AppState) -> Router {
     // Health cache prober (iter 17): keeps the last healthy Node response
     // warm so the handler answers from memory while fresh. SCRYBOX_HEALTH_CACHE=0
@@ -668,8 +650,8 @@ pub fn app(state: AppState) -> Router {
     // disable it. Idempotent with the collection/search paths.
     collection::spawn_idle_trim_timer(&state);
     let router = Router::new().rroute("/api/health", get(health::handle));
-    // Ported API routes behind the per-route kill switch. Non-GET methods on
-    // an owned path still proxy to Node (the handler dispatches internally).
+    // Native API routes are enabled when a database is available. Non-GET
+    // methods on an owned path still use the handler's dispatch logic.
     let router = if state.owns("collection") {
         // Background pre-warm (iter 14, owner hint): pre-builds post-bump
         // bodies for recently-requested shapes through the shared
