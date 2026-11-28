@@ -91,8 +91,8 @@ pub struct FetchResp {
 /// both; Err(()) == the fetch/timeout threw (axios-style network failure).
 pub trait DecksProviders: Send + Sync {
     // The signature mirrors Node's fetch call shape 1:1 and is also
-    // implemented by the parity-harness stub outside the src tree; bundling
-    // the args into a struct would break that out-of-lane implementor.
+    // implemented by `StubProv` in tests/decks_combos.rs; bundling the args
+    // into a struct would break that out-of-lane implementor.
     #[expect(clippy::too_many_arguments, reason = "provider-call shape mirrors the Node fetch it stubs; the arg list is the API")]
     fn fetch(
         &self,
@@ -468,10 +468,15 @@ fn js_truthy(v: &Value) -> bool {
     }
 }
 
+/// JS `Number.MAX_SAFE_INTEGER` (2^53): the exclusive upper bound for the
+/// integer-cast arm of `number_value`, matching Node's `Number.isSafeInteger`.
+/// Exact as written — 2^53 is representable in f64.
+const JS_MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_992f64;
+
 /// `serde_json` cannot express every JS number; integers and finite doubles
 /// round-trip identically through JS JSON.stringify shortest-repr.
 fn number_value(f: f64) -> Value {
-    if f.fract() == 0.0 && f.abs() < 9_007_199_254_740_992e15 {
+    if f.fract() == 0.0 && f.abs() < JS_MAX_SAFE_INTEGER {
         Value::from(f as i64)
     } else {
         serde_json::Number::from_f64(f).map_or(Value::Null, Value::Number)
@@ -829,12 +834,9 @@ fn edhrec_disk_path(st: &AppState, slug: &str) -> Option<std::path::PathBuf> {
 /// Disk tier read: `try { JSON.parse(readFileSync(file)) } catch { null }`
 /// — any IO or parse miss is the JS `null`.
 fn read_edhrec_disk(st: &AppState, slug: &str) -> Option<Value> {
-    match edhrec_disk_path(st, slug) {
-        Some(p) => std::fs::read(&p)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok()),
-        None => None,
-    }
+    edhrec_disk_path(st, slug)
+        .and_then(|p| std::fs::read(&p).ok())
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
 }
 
 /// Best-effort mirror of a fresh page to the shared cache volume; IO
@@ -1084,6 +1086,23 @@ mod tests {
         assert!(js_parse_float("Infinity").is_infinite());
         assert_eq!(js_parse_float("-.5"), -0.5);
         assert_eq!(js_parse_float("3.5.7"), 3.5);
+    }
+
+    #[test]
+    fn number_value_respects_js_safe_integer_bound() {
+        // Below 2^53: whole doubles take the integer-cast arm and serialize
+        // as JSON integers, matching JS JSON.stringify.
+        assert_eq!(number_value(JS_MAX_SAFE_INTEGER - 1.0).to_string(), "9007199254740991");
+        // 2^53 itself is NOT safe (the bound is exclusive): it stays a float
+        // and keeps its ".0" shortest-repr, like Node.
+        assert_eq!(number_value(2f64.powi(53)).to_string(), "9007199254740992.0");
+        // Beyond the bound the integer arm must never fire: an `as i64` cast
+        // here would saturate and serialize a wrong number (regression: a
+        // mistyped literal once raised the bound to ~9e30).
+        assert_eq!(number_value(1e20).to_string(), "1e+20");
+        assert_eq!(number_value(9e30).to_string(), "9e+30");
+        // Non-whole values always take the f64 arm.
+        assert_eq!(number_value(0.5).to_string(), "0.5");
     }
 
     #[test]
