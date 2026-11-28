@@ -2,7 +2,7 @@
 //! rotated / closed-face / border / chroma / edge scene candidates, the
 //! merge), `_warp_card_quad`, `box_sharpness`, `estimate_card_skew` and
 //! `rectify_rotated_card`, on the real OpenCV (opencv crate, static 4.10 +
-//! IPP-ICV, same algorithms as the sidecar's cv2 5.0).
+//! `IPP-ICV`, same algorithms as the sidecar's cv2 5.0).
 //!
 //! NumPy float32 arithmetic is reproduced op-for-op (NEP 50: Python floats
 //! are weak, so `0.015 * float32_array` stays float32).
@@ -10,8 +10,11 @@
 use super::num::{np_round1_f32, py_round, py_round_int, Hist};
 use crate::scan_ocr::pil::Rgb;
 use opencv::core::{self as cvc, Mat, Point, Point2f, Scalar, Size, Vector};
+// The members of the `opencv::prelude` glob this module uses (SB006): the
+// Mat trait family behind `at_2d`, `data_bytes`, `reshape`, `try_clone` and
+// the `new_rows_cols_*` constructors.
+use opencv::prelude::{MatTrait, MatTraitConst, MatTraitConstManual, MatTraitStatic};
 use opencv::imgproc;
-use opencv::prelude::*;
 use serde_json::{json, Map, Value};
 
 pub const CARD_AR: f64 = 0.716;
@@ -41,8 +44,9 @@ impl Gray {
     pub fn pil_of(img: &Rgb) -> Gray {
         let px = img
             .px
-            .chunks_exact(3)
-            .map(|p| ((p[0] as u32 * 19595 + p[1] as u32 * 38470 + p[2] as u32 * 7471 + 0x8000) >> 16) as u8)
+            .as_chunks::<3>()
+            .0
+            .map(|p| ((u32::from(p[0]) * 19595 + u32::from(p[1]) * 38470 + u32::from(p[2]) * 7471 + 0x8000) >> 16) as u8)
             .collect();
         Gray { w: img.w, h: img.h, px }
     }
@@ -55,6 +59,7 @@ impl Gray {
         self.px[y * self.w + x]
     }
     /// `g[::step, ::step]`.
+    #[must_use]
     pub fn stride(&self, step: usize) -> Gray {
         let (w, h) = (self.w.div_ceil(step), self.h.div_ceil(step));
         let mut px = Vec::with_capacity(w * h);
@@ -82,16 +87,17 @@ impl Gray {
     }
 }
 
-/// Wrap a row-major `data` buffer as an `ch`-channel `Mat` (the OpenCV
+/// Wrap a row-major `pixels` buffer as a `ch`-channel `Mat` (the OpenCV
 /// stand-in for a numpy array view + copy).
 ///
 /// # Panics
 ///
-/// Panics if OpenCV cannot allocate or wrap the buffer (OOM, or a `data`
+/// Panics if OpenCV cannot allocate or wrap the buffer (OOM, or a `pixels`
 /// length inconsistent with `rows * cols * ch`).
-pub fn mat_from(data: &[u8], rows: usize, cols: usize, ch: usize) -> Mat {
-    // INFALLIBLE: callers pass data of exactly rows*cols*ch bytes (see # Panics); OpenCV otherwise fails only on OOM.
-    let m = Mat::new_rows_cols_with_data(rows as i32, (cols * ch) as i32, data).expect("mat");
+#[must_use]
+pub fn mat_from(pixels: &[u8], rows: usize, cols: usize, ch: usize) -> Mat {
+    // INFALLIBLE: callers pass pixels of exactly rows*cols*ch bytes (see # Panics); OpenCV otherwise fails only on OOM.
+    let m = Mat::new_rows_cols_with_data(rows as i32, (cols * ch) as i32, pixels).expect("mat");
     m.reshape(ch as i32, rows as i32).expect("reshape").try_clone().expect("clone")
 }
 
@@ -113,18 +119,11 @@ fn ones(k: i32) -> Mat {
 
 fn morph(src: &Mat, op: i32, kernel: &Mat, iterations: i32) -> Mat {
     let mut dst = Mat::default();
-    // INFALLIBLE: OpenCV only errors here on OOM or a malformed Mat; inputs are internally built Mats of consistent shape/type.
-    imgproc::morphology_ex(
-        src,
-        &mut dst,
-        op,
-        kernel,
-        Point::new(-1, -1),
-        iterations,
-        cvc::BORDER_CONSTANT,
-        imgproc::morphology_default_border_value().expect("default border value"),
-    )
-    .expect("morphology_ex");
+    // INFALLIBLE: constant lookup; OpenCV only errors here on OOM.
+    let border = imgproc::morphology_default_border_value().expect("default border value");
+    // INFALLIBLE: OpenCV only errors on OOM or a malformed Mat; inputs are
+    // internally built Mats of consistent shape/type.
+    imgproc::morphology_ex(src, &mut dst, op, kernel, Point::new(-1, -1), iterations, cvc::BORDER_CONSTANT, border).expect("morphology_ex");
     dst
 }
 
@@ -146,9 +145,9 @@ struct RRect {
 
 /// `cv2.minAreaRect` with OpenCV 5.0's (w, h, angle) convention.
 ///
-/// 4.x reports width = |out[1]|, height = |out[2]|, angle = atan2(out1.y,
-/// out1.x) in (-180, 180]; 5.0 (geometry/rotcalipers.cpp) reports width =
-/// |out[2]|, height = |out[1]|, angle = -atan2(out1.x, out1.y) in [-90, 0),
+/// 4.x reports width = `|out[1]|`, height = `|out[2]|`, angle = `atan2(out1.y,`
+/// `out1.x)` in (-180, 180]; 5.0 (`geometry/rotcalipers.cpp`) reports width =
+/// `|out[2]|`, height = `|out[1]|`, angle = `-atan2(out1.x, out1.y)` in [-90, 0),
 /// except out1 = (0, +y) → sizes unswapped, angle -90. Same calipers, same
 /// rectangle (box points are identical), so the 5.0 triple is rebuilt from
 /// the 4.10 one; `raw` stays 4.10 for `boxPoints`.
@@ -156,6 +155,9 @@ fn min_area_rect(c: &Vector<Point>) -> RRect {
     // INFALLIBLE: OpenCV only errors here on OOM or a malformed Mat; inputs are internally built Mats of consistent shape/type.
     let r = imgproc::min_area_rect(c).expect("min_area_rect");
     let (w4, h4, a4) = (r.size.width, r.size.height, r.angle);
+    // The 90.0 is OpenCV's angle sentinel and the zeros are the exact
+    // "empty rect" values; both must compare exactly (Python port).
+    #[expect(clippy::float_cmp, reason = "exact OpenCV angle/empty-rect sentinels from the cv5 port")]
     let (w, h, angle) = if a4 == 90.0 || (w4 == 0.0 && h4 == 0.0) {
         (w4, h4, -90.0f32)
     } else {
@@ -309,15 +311,32 @@ fn quad_round_np(q: &Quad) -> [[f64; 2]; 4] {
     std::array::from_fn(|i| [np_round1_f32(q[i][0]), np_round1_f32(q[i][1])])
 }
 
-fn cand(bx: [i64; 4], quad: Option<[[f64; 2]; 4]>, score: f64, source: &str, anchor: &str, rotation: Option<f64>) -> Cand {
+/// Provenance of a scene candidate: the `"source"` + `"anchor"` string pair
+/// stored on the candidate JSON (one struct because they always travel
+/// together through [`cand`]).
+#[derive(Clone, Copy)]
+struct CandOrigin<'a> {
+    source: &'a str,
+    anchor: &'a str,
+}
+
+impl CandOrigin<'static> {
+    const ROTATED: Self = Self { source: "rotated", anchor: "bright-face" };
+    const CHROMA: Self = Self { source: "chroma", anchor: "saturated-face" };
+    const CHROMA_ART: Self = Self { source: "chroma-art", anchor: "art-region" };
+    const CLOSED_FACE: Self = Self { source: "closed-face", anchor: "complete-face" };
+    const ENCLOSING_BORDER: Self = Self { source: "border", anchor: "enclosing-border" };
+}
+
+fn cand(bx: [i64; 4], quad: Option<[[f64; 2]; 4]>, score: f64, origin: CandOrigin<'_>, rotation: Option<f64>) -> Cand {
     let mut m = Map::new();
     m.insert("box".into(), json!(bx));
     if let Some(q) = quad {
         m.insert("quad".into(), json!(q.iter().map(|p| vec![p[0], p[1]]).collect::<Vec<_>>()));
     }
     m.insert("score".into(), json!(score));
-    m.insert("source".into(), json!(source));
-    m.insert("anchor".into(), json!(anchor));
+    m.insert("source".into(), json!(origin.source));
+    m.insert("anchor".into(), json!(origin.anchor));
     if let Some(r) = rotation {
         m.insert("rotation".into(), json!(r));
     }
@@ -363,7 +382,8 @@ fn rotated_scene_candidates(seg: &Gray, step: usize, fw: usize, fh: usize) -> Ve
         let aspect = short / long;
         let rect_area = rw * rh;
         let fill = a / rect_area;
-        if !(0.62..=0.82).contains(&aspect) || !(0.03 * frame_area <= rect_area && rect_area <= 0.20 * frame_area) || fill < 0.70 {
+        let area_in_band = (0.03 * frame_area..=0.20 * frame_area).contains(&rect_area);
+        if !(0.62..=0.82).contains(&aspect) || !area_in_band || fill < 0.70 {
             continue;
         }
         let corr = correction(r.w, r.h, r.angle);
@@ -372,7 +392,7 @@ fn rotated_scene_candidates(seg: &Gray, step: usize, fw: usize, fh: usize) -> Ve
         }
         let mut q = scale(&expand_card_quad(&box_points(&r)), step);
         clip(&mut q, fw, fh);
-        out.push(cand(quad_box(&q), Some(quad_round_py(&q)), py_round(4.25 + 0.15 * fill.min(1.0), 3), "rotated", "bright-face", Some(py_round(corr, 1))));
+        out.push(cand(quad_box(&q), Some(quad_round_py(&q)), py_round(4.25 + 0.15 * fill.min(1.0), 3), CandOrigin::ROTATED, Some(py_round(corr, 1))));
     }
     out
 }
@@ -431,8 +451,7 @@ fn chroma_scene_candidates(img: &Rgb) -> Vec<Cand> {
             quad_box(&q),
             Some(quad_round_py(&q)),
             py_round((if art { 4.36 } else { 4.28 }) + 0.12 * fill.min(1.0), 3),
-            if art { "chroma-art" } else { "chroma" },
-            if art { "art-region" } else { "saturated-face" },
+            if art { CandOrigin::CHROMA_ART } else { CandOrigin::CHROMA },
             Some(py_round(r.angle as f64, 1)),
         ));
     }
@@ -469,7 +488,7 @@ fn closed_face_scene_candidates(img: &Rgb, gray_full: &Gray) -> Vec<Cand> {
             if out_of_frame(&q, img.w, img.h) {
                 continue;
             }
-            out.push(cand(quad_box(&q), Some(quad_round_np(&q)), py_round(4.5 + 0.1 * fill, 3), "closed-face", "complete-face", None));
+            out.push(cand(quad_box(&q), Some(quad_round_np(&q)), py_round(4.5 + 0.1 * fill, 3), CandOrigin::CLOSED_FACE, None));
         }
     }
     out
@@ -497,7 +516,7 @@ fn border_scene_candidates(img: &Rgb, gray_full: &Gray) -> Vec<Cand> {
             if out_of_frame(&q, img.w, img.h) {
                 continue;
             }
-            out.push(cand(quad_box(&q), Some(quad_round_np(&q)), 4.45, source, "enclosing-border", None));
+            out.push(cand(quad_box(&q), Some(quad_round_np(&q)), 4.45, CandOrigin { source, anchor: "enclosing-border" }, None));
         }
     };
     for t in [25u8, 50, 75, 100, 125] {
@@ -525,7 +544,8 @@ fn border_scene_candidates(img: &Rgb, gray_full: &Gray) -> Vec<Cand> {
     imgproc::cvt_color_def(&mat_from(&rgb, h, w, 3), &mut hsv, imgproc::COLOR_RGB2HSV).expect("cvt_color");
     let hb = mat_bytes(&hsv);
     let px: Vec<u8> = hb
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
         .map(|p| u8::from((p[0] < 10 || p[0] > 170) && p[1] > 100 && p[2] > 30))
         .collect();
     let m = morph(&mat_from(&px, h, w, 1), imgproc::MORPH_CLOSE, &ones(5), 1);
@@ -568,7 +588,8 @@ fn edge_scene_candidates(img: &Rgb, gray_full: &Gray) -> Vec<Cand> {
         let (short, long) = (rw.min(rh), rw.max(rh));
         let ra = rw * rh;
         let fill = a / ra;
-        if !(0.62..=0.90).contains(&(short / long)) || !(0.025 * frame_area <= ra && ra <= EDGE_MAX_FRAME_FRAC * frame_area) || fill < 0.55 {
+        let area_in_band = (0.025 * frame_area..=EDGE_MAX_FRAME_FRAC * frame_area).contains(&ra);
+        if !(0.62..=0.90).contains(&(short / long)) || !area_in_band || fill < 0.55 {
             continue;
         }
         let mut q = scale(&expand_card_quad(&box_points(&r)), step);
@@ -591,7 +612,7 @@ fn edge_scene_candidates(img: &Rgb, gray_full: &Gray) -> Vec<Cand> {
             }
         }
         clip(&mut q, img.w, img.h);
-        out.push(cand(quad_box(&q), Some(quad_round_py(&q)), py_round(4.30 + 0.08 * fill.min(1.0), 3), "edge", anchor, Some(py_round(r.angle as f64, 1))));
+        out.push(cand(quad_box(&q), Some(quad_round_py(&q)), py_round(4.30 + 0.08 * fill.min(1.0), 3), CandOrigin { source: "edge", anchor }, Some(py_round(f64::from(r.angle), 1))));
     }
     out
 }
@@ -727,7 +748,25 @@ fn card_candidates_from_hole(x0: f64, y0: f64, w: f64, h: f64) -> Vec<(f64, f64,
     c
 }
 
-fn card_likeness(g: &Gray, x0: f64, y0: f64, w: f64, h: f64, vertical: bool) -> f64 {
+/// A float-coordinate region of a strided plane (scan candidates work at
+/// reduced resolution, hence floats).
+struct Region {
+    x0: f64,
+    y0: f64,
+    w: f64,
+    h: f64,
+}
+
+/// Which axis the vertical-structure bonus of [`card_likeness`] scores:
+/// portrait cards get it, landscape faces never do (enum over bool).
+#[derive(Clone, Copy)]
+enum LikenessAxis {
+    Vertical,
+    Horizontal,
+}
+
+fn card_likeness(g: &Gray, region: &Region, axis: LikenessAxis) -> f64 {
+    let Region { x0, y0, w, h } = *region;
     let (x0, y0, w, h) = (x0 as i64, y0 as i64, w as i64, h as i64);
     let z = g.hist(y0, y0 + h, x0, x0 + w);
     if z.n < 400 || w <= 0 || h <= 0 {
@@ -744,7 +783,7 @@ fn card_likeness(g: &Gray, x0: f64, y0: f64, w: f64, h: f64, vertical: bool) -> 
         return 0.0;
     }
     let aspect = (1.0 - ((w as f64 / h as f64) - CARD_AR).abs() / 0.30).max(0.0);
-    let ss = if vertical { 0.25 * (structure / 80.0).min(1.0) } else { 0.0 };
+    let ss = if matches!(axis, LikenessAxis::Vertical) { 0.25 * (structure / 80.0).min(1.0) } else { 0.0 };
     3.0 + 0.20 * (contrast / 100.0).min(1.0) + 0.20 * (dark / 0.45).min(1.0) + ss + 0.25 * aspect
 }
 
@@ -795,6 +834,9 @@ fn hole_component_candidates(seg: &Gray, ww: f64, hh: f64, frame_area: f64) -> V
         if w < 8f64.max(0.012 * ww) || h < 6f64.max(0.008 * hh) {
             continue;
         }
+        // Exact comparisons: the bounds are whole integers carried in floats
+        // (float-carried integer equality is the ported edge-touch test).
+        #[expect(clippy::float_cmp, reason = "float-carried integer bounds: exact edge test from the Python port")]
         if y0 == 0.0 || x0 == 0.0 || y1 == hh || x1 == ww || size / (w * h) < 0.30 {
             continue;
         }
@@ -848,7 +890,7 @@ pub fn detect_card_bbox_all(gray_full: &Gray) -> Vec<Cand> {
     let mut ranked: Vec<(f64, f64, Cand)> = vec![];
     for (x0, y0, w, h, source, anchor) in cands {
         let face = anchor == "face";
-        let lk = card_likeness(&g, x0, y0, w, h, !face);
+        let lk = card_likeness(&g, &Region { x0, y0, w, h }, if face { LikenessAxis::Horizontal } else { LikenessAxis::Vertical });
         if lk < 3.0 {
             continue;
         }
@@ -858,7 +900,7 @@ pub fn detect_card_bbox_all(gray_full: &Gray) -> Vec<Cand> {
         let y = 0.max(py_round_int(y0 * s));
         let x1 = (gray_full.w as i64).min(py_round_int((x0 + w) * s));
         let y1 = (gray_full.h as i64).min(py_round_int((y0 + h) * s));
-        ranked.push((key, w * h, cand([x, y, x1 - x, y1 - y], None, py_round(key, 3), source, anchor, None)));
+        ranked.push((key, w * h, cand([x, y, x1 - x, y1 - y], None, py_round(key, 3), CandOrigin { source, anchor }, None)));
     }
     ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal)));
     let mut opts: Vec<Cand> = ranked.into_iter().filter(|r| r.0 >= 3.88).map(|r| r.2).collect();
@@ -897,8 +939,8 @@ pub fn scene_candidates(img: &Rgb, gray: &Gray) -> Vec<Cand> {
 ///
 /// # Errors
 ///
-/// `"card quadrilateral is too small"` under 40x60 pixels; otherwise the
-/// OpenCV transform/invert failure message.
+/// `"card quadrilateral is too small"` under `40x60` pixels; otherwise the
+/// OpenCV `transform/invert` failure message.
 pub fn warp_card_quad(img: &Rgb, quad: &[[f64; 2]; 4]) -> Result<Rgb, String> {
     let q: Quad = std::array::from_fn(|i| [quad[i][0] as f32, quad[i][1] as f32]);
     let o = order_card_quad(&q);
@@ -915,7 +957,16 @@ pub fn warp_card_quad(img: &Rgb, quad: &[[f64; 2]; 4]) -> Result<Rgb, String> {
 /// # Errors
 ///
 /// The OpenCV message when the transform or its inverse cannot be computed.
-pub fn warp(img: &Rgb, o: &Quad, ow: i64, oh: i64, border: i32, value: Scalar) -> Result<Rgb, String> {
+/// Border handling for [`warp`] (OpenCV `borderMode` + `borderValue`).
+#[derive(Clone, Copy)]
+pub enum WarpBorder {
+    /// `BORDER_REPLICATE` (the value is unused).
+    Replicate,
+    /// `BORDER_CONSTANT` with this RGB value.
+    Constant([u8; 3]),
+}
+
+pub fn warp(img: &Rgb, o: &Quad, ow: i64, oh: i64, border: WarpBorder) -> Result<Rgb, String> {
     let src: Vector<Point2f> = o.iter().map(|p| Point2f::new(p[0], p[1])).collect();
     let (wf, hf) = ((ow - 1) as f32, (oh - 1) as f32);
     let dst: Vector<Point2f> = [(0.0, 0.0), (wf, 0.0), (wf, hf), (0.0, hf)].iter().map(|&(x, y)| Point2f::new(x, y)).collect();
@@ -926,108 +977,170 @@ pub fn warp(img: &Rgb, o: &Quad, ow: i64, oh: i64, border: i32, value: Scalar) -
     for (k, v) in mi.iter_mut().enumerate() {
         *v = *inv.at_2d::<f64>((k / 3) as i32, (k % 3) as i32).map_err(|e| e.to_string())?;
     }
-    let bval = if border == cvc::BORDER_CONSTANT { Some([value[0] as u8, value[1] as u8, value[2] as u8]) } else { None };
+    let bval = match border { WarpBorder::Constant(b) => Some(b), WarpBorder::Replicate => None };
     Ok(warp_cubic_cv5(img, &mi, ow as usize, oh as usize, bval))
 }
 
-/// OpenCV 5.0 `warpPerspective(INTER_CUBIC)` for 8UC3, i.e. the new
+/// OpenCV 5.0 `warpPerspective(INTER_CUBIC)` for `8UC3`, i.e. the new
 /// `genericWarp` + `bicubicVec` kernel (warp_kernels.simd.hpp) as dispatched
 /// on AVX2 (8 float lanes, FMA, round-half-even). OpenCV 4.10 still uses the
 /// old fixed-point table remap, which differs by ±1-2 levels per pixel and
 /// flipped 2/152 recognised cards on the differential corpus, so this one
 /// kernel is ported instead of linked. `minv` = inverted transform
 /// (dst→src). `bval` = Some(BORDER_CONSTANT value) else BORDER_REPLICATE.
-pub fn warp_cubic_cv5(img: &Rgb, minv: &[f64; 9], ow: usize, oh: usize, bval: Option<[u8; 3]>) -> Rgb {
-    const BATCH: usize = 8;
-    let m: Vec<f32> = minv.iter().map(|&v| v as f32).collect();
-    let (w, h) = (img.w as i32, img.h as i32);
-    let (bw, bh) = (w.max(16), h.max(16));
-    let (minx, maxx, miny, maxy) = (-(bw as f32), (bw * 2) as f32, -(bh as f32), (bh * 2) as f32);
-    let a = -0.75f32;
-    let weights = |al: f32| {
+/// One `warp_cubic_cv5` output row's worth of kernel state: the float
+/// inverse transform, the clamping bounds and the border policy. The SIMD
+/// batch lane width (8 floats) is the ported AVX2 kernel's, not a
+/// tunable — the 8-wide overlap at the row tail is what makes the output
+/// byte-exact.
+struct CubicWarp<'a> {
+    img: &'a Rgb,
+    m: [f32; 9],
+    minx: f32,
+    maxx: f32,
+    miny: f32,
+    maxy: f32,
+    bval: Option<[u8; 3]>,
+}
+
+const WARP_BATCH: usize = 8;
+
+impl CubicWarp<'_> {
+    /// Bicubic weight for one fractional offset (OpenCV's `a = -0.75`).
+    fn weights(al: f32) -> [f32; 4] {
+        const A: f32 = -0.75;
         let a2 = al * al;
         let b = 1.0 - al;
         let b2 = b * b;
-        let w0 = a * (al * b2);
-        let w3 = a * (a2 * b);
-        let w1 = a2.mul_add((a + 2.0).mul_add(al, -(a + 3.0)), 1.0);
+        let w0 = A * (al * b2);
+        let w3 = A * (a2 * b);
+        let w1 = a2.mul_add((A + 2.0).mul_add(al, -(A + 3.0)), 1.0);
         let w2 = ((1.0 - w0) - w1) - w3;
         [w0, w1, w2, w3]
-    };
-    let px = |x: i32, y: i32, c: usize| -> f32 {
-        match bval {
+    }
+
+    /// Source pixel `(x, y)` channel `c`: replicate clamp, or the constant
+    /// border value outside the frame.
+    fn px(&self, x: i32, y: i32, c: usize) -> f32 {
+        let (w, h, img) = (self.img.w as i32, self.img.h as i32, self.img);
+        match self.bval {
             None => {
                 let (x, y) = (x.clamp(0, w - 1), y.clamp(0, h - 1));
-                img.px[(y as usize * img.w + x as usize) * 3 + c] as f32
+                f32::from(img.px[(y as usize * img.w + x as usize) * 3 + c])
             }
             Some(bv) => {
                 if x < 0 || y < 0 || x >= w || y >= h {
-                    bv[c] as f32
+                    f32::from(bv[c])
                 } else {
-                    img.px[(y as usize * img.w + x as usize) * 3 + c] as f32
+                    f32::from(img.px[(y as usize * img.w + x as usize) * 3 + c])
                 }
             }
         }
-    };
-    let mut out = vec![0u8; ow * oh * 3];
-    let mut xs = vec![0f32; ow];
-    let mut ys = vec![0f32; ow];
-    for y in 0..oh {
-        let mx = (y as f32) * m[1] + m[2];
-        let my = (y as f32) * m[4] + m[5];
-        let mz = (y as f32) * m[7] + m[8];
-        for x in 0..ow {
-            let xf = x as f64;
-            let invz = 1.0 / (mz as f64 + m[6] as f64 * xf);
-            xs[x] = ((mx as f64 + m[0] as f64 * xf) * invz) as f32;
-            ys[x] = ((my as f64 + m[3] as f64 * xf) * invz) as f32;
+    }
+
+    /// Remap one output row: the dst→src float coordinates per column.
+    fn row_map(&self, y: usize, ow: usize) -> (Vec<f32>, Vec<f32>) {
+        let m = self.m;
+        let yf = y as f32;
+        let mx = yf * m[1] + m[2];
+        let my = yf * m[4] + m[5];
+        let mz = yf * m[7] + m[8];
+        let mut xs = vec![0f32; ow];
+        let mut ys = vec![0f32; ow];
+        for (x, (xv, yv)) in xs.iter_mut().zip(ys.iter_mut()).enumerate() {
+            let xf = f64::from(x as u32);
+            let invz = 1.0 / (f64::from(mz) + f64::from(m[6]) * xf);
+            *xv = ((f64::from(mx) + f64::from(m[0]) * xf) * invz) as f32;
+            *yv = ((f64::from(my) + f64::from(m[3]) * xf) * invz) as f32;
         }
-        let row = &mut out[y * ow * 3..(y + 1) * ow * 3];
+        (xs, ys)
+    }
+
+    /// Lane `k` of the batch at `base`, zero-filled past `dlen`.
+    fn lane(xs: &[f32], ys: &[f32], base: usize, k: usize, dlen: usize) -> (f32, f32) {
+        if k < dlen {
+            (xs[base + k], ys[base + k])
+        } else {
+            (0.0, 0.0)
+        }
+    }
+
+    /// The SIMD kernel clamps the source coords and then skips the whole
+    /// 8-pixel batch when every tap lands outside the padded frame
+    /// (constant-border fast path).
+    fn batch_all_outside(&self, xs: &[f32], ys: &[f32], base: usize, dlen: usize) -> bool {
+        let (w, h) = (self.img.w as i32, self.img.h as i32);
+        (0..WARP_BATCH).all(|k| {
+            let (vx, vy) = Self::lane(xs, ys, base, k, dlen);
+            let ix = vx.clamp(self.minx, self.maxx).floor() as i32 - 1;
+            let iy = vy.clamp(self.miny, self.maxy).floor() as i32 - 1;
+            ((ix + 4) as u32) >= (w + 4) as u32 || ((iy + 4) as u32) >= (h + 4) as u32
+        })
+    }
+
+    /// One bicubic-sampled output pixel of the batch at `base`.
+    fn sample(&self, xs: &[f32], ys: &[f32], base: usize, k: usize, dlen: usize, row: &mut [u8]) {
+        let (vx, vy) = Self::lane(xs, ys, base, k, dlen);
+        let (vx, vy) = (vx.clamp(self.minx, self.maxx), vy.clamp(self.miny, self.maxy));
+        let (fx, fy) = (vx.floor() as i32, vy.floor() as i32);
+        let wx = Self::weights(vx - f32::from(fx));
+        let wy = Self::weights(vy - f32::from(fy));
+        let (x0, y0) = (fx - 1, fy - 1);
+        for c in 0..3 {
+            let mut acc = 0f32;
+            for (r, &wyr) in wy.iter().enumerate() {
+                let yy = y0 + i32::try_from(r).unwrap_or(i32::MAX);
+                let mut sw = self.px(x0, yy, c) * wx[0];
+                sw = self.px(x0 + 1, yy, c).mul_add(wx[1], sw);
+                sw = self.px(x0 + 2, yy, c).mul_add(wx[2], sw);
+                sw = self.px(x0 + 3, yy, c).mul_add(wx[3], sw);
+                acc = sw.mul_add(wyr, acc);
+            }
+            row[(base + k) * 3 + c] = (acc.round_ties_even() as i32).clamp(0, 255) as u8;
+        }
+    }
+
+    /// The 8-wide batch walk over one remapped row.
+    fn run_row(&self, xs: &[f32], ys: &[f32], row: &mut [u8]) {
+        let ow = row.len() / 3;
         let mut i = 0usize;
         while i < ow {
-            if i + BATCH > ow && i > 0 {
-                i = ow - BATCH;
+            if i + WARP_BATCH > ow && i > 0 {
+                i = ow - WARP_BATCH;
             }
-            let dlen = BATCH.min(ow - i);
-            let lane = |k: usize| -> (f32, f32) { if k < dlen { (xs[i + k], ys[i + k]) } else { (0.0, 0.0) } };
-            if let Some(bv) = bval {
-                let all_out = (0..BATCH).all(|k| {
-                    let (vx, vy) = lane(k);
-                    let ix = vx.clamp(minx, maxx).floor() as i32 - 1;
-                    let iy = vy.clamp(miny, maxy).floor() as i32 - 1;
-                    ((ix + 4) as u32) >= (w + 4) as u32 || ((iy + 4) as u32) >= (h + 4) as u32
-                });
-                if all_out {
+            let dlen = WARP_BATCH.min(ow - i);
+            if let Some(bv) = self.bval {
+                if self.batch_all_outside(xs, ys, i, dlen) {
                     for k in 0..dlen {
                         row[(i + k) * 3..(i + k) * 3 + 3].copy_from_slice(&bv);
                     }
-                    i += BATCH;
+                    i += WARP_BATCH;
                     continue;
                 }
             }
             for k in 0..dlen {
-                let (vx, vy) = lane(k);
-                let (vx, vy) = (vx.clamp(minx, maxx), vy.clamp(miny, maxy));
-                let (fx, fy) = (vx.floor() as i32, vy.floor() as i32);
-                let wx = weights(vx - fx as f32);
-                let wy = weights(vy - fy as f32);
-                let (x0, y0) = (fx - 1, fy - 1);
-                for c in 0..3 {
-                    let mut acc = 0f32;
-                    for (r, &wyr) in wy.iter().enumerate() {
-                        let yy = y0 + r as i32;
-                        let v0 = px(x0, yy, c);
-                        let mut sw = v0 * wx[0];
-                        sw = px(x0 + 1, yy, c).mul_add(wx[1], sw);
-                        sw = px(x0 + 2, yy, c).mul_add(wx[2], sw);
-                        sw = px(x0 + 3, yy, c).mul_add(wx[3], sw);
-                        acc = sw.mul_add(wyr, acc);
-                    }
-                    row[(i + k) * 3 + c] = (acc.round_ties_even() as i32).clamp(0, 255) as u8;
-                }
+                self.sample(xs, ys, i, k, dlen, row);
             }
-            i += BATCH;
+            i += WARP_BATCH;
         }
+    }
+}
+
+pub fn warp_cubic_cv5(img: &Rgb, minv: &[f64; 9], ow: usize, oh: usize, bval: Option<[u8; 3]>) -> Rgb {
+    let (w, h) = (img.w.max(16) as i32, img.h.max(16) as i32);
+    let warp = CubicWarp {
+        img,
+        m: std::array::from_fn(|k| minv[k] as f32),
+        minx: -(w as f32),
+        maxx: (w * 2) as f32,
+        miny: -(h as f32),
+        maxy: (h * 2) as f32,
+        bval,
+    };
+    let mut out = vec![0u8; ow * oh * 3];
+    for y in 0..oh {
+        let (xs, ys) = warp.row_map(y, ow);
+        warp.run_row(&xs, &ys, &mut out[y * ow * 3..(y + 1) * ow * 3]);
     }
     Rgb { w: ow, h: oh, px: out }
 }
@@ -1169,7 +1282,7 @@ pub fn rectify_rotated_card(img: &Rgb, skew: f64) -> (Option<Rgb>, bool) {
     if ow < 100 || oh < 140 {
         return (None, false);
     }
-    match warp(img, &o, ow, oh, cvc::BORDER_CONSTANT, Scalar::new(255.0, 255.0, 255.0, 0.0)) {
+    match warp(img, &o, ow, oh, WarpBorder::Constant([255, 255, 255])) {
         Ok(r) => (Some(r), true),
         Err(_) => (None, false),
     }
@@ -1232,11 +1345,11 @@ mod cv5_parity_tests {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scan_engine").join(name)
     }
 
-    fn golden() -> serde_json::Value {
+    fn golden() -> Value {
         serde_json::from_slice(&std::fs::read(fx("golden.json")).unwrap()).unwrap()
     }
 
-    fn quad(v: &serde_json::Value) -> Quad {
+    fn quad(v: &Value) -> Quad {
         std::array::from_fn(|i| [v[i][0].as_f64().unwrap() as f32, v[i][1].as_f64().unwrap() as f32])
     }
 
@@ -1245,15 +1358,15 @@ mod cv5_parity_tests {
         let im = image::open(fx("src.png")).unwrap().to_rgb8();
         let img = Rgb { w: im.width() as usize, h: im.height() as usize, px: im.into_raw() };
         let g = golden();
-        let white = Scalar::new(255.0, 255.0, 255.0, 0.0);
-        for (q, border, val, file) in [
-            (&g["quad"], cvc::BORDER_REPLICATE, Scalar::default(), "warp_replicate.rgb"),
-            (&g["quad"], cvc::BORDER_CONSTANT, white, "warp_const.rgb"),
-            (&g["quad_out"], cvc::BORDER_CONSTANT, white, "warp_const_out.rgb"),
+        let white = WarpBorder::Constant([255, 255, 255]);
+        for (q, border, file) in [
+            (&g["quad"], WarpBorder::Replicate, "warp_replicate.rgb"),
+            (&g["quad"], white, "warp_const.rgb"),
+            (&g["quad_out"], white, "warp_const_out.rgb"),
         ] {
-            let out = warp(&img, &quad(q), 144, 200, border, val).unwrap();
-            let want = std::fs::read(fx(file)).unwrap();
-            let bad = out.px.iter().zip(&want).filter(|(a, b)| a != b).count();
+            let out = warp(&img, &quad(q), 144, 200, border).unwrap();
+            let want_bytes = std::fs::read(fx(file)).unwrap();
+            let bad = out.px.iter().zip(&want_bytes).filter(|(a, b)| a != b).count();
             assert_eq!(bad, 0, "{file}: {bad} bytes differ from cv2 5.0");
         }
     }
@@ -1263,7 +1376,7 @@ mod cv5_parity_tests {
         for r in golden()["rects"].as_array().unwrap() {
             let pts: Vector<Point> = r["pts"].as_array().unwrap().iter().map(|p| Point::new(p[0].as_i64().unwrap() as i32, p[1].as_i64().unwrap() as i32)).collect();
             let m = min_area_rect(&pts);
-            let f = |v: &serde_json::Value| v.as_f64().unwrap() as f32;
+            let f = |v: &Value| v.as_f64().unwrap() as f32;
             assert_eq!((m.cx, m.cy), (f(&r["c"][0]), f(&r["c"][1])), "{r}");
             assert_eq!((m.w, m.h), (f(&r["wh"][0]), f(&r["wh"][1])), "{r}");
             assert!((m.angle - f(&r["angle"])).abs() < 1e-4, "{r}: {}", m.angle);
@@ -1275,9 +1388,9 @@ mod cv5_parity_tests {
 mod merge_edge_tests {
     use super::*;
 
-    fn q(b: [i64; 4]) -> Option<[[f64; 2]; 4]> {
-        let [x, y, w, h] = b.map(|v| v as f64);
-        Some([[x, y], [x + w, y], [x + w, y + h], [x, y + h]])
+    fn q(b: [i64; 4]) -> [[f64; 2]; 4] {
+        let [x, y, bw, bh] = b.map(|v| v as f64);
+        [[x, y], [x + bw, y], [x + bw, y + bh], [x, y + bh]]
     }
 
     /// Edge status is per candidate: an outline grown into the frame edge
@@ -1286,12 +1399,12 @@ mod merge_edge_tests {
     fn edge_touching_outline_keeps_inner_card_candidate() {
         let big = [10, 60, 760, 1000]; // touches the left 1% band
         let inner = [120, 160, 470, 660]; // card-shaped, well inside
-        let c = vec![cand(big, q(big), 4.40, "edge", "outer-boundary", None), cand(inner, q(inner), 4.30, "border", "enclosing-border", None)];
+        let c = vec![cand(big, Some(q(big)), 4.40, CandOrigin { source: "edge", anchor: "outer-boundary" }, None), cand(inner, Some(q(inner)), 4.30, CandOrigin::ENCLOSING_BORDER, None)];
         let out = merge(c, 1920, 1080);
         assert!(out.iter().any(|c| c.bx == inner), "{:?}", out.iter().map(|c| c.bx).collect::<Vec<_>>());
         // a non-card-shaped inner box (art window) is still a duplicate
         let art = [120, 160, 470, 300];
-        let c = vec![cand(big, q(big), 4.40, "edge", "outer-boundary", None), cand(art, q(art), 4.30, "border", "enclosing-border", None)];
+        let c = vec![cand(big, Some(q(big)), 4.40, CandOrigin { source: "edge", anchor: "outer-boundary" }, None), cand(art, Some(q(art)), 4.30, CandOrigin::ENCLOSING_BORDER, None)];
         assert!(!merge(c, 1920, 1080).iter().any(|c| c.bx == art));
     }
 
