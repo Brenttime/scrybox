@@ -64,11 +64,11 @@ type MpClient = Client<HttpsConnector<HttpConnector>, String>;
 pub(crate) fn mp_client() -> &'static MpClient {
     static CLIENT: OnceLock<MpClient> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        // INFALLIBLE: the shipped runtime image installs ca-certificates
-        // (Dockerfile.rust); a host with zero platform roots could never
-        // complete a ManaPool TLS handshake anyway, so fail-fast matches
-        // the nine sibling https clients in this crate.
         let https = HttpsConnectorBuilder::new()
+            // INFALLIBLE: the shipped runtime image installs ca-certificates
+            // (Dockerfile.rust); a host with zero platform roots could never
+            // complete a ManaPool TLS handshake anyway — same fail-fast as
+            // the nine sibling https clients in this crate.
             .with_native_roots()
             .expect("native roots")
             .https_or_http()
@@ -185,7 +185,7 @@ fn upper_hex_nibble(nibble: u8) -> char {
 // ---------------------------------------------------------------------------
 
 /// JS number -> JSON: whole f64s serialise like JS (2, not 2.0).
-fn js_num_json(x: f64) -> Value {
+pub(super) fn js_num_json(x: f64) -> Value {
     if x.fract() == 0.0 && x.abs() <= 9.007_199_254_740_991e15 {
         Value::Number(serde_json::Number::from(x as i64))
     } else {
@@ -206,12 +206,12 @@ fn js_slice(s: &str, start: usize, end: usize) -> String {
     String::from_utf16_lossy(&u[start..hi])
 }
 
-fn js_len(s: &str) -> usize {
+pub(super) fn js_len(s: &str) -> usize {
     u16s(s).len()
 }
 
 /// `String(x || '')` — falsy takes the empty string.
-fn to_str_or_empty(v: Option<&Value>) -> String {
+pub(super) fn to_str_or_empty(v: Option<&Value>) -> String {
     if v.is_none() || js_falsy(v) {
         String::new()
     } else {
@@ -271,7 +271,7 @@ fn is_js_ws(c: char) -> bool {
 
 /// /^[^@\s]+@[^@\s]+\.[^@\s]+$/ with JS's exact \s class (JS \s excludes
 /// U+0085 and includes U+FEFF — not `Rust`'s \p{White_Space}).
-fn email_valid(email: &str) -> bool {
+pub(super) fn email_valid(email: &str) -> bool {
     let in_class = |c: char| c != '@' && !is_js_ws(c);
     let chars: Vec<char> = email.chars().collect();
     let Some(at) = chars.iter().position(|c| *c == '@') else {
@@ -293,13 +293,13 @@ fn email_valid(email: &str) -> bool {
 }
 
 /// /^[A-Za-z0-9_-]{1,64}$/
-fn order_number_shape_ok(s: &str) -> bool {
+pub(super) fn order_number_shape_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-fn mp_uuid(num: &str) -> bool {
+pub(super) fn mp_uuid(num: &str) -> bool {
     // /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
     let parts: Vec<&str> = num.split('-').collect();
     let lens = [8usize, 4, 4, 4, 12];
@@ -312,7 +312,7 @@ fn mp_uuid(num: &str) -> bool {
 
 /// utils pick(): first name where `obj && obj[n] != null && obj[n] !== ''`.
 /// (obj falsy — null/0/''/false — reads nothing at all.)
-fn pick(obj: Option<&Value>, names: &[&str]) -> Option<Value> {
+pub(super) fn pick(obj: Option<&Value>, names: &[&str]) -> Option<Value> {
     let o = obj.filter(|v| !js_falsy(Some(v)))?;
     for n in names {
         if let Some(v) = o.get(n) {
@@ -349,7 +349,7 @@ fn first_nonempty_array(v: &Value, keys: &[&str]) -> Option<Vec<Value>> {
     None
 }
 
-fn order_array(body: &Value) -> Vec<Value> {
+pub(super) fn order_array(body: &Value) -> Vec<Value> {
     if let Value::Array(a) = body {
         return a.clone();
     }
@@ -370,7 +370,7 @@ fn order_array(body: &Value) -> Vec<Value> {
     Vec::new()
 }
 
-fn sum_item_counts(order: &Value) -> f64 {
+pub(super) fn sum_item_counts(order: &Value) -> f64 {
     // sellers.reduce((n, s) => n + (Number(s && s.item_count) || 0), 0)
     match order.get("order_seller_details") {
         Some(Value::Array(sellers)) => sellers
@@ -392,7 +392,7 @@ fn sum_item_counts(order: &Value) -> f64 {
 }
 
 /// `Number(x) || 0`, Math.trunc'd by the caller where JS truncates.
-fn number_or_zero(v: Option<&Value>) -> f64 {
+pub(super) fn number_or_zero(v: Option<&Value>) -> f64 {
     let x = js_number(v);
     if js_falsy(Some(&Value::from(x))) {
         0.0
@@ -401,7 +401,7 @@ fn number_or_zero(v: Option<&Value>) -> f64 {
     }
 }
 
-fn unwrap_manapool_order(body: &Value) -> Option<&Value> {
+pub(super) fn unwrap_manapool_order(body: &Value) -> Option<&Value> {
     if !(body.is_object() || body.is_array()) {
         return None; // !body || typeof !== 'object' (arrays are 'object')
     }
@@ -413,7 +413,7 @@ fn unwrap_manapool_order(body: &Value) -> Option<&Value> {
     Some(body)
 }
 
-fn manapool_nested_items(order: &Value) -> Vec<Value> {
+pub(super) fn manapool_nested_items(order: &Value) -> Vec<Value> {
     match order.get("order_seller_details") {
         Some(Value::Array(sellers)) => sellers
             .iter()
@@ -439,7 +439,7 @@ fn is_manapool_sealed(product: Option<&Value>) -> bool {
     p.get("sealed").is_some_and(|x| !js_falsy(Some(x))) && p.get("single").is_none()
 }
 
-const LINE_KEYS: [&str; 8] =
+pub(super) const LINE_KEYS: [&str; 8] =
     ["items", "lineItems", "line_items", "products", "orderItems", "cards", "contents", "entries"];
 const SEALED_KINDS: [&str; 8] =
     ["sealed", "bundle", "box", "case", "display", "accessory", "accessories", "supplies"];
@@ -494,7 +494,7 @@ static_re!(re_foil_word, r"\bfoil\b");
 static_re!(re_nonfoil_word, r"non-?foil");
 static_re!(re_digits, r"^\d+$");
 
-fn is_sealed_line(prod: &Value, item: &Value) -> bool {
+pub(super) fn is_sealed_line(prod: &Value, item: &Value) -> bool {
     let kind = pick(
         Some(prod),
         &["kind", "product_type", "productType", "type", "category"],
@@ -583,7 +583,7 @@ fn is_foilish(item: &Value) -> bool {
     false
 }
 
-fn unit_price_cents(item: &Value) -> Option<f64> {
+pub(super) fn unit_price_cents(item: &Value) -> Option<f64> {
     let cents = ["price_cents", "priceCents", "unit_price_cents"]
         .iter()
         .filter_map(|k| item.get(k))
@@ -905,7 +905,7 @@ fn line_condition(item: &Value, prod: &Value) -> String {
     map_condition(raw_c.as_ref())
 }
 
-fn stamp_of(row: &Value) -> String {
+pub(super) fn stamp_of(row: &Value) -> String {
     // String(pick(o, [...]) || '')
     pick(Some(row), &["created_at", "createdAt", "created", "date", "placedAt", "orderDate"])
         .filter(|v| !js_falsy(Some(v)))
@@ -913,7 +913,7 @@ fn stamp_of(row: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn order_number_matches(order: &Value, want: &str) -> bool {
+pub(super) fn order_number_matches(order: &Value, want: &str) -> bool {
     if want.is_empty() {
         return true;
     }
@@ -944,7 +944,7 @@ fn order_number_matches(order: &Value, want: &str) -> bool {
     })
 }
 
-fn body_keys(body: &Value) -> Vec<Value> {
+pub(super) fn body_keys(body: &Value) -> Vec<Value> {
     if !body.is_object() && !body.is_array() {
         return Vec::new();
     }

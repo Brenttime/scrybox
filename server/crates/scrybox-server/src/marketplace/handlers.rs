@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use rusqlite::types::Value as SqlValue;
@@ -21,7 +21,10 @@ use super::client::{
     order_number_shape_ok, to_str_or_empty, Creds,
 };
 use super::client::manapool_recent_order_summaries;
-use super::orders::{add_fold, parse_order_payload, preview_fold, AddErr, AddResult, ParsedOrder};
+use super::orders::{
+    add_fold, parse_order_payload, preview_fold, AddErr, AddResult, ParsedOrder,
+};
+use super::orders::{MP_NOT_CONNECTED_MSG, MP_SOURCES};
 
 const RECENT_LIMIT: usize = 3;
 
@@ -68,7 +71,7 @@ fn account_view(row: &Map<String, Value>) -> Value {
 // M5 (REVIEW): every DB checkout in an async handler runs on the blocking
 // pool (iter-70/82 shape) — db.rs get() parks on the live-cap Condvar, and
 // a worker parked there starves the whole runtime (iter-82 ALL_mixed stall).
-async fn handle_accounts_get(State(st): State<AppState>, req: Request) -> Response {
+pub(super) async fn handle_accounts_get(State(st): State<AppState>, req: Request) -> Response {
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let headers = req.headers().clone();
     let user = match crate::auth::authenticate_async(&pool, crate::auth::bearer_token(&headers), true).await {
@@ -102,7 +105,7 @@ async fn handle_accounts_get(State(st): State<AppState>, req: Request) -> Respon
     }
 }
 
-async fn handle_accounts_put(State(st): State<AppState>, req: Request) -> Response {
+pub(super) async fn handle_accounts_put(State(st): State<AppState>, req: Request) -> Response {
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     // express.json sits above the router: malformed JSON answers the generic
     // 500 and oversize the 413 BEFORE auth (collection_writes convention).
@@ -217,7 +220,7 @@ async fn handle_accounts_put(State(st): State<AppState>, req: Request) -> Respon
     }
 }
 
-async fn handle_recent(State(st): State<AppState>, source: String, req: Request) -> Response {
+pub(super) async fn handle_recent(State(st): State<AppState>, source: String, req: Request) -> Response {
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let headers = req.headers().clone();
     let query = req.uri().query().unwrap_or("").to_string();
@@ -452,7 +455,7 @@ pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
     handle_add(st, req).await
 }
 
-async fn handle_preview(st: AppState, req: Request) -> Response {
+pub(super) async fn handle_preview(st: AppState, req: Request) -> Response {
     let headers: HeaderMap = req.headers().clone();
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
@@ -495,7 +498,7 @@ async fn handle_preview(st: AppState, req: Request) -> Response {
     json_response(StatusCode::OK, &Value::Object(out))
 }
 
-async fn handle_add(st: AppState, req: Request) -> Response {
+pub(super) async fn handle_add(st: AppState, req: Request) -> Response {
     let headers: HeaderMap = req.headers().clone();
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {

@@ -57,9 +57,9 @@ pub use client::manapool_recent_order_summaries;
 pub use client::MpError;
 pub use client::MpHttp;
 pub use client::MpResponse;
-pub use client::mp_client;
-pub use client::order_number_shape_ok;
-pub use client::order_lines::IncludeExtras;
+pub(crate) use client::mp_client;
+
+pub use client::IncludeExtras;
 pub use client::OrderLine;
 pub use client::OrderLines;
 pub use client::MP_RATE_LIMIT_MESSAGE;

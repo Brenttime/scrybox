@@ -12,7 +12,7 @@ use rusqlite::types::Value as SqlValue;
 
 use super::client::{
     body_keys, js_num_json, number_or_zero, order_array, order_lines, order_number_matches, pick,
-    to_str_or_empty, LINE_KEYS, MpError,
+    to_str_or_empty, LINE_KEYS, MpError, OrderLine, OrderLines,
 };
 use super::client::order_number_shape_ok;
 
@@ -35,7 +35,7 @@ use super::client::order_number_shape_ok;
 // message shapes and the mid-add hydration path.
 // ---------------------------------------------------------------------------
 
-const MP_SOURCES: [&str; 1] = ["manapool"];
+pub(super) const MP_SOURCES: [&str; 1] = ["manapool"];
 /// utils VALID_CONDITIONS — the add path's OWN grade whitelist (the per-line
 /// grade must pass it too, else the order-level default wins).
 const MP_VALID_CONDITIONS: [&str; 5] = [
@@ -47,7 +47,7 @@ const MP_VALID_CONDITIONS: [&str; 5] = [
 ];
 const MP_NO_USABLE_LINES_MSG: &str =
     "The order response did not include any usable line items.";
-const MP_NOT_CONNECTED_MSG: &str = "ManaPool is not configured or is turned off";
+pub(super) const MP_NOT_CONNECTED_MSG: &str = "ManaPool is not configured or is turned off";
 
 /// parseOrderPayload output (key order = the Node object literal).
 #[derive(Debug)]
@@ -63,7 +63,7 @@ pub struct ParsedOrder {
 impl ParsedOrder {
     /// The `{ ...out.parsed }` half of the preview response (and the
     /// `order:{number,lineCount}` pick for add).
-    fn to_json(&self) -> Map<String, Value> {
+    pub(super) fn to_json(&self) -> Map<String, Value> {
         let mut m = Map::new();
         m.insert("number".into(), self.number.clone());
         m.insert("placedAt".into(), self.placed_at.clone());
@@ -257,7 +257,7 @@ fn val_or_none(v: &Value) -> Option<Value> {
 /// pool (iter-70/82/83 shape) — pool.get() parks on the live-cap Condvar,
 /// which must never happen on a runtime worker. The last await (scryfall
 /// bulk fetch) precedes the hop; nothing after it awaits.
-async fn preview_fold(
+pub(super) async fn preview_fold(
     st: &AppState,
     pool: &std::sync::Arc<DbPool>,
     user_id: i64,
@@ -473,15 +473,15 @@ struct AddPlanEntry {
     condition: String,
 }
 
-struct AddResult {
-    added: f64,
-    failed: Vec<Value>,
-    resolved: usize,
-    total_listed: f64,
-    unresolved: i64,
+pub(super) struct AddResult {
+    pub(super) added: f64,
+    pub(super) failed: Vec<Value>,
+    pub(super) resolved: usize,
+    pub(super) total_listed: f64,
+    pub(super) unresolved: i64,
 }
 
-enum AddErr {
+pub(super) enum AddErr {
     /// Node-free pre-pass found cards whose hydration leg (getCardById /
     /// getPrintingInLang) needs the network, which cannot run on the
     /// blocking hop. Nothing was written. The async leg resolves each
@@ -509,7 +509,7 @@ enum ResolvedAdd {
 /// marketplace per-card fields (quantity, purchase_price, condition,
 /// printing) overriding the shared defaults; `added` counts COPIES via the
 /// per-card qty map, not rows.
-async fn add_fold(
+pub(super) async fn add_fold(
     st: &AppState,
     pool: &std::sync::Arc<DbPool>,
     user_id: i64,
@@ -755,12 +755,13 @@ async fn add_fold(
                         // which addCardToCollection may have swapped to the
                         // localized printing. Map miss => || 1, so a
                         // localized filing counts 1 copy per row, not qty.
-                        let AddPlan::Ready { card_id, .. } = &pp else { unreachable!() };
-                        // A non-TEXT bind could only be a JS number/null —
-                        // never === any string entry key (JS Map strictness),
-                        // so any sentinel that cannot collide is faithful.
-                        let key = match card_id {
-                            SqlValue::Text(s) => s.clone(),
+                        // A non-TEXT bind (or the never-built non-Ready
+                        // plan) could only be a JS number/null — never ===
+                        // any string entry key (JS Map strictness), so any
+                        // sentinel that cannot collide is faithful and the
+                        // map-miss || 1 arm covers it.
+                        let key = match &pp {
+                            AddPlan::Ready { card_id: SqlValue::Text(s), .. } => s.clone(),
                             _ => "\u{0}non-string-card-id".to_string(),
                         };
                         added += qty_by_id
