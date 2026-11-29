@@ -34,7 +34,13 @@ static ENGINE: Mutex<Option<Result<Arc<RecEngine>, String>>> = Mutex::new(None);
 static LOAD: Mutex<()> = Mutex::new(());
 
 pub fn engine() -> Result<Arc<RecEngine>, String> {
-    match lock_engine()?.clone() {
+    // Drop the guard BEFORE the match: a temporary in a match scrutinee
+    // lives until the whole match ends, so on edition 2021 a guard held in
+    // the scrutinee would still be locked when the `None` arm calls
+    // `load_cached()`, which re-locks `ENGINE` on the same thread — and
+    // `std::sync::Mutex` is not reentrant (cold-start deadlock).
+    let cached = lock_engine()?.clone();
+    match cached {
         Some(cached) => cached,
         None => load_cached(),
     }
@@ -373,5 +379,34 @@ mod tests {
         assert!((m - 0.905).abs() < 1e-12);
         assert_eq!(py_round5(0.123_456_789), 0.12346);
         assert_eq!(np_round5(0.999_995), 1.0);
+    }
+
+    /// Regression (review round 2): `engine()` used to hold the `ENGINE`
+    /// `MutexGuard` as a match-scrutinee temporary, which lives until the
+    /// whole match ends, so the cold path (`None` cache -> `load_cached()`)
+    /// re-locked `ENGINE` on the same thread and hung the first scan after
+    /// boot and after every idle `unload()`. If this test *hangs* instead
+    /// of passing, the guard-lifetime bug is back.
+    #[test]
+    fn engine_cold_load_unload_reload_does_not_deadlock() {
+        // Force the cold cache: this first call must take the
+        // None -> load_cached() path that previously self-deadlocked.
+        *lock_engine().expect("engine cache lock") = None;
+        match engine() {
+            Ok(eng) => {
+                // Warm path answers from the cache without reloading.
+                assert!(Arc::ptr_eq(&eng, &engine().expect("warm re-read")));
+                // Idle unload, then scan again — the after-idle sequence.
+                assert!(unload(), "Some(Ok) cache must be droppable");
+                assert!(engine().is_ok(), "reload after unload must succeed");
+            }
+            Err(e) => {
+                // No model dir in this test env: the cold path still ran
+                // (that is what the deadlock guarded), the error is cached
+                // "first answer wins", and unload keeps cached errors.
+                assert!(!unload(), "cached load error must survive unload: {e}");
+                assert!(engine().is_err());
+            }
+        }
     }
 }
