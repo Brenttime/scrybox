@@ -26,12 +26,38 @@ pub(super) enum EqPrefix {
 /// Resolve a color value (letters, nickname, special word) to a Filter node.
 /// `space` selects colors vs color-identity comparison; `prefix` decides
 /// whether a leading `'='` rejects the value or is stripped (see [`EqPrefix`]).
-pub(super) fn color_filter_eq(v: &str, op: SubOp, space: ColorSpace, prefix: EqPrefix) -> Node {
+///
+/// Compat entry point kept for the pinned `query/parse.rs` call sites, which
+/// still pass booleans; the enum core lives in [`color_filter_eq_node`].
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "compat shim for parse.rs call sites pending their migration"
+)]
+pub(super) fn color_filter_eq(v: &str, op: SubOp, identity: bool, reject_eq: bool) -> Node {
+    color_filter_eq_node(
+        v,
+        op,
+        if identity {
+            ColorSpace::Identity
+        } else {
+            ColorSpace::Colors
+        },
+        if reject_eq {
+            EqPrefix::Reject
+        } else {
+            EqPrefix::Strip
+        },
+    )
+}
+
+/// Enum-based core of [`color_filter_eq`].
+fn color_filter_eq_node(v: &str, op: SubOp, space: ColorSpace, prefix: EqPrefix) -> Node {
     let t = v.trim_start();
     if prefix == EqPrefix::Reject && t.starts_with('=') {
-        return Node::Filter(Filter::Ignored(format!("invalid color value '{v}'")));
+        let msg = format!("invalid color value '{v}'");
+        return Node::Filter(Filter::Ignored(msg));
     }
-    color_filter(t.strip_prefix('=').unwrap_or(t), op, space)
+    color_filter_node(t.strip_prefix('=').unwrap_or(t), op, space)
 }
 
 /// Strixhaven college nicknames in the `ci:` subset space: the mask keeps
@@ -73,7 +99,27 @@ fn letter_mask(t: &str) -> u8 {
     mask
 }
 
-pub(super) fn color_filter(v: &str, op: SubOp, space: ColorSpace) -> Node {
+/// Compat entry point kept for the pinned `query/parse.rs` call sites, which
+/// still pass a boolean for the colour space; the enum core lives in
+/// [`color_filter_node`].
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "compat shim for parse.rs call sites pending their migration"
+)]
+pub(super) fn color_filter(v: &str, op: SubOp, identity: bool) -> Node {
+    color_filter_node(
+        v,
+        op,
+        if identity {
+            ColorSpace::Identity
+        } else {
+            ColorSpace::Colors
+        },
+    )
+}
+
+/// Enum-based core of [`color_filter`].
+fn color_filter_node(v: &str, op: SubOp, space: ColorSpace) -> Node {
     // specials and nicknames (Scryfall color: docs; probed exact-set semantics)
     let identity = space == ColorSpace::Identity;
     let t = v.trim();
