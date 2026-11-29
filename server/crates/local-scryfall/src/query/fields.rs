@@ -114,7 +114,7 @@ fn rarity_order_atom(lower: &str) -> Option<Node> {
 }
 
 /// Expand a rarity rank comparison into the set of matching rarities.
-fn rarity_order_node(op: Cmp, rank: u8) -> Node {
+pub(super) fn rarity_order_node(op: Cmp, rank: u8) -> Node {
     let ranks: Vec<u8> = match op {
         Cmp::Gt => (rank + 1..=6).collect(),
         Cmp::Ge => (rank..=6).collect(),
