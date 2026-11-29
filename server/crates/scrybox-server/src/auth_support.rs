@@ -224,7 +224,7 @@ pub fn sha256(bytes: &[u8]) -> Vec<u8> {
 
 /// JavaScript `encodeURIComponent` byte-for-byte: unreserved
 /// `A-Za-z0-9-_.!~*'()` pass through, every other UTF-8 byte becomes %XX
-/// with UPPERCASE hex. (form_urlencoded differs on `!*'()` and space→'+',
+/// with UPPERCASE hex. (`form_urlencoded` differs on `!*'()` and space→'+',
 /// so it cannot be used where Node used encodeURIComponent.)
 pub fn encode_uri_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -241,7 +241,7 @@ pub fn encode_uri_component(s: &str) -> String {
     out
 }
 
-/// WHATWG URLSearchParams application/x-www-form-urlencoded value encoding
+/// WHATWG URLSearchParams `application/x-www-form-urlencoded` value encoding
 /// (what `url.searchParams.set` and `new URLSearchParams().toString()`
 /// produce): unreserved `*-._` and alphanumerics pass, space becomes `+`,
 /// everything else percent-encoded uppercase.
