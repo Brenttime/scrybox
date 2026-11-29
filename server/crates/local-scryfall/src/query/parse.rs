@@ -2,10 +2,10 @@
 //! filter families.
 
 use crate::query::ast::{
-    Cmp, Filter, Node, NumField, SubOp, SyntaxError, HAS_ALCHEMY, HAS_ARTIST, HAS_ARTSERIES,
-    HAS_BOOSTER, HAS_ETCHED, HAS_EXTART, HAS_FLAVOR, HAS_FOIL, HAS_FULLART, HAS_HIRES,
-    HAS_INDICATOR, HAS_NONFOIL, HAS_PROMO, HAS_REPRINT, HAS_SPOTLIGHT, HAS_TEXT, HAS_TEXTLESS,
-    HAS_UNIQUE, HAS_VIDEO, HAS_WATERMARK,
+    Cmp, Dialect, Filter, Node, NumField, SubOp, SyntaxError, HAS_ALCHEMY, HAS_ARTIST,
+    HAS_ARTSERIES, HAS_BOOSTER, HAS_ETCHED, HAS_EXTART, HAS_FLAVOR, HAS_FOIL, HAS_FULLART,
+    HAS_HIRES, HAS_INDICATOR, HAS_NONFOIL, HAS_PROMO, HAS_REPRINT, HAS_SPOTLIGHT, HAS_TEXT,
+    HAS_TEXTLESS, HAS_UNIQUE, HAS_VIDEO, HAS_WATERMARK,
 };
 use crate::query::color::{color_filter, color_filter_eq, color_nickname};
 use crate::query::fields::{
@@ -78,18 +78,19 @@ impl From<bool> for KwResidual {
 impl Parser {
     /// Lenient-dialect parser over a token stream (no spans, no keyword enum).
     pub(super) fn new(toks: Vec<Tok>) -> Self {
-        Self::with_state(toks, Vec::new(), false, None)
+        Self::with_dialect(toks, Vec::new(), Dialect::Scryfall, None)
     }
 
     /// Strict (Scrybox dialect) parser over tokens plus their byte spans.
     pub(super) fn new_strict(toks: Vec<Tok>, spans: Vec<(usize, usize)>) -> Self {
-        Self::with_state(toks, spans, true, None)
+        Self::with_dialect(toks, spans, Dialect::Scrybox, None)
     }
 
-    fn with_state(
+    /// Enum (not bool) for the dialect flag — mirrors `Lexer::new`.
+    fn with_dialect(
         toks: Vec<Tok>,
         spans: Vec<(usize, usize)>,
-        strict: bool,
+        dialect: Dialect,
         kwenum: Option<HashSet<String>>,
     ) -> Self {
         Self {
@@ -98,7 +99,7 @@ impl Parser {
             warnings: Vec::new(),
             kw_residual: false,
             kwenum,
-            strict,
+            strict: dialect == Dialect::Scrybox,
             spans,
             error: None,
         }
@@ -1076,7 +1077,7 @@ pub fn parse_with<S: BuildHasher>(
             .cloned()
             .collect::<std::collections::HashSet<String>>()
     });
-    let mut p = Parser::with_state(tokenize(q), Vec::new(), false, kw);
+    let mut p = Parser::with_dialect(tokenize(q), Vec::new(), Dialect::Scryfall, kw);
     let mut nodes = Vec::new();
     while p.peek().is_some() {
         let before = p.pos;
