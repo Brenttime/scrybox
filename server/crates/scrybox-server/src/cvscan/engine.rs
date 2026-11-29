@@ -254,7 +254,10 @@ pub(super) fn detect_and_dewarp(
     let quad = [pts[0], pts[1], pts[2], pts[3]];
     let ordered = order_quad(quad);
     if std::env::var("SCAN_DEBUG").is_ok() {
-        tracing::debug!("[dewarp] iw={iw} ih={ih} raw={corners:?} ordered={ordered:?}");
+        // info (not debug): SCAN_DEBUG=1 must surface without also raising
+        // the subscriber's level filter, preserving the old eprintln
+        // behaviour of the env switch alone.
+        tracing::info!("[dewarp] iw={iw} ih={ih} raw={corners:?} ordered={ordered:?}");
     }
     if ordered[0].x == ordered[1].x && ordered[0].y == ordered[1].y {
         return Ok(fallback_fill(decoded, sharpness));

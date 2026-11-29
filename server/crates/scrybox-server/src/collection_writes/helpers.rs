@@ -484,7 +484,7 @@ enum Probe {
 /// finalhandler's `Cannot METHOD /path` 404 — METHOD/path being the ORIGINAL
 /// request's (HEAD stays HEAD, `/API/Foo/` stays as typed). Parser failures
 /// land in the generic error handler (413 too-large / 500 `Internal server
-/// error).
+/// error`).
 pub(crate) async fn standalone_unmatched(st: &AppState, req: Request) -> Response {
     const LARGE: &[(&str, usize)] = &[
         ("/api/import", BODY_BIG),
@@ -515,15 +515,16 @@ pub(crate) async fn standalone_unmatched(st: &AppState, req: Request) -> Respons
         }
     }
     if path_under("/api", &lower) {
-        if let Some(gate) = api_gate(st, &method, &lower, &parts.headers).await {
-            if let Err(r) = gate {
-                return r;
-            }
-            if skip_normal {
-                if let Some(cap) = big {
-                    if let Some(r) = json_parse_probe(&parts.headers, &bytes, probe(cap)) {
-                        return r;
-                    }
+        if let Some(Err(r)) = api_gate(st, &method, &lower, &parts.headers).await {
+            return r;
+        }
+        // Post-auth bigJson probe: runs even when there is no DB (api_gate
+        // skipped), matching the original shape where this block sat OUTSIDE
+        // `if let Some(pool)`.
+        if skip_normal {
+            if let Some(cap) = big {
+                if let Some(r) = json_parse_probe(&parts.headers, &bytes, probe(cap)) {
+                    return r;
                 }
             }
         }
@@ -560,8 +561,9 @@ fn json_parse_probe(headers: &HeaderMap, bytes: &[u8], probe: Probe) -> Option<R
 
 /// The `/api` auth gate for fallback requests: `Some(Ok(()))` passed (admin
 /// paths also cleared `requireAdmin`), `Some(Err)` is the rejection response,
-/// `None` means no DB — the gate and its post-auth parse are skipped, as in
-/// the original `if let Some(pool)` shape.
+/// `None` means no DB — the auth gate itself is skipped (the original
+/// `if let Some(pool)` shape), but the caller still runs the post-auth
+/// big-body probe afterwards, as it did outside the pool block.
 async fn api_gate(st: &AppState, method: &Method, lower: &str, headers: &HeaderMap) -> Option<Result<(), Response>> {
     let pool = st.db.as_ref()?;
     let is_get = method == Method::GET;
