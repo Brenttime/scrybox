@@ -1,10 +1,15 @@
 //! `is:` tag evaluation (calibrated against upstream lists).
 
 use super::scan;
-use crate::index::{
-    Card, Index, F2_HIDDEN, F2_NAME_SLASH, F2_TOKEN, FIN_ETCHED, FIN_FOIL, FIN_NONFOIL,
-    F_BOOSTER_FLAG, F_FULLART, F_HIRES, F_PREVIEW, F_PROMO, F_SPOTLIGHT, F_TEXTLESS,
-};
+use crate::index::{BD_BORDERLESS, Card, F2_ALLCT, F2_BEAR, F2_BG_ANY, F2_CBC, F2_CLASS_OUTLAW, F2_CLASS_PARTY,
+F2_COMPANION, F2_CRE_MAIN, F2_FRENCH, F2_HIDDEN, F2_HIST_WORD, F2_HYBRID, F2_LAND_MAIN,
+F2_LEGCRE_ANY, F2_LEG_MAIN, F2_MAIN_TEXT, F2_MELDTEXT, F2_NAME_SLASH, F2_PW_ANY, F2_PW_MAIN,
+F2_SC_PREVIEW, F2_TOKEN, F2_VANILLA, F2_VEH_MAIN, F_ARTIFACT, F_BASIC, F_BATTLE, F_BOOSTER_FLAG,
+F_COLORLESS, F_CREATURE, F_DIGITAL, F_ENCHANTMENT, F_FULLART, FFX_LIST, F_GAMECHANGER, F_HIRES,
+FIN_ETCHED, FIN_FOIL, FIN_NONFOIL, F_INSTANT, F_LAND, F_LEGENDARY, F_MULTICOLORED, F_OVERSIZED,
+F_PERMANENT, F_PLANESWALKER, F_PREVIEW, F_PROMO, FR_1993, FR_1997, FR_2003, FR_2015, F_RESERVED,
+FR_FUTURE, F_SNOW, F_SORCERY, F_SPELL, F_SPOTLIGHT, F_TEXTLESS, G_PAPER, L_LEGAL, ST_NONE};
+use crate::index::Index;
 use crate::query::Filter;
 use roaring::RoaringBitmap;
 pub(super) fn eval_eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
@@ -19,7 +24,6 @@ pub(super) fn eval(f: &Filter, ix: &Index, w: &mut Vec<String>) -> Option<Roarin
     }
 }
 fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    use crate::index::*;
     let t = match tag {
         "doublefaced" | "double-faced" => "dfc",
         "full-art" | "full" => "fullart",
