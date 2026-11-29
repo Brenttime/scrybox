@@ -496,67 +496,96 @@ impl DeckRewrite {
             StatusCode::CONFLICT,
             "The deck was checked out before all selected cards could be added.",
         );
-        let ek = &self.existing_key;
-        let tk = &self.target_key;
-        let changes = if collapse_into_existing {
-            // Collapse legacy alt-printing rows of this game card into the
-            // one row that carries the new quantity (then drop the zeros).
-            let changes = conn.execute(
-                &format!(
-                    "UPDATE deck_cards
-                     SET quantity = CASE WHEN card_id = ?1 THEN ?2 ELSE 0 END
-                     WHERE deck_id = ?3
-                       AND EXISTS (
-                         SELECT 1 FROM decks guarded_deck
-                         WHERE guarded_deck.id = deck_cards.deck_id
-                           AND guarded_deck.user_id = ?4
-                           AND guarded_deck.checked_out = 0
-                       )
-                       AND card_id IN (
-                         SELECT existing_cc.id
-                         FROM card_cache existing_cc
-                         JOIN card_cache target_cc ON target_cc.id = ?5
-                         WHERE {ek} = {tk}
-                       )"
-                ),
-                rusqlite::params_from_iter(vec![
-                    json_to_sql_value(effective),
-                    json_to_sql(Some(&json_num(new_qty)))?,
-                    SqlValue::Integer(self.deck_id),
-                    SqlValue::Integer(self.user_id),
-                    json_to_sql_value(effective),
-                ]),
-            )?;
-            if changes == 0 {
-                return Ok(Err(conflict));
-            }
-            conn.execute(
-                "DELETE FROM deck_cards WHERE deck_id = ? AND quantity <= 0",
-                rusqlite::params_from_iter(vec![SqlValue::Integer(self.deck_id)]),
-            )?
+        // Each branch guards on its own write's row count only. The
+        // collapse branch's zero-row DELETE must never feed the
+        // checked-out guard: a deck that already holds exactly one
+        // equivalent row updates fine and deletes nothing, which would
+        // otherwise look like a lost check-in race.
+        let guarded_write_applied = if collapse_into_existing {
+            self.collapse_into_single_row(conn, effective, new_qty)?
         } else {
-            conn.execute(
-                "INSERT INTO deck_cards (deck_id, card_id, quantity)
-                 SELECT ?1, ?2, ?3
-                 WHERE EXISTS (
-                   SELECT 1 FROM decks guarded_deck
-                   WHERE guarded_deck.id = ?4
-                     AND guarded_deck.user_id = ?5
-                     AND guarded_deck.checked_out = 0
-                 )",
-                rusqlite::params_from_iter(vec![
-                    SqlValue::Integer(self.deck_id),
-                    json_to_sql_value(effective),
-                    json_to_sql(Some(&json_num(new_qty)))?,
-                    SqlValue::Integer(self.deck_id),
-                    SqlValue::Integer(self.user_id),
-                ]),
-            )?
+            self.insert_guarded(conn, effective, new_qty)?
         };
-        if changes == 0 {
+        if !guarded_write_applied {
             return Ok(Err(conflict));
         }
         Ok(Ok(()))
+    }
+
+    /// Collapse legacy alt-printing rows of this game card into the one
+    /// row that carries the new quantity, then drop the zeros. Returns
+    /// `false` only when the checked-in guard matched no row (the UPDATE);
+    /// the DELETE's row count is intentionally ignored.
+    fn collapse_into_single_row(
+        &self,
+        conn: &Connection,
+        effective: &Value,
+        new_qty: f64,
+    ) -> Result<bool, WriteError> {
+        let ek = &self.existing_key;
+        let tk = &self.target_key;
+        let updated = conn.execute(
+            &format!(
+                "UPDATE deck_cards
+                 SET quantity = CASE WHEN card_id = ?1 THEN ?2 ELSE 0 END
+                 WHERE deck_id = ?3
+                   AND EXISTS (
+                     SELECT 1 FROM decks guarded_deck
+                     WHERE guarded_deck.id = deck_cards.deck_id
+                       AND guarded_deck.user_id = ?4
+                       AND guarded_deck.checked_out = 0
+                   )
+                   AND card_id IN (
+                     SELECT existing_cc.id
+                     FROM card_cache existing_cc
+                     JOIN card_cache target_cc ON target_cc.id = ?5
+                     WHERE {ek} = {tk}
+                   )"
+            ),
+            rusqlite::params_from_iter(vec![
+                json_to_sql_value(effective),
+                json_to_sql(Some(&json_num(new_qty)))?,
+                SqlValue::Integer(self.deck_id),
+                SqlValue::Integer(self.user_id),
+                json_to_sql_value(effective),
+            ]),
+        )?;
+        if updated == 0 {
+            return Ok(false);
+        }
+        conn.execute(
+            "DELETE FROM deck_cards WHERE deck_id = ? AND quantity <= 0",
+            rusqlite::params_from_iter(vec![SqlValue::Integer(self.deck_id)]),
+        )?;
+        Ok(true)
+    }
+
+    /// Insert a fresh deck row, guarded by the deck still being checked
+    /// in. Returns `false` when the guard matched no row.
+    fn insert_guarded(
+        &self,
+        conn: &Connection,
+        effective: &Value,
+        new_qty: f64,
+    ) -> Result<bool, WriteError> {
+        let inserted = conn.execute(
+            "INSERT INTO deck_cards (deck_id, card_id, quantity)
+             SELECT ?1, ?2, ?3
+             WHERE EXISTS (
+               SELECT 1 FROM decks guarded_deck
+               WHERE guarded_deck.id = ?4
+                 AND guarded_deck.user_id = ?5
+                 AND guarded_deck.checked_out = 0
+             )",
+            rusqlite::params_from_iter(vec![
+                SqlValue::Integer(self.deck_id),
+                json_to_sql_value(effective),
+                json_to_sql(Some(&json_num(new_qty)))?,
+                SqlValue::Integer(self.deck_id),
+                SqlValue::Integer(self.user_id),
+            ]),
+        )?;
+        Ok(inserted != 0)
     }
 }
 
@@ -643,4 +672,132 @@ async fn bulk_add_to_deck(
         StatusCode::OK,
         &json!({ "message": msg, "affected": json_num(added), "rejected": rejected.len() }),
     ))
+}
+
+#[cfg(test)]
+mod deck_rewrite_tests {
+    //! LANE-18 review regression: `apply_quantity` must guard ONLY on the
+    //! branch's own guarded write. The collapse branch's zero-row cleanup
+    //! DELETE must never feed the checked-out 409 guard — in the Node base
+    //! the guard looks at the UPDATE alone. Red before the fix: bulk
+    //! add-to-deck on a deck that already holds exactly one equivalent row
+    //! (UPDATE touches 1 row, DELETE removes 0) returned 409 "The deck was
+    //! checked out…" and rolled back a valid add.
+
+    use super::*;
+    use rusqlite::Connection;
+
+    fn setup() -> Connection {
+        let conn = Connection::open_in_memory().expect("in-memory sqlite");
+        conn.execute_batch(
+            "CREATE TABLE decks (id INTEGER PRIMARY KEY, user_id INTEGER, checked_out INTEGER);
+             CREATE TABLE card_cache (id INTEGER PRIMARY KEY, name TEXT, supertype TEXT, subtypes TEXT);
+             CREATE TABLE deck_cards (deck_id INTEGER, card_id INTEGER, quantity REAL);
+             INSERT INTO decks VALUES (1, 42, 0);
+             INSERT INTO decks VALUES (2, 42, 1);
+             INSERT INTO card_cache (id, name) VALUES (10, 'Lightning Bolt');
+             INSERT INTO card_cache (id, name) VALUES (11, 'lightning bolt ');
+             INSERT INTO card_cache (id, name) VALUES (20, 'Counterspell');",
+        )
+        .expect("schema");
+        conn
+    }
+
+    fn setup_checked_out() -> Connection {
+        let conn = setup();
+        conn.execute("UPDATE decks SET checked_out = 1 WHERE id = 1", [])
+            .expect("check out deck");
+        conn
+    }
+
+    fn rewrite() -> DeckRewrite {
+        DeckRewrite {
+            deck_id: 1,
+            user_id: 42,
+            existing_key: sql_card_key("existing_cc"),
+            target_key: sql_card_key("target_cc"),
+        }
+    }
+
+    fn deck_rows(conn: &Connection, deck_id: i64) -> Vec<(i64, f64)> {
+        get_rows_map(
+            conn,
+            "SELECT card_id, quantity FROM deck_cards WHERE deck_id = ?1 ORDER BY card_id",
+            &[SqlValue::Integer(deck_id)],
+        )
+        .expect("query rows")
+        .iter()
+        .map(|r| {
+            (
+                js_to_number(r.get("card_id")) as i64,
+                js_to_number(r.get("quantity")),
+            )
+        })
+        .collect()
+    }
+
+    #[test]
+    fn collapse_with_single_existing_row_is_not_a_conflict() {
+        // The reviewed regression: deck already has exactly one equivalent
+        // row, so the guarded UPDATE applies and the zero-row DELETE removes
+        // nothing. Base behaviour is a successful add, not a 409.
+        let conn = setup();
+        conn.execute("INSERT INTO deck_cards VALUES (1, 10, 2)", [])
+            .expect("seed row");
+        let out = rewrite()
+            .apply_quantity(&conn, &json!(10), 5.0, true)
+            .expect("no sql error");
+        assert!(out.is_ok(), "single-row bulk add must succeed, got 409");
+        assert_eq!(deck_rows(&conn, 1), vec![(10, 5.0)]);
+    }
+
+    #[test]
+    fn collapse_of_alt_printing_rows_keeps_new_qty_and_drops_zeros() {
+        let conn = setup();
+        conn.execute("INSERT INTO deck_cards VALUES (1, 11, 3)", [])
+            .expect("seed legacy row");
+        conn.execute("INSERT INTO deck_cards VALUES (1, 10, 2)", [])
+            .expect("seed exact row");
+        let out = rewrite()
+            .apply_quantity(&conn, &json!(10), 9.0, true)
+            .expect("no sql error");
+        assert!(out.is_ok(), "multi-row collapse must succeed");
+        // The legacy row is zeroed then deleted; the exact row carries the
+        // new quantity. DELETE's count must not influence the guard.
+        assert_eq!(deck_rows(&conn, 1), vec![(10, 9.0)]);
+    }
+
+    #[test]
+    fn collapse_on_checked_out_deck_conflicts_and_writes_nothing() {
+        let conn = setup_checked_out();
+        conn.execute("INSERT INTO deck_cards VALUES (1, 10, 2)", [])
+            .expect("seed row");
+        let out = rewrite()
+            .apply_quantity(&conn, &json!(10), 5.0, true)
+            .expect("no sql error");
+        let conflict = out.expect_err("checked-out collapse must conflict");
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        assert_eq!(deck_rows(&conn, 1), vec![(10, 2.0)]);
+    }
+
+    #[test]
+    fn insert_branch_on_checked_out_deck_conflicts() {
+        let conn = setup_checked_out();
+        let out = rewrite()
+            .apply_quantity(&conn, &json!(20), 4.0, false)
+            .expect("no sql error");
+        let conflict = out.expect_err("checked-out insert must conflict");
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        assert_eq!(deck_rows(&conn, 1), []);
+    }
+
+    #[test]
+    fn insert_branch_adds_a_new_row() {
+        let conn = setup();
+        let out = rewrite()
+            .apply_quantity(&conn, &json!(20), 4.0, false)
+            .expect("no sql error");
+        assert!(out.is_ok(), "fresh insert must succeed");
+        assert_eq!(deck_rows(&conn, 1), vec![(20, 4.0)]);
+    }
 }
