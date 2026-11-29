@@ -23,7 +23,7 @@ pub(super) fn eval_unique_mode(_: &u8, ix: &Index, w: &mut Vec<String>) -> Roari
 }
 
 pub(super) fn eval_warn_zero(msg: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    w.push(msg.clone());
+    w.push(msg.to_string());
     RoaringBitmap::new()
 }
 

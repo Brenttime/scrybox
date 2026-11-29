@@ -6,13 +6,13 @@ use crate::prints;
 use crate::query::{Cmp, Filter};
 use roaring::RoaringBitmap;
 pub(super) fn eval_set(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    if let Some(b) = ix.set_idx.get(v.as_str()) {
+    if let Some(b) = ix.set_idx.get(v) {
         return b.clone();
     }
     // code prefix (e.g. s:fin)
     let mut bm = RoaringBitmap::new();
     for (k, b) in ix.set_idx.iter() {
-        if k.starts_with(v.as_str()) {
+        if k.starts_with(v) {
             bm |= b;
         }
     }
@@ -20,12 +20,12 @@ pub(super) fn eval_set(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitma
         return bm;
     }
     // set name substring
-    let q = v.clone();
+    let q = v.to_string();
     scan(ix, |i| ix.set_name_lc(i).contains(&q))
 }
 
 pub(super) fn eval_set_type(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let q = match v.as_str() {
+    let q = match v {
         "draftinnovation" | "draft_innovation" => "draft_innovation",
         "collector_central" | "collectorcentral" => "collector_central",
         s => s,
@@ -38,7 +38,7 @@ pub(super) fn eval_set_type(v: &str, ix: &Index, w: &mut Vec<String>) -> Roaring
 }
 
 pub(super) fn eval_in_value(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let q = v.clone();
+    let q = v.to_string();
     let mut rows: Vec<u32> = Vec::new();
     for m in [
         &ix.in_sets,
@@ -108,14 +108,14 @@ pub(super) fn eval_block(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBit
 }
 
 pub(super) fn eval_group(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    ix.group_idx.get(v.as_str()).cloned().unwrap_or_else(|| {
+    ix.group_idx.get(v).cloned().unwrap_or_else(|| {
         w.push(format!("unknown group '{v}'"));
         RoaringBitmap::new()
     })
 }
 
 pub(super) fn eval_games(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let q = match v.as_str() {
+    let q = match v {
         "mtgo" | "mtgonline" | "mtg_online" => "mtgo",
         s => s,
     }
@@ -144,7 +144,7 @@ pub(super) fn eval_games(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBit
 }
 
 pub(super) fn eval_lang(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let q = match v.as_str() {
+    let q = match v {
         "english" => "en",
         "spanish" => "es",
         "german" => "de",
@@ -214,7 +214,7 @@ pub(super) fn eval_released(op: &Cmp, v: &str, ix: &Index, w: &mut Vec<String>) 
         digits.parse().ok()
     } else if (q.len() == 3 || q.len() == 4) && q.chars().all(|c| c.is_ascii_alphanumeric()) {
         ix.set_idx
-            .get(q.as_str())
+            .get(q)
             .and_then(|b| b.iter().next())
             .map(|i| ix.cards[i as usize].released)
     } else {
@@ -284,7 +284,7 @@ pub(super) fn eval_in_field(
     ix: &Index,
     w: &mut Vec<String>,
 ) -> RoaringBitmap {
-    let q = match (kind, value.as_str()) {
+    let q = match (kind, value) {
         (0, "no-border") | (0, "noborder") => "borderless",
         (1, "futureseries") | (1, "future-series") => "future",
         // frame:retro (cached theirs 7289): bulk has no frame

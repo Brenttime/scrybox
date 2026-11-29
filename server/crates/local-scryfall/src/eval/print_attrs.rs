@@ -258,14 +258,14 @@ pub(super) fn eval_price_exists(kind: &u8, ix: &Index, w: &mut Vec<String>) -> R
 }
 
 pub(super) fn eval_layout(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    ix.layout_idx.get(v.as_str()).cloned().unwrap_or_else(|| {
+    ix.layout_idx.get(v).cloned().unwrap_or_else(|| {
         w.push(format!("unknown layout: {v}"));
         RoaringBitmap::new()
     })
 }
 
 pub(super) fn eval_watermark(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let q = v.clone();
+    let q = v.to_string();
     scan(ix, move |i| {
         let c = &ix.cards[i as usize];
         &ix.strings[c.watermark as usize] == q.as_str()
@@ -304,7 +304,7 @@ pub(super) fn eval_cmc_parity(parity: CmcParity, ix: &Index, w: &mut Vec<String>
 }
 
 pub(super) fn eval_not_value(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    match v.as_str() {
+    match v {
         "reprint" | "reprints" => {
             // upstream not:reprint is a PER-PRINT predicate: the
             // query's AND must land on the same printing (golden:

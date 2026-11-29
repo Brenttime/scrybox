@@ -6,25 +6,26 @@ use super::scan;
 use crate::index::Index;
 use crate::prints;
 use crate::query::Filter;
+use rayon::iter::IndexedParallelIterator;
 use rayon::iter::IntoParallelRefIterator;
 use rayon::iter::ParallelIterator;
 use roaring::RoaringBitmap;
 pub(super) fn eval_filter_name(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
     if !v.contains(' ') {
         let mut bm = RoaringBitmap::new();
-        if let Some(b) = ix.name_tokens.get(v.as_str()) {
+        if let Some(b) = ix.name_tokens.get(v) {
             bm |= b;
         }
         if !bm.is_empty() {
             return bm;
         }
     }
-    let q = v.clone();
+    let q = v.to_string();
     scan(ix, |i| ix.name_lc(i).contains(&q))
 }
 
 pub(super) fn eval_filter_name_exact(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let q = v.clone();
+    let q = v.to_string();
     scan(ix, |i| ix.name_lc(i) == q.as_str())
 }
 
@@ -32,7 +33,7 @@ pub(super) fn eval_filter_name_text(q: &str, ix: &Index, w: &mut Vec<String>) ->
     // Parity w7 (borrow A2): bare pow*/tou* — substring over the
     // folded name ∪ flavor_name haystack; NO oracle text, NO type
     // line. Pool-gated by the api layer (replay ∩ vis = 94/85).
-    let q = q.clone();
+    let q = q.to_string();
     scan(ix, |i| ix.s(ix.name_text[i as usize]).contains(q.as_str()))
 }
 
@@ -58,11 +59,11 @@ pub(super) fn eval_filter_oracle(v: &str, ix: &Index, w: &mut Vec<String>) -> Ro
         // vs upstream 3770; substring scan lands ~3.7k.
         let mut bm = RoaringBitmap::new();
         if v.len() >= 2 {
-            if let Some(b) = ix.otext_tokens.get(v.as_str()) {
+            if let Some(b) = ix.otext_tokens.get(v) {
                 bm |= b;
             }
         }
-        let q = v.clone();
+        let q = v.to_string();
         let mut hits: Vec<u32> = ix
             .otext_lc
             .par_iter()
@@ -76,12 +77,12 @@ pub(super) fn eval_filter_oracle(v: &str, ix: &Index, w: &mut Vec<String>) -> Ro
 }
 
 pub(super) fn eval_filter_full_oracle(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let q = v.clone();
+    let q = v.to_string();
     scan(ix, move |i| ix.oracle_lc(i).contains(q.as_str()))
 }
 
 pub(super) fn eval_filter_flavor_text(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let q = v.clone();
+    let q = v.to_string();
     scan(ix, move |i| {
         let c = &ix.cards[i as usize];
         ix.strings[c.flavor as usize].contains(q.as_str())
@@ -94,7 +95,7 @@ pub(super) fn eval_filter_type(v: &str, ix: &Index, w: &mut Vec<String>) -> Roar
         scan(ix, |i| ix.type_lc(i).replace(' ', "").contains(&q))
     } else {
         let mut bm = RoaringBitmap::new();
-        if let Some(b) = ix.type_tokens.get(v.as_str()) {
+        if let Some(b) = ix.type_tokens.get(v) {
             bm |= b;
         }
         // Scryfall treats t:legend as t:legendary (supertype alias).
@@ -107,7 +108,7 @@ pub(super) fn eval_filter_type(v: &str, ix: &Index, w: &mut Vec<String>) -> Roar
             bm = prefix_union(ix, &ix.type_tokens, v, 8192);
         }
         if bm.is_empty() {
-            let q = v.clone();
+            let q = v.to_string();
             bm = scan(ix, |i| ix.type_lc(i).contains(&q));
         }
         bm
@@ -120,18 +121,18 @@ pub(super) fn eval_filter_keyword(v: &str, ix: &Index, w: &mut Vec<String>) -> R
     // = 10, keyword:Void = 15). Hit on the full-phrase index wins
     // unconditionally; the word/prefix/fuzzy chain below is only the
     // legacy path for offline parse() callers without the enum.
-    if let Some(b) = ix.keyword_phrase.get(v.as_str()) {
+    if let Some(b) = ix.keyword_phrase.get(v) {
         return b.clone();
     }
     let mut bm = RoaringBitmap::new();
-    if let Some(b) = ix.keyword_tokens.get(v.as_str()) {
+    if let Some(b) = ix.keyword_tokens.get(v) {
         bm |= b;
     }
     if bm.is_empty() {
         bm = prefix_union(ix, &ix.keyword_tokens, v, 4096);
     }
     if bm.is_empty() {
-        let q = v.clone();
+        let q = v.to_string();
         bm = scan(ix, |i| ix.s(ix.cards[i as usize].keywords).contains(&q));
     }
     if bm.is_empty() {
@@ -171,7 +172,7 @@ pub(super) fn eval_filter_keyword(v: &str, ix: &Index, w: &mut Vec<String>) -> R
             // (Doctor's companion, Jump-start) arrive word-broken
             // from the tokenizer but ARE valid upstream enums.
             let in_text =
-                ix.text_tokens.contains_key(v.as_str()) || ix.type_tokens.contains_key(v.as_str());
+                ix.text_tokens.contains_key(v) || ix.type_tokens.contains_key(v);
             if !in_text {
                 // upstream 400s unknown single-word keyword enums
                 // (k:destroy / keyword:angel) — mirror
@@ -181,10 +182,10 @@ pub(super) fn eval_filter_keyword(v: &str, ix: &Index, w: &mut Vec<String>) -> R
         }
         // bulk `keywords` coverage is sparse; fall back to keyword
         // words appearing in oracle text / type line (reminder text)
-        if let Some(b) = ix.text_tokens.get(v.as_str()) {
+        if let Some(b) = ix.text_tokens.get(v) {
             bm |= b;
         }
-        if let Some(b) = ix.type_tokens.get(v.as_str()) {
+        if let Some(b) = ix.type_tokens.get(v) {
             bm |= b;
         }
     }

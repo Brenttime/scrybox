@@ -64,16 +64,16 @@ pub(super) fn eval_symbols(parts: &[Mp], ix: &Index, w: &mut Vec<String>) -> Roa
             }
         }
         let mut need = [0u8; 5];
-        for p in &parts {
+        for p in parts {
             match p {
                 Mp::Lit(s) => {
                     if s.len() == 1 {
                         if let Some(b) = "wubrg".find(s.as_str()) {
                             need[b] += 1;
-                        } else if !segs.iter().any(|x| x == s) {
+                        } else if !segs.iter().any(|x| x.as_str() == s.as_str()) {
                             return false;
                         }
-                    } else if !segs.iter().any(|x| x == s) {
+                    } else if !segs.iter().any(|x| x.as_str() == s.as_str()) {
                         return false;
                     }
                 }
@@ -116,7 +116,7 @@ pub(super) fn eval_mana_total(
     scan(ix, move |i| {
         let cost = ix.mana_norm(i);
         let (cc, pip) = mana_pips(cost);
-        for (cmask, cnt) in &need {
+        for (cmask, cnt) in need {
             if *cnt == 0 {
                 continue;
             }
@@ -205,7 +205,7 @@ pub(super) fn eval_mana_cover(
         // arrives as [(g,1),(g,1),(u,1)] and must demand TWO greens,
         // not one green checked twice.
         let mut req = [0u8; 5];
-        for (m, c) in &need {
+        for (m, c) in need {
             if m.count_ones() == 1 {
                 req[m.trailing_zeros() as usize] += c;
             }
@@ -239,7 +239,7 @@ pub(super) fn eval_devotion(
         return scan(ix, |i| (0..5).map(|b| ix.pip_b(i, b)).sum::<u8>() >= 1);
     }
     scan(ix, move |i| {
-        for (mask, need) in &reqs {
+        for (mask, need) in reqs {
             if (0..5).any(|b| mask & (1 << b) != 0)
                 && !(0..5).all(|b| mask & (1 << b) == 0 || ix.pip_b(i, b) >= *need)
             {
