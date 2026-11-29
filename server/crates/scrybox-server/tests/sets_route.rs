@@ -29,11 +29,12 @@ use mock_scryfall::spawn_mock;
 async fn spawn_fake_node() -> SocketAddr {
     let echo = axum::routing::any(|req: Request| async move {
         let parts = req.into_parts().0;
+        let path_and_query = parts.uri.path_and_query().expect("test request has path_and_query");
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         (
             StatusCode::OK,
             [("x-node", "1")],
-            axum::Json(json!({"pq": parts.uri.path_and_query().expect("test request has path_and_query").as_str()})),
+            axum::Json(json!({"pq": path_and_query.as_str()})),
         )
     });
     let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
@@ -138,10 +139,17 @@ fn add_big_sets(conn: &Connection) {
     }
 }
 
+/// Whether the harness pre-stamps (empties) the `scryfall_sets` memo so
+/// the tree fold skips the cache and reads the mock list.
+enum SetsMemo {
+    Absent,
+    Stamped,
+}
+
 /// AppState pointed at the mock Scryfall for the tree fixtures.
-/// `stamp_memo` pre-populates the sets memo (empty) so the fold skips the
-/// cache and reads the mock list.
-fn tree_app_state(db_path: std::path::PathBuf, addr: SocketAddr, node: SocketAddr, stamp_memo: bool) -> AppState {
+/// `SetsMemo::Stamped` pre-populates the sets memo (empty) so the fold
+/// skips the cache and reads the mock list.
+fn tree_app_state(db_path: std::path::PathBuf, addr: SocketAddr, node: SocketAddr, memo: SetsMemo) -> AppState {
     let cfg = Config {
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         bind: "127.0.0.1:0".parse().expect("static test value parses"),
@@ -158,7 +166,7 @@ fn tree_app_state(db_path: std::path::PathBuf, addr: SocketAddr, node: SocketAdd
         base_url: format!("http://{addr}"),
         gap_scale: 0.001,
     }));
-    if stamp_memo {
+    if matches!(memo, SetsMemo::Stamped) {
         st.scryfall_sets = Arc::new(Mutex::new(None));
     }
     st
@@ -171,6 +179,7 @@ async fn get_tree(router: &Router) -> Vec<Value> {
         .header("authorization", "Bearer tok-session")
         .body(axum::body::Body::empty())
         .expect("test request builds");
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let res = router.clone().oneshot(req).await.expect("router answers");
     assert_eq!(res.status(), StatusCode::OK);
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
@@ -281,7 +290,7 @@ async fn sets_tree_folds_children() {
         .expect("test SQL runs");
     }
     let node = spawn_fake_node().await;
-    let router = app(tree_app_state(dir.path().join("tree.db"), addr, node, true));
+    let router = app(tree_app_state(dir.path().join("tree.db"), addr, node, SetsMemo::Stamped));
 
     let parsed = get_tree(&router).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
@@ -303,7 +312,7 @@ async fn sets_tree_folds_children() {
     // Scan exclusions drop matching child types (app_settings flags).
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     conn.execute("UPDATE app_settings SET scan_exclude_tokens = 1 WHERE id = 1", []).expect("test SQL runs");
-    let router = app(tree_app_state(dir.path().join("tree.db"), addr, node, false));
+    let router = app(tree_app_state(dir.path().join("tree.db"), addr, node, SetsMemo::Absent));
     let parsed = get_tree(&router).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let fdn = parsed.iter().find(|set| set["id"] == "mtg-fdn").expect("expected row present");

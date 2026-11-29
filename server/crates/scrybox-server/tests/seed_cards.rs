@@ -2,27 +2,27 @@
 //! last Lane-A route). Route-level tests pin the middleware order
 //! (normalJson 500/413 BEFORE auth), the auth+admin gates, the
 //! getCardsBySet twin (429-only retry ladder, per-set failure → [] → cache
-//! fallback, empty cache → 502), the ALLOCATION_CONFLICT abort (409,
+//! fallback, empty cache → 502), the `ALLOCATION_CONFLICT` abort (409,
 //! transaction rolled back), the 208-insert shape (random qty/price pinned
 //! only by PREDICATES — the count is random by design and asserted against
 //! SUM(quantity) instead), the set-scoped DELETE, and the non-POST proxy.
-#![expect(
-    clippy::unwrap_used,
-    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
-)]
+use std::net::SocketAddr;
+use std::sync::Arc;
 
-use std::{net::SocketAddr, sync::Arc};
+use axum::extract::Request;
+use axum::http::HeaderMap;
+use axum::http::HeaderName;
+use axum::http::HeaderValue;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::any;
+use axum::Router;
+use serde_json::json;
+use serde_json::Value;
 
-use axum::{
-    extract::Request,
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
-    response::{IntoResponse, Response},
-    routing::any,
-    Router,
-};
-use serde_json::{json, Value};
-
-use scrybox_server::{auth_support::uuid_v4, AppState, Config};
+use scrybox_server::auth_support::uuid_v4;
+use scrybox_server::AppState;
+use scrybox_server::Config;
 
 #[path = "./auth_common.rs"]
 mod auth_common;
@@ -79,7 +79,7 @@ async fn build() -> Fix {
     let dir = std::env::temp_dir().join(format!("scrybox-seed-it-{}", uuid_v4()));
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     std::fs::create_dir_all(&dir).expect("fixture files write");
-    std::fs::write(dir.join("bindarr.db"), []).expect("test fixture step succeeds");
+    std::fs::write(dir.join("bindarr.db"), []).expect("fixture files write");
     let cfg = Config {
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         bind: "127.0.0.1:0".parse().expect("static test value parses"),
@@ -92,7 +92,7 @@ async fn build() -> Fix {
     let mut st = AppState::new(cfg);
     st.scry = Arc::new(mock_scryfall::scry_for(mock_addr, 0.001));
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    let pool = st.db.clone().expect("test step clone succeeds");
+    let pool = st.db.clone().expect("AppState carries a db pool");
     pool.get().expect("test SQL runs").execute_batch(auth_common::schema_fixture()).expect("test SQL runs");
     pool.get()
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
@@ -148,7 +148,7 @@ fn search_body() -> Value {
 #[tokio::test]
 async fn malformed_and_oversize_answer_before_auth() {
     let fix = build().await;
-    let (s, _, b) = request(&fix.router, peer_n(21), "POST", PATH, &json_ct(), Some("notjson".into())).await;
+    let (s, _, b) = request(&fix.router, peer_n(21), "POST", PATH, &json_ct(), Some("notjson")).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(b, "{\"error\":\"Internal server error\"}");
     let huge = format!("{{\"x\":\"{}\"}}", "a".repeat(1024 * 1024));
@@ -156,24 +156,24 @@ async fn malformed_and_oversize_answer_before_auth() {
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(b, "{\"error\":\"Upload too large. Try exporting/importing in smaller batches.\"}");
     // The mock was never touched: both answers precede the handler AND Scryfall.
-    assert!(fix.mock.hits_for("GET /cards/search").is_empty());
+    assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 0);
 }
 
 #[tokio::test]
 async fn auth_and_admin_gates() {
     let fix = build().await;
-    let (s, _, b) = request(&fix.router, peer_n(31), "POST", PATH, &json_ct(), Some("{}".into())).await;
+    let (s, _, b) = request(&fix.router, peer_n(31), "POST", PATH, &json_ct(), Some("{}")).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(b, "{\"error\":\"Access denied. No token provided.\"}");
     // Member session: requireAdmin twin.
-    let (s, _, b) = post(&fix, bearer(MEM_TOK), Some("{}".into())).await;
+    let (s, _, b) = post(&fix, bearer(MEM_TOK), Some("{}")).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert_eq!(b, "{\"error\":\"Access denied. Administrator privileges required.\"}");
     // API key on POST: auth's read-only leg fires before requireAdmin.
-    let (s, _, b) = post(&fix, bearer(KEY), Some("{}".into())).await;
+    let (s, _, b) = post(&fix, bearer(KEY), Some("{}")).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
     assert_eq!(b, "{\"error\":\"API keys are read-only. Use a login session for this request.\"}");
-    assert!(fix.mock.hits_for("GET /cards/search").is_empty());
+    assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 0);
 }
 
 #[tokio::test]
@@ -183,42 +183,81 @@ async fn non_post_rides_the_proxy() {
     assert_eq!(s, StatusCode::OK); // fake node echoes 200
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     assert_eq!(h.get("x-node").expect("header present"), "1");
-    assert!(fix.mock.hits_for("GET /cards/search").is_empty());
+    assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 0);
 }
 
 // ---------------------------------------------------------------------------
 // Success path
 // ---------------------------------------------------------------------------
 
+/// One `collection JOIN card_cache` row pulled by the shape assertions:
+/// quantity, condition, printing, language, purchase_price, set_id,
+/// card_id — named fields so the predicate helper reads declaratively
+/// instead of destructuring a 7-tuple.
+struct SeededRow {
+    quantity: i64,
+    condition: String,
+    printing: String,
+    language: String,
+    purchase_price: f64,
+    set_id: String,
+    card_id: String,
+}
+
+/// The random-shape predicates every seeded row must satisfy (qty,
+/// condition, language, printing, price grid, seed-set scope, holofoil
+/// availability).
+fn assert_seeded_row_predicates(row: &SeededRow) {
+    assert!([1, 2].contains(&row.quantity), "qty {}", row.quantity);
+    assert!(
+        ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played"].contains(&row.condition.as_str()),
+        "condition {}",
+        row.condition
+    );
+    assert!(["English", "Japanese"].contains(&row.language.as_str()), "language {}", row.language);
+    assert!(["Normal", "Holofoil"].contains(&row.printing.as_str()), "printing {}", row.printing);
+    assert!((0.0..=10.0).contains(&row.purchase_price), "price {}", row.purchase_price);
+    assert!(
+        (row.purchase_price * 100.0 - (row.purchase_price * 100.0).round()).abs() < 1e-6,
+        "price {} cents",
+        row.purchase_price
+    );
+    assert!(["lea", "mh3"].contains(&row.set_id.as_str()), "set {}", row.set_id);
+    // printsForCard: Holofoil only where price_holofoil > 0 (mtg-a1).
+    if row.printing == "Holofoil" {
+        assert_eq!(row.card_id, "mtg-a1", "holofoil on a hololess printing");
+    }
+}
+
 #[tokio::test]
 async fn seed_end_to_end_shape() {
     let fix = build().await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     *fix.mock.search.lock().expect("test mutex never poisoned") = search_body();
-    let (s, h, b) = post(&fix, admin(), Some("{}".into())).await;
-    assert_eq!(s, StatusCode::OK, "{b}");
+    let (status, headers, body) = post(&fix, admin(), Some("{}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    assert_eq!(h.get("content-type").expect("header present"), "application/json; charset=utf-8");
-    assert!(h.get("etag").is_some(), "res.json ETag twin");
+    assert_eq!(headers.get("content-type").expect("header present"), "application/json; charset=utf-8");
+    assert!(headers.get("etag").is_some(), "res.json ETag twin");
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    let v: Value = serde_json::from_str(&b).expect("body is valid JSON");
-    assert_eq!(v.as_object().expect("response JSON has the asserted shape").keys().collect::<Vec<_>>(), vec!["message"]);
-    let msg = v["message"].as_str().expect("response JSON has the asserted shape");
-    let n: i64 = msg
+    let payload: Value = serde_json::from_str(&body).expect("body is valid JSON");
+    assert_eq!(payload.as_object().expect("response JSON has the asserted shape").keys().collect::<Vec<_>>(), vec!["message"]);
+    let msg = payload["message"].as_str().expect("response JSON has the asserted shape");
+    let seeded_total: i64 = msg
         .strip_prefix("Successfully seeded a large test collection: ")
         .and_then(|r| r.strip_suffix(" cards for admin user."))
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         .unwrap_or_else(|| panic!("message shape: {msg}"))
         .parse()
-        .expect("test fixture step succeeds");
+        .expect("seeded count parses as integer");
     // Random by design: 208 rows, qty 1|2 ⇒ 208 ≤ N ≤ 416.
-    assert!((208..=416).contains(&n), "N={n}");
+    assert!((208..=416).contains(&seeded_total), "N={seeded_total}");
 
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let conn = fix.pool.get().expect("pool checkout succeeds");
     // Pre-existing mh3/lea row removed, brc row KEPT.
     let kept: i64 = conn
-        .query_row("SELECT quantity FROM collection WHERE card_id='mtg-b1' AND user_id=1", [], |r| r.get(0))
+        .query_row("SELECT quantity FROM collection WHERE card_id='mtg-b1' AND user_id=1", [], |row| row.get(0))
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         .expect("test query runs");
     assert_eq!(kept, 3);
@@ -234,9 +273,17 @@ async fn seed_end_to_end_shape() {
         )
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         .expect("test query runs");
-    let rows: Vec<(i64, String, String, String, f64, String, String)> = stmt
-        .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+    let rows: Vec<SeededRow> = stmt
+        .query_map([], |row| {
+            Ok(SeededRow {
+                quantity: row.get(0)?,
+                condition: row.get(1)?,
+                printing: row.get(2)?,
+                language: row.get(3)?,
+                purchase_price: row.get(4)?,
+                set_id: row.get(5)?,
+                card_id: row.get(6)?,
+            })
         })
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         .expect("test query runs")
@@ -246,31 +293,17 @@ async fn seed_end_to_end_shape() {
     assert_eq!(rows.len(), 209);
     let mut sum_qty = 0i64;
     let mut seen_printing: Vec<&str> = Vec::new();
-    for (qty, cond, printing, lang, pp, set, card) in &rows {
-        if card == "mtg-b1" {
+    for row in &rows {
+        if row.card_id == "mtg-b1" {
             continue; // the kept row, not part of the assertions
         }
-        sum_qty += qty;
-        assert!([1, 2].contains(qty), "qty {qty}");
-        assert!(
-            ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played"].contains(&cond.as_str()),
-            "condition {cond}"
-        );
-        assert!(["English", "Japanese"].contains(&lang.as_str()), "language {lang}");
-        assert!(["Normal", "Holofoil"].contains(&printing.as_str()), "printing {printing}");
-        assert!((0.0..=10.0).contains(pp), "price {pp}");
-        assert!((0.0..=10.0).contains(pp), "price {pp}");
-        assert!((pp * 100.0 - (pp * 100.0).round()).abs() < 1e-6, "price {pp} cents");
-        assert!(["lea", "mh3"].contains(&set.as_str()), "set {set}");
-        // printsForCard: Holofoil only where price_holofoil > 0 (mtg-a1).
-        if printing == "Holofoil" {
-            assert_eq!(card, "mtg-a1", "holofoil on a hololess printing");
-        }
-        if !seen_printing.contains(&printing.as_str()) {
-            seen_printing.push(printing.as_str());
+        sum_qty += row.quantity;
+        assert_seeded_row_predicates(row);
+        if !seen_printing.contains(&row.printing.as_str()) {
+            seen_printing.push(row.printing.as_str());
         }
     }
-    assert_eq!(sum_qty, n, "message count == SUM(quantity) of the seeded rows");
+    assert_eq!(sum_qty, seeded_total, "message count == SUM(quantity) of the seeded rows");
     // Random draws over 208 entries: both printings must show up
     // (P(all-Normal) = 2^-208; a deterministic regression would trip this).
     assert_eq!(seen_printing.len(), 2, "printing variety");
@@ -284,7 +317,7 @@ async fn scryfall_429_ladder_then_failure_falls_back_to_cache() {
     *fix.mock.search.lock().expect("test mutex never poisoned") = search_body();
     fix.mock.statuses.lock().expect("test mutex never poisoned").insert("GET /cards/search".into(), vec![429, 200]);
     *fix.mock.retry_after.lock().expect("test mutex never poisoned") = Some("0".into());
-    let (s, _, _) = post(&fix, admin(), Some("{}".into())).await;
+    let (s, _, _) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 3); // 1 retry, then success, then mh3 first-try
 
@@ -295,7 +328,7 @@ async fn scryfall_429_ladder_then_failure_falls_back_to_cache() {
     *fix.mock.search.lock().expect("test mutex never poisoned") = search_body();
     fix.mock.statuses.lock().expect("test mutex never poisoned").insert("GET /cards/search".into(), vec![429]);
     *fix.mock.retry_after.lock().expect("test mutex never poisoned") = Some("0".into());
-    let (s, _, _) = post(&fix, admin(), Some("{}".into())).await;
+    let (s, _, _) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 6); // 3 attempts × 2 sets
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
@@ -326,11 +359,11 @@ async fn empty_pool_and_empty_cache_is_502() {
     fix.pool
         .get()
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-        .expect("test fixture step succeeds")
+        .expect("pool checkout succeeds")
         .execute_batch("DELETE FROM collection; DELETE FROM card_cache;")
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         .expect("test SQL runs");
-    let (s, _, b) = post(&fix, admin(), Some("{}".into())).await;
+    let (s, _, b) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     assert_eq!(
         b,
@@ -350,14 +383,14 @@ async fn allocation_conflict_409_rolls_everything_back() {
     fix.pool
         .get()
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-        .expect("test fixture step succeeds")
+        .expect("pool checkout succeeds")
         .execute_batch(
             "INSERT INTO decks (id, user_id, name, checked_out) VALUES (9, 1, 'Trip', 1);
              INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (9, 'mtg-a1', 1);",
         )
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         .expect("test SQL runs");
-    let (s, _, b) = post(&fix, admin(), Some("{}".into())).await;
+    let (s, _, b) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert_eq!(
         b,
@@ -393,7 +426,7 @@ async fn body_is_ignored_but_must_parse() {
         "POST",
         PATH,
         &merge(&admin(), &[("content-type", "text/plain".into())]),
-        Some("nonsense".into()),
+        Some("nonsense"),
     )
     .await;
     assert_eq!(s, StatusCode::OK);
