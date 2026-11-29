@@ -1,7 +1,7 @@
 //! npz.js twin: a minimal .npz reader — a ZIP of .npy members, STORED or
-//! DEFLATE (numpy writes savez / savez_compressed respectively). Ported
+//! DEFLATE (numpy writes `savez` / `savez_compressed` respectively). Ported
 //! line-for-line from backend/src/utils/npz.js; the milo catalog is the only
-//! consumer (milo-{game}.npz: embeddings f4 [n,dim], card_ids <U41 [n]).
+//! consumer (milo-{game}.npz: embeddings f4 [n,dim], `card_ids` <U41 [n]).
 
 use flate2::bufread::DeflateDecoder;
 use std::cmp::min;
@@ -120,7 +120,7 @@ struct BoundedRead {
     remaining: u64,
 }
 
-impl std::io::Read for BoundedRead {
+impl Read for BoundedRead {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.remaining == 0 {
             return Ok(0);
@@ -132,7 +132,7 @@ impl std::io::Read for BoundedRead {
     }
 }
 
-fn inflate_read(r: impl std::io::Read) -> std::io::Result<Vec<u8>> {
+fn inflate_read(r: impl Read) -> std::io::Result<Vec<u8>> {
     // `flate2::read::DeflateDecoder` (not the bufread twin imported above —
     // it needs a BufRead, and `r` is a plain Read).
     let mut d = flate2::read::DeflateDecoder::new(r);
@@ -171,8 +171,8 @@ fn read_eocd(file: &mut fs::File) -> Result<(u64, u64, u64), String> {
     if &tail[p + 16..p + 20] == b"PK\x06\x07" || u32::from_le_bytes([tail[p + 16], tail[p + 17], tail[p + 18], tail[p + 19]]) == 0xFFFF_FFFF {
         return Err("npz zip64 EOCD locator unsupported".into());
     }
-    let count = u16::from_le_bytes([tail[p + 10], tail[p + 11]]) as u64;
-    let cd_off = u32::from_le_bytes([tail[p + 16], tail[p + 17], tail[p + 18], tail[p + 19]]) as u64;
+    let count = u64::from(u16::from_le_bytes([tail[p + 10], tail[p + 11]]));
+    let cd_off = u64::from(u32::from_le_bytes([tail[p + 16], tail[p + 17], tail[p + 18], tail[p + 19]]));
     Ok((cd_off, win_start + p as u64, count))
 }
 
@@ -182,7 +182,7 @@ fn read_cd(file: &mut fs::File) -> Result<Vec<CdEntry>, String> {
     let cd_start = cd_off;
     file.seek(SeekFrom::Start(cd_start)).map_err(|e| e.to_string())?;
     let mut cd = Vec::with_capacity((eocd_pos - cd_start) as usize);
-    file.take((eocd_pos - cd_start) as u64).read_to_end(&mut cd).map_err(|e| e.to_string())?;
+    file.take(eocd_pos - cd_start).read_to_end(&mut cd).map_err(|e| e.to_string())?;
     let mut entries = Vec::new();
     let mut i = 0usize;
     let rd16 = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
@@ -192,11 +192,11 @@ fn read_cd(file: &mut fs::File) -> Result<Vec<CdEntry>, String> {
             break;
         }
         let compress = rd16(&cd, i + 10);
-        let csize = rd32(&cd, i + 20) as u64;
+        let csize = u64::from(rd32(&cd, i + 20));
         let name_len = rd16(&cd, i + 28) as usize;
         let extra_len = rd16(&cd, i + 30) as usize;
         let comment_len = rd16(&cd, i + 32) as usize;
-        let ho = rd32(&cd, i + 42) as u64;
+        let ho = u64::from(rd32(&cd, i + 42));
         let name = String::from_utf8_lossy(&cd[i + 46..i + 46 + name_len]).to_string();
         entries.push(CdEntry { name, compress, header_offset: ho, csize });
         i += 46 + name_len + extra_len + comment_len;
@@ -214,8 +214,8 @@ fn member_raw(file: &mut fs::File, e: &CdEntry) -> Result<Vec<u8>, String> {
     if &lh[0..4] != b"PK\x03\x04" {
         return Err(format!("zip local header {}", e.name));
     }
-    let name_len = u16::from_le_bytes([lh[26], lh[27]]) as u64;
-    let extra_len = u16::from_le_bytes([lh[28], lh[29]]) as u64;
+    let name_len = u64::from(u16::from_le_bytes([lh[26], lh[27]]));
+    let extra_len = u64::from(u16::from_le_bytes([lh[28], lh[29]]));
     let data_off = e.header_offset + 30 + name_len + extra_len;
     file.seek(SeekFrom::Start(data_off)).map_err(|err| err.to_string())?;
     let br = BoundedRead { f: file.try_clone().map_err(|err| err.to_string())?, remaining: e.csize };
@@ -233,10 +233,10 @@ fn member_raw(file: &mut fs::File, e: &CdEntry) -> Result<Vec<u8>, String> {
 
 /// Parse ONLY the wanted members, streaming each straight off disk: no
 /// whole-file buffer, no members kept that nobody asked for. Used by the
-/// scan catalog (embeddings + card_ids) — the npz is 56 MB compressed and
-/// loading every member (incl. the ~7 MB oracle_ids array nobody reads) plus
-/// the whole-file buffer was the iter-42 VmHWM hotspot. Same on-disk format
-/// and per-member error strings as load_npz.
+/// scan catalog (embeddings + `card_ids`) — the npz is 56 MB compressed and
+/// loading every member (incl. the ~7 MB `oracle_ids` array nobody reads) plus
+/// the whole-file buffer was the iter-42 `VmHWM` hotspot. Same on-disk format
+/// and per-member error strings as `load_npz`.
 pub fn load_npz_members(file: &str, wanted: &[&str]) -> Result<HashMap<String, Result<Npy, String>>, String> {
     let mut f = fs::File::open(file).map_err(|e| format!("read {file}: {e}"))?;
     let entries = read_cd(&mut f)?;
@@ -280,20 +280,53 @@ fn entry_data(buf: &[u8], e: &Entry) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Little-endian scalar readable from a fixed-width byte chunk (the numeric
+/// `.npy` dtypes; integer/float types only expose `from_le_bytes`, not a
+/// generic `From<[u8; N]>`, hence this seam).
+trait FromLe<const N: usize>: Sized {
+    fn from_le(bytes: &[u8; N]) -> Self;
+}
+
+impl FromLe<4> for f32 {
+    fn from_le(bytes: &[u8; 4]) -> Self {
+        Self::from_le_bytes(*bytes)
+    }
+}
+impl FromLe<8> for f64 {
+    fn from_le(bytes: &[u8; 8]) -> Self {
+        Self::from_le_bytes(*bytes)
+    }
+}
+impl FromLe<4> for i32 {
+    fn from_le(bytes: &[u8; 4]) -> Self {
+        Self::from_le_bytes(*bytes)
+    }
+}
+impl FromLe<8> for i64 {
+    fn from_le(bytes: &[u8; 8]) -> Self {
+        Self::from_le_bytes(*bytes)
+    }
+}
+impl FromLe<4> for u32 {
+    fn from_le(bytes: &[u8; 4]) -> Self {
+        Self::from_le_bytes(*bytes)
+    }
+}
+
 /// Decode up to `n` little-endian elements of width `N` from `body`, stopping
 /// at the last complete chunk (mirrors the old `chunks_exact(N).take(n)`).
 /// The element width is a const generic, so the slice→array conversion never
 /// fails and no `expect` is needed inside a `Result`-returning path.
 fn decode_le_chunks<T, const N: usize>(body: &[u8], n: usize) -> Vec<T>
 where
-    T: From<[u8; N]>,
+    T: FromLe<N>,
 {
     let mut v = Vec::with_capacity(n);
     let mut i = 0usize;
     while i + N <= body.len() && v.len() < n {
         let mut a = [0u8; N];
         a.copy_from_slice(&body[i..i + N]);
-        v.push(T::from(a));
+        v.push(T::from_le(&a));
         i += N;
     }
     v
@@ -407,9 +440,9 @@ fn split_digits(s: &str) -> Vec<usize> {
         .collect()
 }
 
-/// loadNpz twin: every member parsed on a best-effort basis; a member that
+/// `loadNpz` twin: every member parsed on a best-effort basis; a member that
 /// fails carries its error message instead of poisoning the whole archive.
-/// Callers pattern-match NpyData and treat members as present-or-error.
+/// Callers pattern-match `NpyData` and treat members as present-or-error.
 pub fn load_npz(file: &str) -> Result<HashMap<String, Result<Npy, String>>, String> {
     let buf = fs::read(file).map_err(|e| format!("read {file}: {e}"))?;
     let entries = read_zip_entries(&buf)?;
@@ -621,8 +654,11 @@ mod tests {
     }
 
     #[test]
+    // The idiomatic emptiness check for a Vec return; the nursery lint
+    // offers no better spelling.
+    #[expect(clippy::assert_is_empty, reason = "is_empty() is the clearest emptiness assertion for split_digits output")]
     fn split_digits_shapes() {
-        assert_eq!(split_digits("109711, 128, "), vec![109711usize, 128]);
+        assert_eq!(split_digits("109711, 128, "), vec![109_711usize, 128]);
         assert_eq!(split_digits("(4,)"), vec![4]);
         assert!(split_digits("").is_empty());
     }

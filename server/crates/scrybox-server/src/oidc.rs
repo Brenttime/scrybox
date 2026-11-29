@@ -129,9 +129,9 @@ pub fn url2(s: &str) -> Option<Url2> {
 
 type Http = Client<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, String>;
 
-/// Shared client for all OIDC IdP calls. `with_native_roots` returns Err on
+/// Shared client for all OIDC `IdP` calls. `with_native_roots` returns Err on
 /// hosts with no usable native root certificates (slim images, broken
-/// ca-certificates), so the OnceLock caches the whole `Result` — the pattern
+/// ca-certificates), so the `OnceLock` caches the whole `Result` — the pattern
 /// `marketplace::client` established — and every call surfaces the error
 /// instead of panicking the process at first use.
 fn http_client() -> Result<&'static Http, String> {
@@ -335,7 +335,7 @@ pub fn validate_id_token_claims(
     client_id: &str,
     nonce: &str,
 ) -> Result<(), String> {
-    if claims.as_object().is_none_or(|m| m.is_empty()) {
+    if claims.as_object().is_none_or(Map::is_empty) {
         return Err(
             "OIDC provider returned no ID token. The authorization code flow requires one."
                 .into(),
@@ -419,7 +419,7 @@ fn token_endpoint_auth_method() -> Result<String, String> {
     Ok(m)
 }
 
-/// Build the IdP authorization URL. Params are appended in Node's literal
+/// Build the `IdP` authorization URL. Params are appended in Node's literal
 /// order with `URLSearchParams` encoding (space → '+').
 pub async fn build_authorization_url(
     proto: Option<&str>,

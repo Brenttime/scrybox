@@ -37,8 +37,7 @@ const COLLECTION_BATCH: usize = 75;
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 type Https = hyper_util::client::legacy::Client<
@@ -52,7 +51,7 @@ type Https = hyper_util::client::legacy::Client<
 /// this job from `LOCAL_SCRYFALL` because the sidecar has no /bulk-data.
 pub struct BulkHttp {
     base: String,
-    /// Built on first use; the OnceLock caches the whole `Result` because
+    /// Built on first use; the `OnceLock` caches the whole `Result` because
     /// `with_native_roots` fails on hosts with a broken trust store
     /// (same pattern as `marketplace::client`) — surfacing it per request
     /// instead of panicking at construction time.
@@ -190,9 +189,8 @@ pub fn jsonl_objects<R: Read + 'static>(mut input: R) -> impl Iterator<Item = Re
     let mut n = 0;
     while n < 2 {
         match input.read(&mut head[n..]) {
-            Ok(0) => break,
+            Ok(0) | Err(_) => break,
             Ok(k) => n += k,
-            Err(_) => break,
         }
     }
     let rebuilt = std::io::Cursor::new(head[..n].to_vec()).chain(input);
@@ -225,6 +223,9 @@ pub struct TagRow {
     pub description: Option<String>,
     pub aliases: Vec<String>,
 }
+
+/// `(parent, child)` / `(tag, oracle)` pairs — edges, assignments, closure.
+type TagPairs = Vec<(String, String)>;
 
 pub struct TagData {
     pub tags: Vec<TagRow>,
@@ -340,7 +341,7 @@ fn build_hierarchy(
     order: &[String],
     tags: &HashMap<String, TagRow>,
     edges: &[(String, String)],
-) -> (Vec<(String, String)>, Vec<(String, String)>) {
+) -> (TagPairs, TagPairs) {
     let mut children: HashMap<&str, Vec<&str>> = order.iter().map(|id| (id.as_str(), Vec::new())).collect();
     let mut clean_edges = Vec::new();
     for (p, c) in edges {
@@ -473,7 +474,7 @@ pub fn import_tag_data(conn: &Connection, tag_data: &TagData, source_updated_at:
     let staged = (|| -> rusqlite::Result<()> {
         let g = V::Integer(gid);
         let s = |x: &str| V::Text(x.to_string());
-        let o = |x: &Option<String>| x.as_ref().map(|v| V::Text(v.clone())).unwrap_or(V::Null);
+        let o = |x: &Option<String>| x.as_ref().map_or(V::Null, |v| V::Text(v.clone()));
         let rows: Vec<Vec<V>> = tag_data
             .tags
             .iter()
@@ -503,20 +504,7 @@ pub fn import_tag_data(conn: &Connection, tag_data: &TagData, source_updated_at:
             "INSERT INTO oracle_tag_closure (generation_id, ancestor_tag_id, descendant_tag_id) VALUES",
             &pair(&tag_data.closure),
         )?;
-        conn.execute_batch("BEGIN IMMEDIATE")?;
-        let swap = conn
-            .execute("UPDATE oracle_tag_generations SET active = 0 WHERE active = 1", [])
-            .and_then(|_| conn.execute("UPDATE oracle_tag_generations SET active = 1 WHERE id = ?", params![gid]));
-        match swap {
-            Ok(_) => conn.execute_batch("COMMIT"),
-            Err(e) => {
-                // Best-effort cleanup only (see staging rollback above).
-                if let Err(rb) = conn.execute_batch("ROLLBACK") {
-                    tracing::warn!("oracle_tags swap rollback failed: {rb}");
-                }
-                Err(e)
-            }
-        }
+        swap_active_generation(conn, gid)
     })();
     if let Err(e) = staged {
         if let Err(c) = delete_inactive_generation(conn, gid) {
@@ -548,6 +536,26 @@ impl From<bool> for Gating {
     }
 }
 
+/// Atomically make `gid` the active tag generation: clear the old flag and
+/// set the new one inside one IMMEDIATE transaction, rolling back best-effort
+/// if either UPDATE fails.
+fn swap_active_generation(conn: &Connection, gid: i64) -> rusqlite::Result<()> {
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let swap = conn
+        .execute("UPDATE oracle_tag_generations SET active = 0 WHERE active = 1", [])
+        .and_then(|_| conn.execute("UPDATE oracle_tag_generations SET active = 1 WHERE id = ?", params![gid]));
+    match swap {
+        Ok(_) => conn.execute_batch("COMMIT"),
+        Err(e) => {
+            // Best-effort cleanup only (see staging rollback above).
+            if let Err(rb) = conn.execute_batch("ROLLBACK") {
+                tracing::warn!("oracle_tags swap rollback failed: {rb}");
+            }
+            Err(e)
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum TagsStatus {
     NotDue,
@@ -573,8 +581,7 @@ pub async fn refresh_oracle_tags<F: Into<Gating>>(
         .optional()
         .map_err(|e| e.to_string())?
         .flatten()
-        .map(|f| f as i64)
-        .unwrap_or(0);
+        .map_or(0, |f| f as i64);
     if gating == Gating::Respect && now - last < DAY_MS {
         return Ok(TagsStatus::NotDue);
     }
@@ -599,7 +606,7 @@ pub async fn refresh_oracle_tags<F: Into<Gating>>(
     Ok(TagsStatus::Refreshed(res))
 }
 
-/// (id, oracle_id, eligible) — Node `updateOracleIds` (250-row CASE batches).
+/// (`id`, `oracle_id`, eligible) — Node `updateOracleIds` (250-row CASE batches).
 fn update_oracle_ids(conn: &Connection, pairs: &[(String, Option<String>, Option<i64>)]) -> rusqlite::Result<()> {
     use rusqlite::types::Value as V;
     let clean: Vec<_> = pairs.iter().filter(|(id, o, e)| !id.is_empty() && (o.is_some() || e.is_some())).collect();
@@ -614,11 +621,11 @@ fn update_oracle_ids(conn: &Connection, pairs: &[(String, Option<String>, Option
         let mut p: Vec<V> = Vec::with_capacity(chunk.len() * 5);
         for (id, o, _) in chunk {
             p.push(V::Text(id.clone()));
-            p.push(o.clone().map(V::Text).unwrap_or(V::Null));
+            p.push(o.clone().map_or(V::Null, V::Text));
         }
         for (id, _, e) in chunk {
             p.push(V::Text(id.clone()));
-            p.push(e.map(V::Integer).unwrap_or(V::Null));
+            p.push(e.map_or(V::Null, V::Integer));
         }
         for (id, _, _) in chunk {
             p.push(V::Text(id.clone()));
@@ -743,6 +750,26 @@ async fn bulk_scan_default_cards(
     Ok(bulk)
 }
 
+/// Match one collection-response card back to its unresolved row (by
+/// scryfall id, then set|number, then name) and build its update triple.
+fn matched_collection_pair(
+    raw: &Value,
+    by_key: &HashMap<String, &Unresolved>,
+) -> Option<(String, Option<String>, Option<i64>)> {
+    let norm = normalize_card(raw, None);
+    let g = |k: &str| norm.get(k).map_or_default(js_string).to_lowercase();
+    let row = *by_key
+        .get(&format!("id:{}", raw.get("id").map_or_default(js_string).to_lowercase()))
+        .or_else(|| by_key.get(&format!("sn:{}|{}", g("set_id"), g("number"))))
+        .or_else(|| by_key.get(&format!("n:{}", g("name"))))?;
+    let oid = oracle_id_for_card(&norm).or_else(|| oracle_id_for_card(raw))?;
+    let elig = match norm.get("scryfall_search_eligible") {
+        Some(v) if !v.is_null() => v.as_i64(),
+        _ => default_search_eligible(&norm).or_else(|| default_search_eligible(raw)),
+    };
+    Some((row.id.clone(), Some(oid), elig))
+}
+
 /// scryfallApi.bulkFetchByIdentifier (default opts: sidecar-eligible) reduced
 /// to the oracle-id pairs backfillOracleIds keeps.
 async fn fetch_by_identifier(
@@ -773,19 +800,9 @@ async fn fetch_by_identifier(
             .await
             .map_err(|e| e.to_string())?;
         for raw in resp.as_ref().and_then(|v| v.get("data")).and_then(|v| v.as_array()).into_iter().flatten() {
-            let norm = normalize_card(raw, None);
-            let g = |k: &str| norm.get(k).map(js_string).unwrap_or_default().to_lowercase();
-            let row = by_key
-                .get(&format!("id:{}", raw.get("id").map(js_string).unwrap_or_default().to_lowercase()))
-                .or_else(|| by_key.get(&format!("sn:{}|{}", g("set_id"), g("number"))))
-                .or_else(|| by_key.get(&format!("n:{}", g("name"))));
-            let Some(row) = row else { continue };
-            let Some(oid) = oracle_id_for_card(&norm).or_else(|| oracle_id_for_card(raw)) else { continue };
-            let elig = match norm.get("scryfall_search_eligible") {
-                Some(v) if !v.is_null() => v.as_i64(),
-                _ => default_search_eligible(&norm).or_else(|| default_search_eligible(raw)),
-            };
-            out.push((row.id.clone(), Some(oid), elig));
+            if let Some(pair) = matched_collection_pair(raw, &by_key) {
+                out.push(pair);
+            }
         }
     }
     Ok(out)
@@ -812,15 +829,26 @@ pub struct MaintenanceResult {
     pub backfill: Result<BackfillResult, String>,
 }
 
+/// Node's console output for the tags step: one error line on failure, one
+/// summary line per successful refresh, silence on NotDue/Current.
+fn log_tags_status(tags: &Result<TagsStatus, String>) {
+    match tags {
+        Err(e) => tracing::error!("Oracle Tags refresh failed: {e}"),
+        Ok(TagsStatus::Refreshed(r)) => tracing::info!(
+            "Oracle Tags refreshed: {} tags, {} assignments (generation {}).",
+            r.tags,
+            r.assignments,
+            r.generation_id
+        ),
+        Ok(_) => {}
+    }
+}
+
 /// Node `runMaintenance` (callers serialize via the jobs-thread guard).
 pub async fn run_maintenance(conn: &Connection, http: &BulkHttp, scry: &Scry) -> MaintenanceResult {
     let now = now_ms();
     let tags = refresh_oracle_tags(conn, http, now, false).await;
-    if let Err(e) = &tags {
-        tracing::error!("Oracle Tags refresh failed: {e}");
-    } else if let Ok(TagsStatus::Refreshed(r)) = &tags {
-        tracing::info!("Oracle Tags refreshed: {} tags, {} assignments (generation {}).", r.tags, r.assignments, r.generation_id);
-    }
+    log_tags_status(&tags);
     let backfill = backfill_oracle_ids(conn, http, scry, now, false).await;
     if let Err(e) = &backfill {
         tracing::error!("oracle_id backfill failed: {e}");

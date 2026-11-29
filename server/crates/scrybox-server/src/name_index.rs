@@ -21,7 +21,7 @@
 //! - A snapshot is only honoured when its build-time `collection_read_revision`
 //!   equals the revision the caller reads in the *same* pinned read
 //!   transaction. `db.js` attaches unconditional AFTER INSERT/UPDATE/DELETE
-//!   triggers on card_cache bumping that counter, so equal revision ⟺ the
+//!   triggers on `card_cache` bumping that counter, so equal revision ⟺ the
 //!   rows the snapshot scanned are exactly the rows the query can see. A
 //!   snapshot for any other revision is `None` → plain scan.
 
