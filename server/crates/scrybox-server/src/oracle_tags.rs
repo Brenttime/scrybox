@@ -529,6 +529,20 @@ pub enum Gating {
     Force,
 }
 
+impl Gating {
+    /// Map the legacy `force: bool` flag (kept for the public bool-signature
+    /// wrappers that external tests still call) onto the enum form.
+    // INFALLIBLE: total mapping over bool, no failure mode.
+    #[expect(clippy::fn_params_excessive_bools, reason = "compat shim for the legacy bool parameter")]
+    pub fn from_force_flag(force: bool) -> Self {
+        if force {
+            Gating::Force
+        } else {
+            Gating::Respect
+        }
+    }
+}
+
 /// Atomically make `gid` the active tag generation: clear the old flag and
 /// set the new one inside one IMMEDIATE transaction, rolling back best-effort
 /// if either UPDATE fails.
@@ -558,9 +572,23 @@ pub enum TagsStatus {
 
 /// Node `refreshOracleTags`.
 ///
-/// `gating`: `Gating::Respect` honors the daily gate; `Gating::Force`
-/// always checks Scryfall.
+/// `force`: when true, ignore the daily gate and always check Scryfall.
+/// (Kept as `bool` because the integration tests in
+/// `tests/oracle_tags_jobs.rs` call this signature; internally it maps to
+/// [`Gating`] via [`Gating::from_force_flag`].)
+#[expect(clippy::fn_params_excessive_bools, reason = "legacy bool parameter kept for out-of-lane test callers")]
 pub async fn refresh_oracle_tags(
+    conn: &Connection,
+    http: &BulkHttp,
+    now: i64,
+    force: bool,
+) -> Result<TagsStatus, String> {
+    refresh_oracle_tags_gated(conn, http, now, Gating::from_force_flag(force)).await
+}
+
+/// [`refresh_oracle_tags`] taking an explicit [`Gating`] (the enum form
+/// preferred by the standards; the bool wrapper above delegates here).
+pub async fn refresh_oracle_tags_gated(
     conn: &Connection,
     http: &BulkHttp,
     now: i64,
@@ -838,7 +866,7 @@ fn log_tags_status(tags: &Result<TagsStatus, String>) {
 /// Node `runMaintenance` (callers serialize via the jobs-thread guard).
 pub async fn run_maintenance(conn: &Connection, http: &BulkHttp, scry: &Scry) -> MaintenanceResult {
     let now = now_ms();
-    let tags = refresh_oracle_tags(conn, http, now, Gating::Respect).await;
+    let tags = refresh_oracle_tags_gated(conn, http, now, Gating::Respect).await;
     log_tags_status(&tags);
     let backfill = backfill_oracle_ids(conn, http, scry, now, Gating::Respect).await;
     if let Err(e) = &backfill {
