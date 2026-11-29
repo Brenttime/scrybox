@@ -275,14 +275,14 @@ pub fn js_number(s: &str) -> Option<f64> {
             i += 1;
         }
         let s0 = i;
-        while i < b.len() && b[i].is_ascii_digit() {
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
         }
         if i == s0 {
             return None;
         }
     }
-    if i != b.len() {
+    if i != bytes.len() {
         return None;
     }
     let n: f64 = body.parse().ok()?;

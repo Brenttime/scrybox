@@ -236,7 +236,7 @@ fn collection_identifier(r: &SweepRow) -> Value {
 }
 
 /// `resp[key]` when it is a JSON array, else empty.
-fn response_items(resp: Option<&Value>, key: &str) -> &[Value] {
+fn response_items<'a>(resp: Option<&'a Value>, key: &str) -> &'a [Value] {
     resp.and_then(|v| v.get(key)).and_then(Value::as_array).map_or(&[], Vec::as_slice)
 }
 
