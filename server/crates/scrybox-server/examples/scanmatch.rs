@@ -48,7 +48,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             })
             .join()
         })
-        .map_err(|_| format!("round {round}: match_scan thread panicked"))?
+        .map_err(|payload| {
+            let msg = payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic payload".to_string());
+            format!("round {round}: match_scan thread panicked: {msg}")
+        })?
         .map_err(|e| format!("round {round}: match_scan: {}", e.0))?;
         let json = serde_json::to_string(&out)?;
         // Parity harnesses parse these lines verbatim from stdout, so emit
