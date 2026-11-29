@@ -140,6 +140,12 @@ fn finished_job_value(j: &DlJob) -> Value {
 }
 
 impl Drop for JobGuard {
+    // No `clear_poison()` here (unlike the pre-refactor twin): every access
+    // to CURRENT/LAST in this file goes through `LockExt::guard`, which
+    // recovers the inner value at acquisition instead of propagating the
+    // panic, so the lock can never stay poisoned. Re-adding a plain
+    // `.lock()`/`.lock().unwrap()` against CURRENT or LAST would break this
+    // — keep all access on `guard()`.
     fn drop(&mut self) {
         let mut cur = CURRENT.guard();
         if let Some(mut j) = cur.take() {
@@ -184,12 +190,22 @@ fn model_dir(st_model: Option<PathBuf>) -> Option<PathBuf> {
     st_model.or_else(cvscan::model_dir_pub)
 }
 
-/// An asset entry for the status JSON. Catalog entries (a `game`) carry
-/// `game` and `snapshot` interleaved exactly like the Node twin; plain
-/// model entries omit both. `present` is the exact-size check under `dir`.
-fn asset_value(dir: Option<&Path>, a: &Asset) -> Value {
+/// Which status list an asset belongs to. Catalog entries carry `game`
+/// and `snapshot` keys (even when null), model entries omit both — the
+/// caller decides by list membership, exactly like the Node twin, so a
+/// future catalog entry with `game: None` still emits both keys.
+#[derive(Clone, Copy)]
+enum AssetList {
+    Model,
+    Catalog,
+}
+
+/// An asset entry for the status JSON. `present` is the exact-size check
+/// under `dir`; `list` decides whether the `game`/`snapshot` keys appear,
+/// interleaved exactly like the Node twin.
+fn asset_value(dir: Option<&Path>, a: &Asset, list: AssetList) -> Value {
     let present = dir.is_some_and(|d| is_present(d, a));
-    let catalog = a.game.is_some();
+    let catalog = matches!(list, AssetList::Catalog);
     let mut e = Map::new();
     e.insert("name".into(), a.name.into());
     if catalog {
@@ -216,11 +232,11 @@ pub fn status(st_model: Option<&PathBuf>) -> Value {
     m.insert("license".into(), license());
     m.insert(
         "models".into(),
-        MODELS.iter().map(|a| asset_value(dir.as_deref(), a)).collect::<Vec<_>>().into(),
+        MODELS.iter().map(|a| asset_value(dir.as_deref(), a, AssetList::Model)).collect::<Vec<_>>().into(),
     );
     m.insert(
         "catalogs".into(),
-        CATALOGS.iter().map(|a| asset_value(dir.as_deref(), a)).collect::<Vec<_>>().into(),
+        CATALOGS.iter().map(|a| asset_value(dir.as_deref(), a, AssetList::Catalog)).collect::<Vec<_>>().into(),
     );
     m.insert("progress".into(), state());
     m.insert("last".into(), last_result());
@@ -336,7 +352,7 @@ async fn fetch_asset(dir: &Path, a: &'static Asset, on_progress: impl FnMut(u64)
                     .header(header::USER_AGENT, HeaderValue::from_static("Mozilla/5.0"))
                     .body(String::new())
                     .map_err(|e| e.to_string())?;
-                let res = dl_client().request(req).await.map_err(|e| e.to_string())?;
+                let res = dl_client()?.request(req).await.map_err(|e| e.to_string())?;
                 let status = res.status();
                 if status.is_redirection() {
                     if let Some(loc) = res.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) {
@@ -401,23 +417,28 @@ type DlClient = hyper_util::client::legacy::Client<
     String,
 >;
 
-fn dl_client() -> &'static DlClient {
+fn dl_client() -> Result<&'static DlClient, String> {
     use std::sync::OnceLock;
-    static C: OnceLock<DlClient> = OnceLock::new();
-    C.get_or_init(|| {
-        let roots = hyper_rustls::HttpsConnectorBuilder::new().with_native_roots();
-        let https = roots
-            // INFALLIBLE: the image ships ca-certificates, so native roots
-            // always load; their absence breaks every HTTPS leg equally
-            // (startup failure, not a per-request error).
-            .expect("native roots")
-            .https_or_http()
-            .enable_http1()
-            .build();
-        hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-            .pool_max_idle_per_host(2)
-            .build(https)
-    })
+    static C: OnceLock<Result<DlClient, String>> = OnceLock::new();
+    C.get_or_init(build_dl_client).as_ref().map_err(Clone::clone)
+}
+
+/// Build the HTTPS client used for admin downloads. Loading native roots
+/// genuinely fails when no trust store is present (slim/derived images,
+/// `/etc/ssl` bind-mounted away, or a bad `SSL_CERT_*` override), and the
+/// client is a lazy `OnceLock` first built on the first admin download —
+/// not at startup — so the failure is reported as a job error rather than
+/// panicking the spawned task.
+fn build_dl_client() -> Result<DlClient, String> {
+    let https = hyper_rustls::HttpsConnectorBuilder::new()
+        .with_native_roots()
+        .map_err(|e| format!("no TLS trust store available: {e}"))?
+        .https_or_http()
+        .enable_http1()
+        .build();
+    Ok(hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+        .pool_max_idle_per_host(2)
+        .build(https))
 }
 
 // ---------------------------------------------------------------------------
@@ -582,10 +603,17 @@ fn scan_index_refresh(force: ForceRescan) -> Response {
     }
     let force = matches!(force, ForceRescan::Yes);
     tokio::spawn(async move {
-        // IGNORED: run_now records its own failures into the nightly status
-        // the admin polls; the spawn carries no caller to report to.
+        // IGNORED: a real refresh failure is recorded by `run_now` into the
+        // nightly status the admin polls, and the spawn has no caller to
+        // report to. The early returns (`already running`, missing data
+        // dir) are NOT recorded there, so they are logged here — and an
+        // "already running" rejection is a double-click, not a warning.
         if let Err(e) = crate::scan_engine::nightly::run_now(force, "admin").await {
-            tracing::warn!("scan-index refresh failed: {e}");
+            if e == "a scan-index refresh is already running" {
+                tracing::debug!("scan-index refresh already running: {e}");
+            } else {
+                tracing::warn!("scan-index refresh failed: {e}");
+            }
         }
     });
     json_response(StatusCode::ACCEPTED, &crate::scan_engine::nightly::status_json())
