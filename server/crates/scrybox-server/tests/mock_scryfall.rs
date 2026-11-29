@@ -23,23 +23,21 @@ type CollectionGenerator = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 /// A failed `Result` inside the mock means the harness built a broken
 /// fixture — the same programmer error `unwrap()` reports. Panicking aborts
 /// the running test; no production path ever reaches these helpers.
-// INFALLIBLE: reached only from test-harness code; a panic here is the
-// harness reporting a broken fixture (RUST-STANDARDS tests policy).
+#[track_caller]
 fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     result.expect("mock_scryfall fixture")
 }
 
 /// The scripted `statuses` lookup must carry an entry for the served hit;
 /// absence means the test under-scripted its responses.
-// INFALLIBLE: reached only from test-harness code; a panic here is the
-// harness reporting a broken fixture (RUST-STANDARDS tests policy).
+#[track_caller]
 fn given<T>(option: Option<T>) -> T {
     option.expect("mock_scryfall script")
 }
 
-/// Lock one of the mock's in-process mutexes.
-// INFALLIBLE: these mutexes guard in-process stub state only; nothing
-// user-controlled runs while they are held, so they can never be poisoned.
+/// Lock one of the mock's in-process mutexes. A poisoned mutex here means a
+/// previous test panicked while holding it — a red suite either way.
+#[track_caller]
 fn shared<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("mock_scryfall stub lock")
 }
@@ -252,10 +250,17 @@ pub fn raw_card(id: &str, name: &str, set: &str, number: &str, usd: Option<f64>)
 
 #[test]
 fn harness_self_check() {
-    // This file is shared via `#[path]` from ~20 test crates AND compiled as
+    // This file is shared via `#[path]` from ~14 test crates AND compiled as
     // its own (consumer-less) test target. Touch the exported helpers here so
     // the standalone build keeps them honestly alive and the shape they
-    // promise stays pinned in every compilation.
+    // promise stays pinned in every compilation. The self-check itself only
+    // makes sense once, in the standalone target: when included via
+    // `#[path]`, module_path!() carries the consumer crate's prefix, so the
+    // duplicate runs are skipped (the references above still keep the
+    // helpers dead_code-clean in every target).
+    if module_path!().contains("::") {
+        return;
+    }
     let card = raw_card("abc123", "Test Card", "10e", "1", Some(1.5));
     assert_eq!(card["id"], "abc123");
     assert_eq!(card["name"], "Test Card");
