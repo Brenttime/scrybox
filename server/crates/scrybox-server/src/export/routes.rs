@@ -2,6 +2,7 @@
 //! attachment response (ETag/304/gzip) writers.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use axum::{
     body::Body,
@@ -29,7 +30,7 @@ use super::{
 /// normalJson — mounted before the gate, so /api/export's POST cap.
 const NORMAL_BODY_LIMIT: usize = 1024 * 1024;
 
-/// routes/importExport.js EXPORT_SELECT — kept verbatim (same plan ⇒ same
+/// routes/importExport.js `EXPORT_SELECT` — kept verbatim (same plan ⇒ same
 /// unordered result on the same DB for the full-collection read).
 const EXPORT_SELECT: &str = "
       SELECT
@@ -60,6 +61,67 @@ const EXPORT_SELECT: &str = "
 // ---------------------------------------------------------------------------
 // JS value helpers local to this group
 // ---------------------------------------------------------------------------
+
+/// The destructuring `const { format = 'csv', ecosystem = 'internal' } =
+/// req.query` keeps `ecosystem` only when JS-truthy: arrays/objects are
+/// truthy, an empty string falls through to the format fallback.
+fn eco_is_selected(eco_val: &QsVal) -> bool {
+    match eco_val {
+        QsVal::Scalar(s) => !s.is_empty(),
+        QsVal::Array(_) | QsVal::Obj | QsVal::Missing => true,
+    }
+}
+
+/// sendExport's branch test: `String(format).toLowerCase() === 'json'`.
+fn fmt_is_json(fmt_val: &QsVal) -> bool {
+    match fmt_val {
+        QsVal::Scalar(s) => s.to_lowercase() == "json",
+        QsVal::Array(a) => a.join(",").to_lowercase() == "json",
+        QsVal::Obj | QsVal::Missing => false, // '[object object]' / absent
+    }
+}
+
+/// GET /api/export's targetFormat: the selected ecosystem, else a non-empty
+/// format, else `'internal'`.
+fn get_target_format(eco_val: &QsVal, fmt_val: &QsVal) -> String {
+    if eco_is_selected(eco_val) {
+        match eco_val {
+            QsVal::Scalar(s) => s.to_lowercase(),
+            _ => "internal".into(),
+        }
+    } else {
+        match fmt_val {
+            QsVal::Scalar(s) if !s.is_empty() => s.to_lowercase(),
+            _ => "internal".into(),
+        }
+    }
+}
+
+/// `entryIds = [...new Set(ids.map(Number).filter(Number.isInteger))]` —
+/// dedup keys are the JS `String(num)` forms, matching the Set-of-strings.
+fn dedup_entry_ids(ids: &[Value]) -> Vec<Value> {
+    let mut entry_ids = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for id in ids {
+        let Some(n) = js_number_as_f64(id) else { continue };
+        if !n.is_finite() || n.fract() != 0.0 {
+            continue; // Number.isInteger
+        }
+        let key = js_string(&num_out(n));
+        if seen.insert(key) {
+            entry_ids.push(num_out(n));
+        }
+    }
+    entry_ids
+}
+
+/// SB011 / `clippy::fn_params_excessive_bools`: the export body kind,
+/// replacing `send_export`'s `is_json: bool` parameter (enum over bool).
+#[derive(Clone, Copy)]
+enum ExportBodyKind {
+    Json,
+    Csv,
+}
 
 
 // ---------------------------------------------------------------------------
@@ -108,7 +170,7 @@ fn export_rows_blocking(
             // filtering: serde_json's preserve_order Map::remove is
             // swap_remove-based and would shuffle the surviving keys.
             let mut resolved = Map::new();
-            for (k, v) in row.iter() {
+            for (k, v) in row {
                 if matches!(
                     k.as_str(),
                     "entry_id" | "price_trend" | "price_normal" | "price_holofoil"
@@ -125,7 +187,7 @@ fn export_rows_blocking(
                 .insert("price_normal".into(), price_normal.unwrap_or(Value::Null));
             card_input
                 .insert("price_holofoil".into(), price_holofoil.unwrap_or(Value::Null));
-            for (k, v) in resolved.iter() {
+            for (k, v) in &resolved {
                 card_input.insert(k.clone(), v.clone());
             }
             let mut out = resolved;
@@ -184,30 +246,33 @@ fn send_export_bytes(
 fn send_export(
     headers: &HeaderMap,
     rows: &[Map<String, Value>],
-    is_json: bool,
+    kind: ExportBodyKind,
     target_format: &str,
     base: &str,
 ) -> Response {
-    if is_json {
-        let body = serde_json::to_vec(&Value::Array(
-            rows.iter().cloned().map(Value::Object).collect(),
-        ))
-        // INFALLIBLE: serializing a serde_json::Value (string keys only) cannot fail
-        .expect("Value serializes");
-        send_export_bytes(
-            headers,
-            body,
-            "application/json; charset=utf-8",
-            format!("attachment; filename={base}_{target_format}.json"),
-        )
-    } else {
-        let csv = generate_export_csv(rows, target_format);
-        send_export_bytes(
-            headers,
-            csv.into_bytes(),
-            "text/csv; charset=utf-8",
-            format!("attachment; filename={base}_{target_format}.csv"),
-        )
+    match kind {
+        ExportBodyKind::Json => {
+            let body = serde_json::to_vec(&Value::Array(
+                rows.iter().cloned().map(Value::Object).collect(),
+            ))
+            // INFALLIBLE: serializing a serde_json::Value (string keys only) cannot fail
+            .expect("Value serializes");
+            send_export_bytes(
+                headers,
+                body,
+                "application/json; charset=utf-8",
+                format!("attachment; filename={base}_{target_format}.json"),
+            )
+        }
+        ExportBodyKind::Csv => {
+            let csv = generate_export_csv(rows, target_format);
+            send_export_bytes(
+                headers,
+                csv.into_bytes(),
+                "text/csv; charset=utf-8",
+                format!("attachment; filename={base}_{target_format}.csv"),
+            )
+        }
     }
 }
 
@@ -245,11 +310,7 @@ pub async fn route_export(State(st): State<AppState>, req: Request) -> Response 
         QsVal::Missing => QsVal::Scalar("csv".into()),
         v => v,
     };
-    let eco_selected = match &eco_val {
-        QsVal::Scalar(s) => !s.is_empty(),
-        QsVal::Array(_) | QsVal::Obj => true, // [] / {} are truthy in JS
-        QsVal::Missing => true,                // destructuring default 'internal'
-    };
+    let eco_selected = eco_is_selected(&eco_val);
     if !eco_selected {
         // targetFormat falls through to `format || 'internal'` — an array/
         // object format would crash the same way.
@@ -268,24 +329,9 @@ pub async fn route_export(State(st): State<AppState>, req: Request) -> Response 
         }
         return replay_get(st, &headers, "/api/export", query).await;
     }
-    let target_format = if eco_selected {
-        match &eco_val {
-            QsVal::Scalar(s) => s.to_lowercase(),
-            _ => "internal".into(),
-        }
-    } else {
-        match &fmt_val {
-            QsVal::Scalar(s) if !s.is_empty() => s.to_lowercase(),
-            _ => "internal".into(),
-        }
-    };
+    let target_format = get_target_format(&eco_val, &fmt_val);
     // sendExport's branch test is String(format).toLowerCase() === 'json'.
-    let is_json = match &fmt_val {
-        QsVal::Scalar(s) => s.to_lowercase() == "json",
-        QsVal::Array(a) => a.join(",").to_lowercase() == "json",
-        QsVal::Obj => false, // '[object object]'
-        QsVal::Missing => false,
-    };
+    let kind = if fmt_is_json(&fmt_val) { ExportBodyKind::Json } else { ExportBodyKind::Csv };
 
     let db = pool;
     let uid = user.id;
@@ -302,7 +348,7 @@ pub async fn route_export(State(st): State<AppState>, req: Request) -> Response 
         Err(_) if st.cfg.node_upstream.is_empty() => return crate::collection_writes::internal_error(),
         _ => return replay_get(st, &headers, "/api/export", query).await,
     };
-    send_export(&headers, &rows, is_json, &target_format, "scrybox_collection")
+    send_export(&headers, &rows, kind, &target_format, "scrybox_collection")
 }
 
 // ---------------------------------------------------------------------------
@@ -335,32 +381,16 @@ pub async fn route_export_post(State(st): State<AppState>, req: Request) -> Resp
 
     // if (!Array.isArray(body.entry_ids) || body.entry_ids.length === 0 ||
     //     body.entry_ids.length > 200000 || !Number.isInteger(body.entry_ids.length))
-    let ids_early = match body_obj.get("entry_ids") {
-        Some(Value::Array(a)) if !a.is_empty() && a.len() <= 200000 => Some(a.clone()),
-        _ => None,
-    };
-    let ids = match ids_early {
-        Some(a) => a,
-        None => {
+    let ids = match body_obj.get("entry_ids") {
+        Some(Value::Array(a)) if !a.is_empty() && a.len() <= 200_000 => a.clone(),
+        _ => {
             let mut m = Map::new();
             m.insert("error".into(), Value::String("entry_ids must be a non-empty array".into()));
             return crate::precons::json_response(StatusCode::BAD_REQUEST, &m);
         }
     };
     // entryIds = [...new Set(ids.map(Number).filter(Number.isInteger))]
-    let mut entry_ids: Vec<Value> = Vec::new();
-    let mut seen: HashMap<String, ()> = HashMap::new();
-    for id in &ids {
-        let n = js_number_as_f64(id);
-        let Some(n) = n else { continue };
-        if !n.is_finite() || n.fract() != 0.0 {
-            continue; // Number.isInteger
-        }
-        let key = js_string(&num_out(n));
-        if seen.insert(key, ()).is_none() {
-            entry_ids.push(num_out(n));
-        }
-    }
+    let entry_ids = dedup_entry_ids(&ids);
     if entry_ids.is_empty() {
         let mut m = Map::new();
         m.insert("error".into(), Value::String("entry_ids must be integers".into()));
@@ -369,7 +399,11 @@ pub async fn route_export_post(State(st): State<AppState>, req: Request) -> Resp
 
     // format default 'csv'; targetFormat = String(ecosystem || 'internal')
     let fmt = body_obj.get("format").cloned().unwrap_or(Value::String("csv".into()));
-    let is_json = js_string(&fmt).to_lowercase() == "json";
+    let kind = if js_string(&fmt).to_lowercase() == "json" {
+        ExportBodyKind::Json
+    } else {
+        ExportBodyKind::Csv
+    };
     let target_format = match body_obj.get("ecosystem") {
         Some(v) if truthy(v) => js_string(v).to_lowercase(),
         _ => "internal".into(),
@@ -388,6 +422,6 @@ pub async fn route_export_post(State(st): State<AppState>, req: Request) -> Resp
         Err(_) if st.cfg.node_upstream.is_empty() => return crate::collection_writes::internal_error(),
         _ => return replay_post(st, &headers, "/api/export", &body_req).await,
     };
-    send_export(&headers, &rows, is_json, &target_format, "scrybox_view")
+    send_export(&headers, &rows, kind, &target_format, "scrybox_view")
 }
 

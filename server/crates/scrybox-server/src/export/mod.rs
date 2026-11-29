@@ -3,25 +3,25 @@
 //! utils/csvMappers, utils/priceHelpers legs).
 //!
 //!   GET  /api/export?format=&ecosystem=     whole collection as CSV/JSON
-//!   POST /api/export {entry_ids,...}        "current view" subset
+//!   POST /api/export {`entry_ids`,...}      "current view" subset
 //!   POST /api/import {format,data}          CSV/JSON payload → collection
 //!
 //! Byte-parity surface (BRIEF rule 1): the CSV/JSON attachment bytes
 //! themselves, `Content-Type` (express `res.send` appends charset=utf-8 to
 //! the header sendExport sets), `Content-Disposition`, Express's default
-//! body ETag (+ 304 replay) and the JSON key ORDER of the /import replies.
+//! body `ETag` (+ 304 replay) and the JSON key ORDER of the /import replies.
 //!
 //! Node quirks ported VERBATIM (they are the contract; all were re-derived
 //! from the running container, not from the file's comments):
 //!   * exportRows drops `entry_id`, `price_trend`, `price_normal` and
 //!     `price_holofoil` from every row (destructure-rest, order PRESERVED —
-//!     serde_json's Map::remove is swap_remove, so we filter-construct);
+//!     `serde_json`'s `Map::remove` is `swap_remove`, so we filter-construct);
 //!     `market_price` is appended LAST.
 //!   * resolveCardPrice (utils/priceHelpers.js) is proxy-first: `is_proxy`
 //!     TRUTHY → 0 regardless of prices; else Holofoil/Normal pick their
 //!     per-printing price when `!== null && > 0`; else `price_trend || 0`.
 //!     It NEVER returns undefined — the JSON export always carries
-//!     market_price. The internal CSV strategy reads
+//!     `market_price`. The internal CSV strategy reads
 //!     `price_trend || market_price || 0` on the destructured rows, so the
 //!     resolved number wins there too.
 //!   * Import validation reads fields straight off the parsed item — for
@@ -41,11 +41,11 @@
 //!     then each header/value runs `replace(/^"|"$/g,'')` — a no-op after
 //!     quote consumption but ported anyway.
 //!   * `lookup` (the Scryfall identifier) reads `item.set_code||item.set_id`
-//!     and `item.collector_number||item.number` — snake_case only.
+//!     and `item.collector_number||item.number` — `snake_case` only.
 //!
 //! Forward policy: any answer whose bytes Node could not produce identically
 //! from the Rust side replays the WHOLE untouched request to Node BEFORE any
-//! local write — a SQLite error on the card_cache probe/tx (the sqlite3
+//! local write — a SQLite error on the `card_cache` probe/tx (the sqlite3
 //! error text is driver-specific), a Scryfall client error from the shared
 //! bulk resolver, a body value Node's driver would reject at bind time, and
 //! the JSON-mode `JSON.parse(data)` failure (V8's message text is
@@ -89,7 +89,7 @@ fn orf(item: &Map<String, Value>, keys: &[&str], fallback: Value) -> Value {
     fallback
 }
 
-/// `String(v)` where a MISSING property is 'undefined' (js_string renders
+/// `String(v)` where a MISSING property is 'undefined' (`js_string` renders
 /// the present-value forms; undefined has no Value).
 fn js_to_string_opt(v: Option<&Value>) -> String {
     match v {
@@ -115,46 +115,46 @@ fn js_parse_int_str(v: &Value) -> Option<i64> {
 /// `parseFloat(s) || 0` for the (unused-in-the-write-path) CSV strategy.
 fn js_parse_float(v: &str) -> Option<f64> {
     let t = v.trim_start();
-    let b = t.as_bytes();
-    let mut i = 0usize;
-    let neg = i < b.len() && b[i] == b'-';
-    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-        i += 1;
+    let bytes = t.as_bytes();
+    let mut pos = 0usize;
+    let neg = pos < bytes.len() && bytes[pos] == b'-';
+    if pos < bytes.len() && (bytes[pos] == b'+' || bytes[pos] == b'-') {
+        pos += 1;
     }
-    if t[i..].starts_with("Infinity") {
+    if t[pos..].starts_with("Infinity") {
         return Some(if neg { f64::NEG_INFINITY } else { f64::INFINITY });
     }
-    let d0 = i;
-    let mut end = i;
-    while end < b.len() && (b[end] as char).is_ascii_digit() {
+    let d0 = pos;
+    let mut end = pos;
+    while end < bytes.len() && (bytes[end] as char).is_ascii_digit() {
         end += 1;
     }
-    if end < b.len() && b[end] == b'.' {
+    if end < bytes.len() && bytes[end] == b'.' {
         let dot = end;
         end += 1;
         let f0 = end;
-        while end < b.len() && (b[end] as char).is_ascii_digit() {
+        while end < bytes.len() && (bytes[end] as char).is_ascii_digit() {
             end += 1;
         }
         if end == f0 && end == dot + 1 && dot == d0 {
             end = dot;
         }
     }
-    if end == d0 && (end == d0) {
+    if end == d0 {
         // no digits after optional sign
         return None;
     }
-    if end < b.len() && (b[end] | 0x20) == b'e' {
-        let mut e = end + 1;
-        if e < b.len() && (b[e] == b'+' || b[e] == b'-') {
-            e += 1;
+    if end < bytes.len() && (bytes[end] | 0x20) == b'e' {
+        let mut expo = end + 1;
+        if expo < bytes.len() && (bytes[expo] == b'+' || bytes[expo] == b'-') {
+            expo += 1;
         }
-        let e0 = e;
-        while e < b.len() && (b[e] as char).is_ascii_digit() {
-            e += 1;
+        let expo_start = expo;
+        while expo < bytes.len() && (bytes[expo] as char).is_ascii_digit() {
+            expo += 1;
         }
-        if e > e0 {
-            end = e;
+        if expo > expo_start {
+            end = expo;
         }
     }
     if end == 0 {
@@ -162,17 +162,17 @@ fn js_parse_float(v: &str) -> Option<f64> {
     }
     // V8 accepts the '.5' / '5.' / '5.e3' StrUnsignedDecimalLiteral shapes
     // Rust's parse rejects — normalise before handing it over.
-    let mut s = t[..end].to_string();
-    if s.starts_with('.') {
-        s.insert(0, '0');
+    let mut literal = t[..end].to_string();
+    if literal.starts_with('.') {
+        literal.insert(0, '0');
     }
-    if s.contains(".e") || s.contains(".E") {
-        s = s.replace(".e", ".0e").replace(".E", ".0E");
+    if literal.contains(".e") || literal.contains(".E") {
+        literal = literal.replace(".e", ".0e").replace(".E", ".0E");
     }
-    if let Some(stripped) = s.strip_suffix('.') {
-        s = stripped.to_string();
+    if let Some(stripped) = literal.strip_suffix('.') {
+        literal = stripped.to_string();
     }
-    s.parse::<f64>().ok()
+    literal.parse::<f64>().ok()
 }
 
 
@@ -214,7 +214,7 @@ async fn replay_get(st: AppState, headers: &HeaderMap, path: &str, query: Option
         None => path.to_string(),
     };
     let mut rb = Request::builder().method(Method::GET).uri(uri);
-    for (k, v) in headers.iter() {
+    for (k, v) in headers {
         if k != axum::http::header::CONTENT_LENGTH {
             rb = rb.header(k, v);
         }
@@ -230,7 +230,7 @@ async fn replay_post(
     body: &Value,
 ) -> Response {
     let mut rb = Request::builder().method(Method::POST).uri(path);
-    for (k, v) in headers.iter() {
+    for (k, v) in headers {
         if k != axum::http::header::CONTENT_LENGTH {
             rb = rb.header(k, v);
         }
@@ -244,9 +244,6 @@ async fn replay_post(
 // ---------------------------------------------------------------------------
 // GET /api/export
 // ---------------------------------------------------------------------------
-
-/// GET /api/export — routes/importExport.js GET /export.
-
 
 /// `String(item.game ?? '')` — ?? folds null AND undefined to ''.
 fn str_or_empty_coalesce(v: Option<&Value>) -> String {
@@ -283,16 +280,15 @@ pub(crate) fn node_sqlite_message(e: &rusqlite::Error) -> String {
         rusqlite::Error::SqliteFailure(f, msg) => {
             let primary = (f.extended_code & 0xff) as usize;
             let name = NAMES.get(primary).copied().unwrap_or("SQLITE_ERROR");
-            let text = match msg {
-                Some(m) => m.clone(),
-                // SAFETY: sqlite3_errstr returns a pointer to a static, NUL-terminated
-                // English message owned by SQLite for any result code; it is never freed.
-                None => unsafe {
-                    std::ffi::CStr::from_ptr(rusqlite::ffi::sqlite3_errstr(f.extended_code))
-                        .to_string_lossy()
-                        .into_owned()
-                },
-            };
+            let text = msg.clone().unwrap_or_else(|| {
+                // SAFETY: sqlite3_errstr returns a pointer to a static,
+                // NUL-terminated English message owned by SQLite for any
+                // result code.
+                let msg_ptr = unsafe { rusqlite::ffi::sqlite3_errstr(f.extended_code) };
+                // SAFETY: msg_ptr is the static, NUL-terminated message
+                // documented above; it is never freed.
+                unsafe { std::ffi::CStr::from_ptr(msg_ptr) }.to_string_lossy().into_owned()
+            });
             format!("{name}: {text}")
         }
         other => format!("SQLITE_ERROR: {other}"),
@@ -306,9 +302,9 @@ pub(crate) fn node_sqlite_message(e: &rusqlite::Error) -> String {
 pub(crate) fn node_bind(v: &Value) -> SqlValue {
     match v {
         Value::Null => SqlValue::Null,
-        Value::Bool(b) => SqlValue::Integer(*b as i64),
+        Value::Bool(b) => SqlValue::Integer(i64::from(*b)),
         Value::Number(n) => match n.as_i64() {
-            Some(i) if i >= i32::MIN as i64 && i <= i32::MAX as i64 => SqlValue::Integer(i),
+            Some(i) if i32::try_from(i).is_ok() => SqlValue::Integer(i),
             _ => SqlValue::Real(n.as_f64().unwrap_or(f64::NAN)),
         },
         Value::String(s) => SqlValue::Text(s.clone()),
@@ -382,7 +378,7 @@ mod tests {
     fn js_number_edge_forms() {
         assert_eq!(js_number_as_f64(&Value::String("0x1f".into())), Some(31.0));
         assert_eq!(js_number_as_f64(&Value::String(" 5 ".into())), Some(5.0));
-        assert_eq!(js_number_as_f64(&Value::String("".into())), Some(0.0));
+        assert_eq!(js_number_as_f64(&Value::String(String::new())), Some(0.0));
         assert_eq!(js_number_as_f64(&Value::String("a".into())), None);
         assert_eq!(js_number_as_f64(&Value::Array(vec![Value::from(7)])), Some(7.0));
         assert_eq!(js_number_as_f64(&Value::Array(vec![])), Some(0.0));

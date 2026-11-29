@@ -43,7 +43,7 @@ const BATCH: usize = 75;
 // JS-string primitives (limitedMana.js works on raw JS strings)
 // ---------------------------------------------------------------------------
 
-/// JS WhiteSpace ∪ LineTerminator for `String.prototype.trim` — notably
+/// JS `WhiteSpace` ∪ `LineTerminator` for `String.prototype.trim` — notably
 /// INCLUDES U+FEFF and EXCLUDES U+0085, unlike Rust's `char::is_whitespace`.
 fn is_js_ws(c: char) -> bool {
     matches!(
@@ -161,8 +161,7 @@ fn deck_qty_re() -> &'static regex::Regex {
         // the four line terminators; the regex crate's leftmost-first
         // preference order matches the JS backtracking engine's.
         regex::Regex::new(&format!(
-            r"(?i)\A([0-9]{{1,3}}){ws}*x?{ws}+([^\n\r\x{{2028}}\x{{2029}}]+)\z",
-            ws = JS_WS_CLASS
+            r"(?i)\A([0-9]{{1,3}}){JS_WS_CLASS}*x?{JS_WS_CLASS}+([^\n\r\x{{2028}}\x{{2029}}]+)\z",
         ))
         // INFALLIBLE: static regex literal, compiled once and exercised by unit tests (format! only splices the constant JS_WS_CLASS)
         .expect("static regex")
@@ -174,8 +173,7 @@ fn set_code_re() -> &'static regex::Regex {
     R.get_or_init(|| {
         // /\s+\([A-Z0-9]{2,6}\)\s*[\w-]*\s*$/i — JS \w is ASCII [0-9A-Za-z_].
         regex::Regex::new(&format!(
-            r"(?i){ws}+\(([A-Za-z0-9]{{2,6}})\){ws}*([0-9A-Za-z_-]*){ws}*\z",
-            ws = JS_WS_CLASS
+            r"(?i){JS_WS_CLASS}+\(([A-Za-z0-9]{{2,6}})\){JS_WS_CLASS}*([0-9A-Za-z_-]*){JS_WS_CLASS}*\z",
         ))
         // INFALLIBLE: static regex literal, compiled once and exercised by unit tests (format! only splices the constant JS_WS_CLASS)
         .expect("static regex")
@@ -187,7 +185,7 @@ fn foil_re() -> &'static regex::Regex {
     R.get_or_init(|| {
         // /\s+\*[^*]+\*\s*$/
         // INFALLIBLE: static regex literal, compiled once and exercised by unit tests (format! only splices the constant JS_WS_CLASS)
-        regex::Regex::new(&format!(r"{ws}+\*[^*]+\*{ws}*\z", ws = JS_WS_CLASS)).expect("static regex")
+        regex::Regex::new(&format!(r"{JS_WS_CLASS}+\*[^*]+\*{JS_WS_CLASS}*\z")).expect("static regex")
     })
 }
 
@@ -340,7 +338,7 @@ enum BasicFold {
     NotBasic,
 }
 
-/// Front-face-first type_line verdict: does the effective type line contain
+/// Front-face-first `type_line` verdict: does the effective type line contain
 /// the word `Land` (Node's single shared `isLand` test for both folds).
 #[derive(Clone, Copy)]
 enum FaceKind {
@@ -582,12 +580,11 @@ pub async fn handle(
     };
     let entries = match decklist_gate(&text) {
         Ok(entries) => entries,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
 
-    let (found, not_found) = match resolve_entries(&st.scry, &entries).await {
-        Some(pair) => pair,
-        None => return lookup_failed(),
+    let Some((found, not_found)) = resolve_entries(&st.scry, &entries).await else {
+        return lookup_failed();
     };
     let cards = matched_cards(&entries, &found);
 
@@ -616,25 +613,27 @@ fn upload_too_large_413() -> Response {
 
 /// The route's own input gates: 413 >20000 UTF-16 units, 400 no entries,
 /// 400 >120 distinct. Err = the exact Node answer for the failed gate.
-fn decklist_gate(text: &str) -> Result<Vec<DeckEntry>, Response> {
+/// Boxed: `Response` is a large future; keep the `Result` word-sized
+/// (`clippy::result_large_err` — single private caller unpacks with `*res`).
+fn decklist_gate(text: &str) -> Result<Vec<DeckEntry>, Box<Response>> {
     if text.encode_utf16().count() > 20000 {
-        return Err(json_response(
+        return Err(Box::new(json_response(
             StatusCode::PAYLOAD_TOO_LARGE,
             &json!({ "error": "Decklist is too long" }),
-        ));
+        )));
     }
     let entries = parse_decklist(text);
     if entries.is_empty() {
-        return Err(json_response(
+        return Err(Box::new(json_response(
             StatusCode::BAD_REQUEST,
             &json!({ "error": "No cards found in the list" }),
-        ));
+        )));
     }
     if entries.len() > 120 {
-        return Err(json_response(
+        return Err(Box::new(json_response(
             StatusCode::BAD_REQUEST,
             &json!({ "error": "Too many distinct cards (max 120)" }),
-        ));
+        )));
     }
     Ok(entries)
 }
