@@ -8,7 +8,7 @@
 //!
 //! Performance model: the serialized response (raw + gzip) is cached keyed by
 //! the `collection_read_revision` trigger counter — Node owns writes and the
-//! triggers bump the counter on every collection/card_cache change, so a
+//! triggers bump the counter on every `collection`/`card_cache` change, so a
 //! cached entry is dropped as soon as any write lands.
 
 use std::{
@@ -29,11 +29,14 @@ use axum::{
     response::Response,
 };
 use bytes::Bytes;
-use rusqlite::{types::ValueRef, Row};
+use rusqlite::Row;
+use rusqlite::types::ValueRef;
 use serde_json::{Map, Number, Value};
 
+use crate::auth;
+use crate::db::DbPool;
 use crate::poison::LockExt;
-use crate::{auth, db::DbPool, AppState};
+use crate::AppState;
 
 /// Process boot id, formatted the way Node's `Date.now().toString(36)`.
 fn boot_id() -> &'static str {
@@ -59,8 +62,9 @@ fn to_base36(mut n: u64) -> String {
     String::from_utf8(out).expect("base36 digits are ASCII")
 }
 
-/// W/"col-{boot}-{rev}-{user}-{qh}" — same shape as utils/collectionEtag.js.
-/// `qh_input` is what Node hashes: the originalUrl sliced after the first
+/// W/"col-{boot}-{rev}-{user}-{qh}" — same shape as
+/// `utils/collectionEtag.js`. `qh_input` is what Node hashes: the
+/// `originalUrl` sliced after the first
 /// '?' (the whole URL when there is no '?').
 fn collection_etag(rev: i64, user_id: i64, qh_input: &str) -> String {
     use sha1::{Digest, Sha1};
@@ -71,8 +75,8 @@ fn collection_etag(rev: i64, user_id: i64, qh_input: &str) -> String {
     format!("W/\"col-{}-{rev}-{user_id}-{qh}\"", boot_id())
 }
 
-/// Express's *default* ETag, i.e. what `res.json()` stamps on every response
-/// the route does not tag itself (the `etag` npm package, weak form):
+/// Express's *default* ETag, what `res.json()` stamps on every response
+/// the route does not tag itself (the etag npm package, weak form):
 /// `W/"{byteLength:hex}-{base64(sha1(body))[0..27]}"`. Reproduced exactly so a
 /// conditional GET on an untagged path (notably the ~27 MB unpaginated read)
 /// can be answered 304 from the cache instead of shipping the body.
@@ -117,7 +121,7 @@ pub struct CollectionParams {
     alloc: bool,
     count_zero: bool,
     /// Raw (percent-encoded) query string, as the client sent it — hashed for
-    /// the ETag exactly like Node hashes req.originalUrl.
+    /// the ETag exactly like Node hashes `req.originalUrl`.
     qs: String,
 }
 
@@ -132,7 +136,7 @@ pub fn parse_params(user_id: i64, raw_query: Option<&str>) -> CollectionParams {
         .unwrap_or_default();
     let first = |k: &str| pairs.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone());
 
-    let is_trade = first("is_trade").map(|v| if v == "true" || v == "1" { 1 } else { 0 });
+    let is_trade = first("is_trade").map(|v| i64::from(v == "true" || v == "1"));
     let card_id = first("card_id").filter(|v| !v.is_empty());
     let paginated = pairs.iter().any(|(k, _)| k == "limit" || k == "offset");
     // Math.min(2000, Math.max(1, parseInt(limit,10) || 100))
@@ -147,8 +151,8 @@ pub fn parse_params(user_id: i64, raw_query: Option<&str>) -> CollectionParams {
 }
 
 impl CollectionParams {
-    /// Shapes whose body embeds `checked_out_qty`: the full/unpaginated
-    /// shape always, the paginated shape only with include_allocation=1.
+    /// Shapes whose body embeds `checked_out_qty`: the full (unpaginated)
+    /// shape always, the paginated shape only with `include_allocation=1`.
     /// These cache entries carry a second validity key
     /// (`deck_list_revision`) — review 2026-11-13 C1.
     fn needs_alloc(&self) -> bool {
@@ -179,7 +183,7 @@ const COLLECT_COLS: &[&str] = &[
     "entry_id", "card_id", "quantity", "condition", "printing", "language", "purchase_price",
     "added_at", "is_trade", "notes", "is_proxy",
 ];
-/// The SELECT list, in Node's exact order (card_cache part).
+/// The SELECT list, in Node's exact order (the `card_cache` part).
 const CARD_COLS: &[&str] = &[
     "name", "printed_name", "supertype", "subtypes", "types", "cmc", "color_identity", "rarity",
     "set_id", "set_name", "number", "image_url", "price_trend", "price_normal", "price_holofoil",
@@ -201,7 +205,7 @@ const ALL_COLS: &[&str] = &{
     cols
 };
 
-pub(crate) fn sqlite_value(row: &Row, idx: usize) -> rusqlite::Result<Value> {
+pub(crate) fn sqlite_value(row: &Row<'_>, idx: usize) -> rusqlite::Result<Value> {
     Ok(match row.get_ref(idx)? {
         ValueRef::Null => Value::Null,
         ValueRef::Integer(i) => Value::from(i),
@@ -212,13 +216,13 @@ pub(crate) fn sqlite_value(row: &Row, idx: usize) -> rusqlite::Result<Value> {
         ValueRef::Blob(b) => Value::Object(
             Map::from_iter([
                 ("type".to_string(), Value::String("Buffer".into())),
-                ("data".to_string(), Value::Array(b.iter().map(|&x| Value::from(x as u64)).collect())),
+                ("data".to_string(), Value::Array(b.iter().map(|&x| Value::from(u64::from(x))).collect())),
             ]),
         ),
         })
 }
 
-/// JSON.stringify formatting for doubles: integral values print without a
+/// `JSON.stringify` formatting for doubles: integral values print without a
 /// fraction ("-0" prints as "0", NaN/Infinity as null — like Node).
 pub(crate) fn json_num(f: f64) -> Value {
     if f.is_nan() || f.is_infinite() {
@@ -230,7 +234,7 @@ pub(crate) fn json_num(f: f64) -> Value {
     if f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15 {
         return Value::from(f as i64);
     }
-    Number::from_f64(f).map(Value::Number).unwrap_or(Value::Null)
+    Number::from_f64(f).map_or(Value::Null, Value::Number)
 }
 
 /// JS truthiness for the raw SQLite values this route touches.
@@ -254,16 +258,16 @@ pub(crate) fn truthy(v: &Value) -> bool {
     }
 }
 
-/// JS `Number(x) > 0` style comparison used by resolveCardPrice.
+/// JS `Number(x) > 0` style comparison used by `resolveCardPrice`.
 pub(crate) fn gt_zero(v: &Value) -> bool {
     match v {
-        Value::Number(n) => n.as_f64().map(|f| f > 0.0 && !f.is_nan()).unwrap_or(true),
-        Value::String(s) => !s.trim().is_empty() && s.trim().parse::<f64>().map(|f| f > 0.0).unwrap_or(false),
+        Value::Number(n) => n.as_f64().is_some_and(|f| f > 0.0 && !f.is_nan()),
+        Value::String(s) => !s.trim().is_empty() && s.trim().parse::<f64>().is_ok_and(|f| f > 0.0),
         _ => false,
     }
 }
 
-/// resolveCardPrice(row) from utils/priceHelpers.js, over raw row values.
+/// `resolveCardPrice(row)` from `utils/priceHelpers.js`, over raw row values.
 pub(crate) fn resolve_card_price(is_proxy: &Value, printing: &Value, pt: &Value, pn: &Value, ph: &Value) -> Value {
     if truthy(is_proxy) {
         return Value::from(0);
@@ -281,7 +285,7 @@ pub(crate) fn resolve_card_price(is_proxy: &Value, printing: &Value, pt: &Value,
     }
 }
 
-/// JSON.parse(row.col || '[]') from parseCardRow.
+/// `JSON.parse(row.col || '[]')` from `parseCardRow`.
 pub(crate) fn parse_array_col(v: &Value) -> Result<Value, String> {
     if v.is_null() {
         return Ok(Value::Array(Vec::new()));
@@ -347,10 +351,14 @@ fn filter_clause(p: &CollectionParams) -> (String, Vec<rusqlite::types::Value>) 
     (sql, params)
 }
 
-/// checkedOutAllocation from utils/collectionHelpers.js (SQL expanded from
-/// sqlCardKey/sqlIsBasicLand verbatim).
-fn checked_out_allocation(conn: &rusqlite::Connection, user_id: i64) -> rusqlite::Result<HashMap<i64, f64>> {
-    let card_key = |a: &str| format!("LOWER(TRIM(COALESCE({a}.name, '')))");
+fn card_key(alias: &str) -> String {
+    format!("LOWER(TRIM(COALESCE({alias}.name, '')))")
+}
+
+/// Step 1 of `checkedOutAllocation`: the per-card requirement totals of the
+/// user's checked-out decks (basic lands excluded).
+fn query_required_quantities(conn: &rusqlite::Connection, user_id: i64) -> rusqlite::Result<Vec<(String, f64)>> {
+    let key = card_key("needed_cc");
     let required_sql = format!(
         "
     SELECT {key} AS card_key, SUM(dc.quantity) AS req
@@ -362,25 +370,25 @@ fn checked_out_allocation(conn: &rusqlite::Connection, user_id: i64) -> rusqlite
       AND dc.quantity > 0
       AND NOT ((LOWER(COALESCE(needed_cc.supertype, '')) = 'land' OR INSTR(LOWER(COALESCE(needed_cc.subtypes, '')), '\"land\"') > 0) AND ({key} IN ('plains', 'island', 'swamp', 'mountain', 'forest', 'wastes') OR INSTR(LOWER(COALESCE(needed_cc.subtypes, '')), '\"basic\"') > 0))
     GROUP BY {key}
-  ",
-        key = card_key("needed_cc")
+  "
     );
-    let mut required: Vec<(String, f64)> = Vec::new();
-    {
-        let mut stmt = conn.prepare_cached(&required_sql)?;
-        let rows = stmt.query_map([user_id], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?.unwrap_or(0.0)))
-        })?;
-        for row in rows {
-            required.push(row?);
-        }
-    }
-    if required.is_empty() {
-        return Ok(HashMap::new());
-    }
+    let mut stmt = conn.prepare_cached(&required_sql)?;
+    let rows = stmt.query_map([user_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?.unwrap_or(0.0)))
+    })?;
+    rows.collect()
+}
 
-    // INFALLIBLE: serializing a Vec<&String> cannot fail
-    let keys_json = serde_json::to_string(&required.iter().map(|(k, _)| k).collect::<Vec<_>>()).expect("string vec serializes");
+/// Step 2 of `checkedOutAllocation`: walk the user's owned entries for the
+/// required keys newest-first, greedily reserving quantity per entry until
+/// each card's requirement is satisfied.
+fn accumulate_allocation(
+    conn: &rusqlite::Connection,
+    user_id: i64,
+    keys_json: &str,
+    mut remaining: HashMap<String, f64>,
+) -> rusqlite::Result<HashMap<i64, f64>> {
+    let key = card_key("owned_cc");
     let entries_sql = format!(
         "
     SELECT
@@ -394,31 +402,39 @@ fn checked_out_allocation(conn: &rusqlite::Connection, user_id: i64) -> rusqlite
       AND c.quantity > 0
       AND {key} IN (SELECT value FROM json_each(?))
     ORDER BY c.added_at DESC, c.id DESC
-  ",
-        key = card_key("owned_cc")
+  "
     );
-    let mut remaining: HashMap<String, f64> = required.into_iter().collect();
+    let mut stmt = conn.prepare_cached(&entries_sql)?;
+    let rows = stmt.query_map(rusqlite::params![user_id, keys_json], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, Option<f64>>(1)?.unwrap_or(0.0), r.get::<_, String>(2)?))
+    })?;
     let mut alloc = HashMap::new();
-    {
-        let mut stmt = conn.prepare_cached(&entries_sql)?;
-        let rows = stmt.query_map(rusqlite::params![user_id, keys_json], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<f64>>(1)?.unwrap_or(0.0), r.get::<_, String>(2)?))
-        })?;
-        for row in rows {
-            let (entry_id, qty, key) = row?;
-            let need = remaining.get(&key).copied().unwrap_or(0.0);
-            if need <= 0.0 {
-                continue;
-            }
-            let take = qty.min(need);
-            if take <= 0.0 {
-                continue;
-            }
-            remaining.insert(key, need - take);
-            alloc.insert(entry_id, take);
+    for row in rows {
+        let (entry_id, qty, key) = row?;
+        let need = remaining.get(&key).copied().unwrap_or(0.0);
+        if need <= 0.0 {
+            continue;
         }
+        let take = qty.min(need);
+        if take <= 0.0 {
+            continue;
+        }
+        remaining.insert(key, need - take);
+        alloc.insert(entry_id, take);
     }
     Ok(alloc)
+}
+
+/// `checkedOutAllocation` from `utils/collectionHelpers.js` (SQL expanded
+/// from `sqlCardKey`/`sqlIsBasicLand` verbatim).
+fn checked_out_allocation(conn: &rusqlite::Connection, user_id: i64) -> rusqlite::Result<HashMap<i64, f64>> {
+    let required = query_required_quantities(conn, user_id)?;
+    if required.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let keys_json = serde_json::to_string(&required.iter().map(|(k, _)| k).collect::<Vec<_>>())
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    accumulate_allocation(conn, user_id, &keys_json, required.into_iter().collect())
 }
 
 /// Run the full query + shaping for one cache miss. Errors surface as the
@@ -475,21 +491,24 @@ pub fn build_body_parallel(
     pool: &Arc<DbPool>,
     p: &CollectionParams,
 ) -> Result<(Vec<u8>, Option<u64>), String> {
-    let (raw_rows, alloc, total) = query_build_inputs(pool, p)?;
+    let BuildInputs { raw_rows, alloc, total } = query_build_inputs(pool, p)?;
     let groups = serialize_groups(&raw_rows, alloc.as_ref())?;
     // RowStore released before stitching (queue item 3, second half): the
     // shaped group buffers are all that's needed from here on.
     drop(raw_rows);
     drop(alloc);
-    shape_and_concat_parallel(groups, total)
+    Ok(shape_and_concat_parallel(groups, total))
 }
 
 /// Query stage shared by `build_body_parallel` and `build_body_stream`:
 /// count + (overlapped) allocation + raw column collection on ONE connection.
-fn query_build_inputs(
-    pool: &Arc<DbPool>,
-    p: &CollectionParams,
-) -> Result<(RowStore, Option<HashMap<i64, f64>>, Option<u64>), String> {
+struct BuildInputs {
+    raw_rows: RowStore,
+    alloc: Option<HashMap<i64, f64>>,
+    total: Option<u64>,
+}
+
+fn query_build_inputs(pool: &Arc<DbPool>, p: &CollectionParams) -> Result<BuildInputs, String> {
     let conn = pool.get().map_err(|e| e.to_string())?;
     let (filter_sql, params) = filter_clause(p);
     let total = count_total(&conn, p, &filter_sql, &params)?;
@@ -507,13 +526,42 @@ fn query_build_inputs(
                 checked_out_allocation(&conn, user_id).map_err(|e| e.to_string())
             });
             let raw = collect_raw_rows(&conn, p, &filter_sql, &params)?;
-            let a = alloc_handle.join().map_err(|_| "alloc thread panicked".to_string())??;
+            let a = alloc_handle
+                .join()
+                .map_err(|e| format!("alloc thread panicked: {e}"))??;
             Ok::<_, String>((raw, Some(a)))
         })?
     } else {
         (collect_raw_rows(&conn, p, &filter_sql, &params)?, None)
     };
-    Ok((raw_rows, alloc, total))
+    Ok(BuildInputs { raw_rows, alloc, total })
+}
+
+/// Shape + serialize one contiguous row range `[lo, hi)` into a single
+/// pooled chunk buffer (`row,row,...`, no brackets). Shared by the
+/// single-threaded and the scoped-worker paths of `serialize_groups`, which
+/// keeps both byte-identical to the sequential oracle.
+fn serialize_row_range(
+    store: &RowStore,
+    alloc: Option<&HashMap<i64, f64>>,
+    lo: usize,
+    hi: usize,
+) -> Result<Vec<u8>, String> {
+    let mut buf = take_chunk((hi - lo) * CHUNK_ROW_EST_BYTES + 64);
+    for r in lo..hi {
+        if r > lo {
+            buf.push(b',');
+        }
+        let v = shape_row(store.row(r), alloc).map_err(|e| {
+            give_chunk(buf);
+            e
+        })?;
+        if let Err(e) = serde_json::to_writer(&mut buf, &v) {
+            give_chunk(buf);
+            return Err(format!("serialize row {r}: {e}"));
+        }
+    }
+    Ok(buf)
 }
 
 /// Shape + serialize stage shared by both builders: worker threads each
@@ -522,80 +570,40 @@ fn serialize_groups(
     raw_rows: &RowStore,
     alloc: Option<&HashMap<i64, f64>>,
 ) -> Result<Vec<Vec<u8>>, String> {
-    let nthreads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 4);
+    let nthreads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, 4);
     let n = raw_rows.len();
     // Each group buffer holds `row,row,...` for one contiguous row range.
-    let groups: Vec<Vec<u8>> = if n < 4000 || nthreads == 1 {
-        let mut buf = take_chunk(n.saturating_mul(CHUNK_ROW_EST_BYTES) + 64);
-        for r in 0..n {
-            if r > 0 {
-                buf.push(b',');
-            }
-            let v = match shape_row(raw_rows.row(r), alloc) {
-                Ok(v) => v,
-                Err(e) => {
-                    give_chunk(buf);
-                    return Err(e);
+    if n < 4000 || nthreads == 1 {
+        return Ok(vec![serialize_row_range(raw_rows, alloc, 0, n)?]);
+    }
+    let step = n.div_ceil(nthreads);
+    let results = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..nthreads)
+            .map(|t| {
+                let lo = t * step;
+                let hi = (lo + step).min(n);
+                s.spawn(move || serialize_row_range(raw_rows, alloc, lo, hi))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().map_err(|e| format!("shape thread panicked: {e}"))?)
+            .collect::<Vec<Result<Vec<u8>, String>>>()
+    });
+    let mut groups: Vec<Vec<u8>> = Vec::with_capacity(results.len());
+    for g in results {
+        match g {
+            Ok(g) => groups.push(g),
+            Err(e) => {
+                for done in groups {
+                    give_chunk(done);
                 }
-            };
-            if let Err(e) = serde_json::to_writer(&mut buf, &v) {
-                give_chunk(buf);
-                return Err(format!("serialize row {r}: {e}"));
+                return Err(e);
             }
         }
-        vec![buf]
-    } else {
-        let step = n.div_ceil(nthreads);
-        let store = raw_rows;
-        let results = std::thread::scope(|s| {
-            let handles: Vec<_> = (0..nthreads)
-                .map(|t| {
-                    let lo = t * step;
-                    let hi = (lo + step).min(n);
-                    s.spawn(move || -> Result<Vec<u8>, String> {
-                        if lo >= hi {
-                            return Ok(Vec::new());
-                        }
-                        let mut buf = take_chunk((hi - lo) * CHUNK_ROW_EST_BYTES + 64);
-                        for r in lo..hi {
-                            if r > lo {
-                                buf.push(b',');
-                            }
-                            let v = match shape_row(store.row(r), alloc) {
-                                Ok(v) => v,
-                                Err(e) => {
-                                    give_chunk(buf);
-                                    return Err(e);
-                                }
-                            };
-                            if let Err(e) = serde_json::to_writer(&mut buf, &v) {
-                                give_chunk(buf);
-                                return Err(format!("serialize row {r}: {e}"));
-                            }
-                        }
-                        Ok(buf)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().map_err(|_| "shape thread panicked".to_string())?)
-                .collect::<Vec<Result<Vec<u8>, String>>>()
-        });
-        let mut groups: Vec<Vec<u8>> = Vec::with_capacity(results.len());
-        for g in results {
-            match g {
-                Ok(g) => groups.push(g),
-                Err(e) => {
-                    for g in groups {
-                        give_chunk(g);
-                    }
-                    return Err(e);
-                }
-            }
-        }
-        groups
-    };
+    }
     Ok(groups)
 }
 
@@ -604,7 +612,7 @@ fn serialize_groups(
 /// separated by ',' inside the brackets, so concatenating the group buffers
 /// (with ',' between non-empty groups) reproduces the whole-array
 /// serialization byte for byte.
-fn shape_and_concat_parallel(groups: Vec<Vec<u8>>, total: Option<u64>) -> Result<(Vec<u8>, Option<u64>), String> {
+fn shape_and_concat_parallel(groups: Vec<Vec<u8>>, total: Option<u64>) -> (Vec<u8>, Option<u64>) {
     let mut body = Vec::with_capacity(groups.iter().map(|g| g.len() + 1).sum::<usize>() + 2);
     body.push(b'[');
     let mut first = true;
@@ -622,7 +630,7 @@ fn shape_and_concat_parallel(groups: Vec<Vec<u8>>, total: Option<u64>) -> Result
     for g in groups {
         give_chunk(g);
     }
-    Ok((body, total))
+    (body, total)
 }
 
 /// Outcome of the streaming build (BRIEF memory queue item 3, owner ruling
@@ -651,7 +659,7 @@ pub fn build_body_stream(
     p: &CollectionParams,
     single_enc_min: u64,
 ) -> Result<StreamedBody, String> {
-    let (raw_rows, alloc, total) = query_build_inputs(pool, p)?;
+    let BuildInputs { raw_rows, alloc, total } = query_build_inputs(pool, p)?;
     // Cheap estimate of the serialized size (rows × ~1.1 KB) picks the
     // stream path; a shape that ends up under the threshold after all just
     // yields its buffered raw bytes — behaviour is threshold-exact either
@@ -664,102 +672,148 @@ pub fn build_body_stream(
     drop(raw_rows);
     drop(alloc);
     if est < single_enc_min {
-        let (body, total) = shape_and_concat_parallel(groups, total)?;
+        let (body, total) = shape_and_concat_parallel(groups, total);
         return Ok(StreamedBody::Small { raw: body, total });
     }
     Ok(stream_feed(groups, single_enc_min, total))
 }
 
-/// Stitch groups straight into (etag, gzip) — see `build_body_stream`.
-fn stream_feed(groups: Vec<Vec<u8>>, threshold: u64, total: Option<u64>) -> StreamedBody {
-    use flate2::{write::GzEncoder, Compression};
-    use sha1::{Digest, Sha1};
-    use std::io::Write;
-    // Same member size as `gzip_members`; each member is an independent
-    // flate2 gzip stream, so the concatenation gunzips to the raw body and
-    // one-member output is byte-identical to a one-shot `gzip_at`.
-    const MEMBER: usize = 4 << 20;
+/// Size of one gzip member in the streamed multi-member encoding. Same as
+/// `gzip_members`: each member is an independent flate2 gzip stream, so the
+/// concatenation gunzips to the raw body and one-member output is
+/// byte-identical to a one-shot `gzip_at`.
+const MEMBER: usize = 4 << 20;
 
-    let mut hasher = Sha1::new();
-    let mut raw_len: usize = 0;
-    // Buffered raw bytes while the body could still land under `threshold`
-    // (the classic raw + lazy-gz storage shape); dropped once exceeded.
-    let mut small: Option<Vec<u8>> = Some(Vec::new());
-    let mut gz = Vec::new();
-    let mut enc: Option<GzEncoder<Vec<u8>>> = Some(GzEncoder::new(Vec::new(), Compression::new(6)));
-    let mut member_bytes = 0usize;
-    let mut members = 0usize;
+/// Incremental raw-body sink for `stream_feed`: every fed slice goes to the
+/// incremental SHA1 (the Express-default ETag, same code path as `body_etag`)
+/// and to a rolling 4 MiB-member gzip encoder (same flate2 write encoder and
+/// level 6 as `gzip_at`), while the raw bytes stay buffered only as long as
+/// the body could still land under the single-encoding threshold.
+///
+/// Encapsulates the hash/compress/threshold state machine so `stream_feed`
+/// itself stays a simple group walk.
+struct BodyStitcher {
+    total: Option<u64>,
+    threshold: usize,
+    hasher: sha1::Sha1,
+    raw_len: usize,
+    /// Buffered raw bytes while the body could still land under `threshold`
+    /// (the classic raw + lazy-gz storage shape); dropped once exceeded.
+    small: Option<Vec<u8>>,
+    gz: Vec<u8>,
+    enc: Option<flate2::write::GzEncoder<Vec<u8>>>,
+    member_bytes: usize,
+    members: usize,
+}
 
-    // Feed one slice of the logical raw body to hash + compress + small.
-    macro_rules! feed {
-        ($slice:expr) => {{
-            let slice: &[u8] = $slice;
-            hasher.update(slice);
-            let new_len = raw_len + slice.len();
-            if let Some(s) = small.as_mut() {
-                if new_len < threshold as usize {
-                    s.extend_from_slice(slice);
-                } else {
-                    small = None;
-                }
-            }
-            let mut off = 0usize;
-            while off < slice.len() {
-                if enc.is_none() {
-                    enc = Some(GzEncoder::new(Vec::new(), Compression::new(6)));
-                    member_bytes = 0;
-                }
-                // INFALLIBLE: enc is set to Some at the top of this loop iteration
-                let e = enc.as_mut().expect("encoder started above");
-                let take = (MEMBER - member_bytes).min(slice.len() - off);
-                // INFALLIBLE: writing into an in-memory Vec<u8> cannot fail
-                e.write_all(&slice[off..off + take]).expect("vec write");
-                member_bytes += take;
-                off += take;
-                if member_bytes == MEMBER {
-                    // INFALLIBLE: enc is Some (set at the top of this loop iteration)
-                    let done = enc.take().expect("encoder started above");
-                    // INFALLIBLE: GzEncoder over Vec<u8> cannot hit an IO error
-                    // INFALLIBLE: GzEncoder over Vec<u8> cannot hit an IO error
-                    gz.extend(done.finish().expect("gzip"));
-                    members += 1;
-                }
-            }
-            raw_len = new_len;
-        }};
+impl BodyStitcher {
+    fn new(threshold: u64, total: Option<u64>) -> Self {
+        use flate2::write::GzEncoder;
+        Self {
+            total,
+            threshold: threshold as usize,
+            hasher: <sha1::Sha1 as sha1::Digest>::new(),
+            raw_len: 0,
+            small: Some(Vec::new()),
+            gz: Vec::new(),
+            enc: Some(GzEncoder::new(Vec::new(), flate2::Compression::new(6))),
+            member_bytes: 0,
+            members: 0,
+        }
     }
 
-    feed!(b"[");
+    /// Feed one slice of the logical raw body to hash + compress + small.
+    fn feed(&mut self, slice: &[u8]) {
+        use sha1::Digest;
+        use std::io::Write;
+        self.hasher.update(slice);
+        let new_len = self.raw_len + slice.len();
+        if let Some(s) = self.small.as_mut() {
+            if new_len < self.threshold {
+                s.extend_from_slice(slice);
+            } else {
+                self.small = None;
+            }
+        }
+        let mut off = 0usize;
+        while off < slice.len() {
+            self.ensure_encoder();
+            // INFALLIBLE: ensure_encoder guarantees an encoder right above
+            let e = self.enc.as_mut().expect("encoder started above");
+            let take = (MEMBER - self.member_bytes).min(slice.len() - off);
+            // INFALLIBLE: writing into an in-memory Vec<u8> cannot fail
+            e.write_all(&slice[off..off + take]).expect("vec write");
+            self.member_bytes += take;
+            off += take;
+            if self.member_bytes == MEMBER {
+                self.close_member();
+            }
+        }
+        self.raw_len = new_len;
+    }
+
+    fn ensure_encoder(&mut self) {
+        use flate2::write::GzEncoder;
+        if self.enc.is_none() {
+            self.enc = Some(GzEncoder::new(Vec::new(), flate2::Compression::new(6)));
+            self.member_bytes = 0;
+        }
+    }
+
+    fn close_member(&mut self) {
+        // INFALLIBLE: a member is only closed while its encoder is open
+        let done = self.enc.take().expect("encoder open");
+        // INFALLIBLE: GzEncoder over Vec<u8> cannot hit an IO error
+        self.gz.extend(done.finish().expect("gzip"));
+        self.members += 1;
+    }
+
+    /// Finish the stream and classify: `Small` while under threshold, else
+    /// `Encoded` with the body ETag computed from the incremental hash.
+    fn finish(mut self) -> StreamedBody {
+        if let Some(e) = self.enc.take() {
+            // Final partial member; none is emitted after an exact MEMBER
+            // boundary (matches `raw.chunks(MEMBER)` — no trailing empty chunk).
+            // INFALLIBLE: GzEncoder over Vec<u8> cannot hit an IO error
+            self.gz.extend(e.finish().expect("gzip"));
+            self.members += 1;
+        }
+        if self.raw_len < self.threshold {
+            // INFALLIBLE: small is only dropped once raw_len reaches threshold
+            let raw = self.small.expect("raw_len < threshold ⇒ buffer never dropped");
+            StreamedBody::Small { raw, total: self.total }
+        } else {
+            StreamedBody::Encoded {
+                gz: self.gz,
+                etag: etag_from_digest(self.raw_len, <sha1::Sha1 as sha1::Digest>::finalize(self.hasher)),
+                raw_len: self.raw_len,
+                members: self.members,
+                total: self.total,
+            }
+        }
+    }
+}
+
+/// Stitch groups straight into (etag, gzip) — see `build_body_stream`.
+fn stream_feed(groups: Vec<Vec<u8>>, threshold: u64, total: Option<u64>) -> StreamedBody {
+    let mut stitcher = BodyStitcher::new(threshold, total);
+    stitcher.feed(b"[");
     let mut first = true;
     for g in &groups {
         if g.is_empty() {
             continue;
         }
         if !first {
-            feed!(b",");
+            stitcher.feed(b",");
         }
-        feed!(g.as_slice());
+        stitcher.feed(g.as_slice());
         first = false;
     }
-    feed!(b"]");
+    stitcher.feed(b"]");
     for g in groups {
         give_chunk(g);
     }
-    if let Some(e) = enc {
-        // Final partial member; none is emitted after an exact MEMBER
-        // boundary (matches `raw.chunks(MEMBER)` — no trailing empty chunk).
-        // INFALLIBLE: GzEncoder over Vec<u8> cannot hit an IO error
-        gz.extend(e.finish().expect("gzip"));
-        members += 1;
-    }
-
-    if raw_len < threshold as usize {
-        // INFALLIBLE: small is only dropped once raw_len reaches threshold
-        StreamedBody::Small { raw: small.expect("raw_len < threshold ⇒ buffer never dropped"), total }
-    } else {
-        let etag = etag_from_digest(raw_len, hasher.finalize());
-        StreamedBody::Encoded { gz, etag, raw_len, members, total }
-    }
+    stitcher.finish()
 }
 
 /// COUNT(*) companion for paginated shapes (same SQL as Node's count query).
@@ -838,7 +892,7 @@ fn take_chunk(desired: usize) -> Vec<u8> {
     let mut pool = CHUNK_POOL.guard();
     let mut best: Option<usize> = None;
     for (i, b) in pool.iter().enumerate() {
-        if b.capacity() >= desired && best.map_or(true, |j| b.capacity() < pool[j].capacity()) {
+        if b.capacity() >= desired && !best.is_some_and(|j| b.capacity() >= pool[j].capacity()) {
             best = Some(i);
         }
     }
@@ -905,11 +959,12 @@ fn collect_raw_rows(
     Ok(RowStore { vals: Arc::new(vals), width: ALL_COLS.len() })
 }
 
-/// Parity-critical single-row shaping (parseCardRow + applyProxyRarity +
-/// resolveCardPrice + checkedOutAllocation). Shared by the sequential and
+/// Parity-critical single-row shaping (`parseCardRow` + `applyProxyRarity` +
+/// `resolveCardPrice` + `checkedOutAllocation`). Shared by the sequential and
 /// parallel paths so the shaping logic lives in exactly one place.
 fn shape_row(raw: &[Value], alloc: Option<&HashMap<i64, f64>>) -> Result<Value, String> {
-    let idx = |name: &str| ALL_COLS.iter().position(|c| *c == name).unwrap();
+    // INFALLIBLE: names are literals drawn from ALL_COLS, so they always hit.
+    let idx = |name: &str| ALL_COLS.iter().position(|c| *c == name).expect("column in ALL_COLS");
     let is_proxy = &raw[idx("is_proxy")];
     let printing = &raw[idx("printing")];
     let rarity_raw = &raw[idx("rarity")];
@@ -917,7 +972,7 @@ fn shape_row(raw: &[Value], alloc: Option<&HashMap<i64, f64>>) -> Result<Value, 
     let mut obj = Map::with_capacity(ALL_COLS.len() + 2);
     for (i, name) in ALL_COLS.iter().enumerate() {
         let v = match *name {
-            "is_proxy" => Value::from(if truthy(is_proxy) { 1 } else { 0 }),
+            "is_proxy" => Value::from(i64::from(truthy(is_proxy))),
             "rarity" => {
                 if truthy(is_proxy) {
                     Value::String("Proxy".into())
@@ -943,7 +998,9 @@ fn shape_row(raw: &[Value], alloc: Option<&HashMap<i64, f64>>) -> Result<Value, 
     if let Some(alloc) = &alloc {
         obj.insert(
             "checked_out_qty".to_string(),
-            alloc.get(&raw[idx("entry_id")].as_i64().unwrap_or(-1)).map(|q| json_num(*q)).unwrap_or(Value::from(0)),
+            alloc
+                .get(&raw[idx("entry_id")].as_i64().unwrap_or(-1))
+                .map_or(Value::from(0), |q| json_num(*q)),
         );
     }
     Ok(Value::Object(obj))
