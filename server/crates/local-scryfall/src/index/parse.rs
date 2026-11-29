@@ -149,7 +149,9 @@ pub(crate) fn parse_line(line: &str) -> Option<RawC> {
         .cloned()
         .unwrap_or_default();
     let mana_cost = str_of(&v, "mana_cost").to_string();
-    let flags = compute_flag_word(&mut p, &v);
+    let (flags, scryfall_preview) = compute_flag_word(&p, &v);
+    // flags2 reads scryfall_preview below — assign before that call.
+    p.scryfall_preview = scryfall_preview;
     let flags2 = compute_flag_word2(&p, &v, &faces_arr, &mana_cost);
     let (atypical, masterpiece) = atypical_masterpiece(&v);
     let derived = DerivedFlags {
@@ -170,7 +172,9 @@ struct DerivedFlags {
 }
 
 /// ---- flag word 1: type-line / colour / oracle-text / attribute bits ----
-fn compute_flag_word(p: &mut Parsed, v: &Value) -> u32 {
+/// Returns the flag word plus the `is:preview` bit; the caller assigns it to
+/// `Parsed::scryfall_preview` before `flags2` reads it.
+fn compute_flag_word(p: &Parsed, v: &Value) -> (u32, bool) {
     let has = |tok: &str| p.type_tokens.iter().any(|t| t == tok);
     let mut flags = 0u32;
     flags |= type_flags(has);
@@ -181,8 +185,7 @@ fn compute_flag_word(p: &mut Parsed, v: &Value) -> u32 {
     flags |= attribute_flags(v, &p.watermark);
     flags |= preview_flags(v, &mut scryfall_preview);
     flags |= layout_flags(v, &p.layout);
-    p.scryfall_preview = scryfall_preview;
-    flags
+    (flags, scryfall_preview)
 }
 
 /// ---- flag word 2: derived predicates calibrated against live Scryfall ----
@@ -217,12 +220,13 @@ fn compute_flag_word2(p: &Parsed, v: &Value, faces_arr: &[Value], mana_cost: &st
 }
 
 /// `illustration_id` when present, else the normal image uri (the loader
-/// interns whichever payload the print carries).
-fn illustration_payload(p: &Parsed) -> String {
-    if p.illustration.is_empty() {
-        p.img_normal.clone()
+/// interns whichever payload the print carries). Takes both strings by value
+/// so the chosen one moves out without a clone.
+fn illustration_payload(illustration: String, img_normal: String) -> String {
+    if illustration.is_empty() {
+        img_normal
     } else {
-        p.illustration.clone()
+        illustration
     }
 }
 
@@ -236,7 +240,7 @@ fn assemble_raw_c(
 ) -> RawC {
     let mc_all = mana_cost_all(v, &mana_cost);
     let fnums = pack_face_nums(faces_arr);
-    let illustration = illustration_payload(&p);
+    let illustration = illustration_payload(p.illustration, p.img_normal.clone());
     RawC {
         id: str_of(v, "id").to_string(),
         oracle_id: str_of(v, "oracle_id").to_string(),
@@ -255,7 +259,7 @@ fn assemble_raw_c(
         keywords_joined: p.keywords_joined,
         layout: p.layout,
         img_small: p.img_small,
-        img_normal: p.img_normal.clone(),
+        img_normal: p.img_normal,
         uri: str_of(v, "scryfall_uri").to_string(),
         colors: p.colors,
         ci: p.ci,
