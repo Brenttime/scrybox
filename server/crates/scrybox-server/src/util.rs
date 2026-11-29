@@ -15,13 +15,13 @@
 //!    "unify" them further without a Node-parity check.
 //!
 //!  * Error/response builders for the two byte-shapes the port emits for
-//!    `{ "error": ... }` bodies. A third shape (CT-only, no ETag, in
-//!    `cards_tags::json_response`) stays local to cards_tags — it is used
+//!    `{ "error": ... }` bodies. A third shape (CT-only, no `ETag`, in
+//!    `cards_tags::json_response`) stays local to `cards_tags` — it is used
 //!    behind the cvscan limit-header path and nowhere else.
-//!      - [`json_error`] — Express `res.json` WITHOUT the body ETag:
+//!      - [`json_error`] — Express `res.json` WITHOUT the body `ETag`:
 //!        `content-type: application/json; charset=utf-8` + `axum::Json`.
 //!      - [`json_error_express`] / [`json_response`] — Express `res.json`
-//!        WITH the Express default weak body ETag.
+//!        WITH the Express default weak body `ETag`.
 
 use axum::body::Body;
 use axum::http::{header, HeaderValue, StatusCode};
@@ -37,8 +37,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// [`now_ms`] for the call sites whose bindings are u64 (auth/session/cardscan/
@@ -46,8 +45,7 @@ pub fn now_ms() -> i64 {
 pub fn now_ms_u64() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 // ---------------------------------------------------------------------------
@@ -60,9 +58,9 @@ enum Ws {
     /// The six ASCII whitespace bytes (space, \t, \n, \v, \f, \r) — the
     /// collection/search/export copies.
     Ascii,
-    /// Rust `str::trim_start()` (Unicode White_Space) — the auth_support copy.
+    /// Rust `str::trim_start()` (Unicode `White_Space`) — the `auth_support` copy.
     Unicode,
-    /// Unicode White_Space plus U+FEFF BOM — the mfx_payload copy (closest to
+    /// Unicode `White_Space` plus U+`FEFF` BOM — the `mfx_payload` copy (closest to
     /// the JS spec, kept distinct because it is what the Moxfield/Manabox
     /// paths were validated with).
     UnicodeBom,
@@ -73,12 +71,12 @@ enum Ws {
 /// with two DIFFERENT saturation shapes, preserved verbatim.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Ov {
-    /// Overflow -> i64::MIN (negative) / i64::MAX (positive): signed saturate.
+    /// Overflow -> `i64::MIN` (negative) / `i64::MAX` (positive): signed saturate.
     SaturateSigned,
-    /// Magnitude saturates at i64::MAX, THEN the sign applies: a negative
-    /// overflow yields -i64::MAX, not i64::MIN (the auth_support fold).
+    /// Magnitude saturates at `i64::MAX`, THEN the sign applies: a negative
+    /// overflow yields `-i64::MAX`, not `i64::MIN` (the `auth_support` fold).
     SaturateMag,
-    /// Overflow is NaN -> None (the mfx_payload / export copies).
+    /// Overflow is NaN -> None (the `mfx_payload` / export copies).
     NaN,
 }
 
@@ -134,12 +132,12 @@ fn parse_int_core(s: &str, ws: Ws, ov: Ov) -> Option<i64> {
 }
 
 /// JS `parseInt(x, 10)` for query params: ASCII whitespace, signed saturate
-/// (overflow clamps to i64::MIN/MAX). The canonical str-level copy.
+/// (overflow clamps to `i64::MIN`/`i64::MAX`). The canonical str-level copy.
 pub(crate) fn js_parse_int(s: &str) -> Option<i64> {
     parse_int_core(s, Ws::Ascii, Ov::SaturateSigned)
 }
 
-/// [`js_parse_int`] but overflow is NaN -> None (the export CSV path).
+/// [`js_parse_int`] but overflow is `NaN` -> None (the export CSV path).
 pub(crate) fn js_parse_int_nonsat(s: &str) -> Option<i64> {
     parse_int_core(s, Ws::Ascii, Ov::NaN)
 }
@@ -151,7 +149,7 @@ pub(crate) fn js_parse_int_unicode(s: &str) -> Option<i64> {
 }
 
 /// `str::trim_start()` whitespace, magnitude-then-sign saturate: a negative
-/// overflow is `-i64::MAX`, NOT `i64::MIN` (the auth_support pbkdf2/secret
+/// overflow is `-i64::MAX`, NOT `i64::MIN` (the `auth_support` `pbkdf2`/secret
 /// parse — verified against the old fold on 2^64+ strings).
 pub(crate) fn js_parse_int_unicode_sat(s: &str) -> Option<i64> {
     parse_int_core(s, Ws::Unicode, Ov::SaturateMag)
@@ -162,7 +160,7 @@ pub(crate) fn js_parse_int_unicode_sat(s: &str) -> Option<i64> {
 // ---------------------------------------------------------------------------
 
 /// Node `res.json` exact bytes: `application/json; charset=utf-8` plus the
-/// Express default weak body ETag (`W/"<len>-<base64 sha1[..27]>"`).
+/// Express default weak body `ETag` (`W/"<len>-<base64 sha1[..27]>"`).
 pub(crate) fn json_response(status: StatusCode, value: &Value) -> Response {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
     (
@@ -177,14 +175,15 @@ pub(crate) fn json_response(status: StatusCode, value: &Value) -> Response {
         .into_response()
 }
 
-/// `res.json({ error: msg })` with the Express body ETag (the
-/// collection_writes/auth_routes byte-shape).
+/// `res.json({ error: msg })` with the Express body `ETag` (the
+/// `collection_writes`/`auth_routes` byte-shape).
 pub(crate) fn json_error_express(status: StatusCode, msg: &str) -> Response {
     json_response(status, &json!({ "error": msg }))
 }
 
 /// `{ "error": msg }` with `application/json; charset=utf-8` via axum Json —
-/// NO ETag (the shape the auth/stats/search/shared group emits, byte-checked
+/// NO `ETag` (the shape the `auth`/`stats`/`search`/`shared` group emits,
+/// byte-checked
 /// against Node on their routes' parity runs).
 pub(crate) fn json_error(status: StatusCode, msg: &str) -> Response {
     (
@@ -204,7 +203,7 @@ mod tests {
     use super::*;
 
     fn hdr(res: &Response, name: &'static str) -> Option<String> {
-        res.headers().get(name).and_then(|v| v.to_str().ok()).map(|s| s.to_string())
+        res.headers().get(name).and_then(|v| v.to_str().ok()).map(ToString::to_string)
     }
     async fn body(res: Response) -> String {
         String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec())
@@ -216,15 +215,18 @@ mod tests {
         let i = now_ms();
         let u = now_ms_u64();
         // Any time after 2025-01-01; guards against unit slips (seconds/µs).
-        assert!(i >= 1_735_689_600_000 && i < 4_000_000_000_000, "now_ms = {i}");
+        assert!((1_735_689_600_000..4_000_000_000_000).contains(&i), "now_ms = {i}");
         assert!((i as u64).abs_diff(u) < 60_000, "i64/u64 twins drifted: {i} vs {u}");
     }
 
     // -- shared parseInt semantics across every wrapper ---------------------
 
+    /// One of the four public parseInt wrappers, as a function pointer.
+    type IntParser = fn(&str) -> Option<i64>;
+
     #[test]
     fn parse_int_common_cases_all_wrappers() {
-        let wrappers: [(&str, fn(&str) -> Option<i64>); 4] = [
+        let wrappers: [(&str, IntParser); 4] = [
             ("js_parse_int", js_parse_int),
             ("nonsat", js_parse_int_nonsat),
             ("unicode", js_parse_int_unicode),
