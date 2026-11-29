@@ -46,7 +46,7 @@ impl Index {
             .and_then(|root| {
                 root.get("blocks")
                     .and_then(Value::as_array)
-                    .map(|b| b.clone())
+                    .cloned()
             })
             .unwrap_or_default();
 
@@ -167,13 +167,7 @@ impl Index {
         body.push_str(&crate::api::json_str(&format!(
             "/api/cards/search?q=s%3A{code}+include%3Aextras&order=set"
         )));
-        body.push_str(",\"counts\":{\"creatures\":");
-        body.push_str(&e.n_creatures.to_string());
-        body.push_str(",\"noncreatures\":");
-        body.push_str(&e.n_noncreatures.to_string());
-        body.push_str(",\"lands\":");
-        body.push_str(&e.n_lands.to_string());
-        body.push_str("}");
+        push_counts(&mut body, e);
         body.push('}');
         body
     }
@@ -379,6 +373,17 @@ fn meta_fields(m: Option<&Value>, str_cache: &HashMap<String, u32>) -> MetaField
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok()),
     }
+}
+
+/// Append the envelope's precomputed `"counts":{…}` object.
+fn push_counts(body: &mut String, e: &super::types::SetEntry) {
+    body.push_str(",\"counts\":{\"creatures\":");
+    body.push_str(&e.n_creatures.to_string());
+    body.push_str(",\"noncreatures\":");
+    body.push_str(&e.n_noncreatures.to_string());
+    body.push_str(",\"lands\":");
+    body.push_str(&e.n_lands.to_string());
+    body.push('}');
 }
 
 /// `released_at` rendering for the envelope (null for unknown).

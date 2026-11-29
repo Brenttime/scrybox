@@ -9,10 +9,7 @@ use crate::query::ast::{Cmp, Filter, Node, NumField, SubOp};
 /// colour word (upstream: c:=w -> 400, dropped term); operator-suffixed
 /// forms (c>, ci>) receive the '=' as an operator-split artifact and just
 /// strip it (tests.sh `ci>=gw` include-all contract).
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "bool parameters are part of the pub(super) surface called with literals from query/parse.rs; switching to enums would rewrite that file outside this lane"
-)]
+#[expect(clippy::fn_params_excessive_bools, reason = "parse.rs call surface")]
 pub(super) fn color_filter_eq(v: &str, op: SubOp, identity: bool, reject_eq: bool) -> Node {
     let t = v.trim_start();
     if reject_eq && t.starts_with('=') {
@@ -60,10 +57,7 @@ fn letter_mask(t: &str) -> u8 {
     mask
 }
 
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "bool parameters are part of the pub(super) surface called with literals from query/parse.rs; switching to enums would rewrite that file outside this lane"
-)]
+#[expect(clippy::fn_params_excessive_bools, reason = "parse.rs call surface")]
 pub(super) fn color_filter(v: &str, op: SubOp, identity: bool) -> Node {
     // specials and nicknames (Scryfall color: docs; probed exact-set semantics)
     let t = v.trim();

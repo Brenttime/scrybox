@@ -30,7 +30,7 @@ impl Index {
     /// (`{oracle_id: [lang codes...]}` gzipped JSON, from the FULL
     /// all-cards bulk — default-cards is English-slimmed) and build
     /// `oracle_lang_idx`: lang -> all printings of oracles with >=1 print
-    /// in that lang. `en` is skipped: the print-level lang_idx built from
+    /// in that lang. `en` is skipped: the print-level `lang_idx` built from
     /// the dump already answers lang:en (33,909 vs upstream 33,827,
     /// CLOSE). Codes kept verbatim (zhs/zht); `zh` aliases to zhs in the
     /// evaluator. ~1 MB resident (31.8k entries). Returns false when the

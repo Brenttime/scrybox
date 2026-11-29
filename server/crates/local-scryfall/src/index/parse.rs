@@ -5,11 +5,26 @@
 //! prices, enum codes, colour masks, flag words, flags2 predicates) is an
 //! extracted helper so each parity rule reads as a named unit.
 
-use super::flags::*;
-use super::helpers::*;
-use super::text::*;
+use super::flags::{
+    BD_BLACK, BD_BORDERLESS, BD_GOLD, BD_SILVER, BD_WHITE, BD_YELLOW, F2_ALLCT, F2_ANGEL,
+    F2_BEAR, F2_BG_ANY, F2_CBC, F2_CLASS_OUTLAW, F2_CLASS_PARTY, F2_COMPANION, F2_CRE_MAIN,
+    F2_FRENCH, F2_HIDDEN, F2_HIST_WORD, F2_HYBRID, F2_LAND_MAIN, F2_LEGCRE_ANY, F2_LEG_MAIN,
+    F2_MAIN_TEXT, F2_MELDTEXT, F2_NAME_SLASH, F2_PW_ANY, F2_PW_MAIN, F2_SC_PREVIEW, F2_TOKEN,
+    F2_VANILLA, F2_VEH_MAIN, FFX_LIST, FIN_ETCHED, FIN_FOIL, FIN_NONFOIL, FORMATS, FR_1993,
+    FR_1997, FR_2003, FR_2015, FR_FUTURE, F_ARTIFACT, F_BASIC, F_BATTLE, F_BOOSTER_FLAG,
+    F_COLORLESS, F_CREATURE, F_DFC, F_DIGITAL, F_ENCHANTMENT, F_FULLART, F_GAMECHANGER,
+    F_HAS_FACES, F_HAS_IND, F_HAS_TEXT, F_HAS_WM, F_HIRES, F_INSTANT, F_LAND, F_LEGENDARY,
+    F_MULTICOLORED, F_OVERSIZED, F_PERMANENT, F_PLANESWALKER, F_PREVIEW, F_PROMO, F_RESERVED,
+    F_SNOW, F_SORCERY, F_SPELL, F_SPOTLIGHT, F_TEXTLESS, F_VANILLA, G_ARENA, G_MTGO, G_PAPER,
+    PR_C, ST_ACORN, ST_ARENA, ST_CIRCLE, ST_HEART, ST_NONE, ST_OVAL, ST_TRIANGLE, has_hybrid_pip,
+};
+use super::helpers::{
+    color_mask, legality_code, norm_name_text, num_of, parse_cn, parse_released, pt_num,
+    rarity_rank, str_of,
+};
+use super::text::for_each_token;
 use super::types::pack_face_nums;
-use super::vocab::*;
+use super::vocab::{fv_printing_ok, is_hidden_set_code, json_is_preview};
 use serde_json::Value;
 
 /// Owned intermediate record (per line, parsed in parallel).
@@ -24,7 +39,7 @@ pub(crate) struct RawC {
     pub(crate) cn_key: String,
     pub(crate) type_line: String,
     pub(crate) mana_cost: String,
-    /// mana_cost with DFC face costs joined by " /// " (m:/ManaSyms search:
+    /// `mana_cost` with DFC face costs joined by " /// " (`m:/ManaSyms` search:
     /// this dump stores back/front costs on the faces).
     pub(crate) mana_cost_all: String,
     pub(crate) oracle_text: String,
@@ -59,7 +74,7 @@ pub(crate) struct RawC {
     pub(crate) edhrec: u32,
     pub(crate) lang: String,
     pub(crate) flavor: String,
-    /// Parity w7 (borrow A2): punctuation-folded lowercase 'name flavor_name'
+    /// Parity w7 (borrow A2): punctuation-folded lowercase 'name `flavor_name`'
     /// — the search haystack for bare pow*/tou* name-text wildcards.
     pub(crate) name_text: String,
     pub(crate) watermark: String,
@@ -128,8 +143,34 @@ type PtRow = (Option<f64>, Option<f64>, Option<f64>);
 pub(crate) fn parse_line(line: &str) -> Option<RawC> {
     let v: Value = serde_json::from_str(line).ok()?;
     let mut p = parse_field_families(&v);
+    let faces_arr: Vec<Value> = v
+        .get("card_faces")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mana_cost = str_of(&v, "mana_cost").to_string();
+    let flags = compute_flag_word(&mut p, &v);
+    let flags2 = compute_flag_word2(&p, &v, &faces_arr, &mana_cost);
+    let (atypical, masterpiece) = atypical_masterpiece(&v);
+    let derived = DerivedFlags {
+        flags,
+        flags2,
+        atypical,
+        masterpiece,
+    };
+    Some(assemble_raw_c(&v, p, &derived, mana_cost, &faces_arr))
+}
 
-    // ---- flag word 1: type-line / colour / oracle-text / attribute bits ----
+/// Derived words consumed by the final [`RawC`] assembly.
+struct DerivedFlags {
+    flags: u32,
+    flags2: u64,
+    atypical: bool,
+    masterpiece: bool,
+}
+
+/// ---- flag word 1: type-line / colour / oracle-text / attribute bits ----
+fn compute_flag_word(p: &mut Parsed, v: &Value) -> u32 {
     let has = |tok: &str| p.type_tokens.iter().any(|t| t == tok);
     let mut flags = 0u32;
     flags |= type_flags(has);
@@ -137,35 +178,31 @@ pub(crate) fn parse_line(line: &str) -> Option<RawC> {
     flags |= vanilla_flag(has, &p.oracle_text);
     flags |= has_text_flag(&p.oracle_text);
     let mut scryfall_preview = false;
-    flags |= attribute_flags(&v, &p.watermark);
-    flags |= preview_flags(&v, &mut scryfall_preview);
-    flags |= layout_flags(&v, &p.layout);
+    flags |= attribute_flags(v, &p.watermark);
+    flags |= preview_flags(v, &mut scryfall_preview);
+    flags |= layout_flags(v, &p.layout);
     p.scryfall_preview = scryfall_preview;
+    flags
+}
 
-    // ---- flag word 2: derived predicates calibrated against live Scryfall ----
-    let faces_arr: Vec<Value> = v
-        .get("card_faces")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+/// ---- flag word 2: derived predicates calibrated against live Scryfall ----
+fn compute_flag_word2(p: &Parsed, v: &Value, faces_arr: &[Value], mana_cost: &str) -> u64 {
     let main_tl: String = p.type_line.split("//").next().unwrap_or("").to_string();
     let mut main_words: Vec<String> = Vec::new();
     for_each_token(&main_tl.to_lowercase(), 2, &mut |t| {
-        main_words.push(t.to_string())
+        main_words.push(t.to_string());
     });
-    let any_words = any_face_words(&faces_arr, &p.type_tokens);
+    let any_words = any_face_words(faces_arr, &p.type_tokens);
     let main_text: String = faces_arr
         .first()
-        .map(|f| face_str(f, "oracle_text"))
-        .unwrap_or_else(|| p.oracle_text.clone());
-    let raw_top_ot = str_of(&v, "oracle_text").to_string();
+        .map_or_else(|| p.oracle_text.clone(), |f| face_str(f, "oracle_text"));
+    let raw_top_ot = str_of(v, "oracle_text").to_string();
     let joined_text = p.oracle_text.to_lowercase();
-    let mana_cost = str_of(&v, "mana_cost").to_string();
     let ctx = Flags2Ctx {
-        v: &v,
+        v,
         layout: &p.layout,
         keywords_joined: &p.keywords_joined,
-        faces_arr: &faces_arr,
+        faces_arr,
         type_line: &p.type_line,
         main_words: &main_words,
         any_words: &any_words,
@@ -173,65 +210,80 @@ pub(crate) fn parse_line(line: &str) -> Option<RawC> {
         main_text: &main_text,
         joined_text: &joined_text,
         raw_top_ot: &raw_top_ot,
-        mana_cost: &mana_cost,
+        mana_cost,
         scryfall_preview: p.scryfall_preview,
     };
-    let flags2 = flags2_bits(&ctx);
+    flags2_bits(&ctx)
+}
 
-    let (atypical, masterpiece) = atypical_masterpiece(&v);
-    let mc_all = mana_cost_all(&v, &mana_cost);
-    let fnums = pack_face_nums(&faces_arr);
-    Some(RawC {
-        id: str_of(&v, "id").to_string(),
-        oracle_id: str_of(&v, "oracle_id").to_string(),
-        name: str_of(&v, "name").to_string(),
-        name_text: norm_name_text(str_of(&v, "name"), str_of(&v, "flavor_name")),
-        set: str_of(&v, "set").to_string(),
-        set_name: str_of(&v, "set_name").to_string(),
-        set_type: str_of(&v, "set_type").to_string(),
-        collector_number: str_of(&v, "collector_number").to_string(),
-        cn_key: collector_key(&v),
+/// `illustration_id` when present, else the normal image uri (the loader
+/// interns whichever payload the print carries).
+fn illustration_payload(p: &Parsed) -> String {
+    if p.illustration.is_empty() {
+        p.img_normal.clone()
+    } else {
+        p.illustration.clone()
+    }
+}
+
+/// Field-by-field projection of the parsed JSONL record onto [`RawC`].
+fn assemble_raw_c(
+    v: &Value,
+    p: Parsed,
+    d: &DerivedFlags,
+    mana_cost: String,
+    faces_arr: &[Value],
+) -> RawC {
+    let mc_all = mana_cost_all(v, &mana_cost);
+    let fnums = pack_face_nums(faces_arr);
+    let illustration = illustration_payload(&p);
+    RawC {
+        id: str_of(v, "id").to_string(),
+        oracle_id: str_of(v, "oracle_id").to_string(),
+        name: str_of(v, "name").to_string(),
+        name_text: norm_name_text(str_of(v, "name"), str_of(v, "flavor_name")),
+        set: str_of(v, "set").to_string(),
+        set_name: str_of(v, "set_name").to_string(),
+        set_type: str_of(v, "set_type").to_string(),
+        collector_number: str_of(v, "collector_number").to_string(),
+        cn_key: collector_key(v),
         type_line: p.type_line,
         mana_cost,
         mana_cost_all: mc_all,
         oracle_text: p.oracle_text,
-        artist: str_of(&v, "artist").to_string(),
+        artist: str_of(v, "artist").to_string(),
         keywords_joined: p.keywords_joined,
         layout: p.layout,
         img_small: p.img_small,
         img_normal: p.img_normal.clone(),
-        uri: str_of(&v, "scryfall_uri").to_string(),
+        uri: str_of(v, "scryfall_uri").to_string(),
         colors: p.colors,
         ci: p.ci,
         face_pack: p.face_pack,
-        rarity: rarity_rank(str_of(&v, "rarity")),
-        cmc: v.get("cmc").map(num_of).unwrap_or(f32::NAN),
+        rarity: rarity_rank(str_of(v, "rarity")),
+        cmc: v.get("cmc").map_or(f32::NAN, num_of),
         power: pt_num(v.get("power")),
         toughness: pt_num(v.get("toughness")),
         loyalty: pt_num(v.get("loyalty")),
-        def: face_defense(&v),
+        def: face_defense(v),
         legal: p.legal,
-        flags,
-        flags2,
-        reprint: bool_of(&v, "reprint"),
-        atypical,
-        masterpiece,
+        flags: d.flags,
+        flags2: d.flags2,
+        reprint: bool_of(v, "reprint"),
+        atypical: d.atypical,
+        masterpiece: d.masterpiece,
         face_pow: fnums.0,
         face_tou: fnums.1,
         face_loy: fnums.2,
         face_def: fnums.3,
-        cn_val: parse_cn(str_of(&v, "collector_number")),
-        released: parse_released(str_of(&v, "released_at")),
+        cn_val: parse_cn(str_of(v, "collector_number")),
+        released: parse_released(str_of(v, "released_at")),
         prices: p.prices,
         edhrec: p.edhrec,
         lang: p.lang,
         flavor: p.flavor,
         watermark: p.watermark,
-        illustration: if p.illustration.is_empty() {
-            p.img_normal
-        } else {
-            p.illustration
-        },
+        illustration,
         ptypes: p.ptypes,
         stamp: p.stamp,
         border: p.border,
@@ -240,7 +292,7 @@ pub(crate) fn parse_line(line: &str) -> Option<RawC> {
         finishes: p.finishes,
         produced: p.produced,
         ffx: p.ffx,
-    })
+    }
 }
 
 /// Parse every independent field family in bulk-stream order.
@@ -248,7 +300,7 @@ fn parse_field_families(v: &Value) -> Parsed {
     let type_line = str_of(v, "type_line").to_string();
     let mut type_tokens = Vec::new();
     for_each_token(&type_line.to_lowercase(), 2, &mut |t| {
-        type_tokens.push(t.to_string())
+        type_tokens.push(t.to_string());
     });
     let raw_top_ot = str_of(v, "oracle_text").to_string();
     let oracle_text = match joined_face_text(v) {
@@ -365,14 +417,14 @@ fn parse_flavor(v: &Value) -> String {
             .iter()
             .filter_map(|f| f.get("flavor_text").and_then(Value::as_str))
             .filter(|t| !t.trim().is_empty())
-            .map(|t| t.to_lowercase())
+            .map(str::to_lowercase)
             .collect();
         flavor = joined.join(" ");
     }
     flavor
 }
 
-/// Lowercased watermark; DFC/modals carry watermark on card_faces[], not
+/// Lowercased watermark; DFC/modals carry watermark on `card_faces[]`, not
 /// top level. Wave-5 item 2: top-level ∪ face-level watermarks = 4,701
 /// distinct oracles — EXACTLY upstream has:watermark (4,701); top-level
 /// alone is 4,610, and the engine counted 4,567 after gating.
@@ -393,7 +445,7 @@ fn parse_watermark(v: &Value) -> String {
     watermark
 }
 
-/// promo_types joined as ",a,b" for the ptype_idx index.
+/// `promo_types` joined as ",a,b" for the `ptype_idx` index.
 fn parse_promo_types(v: &Value) -> String {
     let mut s = String::new();
     if let Some(a) = v.get("promo_types").and_then(Value::as_array) {
@@ -476,7 +528,7 @@ fn parse_finishes(v: &Value) -> u8 {
     finishes
 }
 
-/// produced_mana bitmask: W U B R G + colorless.
+/// `produced_mana` bitmask: W U B R G + colorless.
 fn parse_produced(v: &Value) -> u8 {
     let mut produced = 0u8;
     let Some(a) = v.get("produced_mana").and_then(Value::as_array) else {
@@ -496,7 +548,7 @@ fn parse_produced(v: &Value) -> u8 {
     produced
 }
 
-/// frame_effects bitset over `FFX_LIST`.
+/// `frame_effects` bitset over `FFX_LIST`.
 fn parse_frame_effects(v: &Value) -> u32 {
     let mut ffx = 0u32;
     let Some(a) = v.get("frame_effects").and_then(Value::as_array) else {
@@ -601,13 +653,13 @@ fn any_face_words(faces_arr: &[Value], top_tokens: &[String]) -> Vec<String> {
     let mut any_words = Vec::new();
     for f in faces_arr {
         for_each_token(&face_str(f, "type_line").to_lowercase(), 2, &mut |t| {
-            any_words.push(t.to_string())
+            any_words.push(t.to_string());
         });
     }
     any_words
 }
 
-/// (colors, color_identity, face_pack) with the DFC face-union parity rules.
+/// (`colors`, `color_identity`, `face_pack`) with the DFC face-union parity rules.
 fn colour_profile(v: &Value) -> (u8, u8, u64) {
     let mut colors = top_colour_mask(v, "colors");
     let mut ci = top_colour_mask(v, "color_identity");
@@ -789,8 +841,8 @@ fn attribute_flags(v: &Value, watermark: &str) -> u32 {
     flags
 }
 
-/// Parity w7 (borrow A3): has:color_indicator = ∃ printing whose
-/// color_indicator[] is nonempty OR any card_faces[i].color_indicator[]
+/// Parity w7 (borrow A3): `has:color_indicator` = ∃ printing whose
+/// `color_indicator[]` is nonempty OR any `card_faces[i].color_indicator[]`
 /// nonempty (transform/ADVENTURE backs carry the indicator only on the
 /// face; the top-level key is absent). w7 replay 362/362 exact vs the
 /// cached goldens — top-level-only returned 39. Empty arrays don't count.
@@ -808,11 +860,11 @@ fn has_color_indicator(v: &Value) -> bool {
 }
 
 /// Parity w7 (borrow A1): bulk 'preview' is an OBJECT ({source,
-/// previewed_at,…}) on previewed prints, not a bool — the old as_bool()
+/// `previewed_at`,…}) on previewed prints, not a bool — the old `as_bool()`
 /// test never fired, silently disabling preview suppression.
 /// present-but-null/false = not a preview (bulk carries preview:false
 /// widely). Sets `scryfall_preview` when the preview source mentions
-/// Scryfall (consumed once flags2 exists — F2_SC_PREVIEW).
+/// Scryfall (consumed once flags2 exists — `F2_SC_PREVIEW`).
 fn preview_flags(v: &Value, scryfall_preview: &mut bool) -> u32 {
     if !json_is_preview(v.get("preview")) {
         return 0;
@@ -827,7 +879,7 @@ fn preview_flags(v: &Value, scryfall_preview: &mut bool) -> u32 {
     F_PREVIEW
 }
 
-/// DFC family flag: any non-empty card_faces OR a two-sided layout.
+/// DFC family flag: any non-empty `card_faces` OR a two-sided layout.
 fn layout_flags(v: &Value, layout: &str) -> u32 {
     let has_faces = v
         .get("card_faces")
@@ -972,9 +1024,9 @@ fn oracle_phrase_bits(joined_text: &str) -> u64 {
 }
 
 /// Parity w7 (borrow A6a): hybrid pips ({W/U}, {2/U}, {W/U/P}) on the
-/// top-level OR any card_faces[] mana cost — is:hybrid quantifies over
+/// top-level OR any `card_faces[]` mana cost — is:hybrid quantifies over
 /// faces (MDFC/modal backs carry their own hybrid costs; the old
-/// mana_norm contains('/') arm also matched phyrexian {W/P} and missed
+/// `mana_norm` contains('/') arm also matched phyrexian {W/P} and missed
 /// face costs entirely: 927 vs golden 624).
 fn has_hybrid_cost(c: &Flags2Ctx<'_>) -> bool {
     has_hybrid_pip(c.mana_cost)
@@ -984,8 +1036,8 @@ fn has_hybrid_cost(c: &Flags2Ctx<'_>) -> bool {
 }
 
 /// Parity w7 (borrow A6c): legendary creature/vehicle on ONE face —
-/// per-face word check (LEG_MAIN ∧ CRE_MAIN misses duel-deck cards
-/// whose back face is the commander; has_any() word-union would
+/// per-face word check (`LEG_MAIN` ∧ `CRE_MAIN` misses duel-deck cards
+/// whose back face is the commander; `has_any()` word-union would
 /// cross-faces and let a legendary land + nonlegendary creature leak).
 fn has_legendary_creature_shape(c: &Flags2Ctx<'_>) -> bool {
     let mut tls: Vec<&str> = vec![c.type_line];
@@ -1001,7 +1053,7 @@ fn has_legendary_creature_shape(c: &Flags2Ctx<'_>) -> bool {
             .split(|ch: char| !ch.is_alphabetic())
             .filter(|x| !x.is_empty())
             .collect();
-        let legend = words.iter().any(|w| *w == "legendary");
+        let legend = words.contains(&"legendary");
         let shape = words
             .iter()
             .any(|w| *w == "creature" || *w == "vehicle" || *w == "spacecraft");
@@ -1044,10 +1096,10 @@ fn is_companion_print(c: &Flags2Ctx<'_>) -> bool {
 }
 
 /// Parity w7 (borrow A6b): is:frenchvanilla via the computed keyword
-/// VOCAB (see FV_VOCAB) — ALL creature faces (main AND backs), every
+/// VOCAB (see `FV_VOCAB`) — ALL creature faces (main AND backs), every
 /// oracle-text segment a vocab keyword phrase, and the card is not
 /// vanilla (some creature face carries text or keywords). Replaces the
-/// old main-face-only keyword_only_text heuristic (840 vs golden 1,094
+/// old main-face-only `keyword_only_text` heuristic (840 vs golden 1,094
 /// DRIFT; replay with the vocab: 1,105, page-1 members all present).
 fn french_vanilla(c: &Flags2Ctx<'_>) -> bool {
     let mut fv_faces: Vec<(&str, &str, bool)> = vec![(
@@ -1076,7 +1128,7 @@ fn french_vanilla(c: &Flags2Ctx<'_>) -> bool {
 
 /// is:atypical / is:masterpiece print-level predicates (fit vs live
 /// upstream unique:cards counts: atypical=10562, default=33488,
-/// masterpiece=877, etched∩atypical=1018 — see scratch fit_is.py):
+/// masterpiece=877, etched∩atypical=1018 — see scratch `fit_is.py`):
 /// a print is "atypical" if it carries a variant frame treatment.
 fn atypical_masterpiece(v: &Value) -> (bool, bool) {
     let mut atypical = false;
@@ -1112,8 +1164,8 @@ fn atypical_masterpiece(v: &Value) -> (bool, bool) {
     (atypical, masterpiece)
 }
 
-/// collector_number with trailing variant glyphs (★ ☆ ✺) and whitespace
-/// trimmed — the (set, cn_key) twin-dedup key.
+/// `collector_number` with trailing variant glyphs (★ ☆ ✺) and whitespace
+/// trimmed — the (set, `cn_key`) twin-dedup key.
 fn collector_key(v: &Value) -> String {
     str_of(v, "collector_number")
         .trim()
@@ -1123,8 +1175,8 @@ fn collector_key(v: &Value) -> String {
         .to_string()
 }
 
-/// cost_all = every printed cost of the card (top + each face) in one
-/// " /// "-joined string: upstream m:/ManaSyms searches BOTH faces even
+/// `cost_all` = every printed cost of the card (top + each face) in one
+/// " /// "-joined string: upstream `m:/ManaSyms` searches BOTH faces even
 /// when the front has a cost (Transform // back-side costs matched m:).
 fn mana_cost_all(v: &Value, mc: &str) -> String {
     let mut ps: Vec<String> = Vec::new();

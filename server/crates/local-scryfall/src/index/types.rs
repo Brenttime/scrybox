@@ -58,7 +58,7 @@ pub struct Card {
     pub released: u32, // YYYYMMDD, 0 = unknown
     /// prices: usd, `usd_foil`, tix, eur, `eur_foil` — NAN = absent.
     pub prices: [f32; 5],
-    /// `edhrec_rank`; u32::MAX = absent.
+    /// `edhrec_rank`; `u32::MAX` = absent.
     pub edhrec: u32,
     pub lang: u32,         // interned lowercase lang code
     pub flavor: u32,       // interned lowercased flavor text ("" when absent)
@@ -130,10 +130,7 @@ pub struct Orders {
 
 /// Aggregated per-oracle stats (built once at load) for reprint/artist operators.
 #[derive(Clone, Copy, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "POD oracle-stats record filled field-by-field by the loader in index/load.rs; collapsing the five flags into a bitword would rewrite that file outside this lane"
-)]
+#[expect(clippy::struct_excessive_bools, reason = "POD stats; filled by index/load.rs")]
 pub struct OracleStats {
     pub n_prints: u16,
     pub n_sets: u16,
@@ -166,12 +163,12 @@ pub struct OracleStats {
 
 /// Aggregated per-set row for /api/sets (built once at startup, cached).
 /// All string fields are offsets into `Index::strings`. `sample_image` is
-/// u32::MAX when the set has no card image; `released` is `YYYYMMDD` (0 = unknown).
+/// `u32::MAX` when the set has no card image; `released` is `YYYYMMDD` (0 = unknown).
 ///
 /// The `block`/`parent_set`/`icon`/`block_rank`/`printed_size`/flag fields are
 /// merged in from the vendored `data/blocks.json` + `data/sets-meta.json`
 /// (see `data/gen_sets_meta.py`) by `Index::load_set_meta`; they stay at their
-/// sentinel values (u32::MAX / false) when the vendored files are missing.
+/// sentinel values (`u32::MAX` / false) when the vendored files are missing.
 #[derive(Clone, Copy)]
 pub struct SetEntry {
     pub code: u32,
@@ -181,20 +178,20 @@ pub struct SetEntry {
     pub card_count: u32,
     pub sample_image: u32,
     pub best_cn: u32,
-    /// block name string offset, u32::MAX = unblocked
+    /// block name string offset, `u32::MAX` = unblocked
     pub block: u32,
-    /// block index in the vendored blocks.json order (u32::MAX = unblocked)
+    /// block index in the vendored blocks.json order (`u32::MAX` = unblocked)
     pub block_rank: u32,
-    /// parent set code string offset (u32::MAX = none; null on this deployment)
+    /// parent set code string offset (`u32::MAX` = none; null on this deployment)
     pub parent_set: u32,
-    /// icon svg uri string offset (u32::MAX = none)
+    /// icon svg uri string offset (`u32::MAX` = none)
     pub icon: u32,
-    /// printed_size from Scryfall (u32::MAX = unknown)
+    /// `printed_size` from Scryfall (`u32::MAX` = unknown)
     pub printed_size: u32,
     pub digital: bool,
     pub foil_only: bool,
     pub nonfoil_only: bool,
-    /// type breakdown over the set's printings (see load_set_meta)
+    /// type breakdown over the set's printings (see `load_set_meta`)
     pub n_creatures: u32,
     pub n_noncreatures: u32,
     pub n_lands: u32,

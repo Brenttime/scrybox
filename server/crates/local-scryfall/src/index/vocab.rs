@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 /// text or keywords, and EVERY segment of every creature face's oracle
 /// text (reminder costs/parens stripped, split on , . \n ; / em-dash /
 /// ": ") is in this vocab. DOCUMENTED ALTERNATIVE (otag route): the tagger
-/// dump ships an 'isfrenchvanilla' oracle tag and Filter::OracleTag would
+/// dump ships an 'isfrenchvanilla' oracle tag and `Filter::OracleTag` would
 /// carry it verbatim — rejected: the offline otag dump is a trimmed
 /// vocabulary whose membership drifted from the live population (ward/
 /// vigilance-with-extra-sentences band), while this vocab is reproduced
@@ -384,7 +384,7 @@ pub fn json_is_preview(x: Option<&serde_json::Value>) -> bool {
     }
 }
 
-/// Parity w7 (borrow A5): set_type hidden from the default-search pool —
+/// Parity w7 (borrow A5): `set_type` hidden from the default-search pool —
 /// `OTAG_HIDDEN_SET_TYPES` ∪ `ID_EXTRA_HIDDEN_SET_TYPES` (the replay's IOT).
 pub fn is_hidden_set_type(st: &str) -> bool {
     OTAG_HIDDEN_SET_TYPES.contains(&st) || ID_EXTRA_HIDDEN_SET_TYPES.contains(&st)
@@ -450,7 +450,7 @@ pub const ST_GALLERY: u8 = 27;
 pub const ST_OTHER: u8 = 28;
 pub const NSET_TYPES: usize = 29;
 
-/// Reverse lookup: enum code -> canonical `set_type` string ("" for ST_OTHER).
+/// Reverse lookup: enum code -> canonical `set_type` string ("" for `ST_OTHER`).
 pub const SET_TYPE_NAMES: [&str; NSET_TYPES] = [
     "alchemy",
     "archenemy",

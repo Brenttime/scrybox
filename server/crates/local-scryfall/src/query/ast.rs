@@ -226,10 +226,7 @@ pub struct SyntaxError(pub String);
 
 /// One surface term of the Scrybox dialect.
 #[derive(Debug, Clone, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "surface-atom flags are matched field-by-field by query/parse.rs and query/strict.rs; collapsing them into one bitflag field would rewrite those files' construction/match sites outside this lane"
-)]
+#[expect(clippy::struct_excessive_bools, reason = "POD flags; matched by query/parse.rs")]
 pub struct Atom {
     /// leading `-`
     pub neg: bool,
