@@ -51,23 +51,21 @@ fn stub_base_once() {
 /// A failed `Result` here means the harness built a broken fixture — the
 /// same programmer error `unwrap()` reports. Panicking aborts the running
 /// test; no production path ever reaches these helpers.
-// INFALLIBLE: reached only from test-harness code; a panic here is the
-// harness reporting a broken fixture (RUST-STANDARDS tests policy).
+#[track_caller]
 fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     result.expect("marketplace fixture")
 }
 
 /// An absent `Option` here means the harness asserted against a shape it
 /// just asked the server to produce — the same programmer error `unwrap()`.
-// INFALLIBLE: reached only from test-harness code; a panic here is the
-// harness reporting a broken fixture (RUST-STANDARDS tests policy).
+#[track_caller]
 fn given<T>(option: Option<T>) -> T {
     option.expect("marketplace expectation")
 }
 
-/// Lock one of the stub's in-process mutexes.
-// INFALLIBLE: these mutexes guard in-process stub state only; nothing
-// user-controlled runs while they are held, so they can never be poisoned.
+/// Lock one of the stub's in-process mutexes. A poisoned mutex here means a
+/// previous test panicked while holding it — a red suite either way.
+#[track_caller]
 fn shared<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().expect("marketplace stub lock")
 }
@@ -110,9 +108,8 @@ impl MpHttp for StubHttp {
         Box::pin(async move {
             match next {
                 Some((status, body)) => Ok(MpResponse { status, body }),
-                // INFALLIBLE: tests script every provider call they make;
-                // running dry is a harness bug surfaced as a red test —
-                // unreachable in production (this stub is test-only).
+                // Tests script every provider call they make; running dry
+                // is a harness bug surfaced as a red test.
                 None => panic!("stub ManaPool ran out of scripted responses for {url}"),
             }
         })
@@ -124,13 +121,22 @@ struct Fix {
     pool: Arc<scrybox_server::db::DbPool>,
 }
 
+/// The member fixture rows (user + session) every marketplace test runs
+/// against; also the sole seed for the parked probes' member-only pool.
+const MP_MEMBER_SQL: &str = "INSERT INTO users (username, password_hash, role, share_token, manapool_email, manapool_token, manapool_enabled, manapool_saved_at, api_key)
+             VALUES ('mpmember','h','member','sh-mp','player@example.com','abcdefghij',1,'2026-01-02T03:04:05.000Z','bnd_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee');
+             INSERT INTO sessions (token, user_id, expires_at) VALUES ('tok-mp-member-1',1,'2030-01-01 00:00:00');";
+/// The other-user fixture rows (no `ManaPool` link, separate session).
+const MP_OTHER_SQL: &str = "INSERT INTO users (username, password_hash, role, share_token, manapool_email, manapool_token, manapool_enabled, manapool_saved_at, api_key)
+             VALUES ('mpother','h','member','sh-mp2',NULL,NULL,0,NULL,NULL);
+             INSERT INTO sessions (token, user_id, expires_at) VALUES ('tok-mp-other-1',2,'2030-01-01 00:00:00');";
 /// The member/other-user fixture rows every marketplace test runs against.
-const MP_USERS_SQL: &str = "INSERT INTO users (username, password_hash, role, share_token, manapool_email, manapool_token, manapool_enabled, manapool_saved_at, api_key)
-             VALUES ('mpmember','h','member','sh-mp','player@example.com','abcdefghij',1,'2026-01-02T03:04:05.000Z','bnd_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'),
-                    ('mpother','h','member','sh-mp2',NULL,NULL,0,NULL,NULL);
-             INSERT INTO sessions (token, user_id, expires_at)
-             VALUES ('tok-mp-member-1',1,'2030-01-01 00:00:00'),
-                    ('tok-mp-other-1',2,'2030-01-01 00:00:00');";
+/// Member rows insert first so user ids stay 1 (member) and 2 (other).
+#[track_caller]
+fn seed_mp_users(pool: &scrybox_server::db::DbPool) {
+    fixture(fixture(pool.get()).execute_batch(MP_MEMBER_SQL));
+    fixture(fixture(pool.get()).execute_batch(MP_OTHER_SQL));
+}
 
 fn build(stub: Arc<StubHttp>) -> Fix {
     stub_base_once();
@@ -152,7 +158,7 @@ fn build(stub: Arc<StubHttp>) -> Fix {
     st.mp_http = stub;
     let pool = given(st.db.clone());
     fixture(fixture(pool.get()).execute_batch(auth_common::schema_fixture()));
-    fixture(fixture(pool.get()).execute_batch(MP_USERS_SQL));
+    seed_mp_users(&pool);
     Fix { router: scrybox_server::app(st), pool }
 }
 
@@ -661,7 +667,7 @@ async fn build_scry_mode(
     st.mp_http = stub;
     let pool = given(st.db.clone());
     fixture(fixture(pool.get()).execute_batch(auth_common::schema_fixture()));
-    fixture(fixture(pool.get()).execute_batch(MP_USERS_SQL));
+    seed_mp_users(&pool);
     let (addr, scry) = mock_scryfall::spawn_mock().await;
     st.scry = Arc::new(mock_scryfall::scry_for(addr, 0.0));
     (Fix { router: scrybox_server::app(st), pool }, scry)
@@ -1102,8 +1108,8 @@ async fn parse_and_price_folds_units() {
     assert_eq!(p.number, json!("ORDER-4"));
     // no order found -> 422 + observedKeys.
     let parsed = marketplace::parse_order_payload(&json!({ "orders": [] }), "MP-1", false);
-    // INFALLIBLE: the empty-orders body cannot parse to an order — an Ok
-    // here would be a fold regression, which this assertion reports red.
+    // The empty-orders body cannot parse to an order — an Ok here would be
+    // a fold regression, which this assertion reports red.
     let e = parsed.unwrap_err();
     assert_eq!(e.status, Some(422));
     assert_eq!(given(e.observed_keys), vec![Value::String("orders".into())]);
@@ -1230,8 +1236,8 @@ fn parked_probe_scoped(
         .recv_timeout(std::time::Duration::from_secs(10))
         // A timeout here IS the regression assertion: the guard is
         // red-before-green by design — a parked worker is an unrecoverable
-        // INFALLIBLE: livelock, no production path may take it, and the
-        // panic below is the test's red signal.
+        // livelock, no production path may take it, and the panic below is
+        // the test's red signal.
         .unwrap_or_else(|_| panic!("{method} {uri} never completed: the handler parked the runtime worker on the DbPool live cap (synchronous pool.get()/authenticate inline on the worker)"));
     assert_eq!(status, expected, "{method} {uri} answered {status}, expected {expected}");
     (status, bytes, pool)
@@ -1245,11 +1251,7 @@ fn parked_member_pool(db_path: &Path) -> Arc<scrybox_server::db::DbPool> {
         scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
     )));
     fixture(fixture(pool.get()).execute_batch(auth_common::schema_fixture()));
-    fixture(fixture(pool.get()).execute_batch(
-        "INSERT INTO users (username, password_hash, role, share_token, manapool_email, manapool_token, manapool_enabled, manapool_saved_at, api_key)
-             VALUES ('mpmember','h','member','sh-mp','player@example.com','abcdefghij',1,'2026-01-02T03:04:05.000Z','bnd_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee');
-             INSERT INTO sessions (token, user_id, expires_at) VALUES ('tok-mp-member-1',1,'2030-01-01 00:00:00');",
-    ));
+    fixture(fixture(pool.get()).execute_batch(MP_MEMBER_SQL));
     pool
 }
 
