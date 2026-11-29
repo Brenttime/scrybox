@@ -1,26 +1,28 @@
 //! The GET/POST `/api/export` handlers, the collection read leg and the
 //! attachment response (ETag/304/gzip) writers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use axum::{
     body::Body,
-    extract::{Query, Request, State},
-    http::{header, HeaderMap, StatusCode},
+    extract::{Request, State},
+    http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
+use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
 
 use crate::auth::{authenticate_async, bearer_token};
-use crate::collection::{body_etag, etag_matches, gzip_bytes, wants_encoding};
+use crate::collection::{body_etag, etag_matches, gzip_bytes, truthy, wants_encoding};
+use crate::collection_writes::json_to_sql_value;
 use crate::decks_reads::{fresh_allows_304, rows_map};
 use crate::lists_reads::{qs_get, QsVal};
-use crate::precons::js_string;
+use crate::precons::{js_string, num_out};
 use crate::AppState;
 
 use super::csv::{generate_export_csv, resolve_card_price_for_export};
 use super::{
-    axios_message, export_failed, js_number_as_f64, js_to_string_opt, node_crash_divergence,
+    export_failed, js_number_as_f64, js_to_string_opt, node_crash_divergence,
     node_sqlite_message, replay_get, replay_post,
 };
 

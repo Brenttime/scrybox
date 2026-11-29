@@ -357,7 +357,10 @@ impl AsOptionNone for Value {
 }
 
 /// parseThirdPartyCSV(rows, formatType) — the bulk pass.
-fn parse_third_party_csv(rows: &[Map<String, Value>], format_type: &Value) -> Vec<Value> {
+pub(crate) fn parse_third_party_csv(
+    rows: &[Map<String, Value>],
+    format_type: &Value,
+) -> Vec<Value> {
     let fk = match format_type {
         v if truthy(v) => js_string(v).to_lowercase(),
         _ => "internal".into(),
@@ -373,7 +376,7 @@ fn parse_third_party_csv(rows: &[Map<String, Value>], format_type: &Value) -> Ve
 /// `{ price_trend, price_normal, price_holofoil, ...keep }`, so all three
 /// price fields are present — possibly null from SQLite). ALWAYS returns a
 /// value: market_price is never undefined in the export row.
-fn resolve_card_price_for_export(card: &Map<String, Value>) -> Value {
+pub(crate) fn resolve_card_price_for_export(card: &Map<String, Value>) -> Value {
     // if (card.is_proxy) return 0;
     if card.get("is_proxy").map(truthy).unwrap_or(false) {
         return num_out(0.0);

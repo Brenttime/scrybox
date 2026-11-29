@@ -1,12 +1,11 @@
 //! POST `/api/import` — the payload parse, all-or-nothing validation,
 //! Scryfall bulk resolution and the write transaction.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use axum::{
-    body::Body,
     extract::{Request, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, Method, StatusCode},
     response::Response,
 };
 use rusqlite::types::Value as SqlValue;
@@ -16,23 +15,20 @@ use crate::auth::{authenticate_async, bearer_token};
 use crate::card_cache::cache_normalized_cards;
 use crate::collection::truthy;
 use crate::collection_writes::json_to_sql_value;
-use crate::precons::{bulk_fetch_by_identifier, js_string};
+use crate::decks_reads::rows_map;
+use crate::precons::bulk_fetch_by_identifier;
 use crate::stats;
-use crate::util::json_error;
 use crate::AppState;
 
 use super::csv::parse_third_party_csv;
 use super::{
-    axios_message, import_failed, js_number_as_f64, node_bind, node_crash_divergence,
-    node_sqlite_message, rejected_row, replay_post, str_or_empty, str_or_empty_coalesce,
+    axios_message, import_failed, js_to_string_opt, node_bind, node_sqlite_message, orf,
+    rejected_row, replay_post, str_or_empty_coalesce,
 };
 use super::v8json::v8_json_parse_error;
 
 /// bigJson (server.js) — mounted for /api/import AFTER the auth gate.
 const BIG_BODY_LIMIT: usize = 15 * 1024 * 1024;
-
-/// The printing value accepted when Scryfall has no `prices` map.
-const ALLOWED_PRINTINGS: [&str; 6] = ["normal", "foil", "etched", "holofoil", "reverse", "outline"];
 
 // ---------------------------------------------------------------------------
 // POST /api/import
@@ -186,7 +182,7 @@ pub async fn route_import(State(st): State<AppState>, req: Request) -> Response 
         // access (V8 text pinned verbatim; undefined is folded by ??).
         let empty = Map::new();
         let item_obj: &Map<String, Value> = match item {
-            Value::Object(m) => m,
+            Value::Object(m) => &m,
             Value::Null => {
                 return import_failed("Cannot read properties of null (reading 'game')");
             }
