@@ -33,7 +33,7 @@ use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Map, Value};
 
 use crate::auth::{bearer_token, AuthUser};
-use crate::auth_support::{form_urlencode, hash_password, random_hex, verify_password_checked, Pbkdf2ParamError};
+use crate::auth_support::{form_urlencode, hash_password, random_hex, verify_password_checked};
 use crate::db::DbPool;
 use crate::ip_limit::client_ip_key;
 use crate::oidc;
@@ -63,7 +63,7 @@ fn js_truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null | Value::Bool(false)) => false,
         Some(Value::Bool(true) | Value::Array(_) | Value::Object(_)) => true,
-        Some(Value::Number(n)) => n.as_f64().map_or(true, |f| f != 0.0 && !f.is_nan()),
+        Some(Value::Number(n)) => n.as_f64().is_none_or(|f| f != 0.0 && !f.is_nan()),
         Some(Value::String(s)) => !s.is_empty(),
     }
 }
@@ -84,7 +84,7 @@ fn is_json_ct(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map_or(false, |ct| {
+        .is_some_and(|ct| {
             let main = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
             main == "application/json"
         })
@@ -359,14 +359,13 @@ pub async fn handle(
     }
 
     let req = AuthRequest { headers: &headers, body_val: &body_val, raw_query: raw_query.as_deref() };
-    let res = match Route::parse(method.as_str(), path.as_str()) {
-        Some(route) => dispatch_route(&pool, route, &req).await,
+    let res = if let Some(route) = Route::parse(method.as_str(), path.as_str()) {
+        dispatch_route(&pool, route, &req).await
+    } else {
         // KNOWN and Route::parse are maintained together; a drift proxies to
         // Node (its own 404) rather than panicking.
-        None => {
-            tracing::error!(%method, %path, "auth routes: KNOWN/dispatch table drift");
-            proxy(State(st.clone()), rebuild_proxy_request(&method, &uri, &headers, peer)).await
-        }
+        tracing::error!(%method, %path, "auth routes: KNOWN/dispatch table drift");
+        proxy(State(st.clone()), rebuild_proxy_request(&method, &uri, &headers, peer)).await
     };
     let res = add_limit_headers(verdict.as_ref(), res);
     apply_conditional_get(&method, &headers, res)
