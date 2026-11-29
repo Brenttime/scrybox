@@ -17,7 +17,7 @@
 //! Byte-parity surface (BRIEF rule 1): `res.json` body shape + key ORDER.
 //! GET answers `{results, stale, mtgjsonDate}` where every result keeps the
 //! mirror's 6-key writeIndex shape (name, code, setName, type, releaseDate,
-//! fileName — the map is built here with serde_json's preserve_order). POST
+//! `fileName` — the map is built here with `serde_json`'s `preserve_order`). POST
 //! answers `{message, id, cards, notFound}` / `{error, notFound}`.
 //!
 //! Mirror-file sharing: getPreconIndex reads/writes data/precons.json — the
@@ -33,8 +33,9 @@
 //! reproduce Node's local-success shape exactly, it answers locally.
 //!
 //! rankPrecons' tertiary `a.name.localeCompare(b.name)` runs the SAME root
-//! collator the decks_reads localeCompare twin pinned (decks_reads::
-//! root_collator), so tie order is byte-faithful, not code-point.
+//! collator the `decks_reads` localeCompare twin pinned
+//! (`decks_reads::root_collator`), so tie order is byte-faithful, not
+//! code-point.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -64,14 +65,15 @@ use crate::AppState;
 
 /// preconData.MTGJSON.
 pub const MTGJSON: &str = "https://mtgjson.com/api/v5";
-/// preconData.FETCH_TIMEOUT — the module-local axios instance timeout.
+/// `preconData.FETCH_TIMEOUT` — the module-local axios instance timeout.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
-/// preconData.INDEX_MAX_AGE_MS — re-download once Date.now()-fetchedAt >= it.
+/// `preconData.INDEX_MAX_AGE_MS` — re-download once `Date.now()`-fetchedAt
+/// >= it.
 const INDEX_MAX_AGE_MS: i64 = 24 * 60 * 60 * 1000;
 /// express.json default limit (normalJson), the POST import body cap.
 pub(crate) const BODY_LIMIT: usize = 1024 * 1024;
 
-/// `String.prototype.trim` twin (WhiteSpace + LineTerminator set) — same
+/// `String.prototype.trim` twin (`WhiteSpace` + `LineTerminator` set) — same
 /// helper the settings port pinned.
 pub(crate) fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
@@ -101,11 +103,11 @@ pub(crate) fn js_str_or_empty(v: Option<&Value>) -> String {
 // Type whitelist (precons.js, verbatim)
 // ---------------------------------------------------------------------------
 
-/// COMMANDER_TYPES — Node's Set literal repeats 'Commander Deck'; a Set
+/// `COMMANDER_TYPES` — Node's Set literal repeats 'Commander Deck'; a Set
 /// dedupes, this is its content.
 const COMMANDER_TYPES: &[&str] = &["Commander Deck", "MTGO Commander Deck", "Oathbreaker Deck"];
 
-/// PRECON_TYPES — verbatim from precons.js (also repeats 'Commander Deck'
+/// `PRECON_TYPES` — verbatim from precons.js (also repeats 'Commander Deck'
 /// in source; deduped).
 const PRECON_TYPES: &[&str] = &[
     "Commander Deck", "Theme Deck", "Intro Pack", "Planeswalker Deck", "Duel Deck",
@@ -119,7 +121,7 @@ const PRECON_TYPES: &[&str] = &[
 /// `isPrecon(d)` — Set membership on d.type (exact string; a non-string
 /// type simply never matches).
 pub fn is_precon(d: &Value) -> bool {
-    d.get("type").and_then(|v| v.as_str()).map(|t| PRECON_TYPES.contains(&t)).unwrap_or(false)
+    d.get("type").and_then(|v| v.as_str()).is_some_and(|t| PRECON_TYPES.contains(&t))
 }
 
 /// defaultShape(type): (format, accentColor, targetSize); category is
@@ -223,20 +225,21 @@ pub fn rank_precons(decks: &[Value], q: &str) -> Vec<Value> {
 
 type HttpsClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, String>;
 
-fn https_client() -> &'static HttpsClient {
-    static C: OnceLock<HttpsClient> = OnceLock::new();
-    C.get_or_init(|| {
-        let mut https = HttpConnector::new();
-        https.set_nodelay(true);
-        https.enforce_http(false);
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
+fn https_client() -> Result<&'static HttpsClient, String> {
+    static C: OnceLock<Result<HttpsClient, String>> = OnceLock::new();
+    let init = C.get_or_init(|| {
+        let mut connector = HttpConnector::new();
+        connector.set_nodelay(true);
+        connector.enforce_http(false);
+        hyper_rustls::HttpsConnectorBuilder::new()
             .with_native_roots()
-            .unwrap()
-            .https_or_http()
-            .enable_http1()
-            .build();
-        Client::builder(TokioExecutor::new()).build(https)
-    })
+            .map_err(|e| format!("native TLS roots unavailable: {e}"))
+            .map(|roots| {
+                let https = roots.https_or_http().enable_http1().build();
+                Client::builder(TokioExecutor::new()).build(https)
+            })
+    });
+    init.as_ref().map_err(Clone::clone)
 }
 
 /// `client.get(url)` twin. The Err string is the axios rejection message
@@ -246,11 +249,15 @@ pub async fn fetch_json(url: &str) -> Result<Value, (String, Option<u16>)> {
         .header("user-agent", HeaderValue::from_static("Scrybox/1.0"))
         .body(String::new())
         .map_err(|e| (format!("{url}: {e}"), None))?;
-    let res = tokio::time::timeout(FETCH_TIMEOUT, https_client().request(req))
+    let client = https_client().map_err(|e| (format!("{url}: {e}"), None))?;
+    let res = tokio::time::timeout(FETCH_TIMEOUT, client.request(req))
         .await
         // AxiosError message for the instance timeout (no response → no
         // AxiosError.status → the route's `err.status ? err.status : 500`).
-        .map_err(|_| ("timeout of 60000ms exceeded".to_string(), None))?
+        .map_err(|e| {
+            tracing::debug!(%e, "precons fetch timed out");
+            ("timeout of 60000ms exceeded".to_string(), None)
+        })?
         .map_err(|e| (format!("{url}: {e}"), None))?;
     let status = res.status().as_u16();
     if !(200..300).contains(&status) {
@@ -307,7 +314,7 @@ fn date_parse(s: &str) -> Option<i64> {
         .or_else(|| {
             chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")
                 .ok()
-                .and_then(|ndt| ndt.and_utc().timestamp_millis().try_into().ok())
+                .map(|ndt| ndt.and_utc().timestamp_millis())
         })
 }
 
@@ -315,7 +322,7 @@ fn read_index(path: &Path) -> Option<Value> {
     let bytes = std::fs::read(path).ok()?;
     let raw: Value = serde_json::from_slice(&bytes).ok()?;
     // `raw && Array.isArray(raw.decks) && raw.decks.length`
-    if raw.get("decks").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false) {
+    if raw.get("decks").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty()) {
         Some(raw)
     } else {
         None
@@ -345,7 +352,7 @@ async fn write_index(path: &Path, payload: &Value, set_names: &Map<String, Value
         // The two keys are inserted unconditionally above; map(truthy) keeps
         // the Node `if (obj.name && obj.fileName)` truth table without the
         // checked-then-unwrapped panic edge (errors-maint L1).
-        if obj.get("name").map(truthy).unwrap_or(false) && obj.get("fileName").map(truthy).unwrap_or(false) {
+        if obj.get("name").is_some_and(truthy) && obj.get("fileName").is_some_and(truthy) {
             decks.push(Value::Object(obj));
         }
     }
@@ -364,19 +371,21 @@ async fn write_index(path: &Path, payload: &Value, set_names: &Map<String, Value
     doc.insert("decks".into(), Value::Array(decks));
     // `${indexPath}.tmp` + rename — the SAME fixed temp name Node uses, so
     // the two processes also share the tmp path exactly.
-    let tmp = path.with_file_name(format!(
+    let staged_path = path.with_file_name(format!(
         "{}.tmp",
         path.file_name().and_then(|s| s.to_str()).unwrap_or("precons.json")
     ));
     let bytes = serde_json::to_vec(&Value::Object(doc.clone())).map_err(|e| e.to_string())?;
     if let Some(parent) = path.parent() {
-        let _ = tokio::fs::create_dir_all(parent).await;
+        if let Err(e) = tokio::fs::create_dir_all(parent).await {
+            tracing::debug!(error = %e, "precons: index parent dir create failed");
+        }
     }
-    let mut f = tokio::fs::File::create(&tmp).await.map_err(|e| e.to_string())?;
+    let mut f = tokio::fs::File::create(&staged_path).await.map_err(|e| e.to_string())?;
     f.write_all(&bytes).await.map_err(|e| e.to_string())?;
     f.flush().await.map_err(|e| e.to_string())?;
     drop(f);
-    tokio::fs::rename(&tmp, path).await.map_err(|e| e.to_string())?;
+    tokio::fs::rename(&staged_path, path).await.map_err(|e| e.to_string())?;
     Ok(doc)
 }
 
@@ -414,15 +423,14 @@ pub async fn get_precon_index(base: &str, index_path: &Path) -> Result<IndexOutc
             let has_set_names = c
                 .get("decks")
                 .and_then(|v| v.as_array())
-                .map(|a| a.iter().any(|d| d.get("setName").map(truthy).unwrap_or(false)))
-                .unwrap_or(false);
-            if !has_set_names {
-                true
-            } else {
+                .is_some_and(|a| a.iter().any(|d| d.get("setName").is_some_and(truthy)));
+            if has_set_names {
                 match c.get("fetchedAt").and_then(|v| v.as_str()).and_then(date_parse) {
                     Some(ms) => now_ms() - ms >= INDEX_MAX_AGE_MS,
                     None => false,
                 }
+            } else {
+                true
             }
         }
     };
@@ -491,15 +499,15 @@ pub async fn get_precon_card_list(base: &str, file_name: &str) -> Result<Value, 
     let payload = fetch_json(&format!("{base}/decks/{safe}.json"))
         .await
         .map_err(|(message, status)| PreconError { status: status.unwrap_or(500), message })?;
-    let data = match payload.get("data").filter(|v| !v.is_null()) {
+    let deck_data = match payload.get("data").filter(|v| !v.is_null()) {
         Some(d) if d.get("mainBoard").and_then(|v| v.as_array()).is_some() => d.clone(),
         _ => return Err(PreconError { status: 502, message: "Malformed MTGJSON deck file".into() }),
     };
     let mut cards: Vec<Value> = Vec::new();
     for (key, section) in [("mainBoard", "mainboard"), ("commander", "commander")] {
-        for c in data.get(key).and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+        for c in deck_data.get(key).and_then(|v| v.as_array()).cloned().unwrap_or_default() {
             let count = match c.get("count") {
-                Some(v) if v.as_f64().map_or(false, |f| f.is_finite()) => v.clone(),
+                Some(v) if v.as_f64().is_some_and(f64::is_finite) => v.clone(),
                 _ => Value::from(1),
             };
             let scryfall_id = c
@@ -524,10 +532,10 @@ pub async fn get_precon_card_list(base: &str, file_name: &str) -> Result<Value, 
         }
     };
     let mut out = Map::new();
-    out.insert("name".into(), nullable(data.get("name")));
-    out.insert("code".into(), nullable(data.get("code")));
-    out.insert("type".into(), nullable(data.get("type")));
-    out.insert("releaseDate".into(), nullable(data.get("releaseDate")));
+    out.insert("name".into(), nullable(deck_data.get("name")));
+    out.insert("code".into(), nullable(deck_data.get("code")));
+    out.insert("type".into(), nullable(deck_data.get("type")));
+    out.insert("releaseDate".into(), nullable(deck_data.get("releaseDate")));
     out.insert("cards".into(), Value::Array(cards));
     Ok(Value::Object(out))
 }
@@ -537,6 +545,8 @@ pub async fn get_precon_card_list(base: &str, file_name: &str) -> Result<Value, 
 // ---------------------------------------------------------------------------
 
 /// `scryfallUuid`: strip a leading `mtg-`, then the 8-4-4-4-12 hex shape.
+const UUID_PART_LENS: [usize; 5] = [8, 4, 4, 4, 12];
+
 fn scryfall_uuid(v: Option<&Value>) -> Option<String> {
     let raw = match v {
         Some(v) if !v.is_null() => js_string(v),
@@ -544,11 +554,10 @@ fn scryfall_uuid(v: Option<&Value>) -> Option<String> {
     };
     let raw = raw.strip_prefix("mtg-").unwrap_or(&raw).to_string();
     let parts: Vec<&str> = raw.split('-').collect();
-    const LENS: [usize; 5] = [8, 4, 4, 4, 12];
     if parts.len() != 5 {
         return None;
     }
-    for (p, l) in parts.iter().zip(LENS) {
+    for (p, l) in parts.iter().zip(UUID_PART_LENS) {
         if p.len() != l || !p.bytes().all(|b| b.is_ascii_hexdigit()) {
             return None;
         }
@@ -571,7 +580,72 @@ pub(crate) async fn bulk_fetch_by_identifier(st: &AppState, rows: &[Map<String, 
     bulk_fetch_by_identifier_opts(st, rows, &ScryOpts::default()).await
 }
 
-/// The same twin with caller-chosen ScryOpts — mergeSearchPrices pins
+/// Builds Scryfall's `/cards/collection` identifier list for one chunk of
+/// uniq rows, plus the byKey lookup table (key -> row index, last set wins
+/// via `by_key_push`). Mirrors the Node twin's per-row ladder: uuid id,
+/// then set|number, then name.
+fn build_collection_identifiers(chunk: &[Map<String, Value>]) -> (Vec<Value>, Vec<(String, usize)>) {
+    let mut identifiers: Vec<Value> = Vec::with_capacity(chunk.len());
+    let mut by_key: Vec<(String, usize)> = Vec::with_capacity(chunk.len());
+    for (i, row) in chunk.iter().enumerate() {
+        if let Some(uuid) = scryfall_uuid(
+            // `scryfallUuid(row.id || row.card_id)` — JS || falls through
+            // any FALSY id (missing, null, ''), not just missing.
+            row.get("id").filter(|v| truthy(v)).or_else(|| row.get("card_id").filter(|v| truthy(v))),
+        ) {
+            by_key_push(&mut by_key, format!("id:{}", uuid.to_lowercase()), i);
+            identifiers.push(serde_json::json!({ "id": uuid }));
+            continue;
+        }
+        // filter(!is_null) replaces the set_present/num_present flags the
+        // old checked-then-unwrapped shape needed (errors-maint L1).
+        let set_opt = row.get("set_id").filter(|v| !v.is_null());
+        let num_opt = row.get("number").filter(|v| !v.is_null());
+        if let (Some(set_v), Some(num_v)) = (set_opt, num_opt) {
+            let set_id = js_string(set_v).to_lowercase();
+            let num = js_string(num_v);
+            if !set_id.is_empty() && !num.is_empty() {
+                by_key_push(&mut by_key, format!("sn:{}|{}", set_id, num.to_lowercase()), i);
+                let mut idm = Map::new();
+                idm.insert("set".into(), Value::String(set_id));
+                idm.insert("collector_number".into(), Value::String(num));
+                identifiers.push(Value::Object(idm));
+                continue;
+            }
+        }
+        let name = js_str_or_empty(row.get("name"));
+        by_key_push(&mut by_key, format!("n:{}", name.to_lowercase()), i);
+        identifiers.push(serde_json::json!({ "name": name }));
+    }
+    (identifiers, by_key)
+}
+
+/// byKey match ladder for one response card: id, then set|number, then
+/// name (first hit wins), yielding the chunk-relative row index.
+fn find_row_index(by_key: &[(String, usize)], raw: &Value, normm: &Map<String, Value>) -> Option<usize> {
+    by_key
+        .iter()
+        .find(|(k, _)| {
+            *k == format!("id:{}", js_string(&raw.get("id").cloned().unwrap_or(Value::Null)).to_lowercase())
+        })
+        .or_else(|| {
+            by_key.iter().find(|(k, _)| {
+                *k == format!(
+                    "sn:{}|{}",
+                    js_str_or_empty(normm.get("set_id")).to_lowercase(),
+                    js_string(&normm.get("number").cloned().unwrap_or(Value::String(String::new()))).to_lowercase()
+                )
+            })
+        })
+        .or_else(|| {
+            by_key
+                .iter()
+                .find(|(k, _)| *k == format!("n:{}", js_str_or_empty(normm.get("name")).to_lowercase()))
+        })
+        .map(|(_, i)| *i)
+}
+
+/// The same twin with caller-chosen `ScryOpts` — `mergeSearchPrices` pins
 /// `{upstream: true}` (TCGplayer quotes only exist on the real API; the
 /// sidecar answers price-less).
 pub(crate) async fn bulk_fetch_by_identifier_opts(
@@ -582,38 +656,7 @@ pub(crate) async fn bulk_fetch_by_identifier_opts(
     let mut out = BulkOut { cards: Vec::new(), pairs: Vec::new(), not_found: 0 };
     for (ci, chunk) in rows.chunks(75).enumerate() {
         let chunk_start = ci * 75;
-        let mut identifiers: Vec<Value> = Vec::with_capacity(chunk.len());
-        let mut by_key: Vec<(String, usize)> = Vec::with_capacity(chunk.len());
-        for (i, row) in chunk.iter().enumerate() {
-            if let Some(uuid) = scryfall_uuid(
-                // `scryfallUuid(row.id || row.card_id)` — JS || falls through
-                // any FALSY id (missing, null, ''), not just missing.
-                row.get("id").filter(|v| truthy(v)).or_else(|| row.get("card_id").filter(|v| truthy(v))),
-            ) {
-                by_key_push(&mut by_key, format!("id:{}", uuid.to_lowercase()), i);
-                identifiers.push(serde_json::json!({ "id": uuid }));
-                continue;
-            }
-            // filter(!is_null) replaces the set_present/num_present flags the
-            // old checked-then-unwrapped shape needed (errors-maint L1).
-            let set_opt = row.get("set_id").filter(|v| !v.is_null());
-            let num_opt = row.get("number").filter(|v| !v.is_null());
-            if let (Some(set_v), Some(num_v)) = (set_opt, num_opt) {
-                let set_id = js_string(set_v).to_lowercase();
-                let num = js_string(num_v);
-                if !set_id.is_empty() && !num.is_empty() {
-                    by_key_push(&mut by_key, format!("sn:{}|{}", set_id, num.to_lowercase()), i);
-                    let mut idm = Map::new();
-                    idm.insert("set".into(), Value::String(set_id));
-                    idm.insert("collector_number".into(), Value::String(num));
-                    identifiers.push(Value::Object(idm));
-                    continue;
-                }
-            }
-            let name = js_str_or_empty(row.get("name"));
-            by_key_push(&mut by_key, format!("n:{}", name.to_lowercase()), i);
-            identifiers.push(serde_json::json!({ "name": name }));
-        }
+        let (identifiers, by_key) = build_collection_identifiers(chunk);
         let mut body = Map::new();
         body.insert("identifiers".into(), Value::Array(identifiers));
         let resp = st
@@ -627,33 +670,12 @@ pub(crate) async fn bulk_fetch_by_identifier_opts(
             .as_ref()
             .and_then(|v| v.get("not_found"))
             .and_then(|v| v.as_array())
-            .map(|a| a.len() as i64)
-            .unwrap_or(0);
+            .map_or(0, |a| a.len() as i64);
         for raw in resp.as_ref().and_then(|v| v.get("data")).and_then(|v| v.as_array()).cloned().unwrap_or_default() {
             let norm = normalize_card(&raw, None);
             out.cards.push(norm.clone());
             let normm = norm.as_object().cloned().unwrap_or_default();
-            let row_i = by_key
-                .iter()
-                .find(|(k, _)| {
-                    *k == format!("id:{}", js_string(&raw.get("id").cloned().unwrap_or(Value::Null)).to_lowercase())
-                })
-                .or_else(|| {
-                    by_key.iter().find(|(k, _)| {
-                        *k == format!(
-                            "sn:{}|{}",
-                            js_str_or_empty(normm.get("set_id")).to_lowercase(),
-                            js_string(&normm.get("number").cloned().unwrap_or(Value::String(String::new()))).to_lowercase()
-                        )
-                    })
-                })
-                .or_else(|| {
-                    by_key
-                        .iter()
-                        .find(|(k, _)| *k == format!("n:{}", js_str_or_empty(normm.get("name")).to_lowercase()))
-                })
-                .map(|(_, i)| *i);
-            if let Some(i) = row_i {
+            if let Some(i) = find_row_index(&by_key, &raw, &normm) {
                 out.pairs.push((chunk_start + i, normm));
             }
         }
@@ -702,11 +724,11 @@ async fn read_capped(mut body: Body, limit: usize) -> (Vec<u8>, bool) {
     while let Some(chunk) = body.frame().await {
         match chunk {
             Ok(f) => {
-                if let Some(data) = f.into_data().ok() {
-                    if buf.len() + data.len() > limit {
+                if let Ok(frame_bytes) = f.into_data() {
+                    if buf.len() + frame_bytes.len() > limit {
                         return (buf, true);
                     }
-                    buf.extend_from_slice(&data);
+                    buf.extend_from_slice(&frame_bytes);
                 }
             }
             Err(_) => return (buf, false),
@@ -724,10 +746,9 @@ pub(crate) async fn read_json_body(req: Request, limit: usize) -> (Value, Option
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.to_ascii_lowercase().replace(' ', "").contains("application/json"))
-        .unwrap_or(false);
+        .is_some_and(|v| v.to_ascii_lowercase().replace(' ', "").contains("application/json"));
     if !is_json {
-        return (Value::Object(Default::default()), None);
+        return (Value::Object(Map::new()), None);
     }
     let (b, too_big) = read_capped(req.into_body(), limit).await;
     if too_big {
@@ -737,15 +758,13 @@ pub(crate) async fn read_json_body(req: Request, limit: usize) -> (Value, Option
         )));
     }
     if b.is_empty() {
-        return (Value::Object(Default::default()), None);
+        return (Value::Object(Map::new()), None);
     }
-    match serde_json::from_slice::<Value>(&b) {
-        Ok(v @ (Value::Object(_) | Value::Array(_))) => (v, None),
-        _ => {
-            tracing::error!("precons: invalid JSON body");
-            (Value::Null, Some(internal_error()))
-        }
+    if let Ok(v @ (Value::Object(_) | Value::Array(_))) = serde_json::from_slice::<Value>(&b) {
+        return (v, None);
     }
+    tracing::error!("precons: invalid JSON body");
+    (Value::Null, Some(internal_error()))
 }
 
 /// GET /api/precons — routes/precons.js GET /.
@@ -794,56 +813,26 @@ pub async fn route_precons(State(st): State<AppState>, req: Request) -> Response
     }
 }
 
-/// POST /api/precons/import — routes/precons.js POST /import plus
-/// importPreconCardsIntoDeck (preconData.js).
-pub async fn route_import(State(st): State<AppState>, req: Request) -> Response {
-    if !st.owns("precons") || req.method() != Method::POST {
-        return crate::proxy(State(st), req).await;
-    }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
-    let headers: HeaderMap = req.headers().clone();
-    // normalJson is mounted above authenticateToken (server.js), so
-    // malformed/oversized bodies answer BEFORE the auth gate.
-    let (body_req, early) = read_json_body(req, BODY_LIMIT).await;
-    if let Some(res) = early {
-        return res;
-    }
-    let token = bearer_token(&headers).map(str::to_string);
-    let user = match authenticate_async(&pool, token.as_deref(), false).await {
-        Ok(u) => u,
-        Err(res) => return res,
-    };
-    let body_obj = body_req.as_object().cloned().unwrap_or_default();
-    match body_obj.get("fileName") {
-        Some(Value::String(s)) if !s.is_empty() => {}
-        _ => return json_error(StatusCode::BAD_REQUEST, "fileName is required"),
-    }
-    let file_name = body_obj["fileName"].as_str().unwrap_or("").to_string();
-    let base = st.mtgjson_base.clone();
+/// The `includeCommander` body flag, resolved (the destructuring-default
+/// semantics — undefined is true, explicit null is false — live at the
+/// call site).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IncludeCommander {
+    Yes,
+    No,
+}
 
-    let list = match get_precon_card_list(&base, &file_name).await {
-        Ok(v) => v,
-        Err(e) => {
-            let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            return import_failed(status, &e.message, Value::from(0));
-        }
-    };
-
-    // `includeCommander = true` destructuring default fires only on
-    // undefined; an explicit null is falsy.
-    let include_commander = match body_obj.get("includeCommander") {
-        None => true,
-        Some(v) => truthy(v),
-    };
-    let rows_all: Vec<Map<String, Value>> = list
-        .get("cards")
+/// The import route's row shape built from the MTGJSON card list: mainboard
+/// rows, plus commander rows when `include_commander` is Yes.
+fn import_rows_from_list(list: &Value, include_commander: IncludeCommander) -> Vec<Map<String, Value>> {
+    list.get("cards")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default()
         .into_iter()
         .filter(|c| {
             let section = c.get("section").and_then(|v| v.as_str()).unwrap_or("");
-            (include_commander && section == "commander") || section == "mainboard"
+            (include_commander == IncludeCommander::Yes && section == "commander") || section == "mainboard"
         })
         .map(|c| {
             let mut r = Map::new();
@@ -853,11 +842,13 @@ pub async fn route_import(State(st): State<AppState>, req: Request) -> Response 
             r.insert("commander".into(), Value::Bool(c.get("section").and_then(|v| v.as_str()) == Some("commander")));
             r
         })
-        .collect();
+        .collect()
+}
 
-    // uniq fold — `u.quantity += r.quantity; u.commander = u.commander ||
-    // !!r.commander` on the FIRST row's object; later rows with the same key
-    // only feed the accumulator.
+/// uniq fold — `u.quantity += r.quantity; u.commander = u.commander ||
+/// !!r.commander` on the FIRST row's object; later rows with the same key
+/// only feed the accumulator.
+fn fold_unique_rows(rows_all: Vec<Map<String, Value>>) -> Vec<Map<String, Value>> {
     let mut uniq: Vec<Map<String, Value>> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for r in rows_all {
@@ -881,54 +872,69 @@ pub async fn route_import(State(st): State<AppState>, req: Request) -> Response 
             }
         }
     }
+    uniq
+}
 
-    // Resolve every printing against Scryfall (the route injects
-    // bulkFetchByIdentifier as cardById). Scryfall client errors and
-    // unmatched uniq rows are states where Node answers PARTIALLY
-    // (notFound>0) or with its own axios message — Rust replays the WHOLE
-    // untouched request to Node instead of approximating; nothing local has
-    // been written yet, so the replay is clean.
-    let bulk = match bulk_fetch_by_identifier(&st, &uniq).await {
+/// Resolve every printing against Scryfall (the route injects
+/// bulkFetchByIdentifier as cardById). Scryfall client errors and unmatched
+/// uniq rows are states where Node answers PARTIALLY (notFound>0) or with
+/// its own axios message — Rust replays the WHOLE untouched request to Node
+/// instead of approximating; nothing local has been written yet, so the
+/// replay is clean. Err carries the response the route must answer with.
+async fn resolve_bulk_import(
+    st: &AppState,
+    headers: &HeaderMap,
+    body_req: &Value,
+    uniq: &[Map<String, Value>],
+) -> Result<BulkOut, Response> {
+    let bulk = match bulk_fetch_by_identifier(st, uniq).await {
         Ok(b) => b,
         Err(e) => {
             if st.cfg.node_upstream.is_empty() {
                 // Node-free: the route catch's own answer — the axios error
                 // has no `.status`, so 500 with `err.notFound || 0`.
                 tracing::warn!("precons import: scryfall bulk fetch failed ({e})");
-                return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e, Value::from(0));
+                return Err(import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e, Value::from(0)));
             }
             tracing::warn!("precons import: scryfall bulk fetch failed ({e}); forwarding to Node");
-            return forward_import(st, &headers, &body_req).await;
+            return Err(forward_import(st.clone(), headers, body_req).await);
         }
     };
-    let matched: HashMap<usize, ()> = bulk.pairs.iter().map(|(i, _)| (*i, ())).collect();
+    let matched: std::collections::HashSet<usize> = bulk.pairs.iter().map(|(i, _)| *i).collect();
     // Node-free: an unmatched printing is simply absent from `pairs` and
     // counted in Scryfall's not_found — the native fold below is Node's
     // importPreconCardsIntoDeck verbatim (partial deck, notFound>0, or the
     // 422 when nothing resolved), so only hybrid mode replays.
-    if !st.cfg.node_upstream.is_empty() && uniq.iter().enumerate().any(|(i, _)| !matched.contains_key(&i)) {
+    if !st.cfg.node_upstream.is_empty() && uniq.iter().enumerate().any(|(i, _)| !matched.contains(&i)) {
         tracing::debug!("precons import: unresolvable printing, forwarding to Node");
-        return forward_import(st, &headers, &body_req).await;
+        return Err(forward_import(st.clone(), headers, body_req).await);
     }
+    Ok(bulk)
+}
 
-    // cacheCards BEFORE any deck write (importPreconCardsIntoDeck order),
-    // deduped by id, mtg- ids only.
+/// cacheCards input: cards BEFORE any deck write (importPreconCardsIntoDeck
+/// order), deduped by id, mtg- ids only.
+fn fresh_card_rows(cards: &[Value]) -> Vec<Map<String, Value>> {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let fresh: Vec<Map<String, Value>> = bulk
-        .cards
+    cards
         .iter()
         .filter_map(|c| c.as_object().cloned())
         .filter(|c| {
-            c.get("id").map(|v| js_string(v)).unwrap_or_default().starts_with("mtg-")
+            c.get("id").map(js_string).unwrap_or_default().starts_with("mtg-")
                 && seen.insert(c.get("id").map(js_string).unwrap_or_default())
         })
-        .collect();
+        .collect()
+}
 
-    // cardIdsByName over pairs IN RESPONSE ORDER: first printing per
-    // canonical name is the representative; reprints fold quantity and OR
-    // the commander flag; blank keys drop the pair.
-    let mut by_name: Vec<(String, String, f64, bool)> = Vec::new(); // (key, cardId, quantity, commander)
-    for (row_i, card) in &bulk.pairs {
+/// cardIdsByName over pairs IN RESPONSE ORDER: first printing per canonical
+/// name is the representative; reprints fold quantity and OR the commander
+/// flag; blank keys drop the pair. Item is (key, cardId, quantity, commander).
+fn fold_card_ids_by_name(
+    pairs: &[(usize, Map<String, Value>)],
+    uniq: &[Map<String, Value>],
+) -> Vec<(String, String, f64, bool)> {
+    let mut by_name: Vec<(String, String, f64, bool)> = Vec::new();
+    for (row_i, card) in pairs {
         let id = js_string(card.get("id").unwrap_or(&Value::Null));
         if !id.starts_with("mtg-") {
             continue;
@@ -947,36 +953,28 @@ pub async fn route_import(State(st): State<AppState>, req: Request) -> Response 
             by_name.push((key, id, row_quantity, row_commander));
         }
     }
-    if by_name.is_empty() {
-        return import_failed(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "None of this preconstructed deck's cards could be resolved to card printings",
-            num_out(bulk.not_found as f64),
-        );
-    }
+    by_name
+}
 
-    let conn = match pool.get() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "precons: cannot open write connection");
-            return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0));
-        }
-    };
-    if !fresh.is_empty() {
-        if let Err(e) = cache_normalized_cards(&conn, &fresh) {
-            tracing::error!("precons import: cacheCards failed: {e}");
-            return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0));
-        }
-    }
+/// The decks-row columns the import route derives from body + MTGJSON list
+/// shape (route-side, runs AFTER the resolver in Node's try block).
+struct PreconDeckMeta {
+    name: String,
+    description: String,
+    format: String,
+    category: Option<String>,
+    accent: String,
+    target_size: f64,
+}
 
-    // Route-side shape (runs AFTER the resolver in Node's try block).
+/// Body-over-shape precedence for every decks column, matching the Node
+/// route's `body.x || list.y` ladders verbatim.
+fn deck_meta_from(body_obj: &Map<String, Value>, list: &Value, list_type: &Value) -> PreconDeckMeta {
     let list_name = list.get("name").cloned().unwrap_or(Value::Null);
     let list_code = list.get("code").cloned().unwrap_or(Value::Null);
-    let list_type = list.get("type").cloned().unwrap_or(Value::Null);
     let (shape_format, shape_accent, shape_size) = default_shape(
         list_type.as_str().unwrap_or("\u{0}never-matches"), // COMMANDER_TYPES.has(non-string) === false
     );
-
     let name_v = body_obj.get("name").cloned().unwrap_or(Value::Null);
     let name = if truthy(&name_v) {
         js_string(&name_v)
@@ -1011,44 +1009,164 @@ pub async fn route_import(State(st): State<AppState>, req: Request) -> Response 
         },
         None => shape_size as f64,
     };
+    PreconDeckMeta { name, description, format, category, accent, target_size }
+}
 
-    // INSERT INTO decks — db.run autocommits, no transaction in Node.
-    // JS-number binds mirror node-sqlite3: integer-valued numbers store as
-    // INTEGER, only true fractions become REAL (a Rust-authored 100.0 vs
-    // Node's 100 would diverge on read-back through GET /api/decks).
-    let ts_bind = int_or_f64(target_size);
-    let deck_id = conn.execute(
+/// INSERT INTO decks — db.run autocommits, no transaction in Node.
+/// JS-number binds mirror node-sqlite3: integer-valued numbers store as
+/// INTEGER, only true fractions become REAL (a Rust-authored 100.0 vs
+/// Node's 100 would diverge on read-back through GET /api/decks).
+fn insert_precon_deck(conn: &rusqlite::Connection, meta: &PreconDeckMeta, user_id: i64) -> rusqlite::Result<i64> {
+    let ts_bind = int_or_f64(meta.target_size);
+    conn.execute(
         "INSERT INTO decks (name, description, format, category, accent_color, target_size, user_id, source)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        rusqlite::params![name, description, format, category, accent, &*ts_bind, user.id, "precon"],
-    );
-    let deck_id = match deck_id {
-        Ok(_) => conn.last_insert_rowid(),
+        rusqlite::params![meta.name, meta.description, meta.format, meta.category, meta.accent, &*ts_bind, user_id, "precon"],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// One deck_cards row per resolved canonical name (upsert fold, Node's ON
+/// CONFLICT ladder).
+fn insert_precon_deck_cards(
+    conn: &rusqlite::Connection,
+    deck_id: i64,
+    by_name: &[(String, String, f64, bool)],
+) -> rusqlite::Result<()> {
+    for (_, card_id, quantity, commander) in by_name {
+        let qty_bind = int_or_f64(*quantity);
+        conn.execute(
+            "INSERT INTO deck_cards (deck_id, card_id, quantity, is_commander) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(deck_id, card_id) DO UPDATE SET
+               quantity = quantity + EXCLUDED.quantity,
+               is_commander = MAX(is_commander, EXCLUDED.is_commander)",
+            rusqlite::params![deck_id, card_id, &*qty_bind, i32::from(u8::from(*commander))],
+        )?;
+    }
+    Ok(())
+}
+
+/// Everything the write phase needs once the import has resolved.
+#[derive(Clone, Copy)]
+struct ImportCommit<'a> {
+    fresh: &'a [Map<String, Value>],
+    meta: &'a PreconDeckMeta,
+    by_name: &'a [(String, String, f64, bool)],
+    user_id: i64,
+    not_found: f64,
+}
+
+/// Write phase of the import: mirror the printings into card_cache, insert
+/// the decks row, fold the resolved canonical names into deck_cards, and
+/// build the 201 body — all in Node's importPreconCardsIntoDeck order
+/// (autocommit, no transaction).
+fn commit_imported_deck(conn: &rusqlite::Connection, plan: &ImportCommit<'_>) -> Response {
+    let ImportCommit { fresh, meta, by_name, user_id, not_found } = *plan;
+    if !fresh.is_empty() {
+        if let Err(e) = cache_normalized_cards(conn, fresh) {
+            tracing::error!("precons import: cacheCards failed: {e}");
+            return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0));
+        }
+    }
+    let deck_id = match insert_precon_deck(conn, meta, user_id) {
+        Ok(id) => id,
         Err(e) => {
             tracing::error!("precons import: deck insert failed: {e}");
             return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0));
         }
     };
-    for (_, card_id, quantity, commander) in &by_name {
-        let qty_bind = int_or_f64(*quantity);
-        if let Err(e) = conn.execute(
-            "INSERT INTO deck_cards (deck_id, card_id, quantity, is_commander) VALUES (?1,?2,?3,?4)
-             ON CONFLICT(deck_id, card_id) DO UPDATE SET
-               quantity = quantity + EXCLUDED.quantity,
-               is_commander = MAX(is_commander, EXCLUDED.is_commander)",
-            rusqlite::params![deck_id, card_id, &*qty_bind, if *commander { 1 } else { 0 }],
-        ) {
-            tracing::error!("precons import: deck_cards insert failed: {e}");
-            return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0));
-        }
+    if let Err(e) = insert_precon_deck_cards(conn, deck_id, by_name) {
+        tracing::error!("precons import: deck_cards insert failed: {e}");
+        return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0));
     }
-
     let mut out = Map::new();
     out.insert("message".into(), Value::String(format!("Precon imported: {} card types in the deck", by_name.len())));
     out.insert("id".into(), Value::from(deck_id));
     out.insert("cards".into(), Value::from(by_name.len()));
-    out.insert("notFound".into(), num_out(bulk.not_found as f64));
+    out.insert("notFound".into(), num_out(not_found));
     json_response(StatusCode::CREATED, &out)
+}
+
+/// POST /api/precons/import — routes/precons.js POST /import plus
+/// importPreconCardsIntoDeck (preconData.js).
+pub async fn route_import(State(st): State<AppState>, req: Request) -> Response {
+    if !st.owns("precons") || req.method() != Method::POST {
+        return crate::proxy(State(st), req).await;
+    }
+    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let headers: HeaderMap = req.headers().clone();
+    // normalJson is mounted above authenticateToken (server.js), so
+    // malformed/oversized bodies answer BEFORE the auth gate.
+    let (body_req, early) = read_json_body(req, BODY_LIMIT).await;
+    if let Some(res) = early {
+        return res;
+    }
+    let token = bearer_token(&headers).map(str::to_string);
+    let user = match authenticate_async(&pool, token.as_deref(), false).await {
+        Ok(u) => u,
+        Err(res) => return res,
+    };
+    let body_obj = body_req.as_object().cloned().unwrap_or_default();
+    match body_obj.get("fileName") {
+        Some(Value::String(s)) if !s.is_empty() => {}
+        _ => return json_error(StatusCode::BAD_REQUEST, "fileName is required"),
+    }
+    let file_name = match body_obj.get("fileName") {
+        Some(Value::String(s)) => s.clone(),
+        // Guarded by the match immediately above.
+        _ => return json_error(StatusCode::BAD_REQUEST, "fileName is required"),
+    };
+    let base = st.mtgjson_base.clone();
+
+    let list = match get_precon_card_list(&base, &file_name).await {
+        Ok(v) => v,
+        Err(e) => {
+            let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            return import_failed(status, &e.message, Value::from(0));
+        }
+    };
+
+    // `includeCommander = true` destructuring default fires only on
+    // undefined; an explicit null is falsy.
+    let include_commander = match body_obj.get("includeCommander") {
+        None => IncludeCommander::Yes,
+        Some(v) if truthy(v) => IncludeCommander::Yes,
+        Some(_) => IncludeCommander::No,
+    };
+    let rows_all = import_rows_from_list(&list, include_commander);
+    let uniq = fold_unique_rows(rows_all);
+
+    let bulk = match resolve_bulk_import(&st, &headers, &body_req, &uniq).await {
+        Ok(b) => b,
+        Err(res) => return res,
+    };
+    let fresh = fresh_card_rows(&bulk.cards);
+    let by_name = fold_card_ids_by_name(&bulk.pairs, &uniq);
+    if by_name.is_empty() {
+        return import_failed(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "None of this preconstructed deck's cards could be resolved to card printings",
+            num_out(bulk.not_found as f64),
+        );
+    }
+
+    let conn = match pool.get() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "precons: cannot open write connection");
+            return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0));
+        }
+    };
+    let list_type = list.get("type").cloned().unwrap_or(Value::Null);
+    let meta = deck_meta_from(&body_obj, &list, &list_type);
+    let plan = ImportCommit {
+        fresh: &fresh,
+        meta: &meta,
+        by_name: &by_name,
+        user_id: user.id,
+        not_found: bulk.not_found as f64,
+    };
+    commit_imported_deck(&conn, &plan)
 }
 
 fn import_failed(status: StatusCode, message: &str, not_found: Value) -> Response {
@@ -1092,10 +1210,10 @@ fn js_num(v: Option<&Value>) -> f64 {
 }
 
 pub(crate) fn num_out(v: f64) -> Value {
-    if v.is_finite() && v == v.trunc() && v.abs() < 9.007199254740992e15 {
+    if v.is_finite() && v.fract() == 0.0 && v.abs() < 9.007_199_254_740_992e15 {
         Value::from(v as i64)
     } else if v.is_finite() {
-        serde_json::Number::from_f64(v).map(Value::Number).unwrap_or(Value::Null)
+        serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number)
     } else {
         Value::Null
     }
@@ -1104,7 +1222,7 @@ pub(crate) fn num_out(v: f64) -> Value {
 /// node-sqlite3 number binding: JS numbers with no fractional part bind as
 /// INTEGER; only true fractions bind REAL.
 fn int_or_f64(v: f64) -> Box<dyn rusqlite::ToSql> {
-    if v.fract() == 0.0 && v.abs() < 9.007199254740992e15 {
+    if v.fract() == 0.0 && v.abs() < 9.007_199_254_740_992e15 {
         Box::new(v as i64)
     } else {
         Box::new(v)
@@ -1116,18 +1234,22 @@ fn int_or_f64(v: f64) -> Box<dyn rusqlite::ToSql> {
 /// Node replays auth against the shared DB and completes the import itself.
 async fn forward_import(st: AppState, headers: &HeaderMap, body: &Value) -> Response {
     let mut rb = Request::builder().method(Method::POST).uri("/api/precons/import");
-    for (k, v) in headers.iter() {
+    for (k, v) in headers {
         if k != header::CONTENT_LENGTH {
             rb = rb.header(k, v);
         }
     }
-    let req = rb
-        .body(Body::from(body.to_string()))
-        .unwrap_or_else(|_| Request::new(Body::empty()));
+    // Header names/values come from a parsed inbound request, so builder
+    // rejection is unreachable in practice; surface it as the module's 500
+    // rather than proxying a body-less request.
+    let Ok(req) = rb.body(Body::from(body.to_string())) else {
+        tracing::error!("precons import forward: request build failed");
+        return internal_error();
+    };
     crate::proxy(State(st), req).await
 }
 
-/// PathBuf re-export for AppState wiring without importing PathBuf here.
+/// `PathBuf` re-export for AppState wiring without importing `PathBuf` here.
 pub fn default_index_path(db_path: Option<&PathBuf>) -> PathBuf {
     db_path
         .and_then(|p| p.parent())

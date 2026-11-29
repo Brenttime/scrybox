@@ -4,8 +4,8 @@
 //! its surface AST by transform. On top of that tree: `analyze` (mode /
 //! printing classification), `toScryfall`, `stripDirectives`, the otag gate,
 //! and `backend/src/utils/rawQuerySql.js`'s SQL compiler (`compileWhere` →
-//! one SQLite predicate over `card_cache cc`, kept for card_cache/collection
-//! rows that the card index does not model: printed_name, cached language).
+//! one SQLite predicate over `card_cache cc`, kept for `card_cache`/collection
+//! rows that the card index does not model: `printed_name`, cached language).
 //!
 //! The SQL text and the parameter list are emitted byte-for-byte the way
 //! Node builds them (same expressions, same parenthesisation, same bind
@@ -90,7 +90,7 @@ pub const TYPE_WORDS: &[&str] = &[
     "battle", "legendary", "basic", "snow", "tribal", "kindred", "world", "ongoing",
     "basic-land", "conspiracy", "plane", "phenomenon", "scheme", "vanguard", "dungeon",
 ];
-/// oracleTags.js LOCAL_COLLECTION_OPERATORS.
+/// `oracleTags.js` `LOCAL_COLLECTION_OPERATORS`.
 const LOCAL_COLLECTION_OPERATORS: &[&str] = &[
     "color", "identity", "rarity", "lang", "mv", "otag",
     "include", "unique", "order", "sort", "direction", "prefer", "display",
@@ -163,10 +163,10 @@ fn resolve_rarity_target(value: &str) -> String {
 }
 
 fn rarity_index(w: &str) -> i64 {
-    RARITY_ORDER.iter().position(|r| *r == w).map(|i| i as i64).unwrap_or(-1)
+    RARITY_ORDER.iter().position(|r| *r == w).map_or(-1, |i| i as i64)
 }
 
-/// resolveLanguageTarget: LANG_INDEX (name lower, code lower, scryfall raw;
+/// `resolveLanguageTarget`: `LANG_INDEX` (name lower, code lower, scryfall raw;
 /// later rows overwrite earlier keys like Map#set).
 fn resolve_language_target(value: &str) -> Option<String> {
     use std::sync::OnceLock;
@@ -200,7 +200,7 @@ pub fn js_parse_int(s: &str) -> Option<f64> {
         Some(b'+') => (false, &t[1..]),
         _ => (false, t),
     };
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     if digits.is_empty() {
         return None;
     }
@@ -208,46 +208,61 @@ pub fn js_parse_int(s: &str) -> Option<f64> {
     Some(if neg { -n } else { n })
 }
 
+/// Numeric value of a radix-prefixed integer literal ("0x…", "0o…", "0b…").
+/// `None` = no radix prefix; `Some(None)` = malformed (NaN in JS).
+#[expect(clippy::option_option, reason = "the two-level Option is the JS distinction between 'not a radix literal' and 'malformed radix literal' — a dedicated enum would obscure the caller's match")]
+fn radix_prefixed_number(lower: &str) -> Option<Option<f64>> {
+    for (prefix, radix) in [("0x", 16u32), ("0o", 8u32), ("0b", 2u32)] {
+        let Some(digits) = lower.strip_prefix(prefix) else {
+            continue;
+        };
+        if digits.is_empty() || !digits.chars().all(|d| d.is_digit(radix)) {
+            return Some(None);
+        }
+        let mut value = 0f64;
+        for digit in digits.chars() {
+            // Digit was validated by the is_digit(radix) check above; a miss
+            // would mean malformed input, which maps to NaN like the other
+            // malformed radix literals.
+            let Some(d) = digit.to_digit(radix) else {
+                return Some(None);
+            };
+            value = value * f64::from(radix) + f64::from(d);
+        }
+        return Some(Some(value));
+    }
+    None
+}
+
 /// JS `Number(s)` for a string (NaN → None, ±Infinity → Some(inf)).
 pub fn js_number(s: &str) -> Option<f64> {
-    let t = js_trim(s);
-    if t.is_empty() {
+    let trimmed = js_trim(s);
+    if trimmed.is_empty() {
         return Some(0.0);
     }
-    let lower = t.to_ascii_lowercase();
-    for (p, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
-        if let Some(r) = lower.strip_prefix(p) {
-            if r.is_empty() || !r.chars().all(|c| c.is_digit(radix)) {
-                return None;
-            }
-            let mut n = 0f64;
-            for c in r.chars() {
-                // INFALLIBLE: every char was checked is_digit(radix) above
-                n = n * radix as f64 + c.to_digit(radix).expect("digit validated above") as f64;
-            }
-            return Some(n);
-        }
+    if let Some(radix_value) = radix_prefixed_number(&trimmed.to_ascii_lowercase()) {
+        return radix_value;
     }
-    let (sign, body) = match t.as_bytes()[0] {
-        b'-' => (-1.0, &t[1..]),
-        b'+' => (1.0, &t[1..]),
-        _ => (1.0, t),
+    let (sign, body) = match trimmed.as_bytes()[0] {
+        b'-' => (-1.0, &trimmed[1..]),
+        b'+' => (1.0, &trimmed[1..]),
+        _ => (1.0, trimmed),
     };
     if body == "Infinity" {
         return Some(sign * f64::INFINITY);
     }
     // StrUnsignedDecimalLiteral
-    let b = body.as_bytes();
+    let bytes = body.as_bytes();
     let mut i = 0;
     let mut int_digits = 0;
-    while i < b.len() && b[i].is_ascii_digit() {
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
         i += 1;
         int_digits += 1;
     }
     let mut frac_digits = 0;
-    if i < b.len() && b[i] == b'.' {
+    if i < bytes.len() && bytes[i] == b'.' {
         i += 1;
-        while i < b.len() && b[i].is_ascii_digit() {
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
             frac_digits += 1;
         }
@@ -255,20 +270,20 @@ pub fn js_number(s: &str) -> Option<f64> {
     if int_digits + frac_digits == 0 {
         return None;
     }
-    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+    if i < bytes.len() && (bytes[i] == b'e' || bytes[i] == b'E') {
         i += 1;
-        if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
             i += 1;
         }
         let s0 = i;
-        while i < b.len() && b[i].is_ascii_digit() {
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
         }
         if i == s0 {
             return None;
         }
     }
-    if i != b.len() {
+    if i != bytes.len() {
         return None;
     }
     let n: f64 = body.parse().ok()?;
@@ -309,7 +324,17 @@ pub struct OpLeaf {
     pub color: Option<Color>,
 }
 
-fn make_leaf(op: Option<&str>, cmp: &str, value: &str, exact: bool, quoted: bool, regex: bool) -> Result<Node, SyntaxError> {
+/// Leaf shape flags for [`make_leaf`] (SB010/SB011: one struct instead of
+/// three bool params — the flags always travel together from the parser atom).
+#[derive(Debug, Clone, Copy, Default)]
+struct LeafShape {
+    exact: bool,
+    quoted: bool,
+    regex: bool,
+}
+
+fn make_leaf(op: Option<&str>, cmp: &str, value: &str, shape: LeafShape) -> Result<Node, SyntaxError> {
+    let LeafShape { exact, quoted, regex } = shape;
     let Some(raw) = op else {
         if !exact && !quoted && value.eq_ignore_ascii_case("colorless") && value.len() == 9 {
             return Ok(Node::Op(OpLeaf {
@@ -358,7 +383,7 @@ fn make_leaf(op: Option<&str>, cmp: &str, value: &str, exact: bool, quoted: bool
     }
     if op == "mv" {
         let v = value.to_lowercase();
-        if !(v == "even" || v == "odd") && !js_number(&v).is_some_and(|n| n.is_finite()) {
+        if v != "even" && v != "odd" && !js_number(&v).is_some_and(f64::is_finite) {
             return Err(SyntaxError(format!("Mana value must be a number, even or odd: \"{value}\"")));
         }
     }
@@ -388,7 +413,12 @@ fn lower(n: lsq::Node) -> Result<Node, SyntaxError> {
         lsq::Node::Or(ts) => Node::Or(ts.into_iter().map(lower).collect::<Result<_, _>>()?),
         lsq::Node::Not(t) => Node::Not(Box::new(lower(*t)?)),
         lsq::Node::Atom(a) => {
-            let leaf = make_leaf(a.key.as_deref(), &a.cmp, &a.value, a.exact, a.quoted, a.regex)?;
+            let leaf = make_leaf(
+                a.key.as_deref(),
+                &a.cmp,
+                &a.value,
+                LeafShape { exact: a.exact, quoted: a.quoted, regex: a.regex },
+            )?;
             if a.neg { Node::Not(Box::new(leaf)) } else { leaf }
         }
         other => return Err(SyntaxError(format!("unexpected parse node {other:?}"))),
@@ -441,9 +471,19 @@ pub fn supports_local_collection_query(a: &Analysis) -> bool {
 
 // ---------------------------------------------------------------- serializer
 
-fn fmt_value(v: &str, quoted: bool) -> String {
-    if quoted || v.is_empty() || v.chars().any(|c| is_js_ws(c) || c == '(' || c == ')' || c == '"') {
-        format!("\"{}\"", v.replace('"', "\\\""))
+/// Whether the Scryfall serializer must force a quoted form (SB011 enum over bool).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quoted {
+    Yes,
+    No,
+}
+
+fn fmt_value(v: &str, quoted: Quoted) -> String {
+    let needs_quote = matches!(quoted, Quoted::Yes)
+        || v.is_empty()
+        || v.chars().any(|c| is_js_ws(c) || c == '(' || c == ')' || c == '\"');
+    if needs_quote {
+        format!("\"{}\"", v.replace('\"', "\\\""))
     } else {
         v.to_string()
     }
@@ -452,19 +492,24 @@ fn fmt_value(v: &str, quoted: bool) -> String {
 fn leaf_to_scryfall(n: &Node) -> String {
     match n {
         Node::Name { value, exact, quoted } => {
+            let forced = if *quoted { Quoted::Yes } else { Quoted::No };
             if *exact {
-                format!("!{}", fmt_value(value, *quoted || value.chars().any(is_js_ws)))
+                format!("!{}", fmt_value(value, forced))
             } else {
-                fmt_value(value, *quoted)
+                fmt_value(value, forced)
             }
         }
         Node::Op(l) if l.op == "is" => {
             let v = l.value.replace('-', " ");
-            let q = v.chars().any(is_js_ws);
+            let q = if v.chars().any(is_js_ws) { Quoted::Yes } else { Quoted::No };
             format!("t{}{}", if l.cmp == "!=" { "!=" } else { ":" }, fmt_value(&v, q))
         }
         Node::Op(l) => {
-            let value = if l.regex { format!("/{}/", l.value) } else { fmt_value(&l.value, l.quoted) };
+            let value = if l.regex {
+                format!("/{}/", l.value)
+            } else {
+                fmt_value(&l.value, if l.quoted { Quoted::Yes } else { Quoted::No })
+            };
             let raw = if l.raw.is_empty() { &l.op } else { &l.raw };
             let cmp = if l.cmp.is_empty() { ":" } else { &l.cmp };
             format!("{raw}{cmp}{value}")
@@ -488,7 +533,7 @@ fn node_to_scryfall(n: &Node, parent: Parent) -> String {
         }
         Node::Or(ts) => {
             let s = ts.iter().map(|t| node_to_scryfall(t, Parent::Or)).collect::<Vec<_>>().join(" or ");
-            if parent != Parent::None { format!("({s})") } else { s }
+            if parent == Parent::None { s } else { format!("({s})") }
         }
         Node::Not(inner) => {
             let leafy = !matches!(**inner, Node::And(_) | Node::Or(_) | Node::Not(_));
@@ -541,17 +586,24 @@ fn negate_if(sql: String, cmp: &str) -> String {
     if cmp == "!=" { format!("NOT ({sql})") } else { sql }
 }
 
-fn name_match(p: &mut Vec<Sql>, value: &str, exact: bool) -> String {
-    if exact {
-        let a = push(p, text(value));
-        let b = push(p, text(value));
-        let c = push(p, text(format!("{value} // %")));
-        let d = push(p, text(format!("% // {value}")));
-        return format!("(LOWER(cc.name) = {a} OR LOWER(COALESCE(cc.printed_name, '')) = {b} OR LOWER(cc.name) LIKE {c} OR LOWER(cc.name) LIKE {d})");
+/// Name matching mode for [`name_match`] (SB011 enum over bool).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameMatch {
+    Exact,
+    Substring,
+}
+
+fn name_match(p: &mut Vec<Sql>, value: &str, mode: NameMatch) -> String {
+    if matches!(mode, NameMatch::Exact) {
+        let name_eq = push(p, text(value));
+        let printed_eq = push(p, text(value));
+        let suffix = push(p, text(format!("{value} // %")));
+        let prefix = push(p, text(format!("% // {value}")));
+        return format!("(LOWER(cc.name) = {name_eq} OR LOWER(COALESCE(cc.printed_name, '')) = {printed_eq} OR LOWER(cc.name) LIKE {suffix} OR LOWER(cc.name) LIKE {prefix})");
     }
-    let a = push(p, text(format!("%{value}%")));
-    let b = push(p, text(format!("%{value}%")));
-    format!("(cc.name LIKE {a} OR COALESCE(cc.printed_name, '') LIKE {b})")
+    let name_like = push(p, text(format!("%{value}%")));
+    let printed_like = push(p, text(format!("%{value}%")));
+    format!("(cc.name LIKE {name_like} OR COALESCE(cc.printed_name, '') LIKE {printed_like})")
 }
 
 fn is_match(p: &mut Vec<Sql>, raw: &str) -> String {
@@ -690,8 +742,10 @@ fn mv_match(p: &mut Vec<Sql>, leaf: &OpLeaf) -> String {
     let v = js_trim(&leaf.value).to_lowercase();
     if v == "even" || v == "odd" {
         let sql = format!(
+            // Even CMC has `% 2 = 0`, odd has `% 2 = 1` — parity is against
+            // "odd", matching the original `if v == "even" { 0 } else { 1 }`.
             "cc.cmc IS NOT NULL AND CAST(cc.cmc AS REAL) = CAST(cc.cmc AS INTEGER) AND CAST(cc.cmc AS INTEGER) % 2 = {}",
-            if v == "even" { 0 } else { 1 }
+            u8::from(v == "odd")
         );
         return if leaf.cmp == "!=" { format!("(cc.cmc IS NOT NULL AND NOT ({sql}))") } else { format!("({sql})") };
     }
@@ -710,12 +764,15 @@ fn oracle_tag_match(p: &mut Vec<Sql>, raw: &str) -> String {
 
 fn leaf_to_sql(n: &Node, p: &mut Vec<Sql>) -> Result<String, String> {
     let l = match n {
-        Node::Name { value, exact, .. } => return Ok(name_match(p, value, *exact)),
+        Node::Name { value, exact, .. } => {
+            let mode = if *exact { NameMatch::Exact } else { NameMatch::Substring };
+            return Ok(name_match(p, value, mode));
+        }
         Node::Op(l) => l,
         _ => return Err("not a leaf".into()),
     };
     Ok(match l.op.as_str() {
-        "name" => negate_if(name_match(p, &l.value.to_lowercase(), false), &l.cmp),
+        "name" => negate_if(name_match(p, &l.value.to_lowercase(), NameMatch::Substring), &l.cmp),
         "is" => negate_if(is_match(p, &l.value), &l.cmp),
         "type" => negate_if(type_match(p, &l.value), &l.cmp),
         "color" => color_match(p, l, "cc.types", ">=")?,
@@ -780,14 +837,34 @@ pub fn compile_raw_query(ast: &Node, language: &str, limit: i64, offset: i64) ->
     Ok((sql, params, count_sql, count_params))
 }
 
+/// Whether [`compile_collection_query`] restricts to search-eligible rows
+/// (SB011 enum over bool; `From<bool>` keeps the positional test call sites).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Eligibility {
+    OnlyEligible,
+    All,
+}
+
+/// FOLLOW-UP (review round 2): `From<bool>` is a temporary bridge for
+/// callers outside this lane (`tests/scryfall_jobs.rs`,
+/// `tests/scryq_differential.rs` pass bare bools). Migrate those call
+/// sites to `Eligibility::{OnlyEligible, All}` and delete this impl so
+/// SB011 holds at the call sites too.
+impl From<bool> for Eligibility {
+    fn from(value: bool) -> Self {
+        if value { Eligibility::OnlyEligible } else { Eligibility::All }
+    }
+}
+
 /// compileCollectionQuery (eligibleOnly) → (sql, params, countSql, countParams);
 /// `window` = None for the unbounded list.
-pub fn compile_collection_query(ast: &Node, user_id: i64, window: Option<(i64, i64)>, eligible_only: bool) -> Result<(String, Vec<Sql>, String, Vec<Sql>), String> {
+pub fn compile_collection_query(ast: &Node, user_id: i64, window: Option<(i64, i64)>, eligible_only: impl Into<Eligibility>) -> Result<(String, Vec<Sql>, String, Vec<Sql>), String> {
     let mut p = Vec::new();
     let where_sql = compile_where(ast, &mut p)?;
+    let eligible = matches!(eligible_only.into(), Eligibility::OnlyEligible);
     let base = format!(
         "FROM collection c\n    JOIN card_cache cc ON cc.id = c.card_id\n    WHERE c.user_id = ? AND c.quantity > 0{}",
-        if eligible_only { "\n      AND cc.scryfall_search_eligible = 1" } else { "" }
+        if eligible { "\n      AND cc.scryfall_search_eligible = 1" } else { "" }
     );
     let sql = format!(
         "SELECT c.id AS entry_id, c.card_id, c.quantity, c.condition, c.printing, c.language, c.purchase_price, c.added_at, c.is_trade, c.notes, c.is_proxy, cc.oracle_id, cc.name, cc.printed_name, cc.supertype, cc.subtypes, cc.types, cc.cmc, cc.color_identity, cc.rarity, cc.set_id, cc.set_name, cc.number, cc.image_url, cc.price_trend, cc.price_normal, cc.price_holofoil, cc.price_etched, cc.price_currency, cc.price_source, cc.price_estimated, cc.tcgplayer_url, cc.cardmarket_url, cc.tcgplayer_product_id {base} {where_sql}\n      ORDER BY c.added_at DESC, c.id DESC{}",
@@ -843,5 +920,24 @@ mod tests {
         assert_eq!(js_number(" 2.5e1 "), Some(25.0));
         assert_eq!(js_number("inf"), None);
         assert_eq!(js_number("1e400"), Some(f64::INFINITY));
+    }
+
+    /// Regression: the SB011 enum-over-bool refactor must keep `mv:even`
+    /// compiling to `% 2 = 0` and `mv:odd` to `% 2 = 1` (an intermediate
+    /// version had `u8::from(v == "even")`, flipping the two result sets).
+    #[test]
+    fn mv_even_odd_parity_sql() {
+        for (query, want, unwanted) in [
+            ("mv:even", "% 2 = 0", "% 2 = 1"),
+            ("mv:odd", "% 2 = 1", "% 2 = 0"),
+            ("mv!=even", "% 2 = 0", "% 2 = 1"),
+            ("mv!=odd", "% 2 = 1", "% 2 = 0"),
+        ] {
+            let ast = parse(query).unwrap();
+            let mut params = Vec::new();
+            let sql = compile_where(&ast, &mut params).unwrap();
+            assert!(sql.contains(want), "{query} should compile to SQL containing {want:?}: {sql}");
+            assert!(!sql.contains(unwanted), "{query} must not contain {unwanted:?}: {sql}");
+        }
     }
 }

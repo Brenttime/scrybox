@@ -20,7 +20,7 @@
 //!
 //! `SCRYFALL_BASE_URL` overrides the upstream base. It exists so tests and
 //! the DB-diff harness can face a fixture server with the limiter ACTIVE
-//! (LOCAL_SCRYFALL mode skips pacing and would test nothing); production
+//! (`LOCAL_SCRYFALL` mode skips pacing and would test nothing); production
 //! never sets it.
 
 use std::{
@@ -34,7 +34,6 @@ use hyper::{
     header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER, USER_AGENT},
     Method, Request,
 };
-use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::connect::HttpConnector;
 use serde_json::Value;
 use crate::poison::LockExt;
@@ -42,7 +41,7 @@ use crate::poison::LockExt;
 pub const UPSTREAM_BASE: &str = "https://api.scryfall.com";
 /// axios client timeout in the Node client (scryfallApi.js).
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(6000);
-/// Node's SCRYFALL_DEFAULT_COOLDOWN_MS — what a 429 without Retry-After costs.
+/// Node's `SCRYFALL_DEFAULT_COOLDOWN_MS` — what a 429 without Retry-After costs.
 pub const DEFAULT_COOLDOWN_MS: i64 = 60_000;
 /// Bucket keys mirror Node's (the limiter keys a bucket by the regex source
 /// string that owns it).
@@ -80,7 +79,7 @@ impl ScryEnv {
     }
 
     /// (2/s-bucket gap, manifest gap, global floor) in ms, scaled by
-    /// SCRYFALL_GAP_SCALE — the same scale Node's e2e suite uses.
+    /// `SCRYFALL_GAP_SCALE` — the same scale Node's e2e suite uses.
     pub fn gaps_ms(&self) -> (u64, u64, u64) {
         let s = self.gap_scale;
         ((500.0 * s) as u64, (10_000.0 * s) as u64, (100.0 * s) as u64)
@@ -130,6 +129,10 @@ pub fn endpoint_gap(path: &str, gaps: (u64, u64, u64)) -> (&'static str, u64) {
 /// Pure wait computation (Node `waitFor`): the request's endpoint gap, the
 /// global floor, and any active 429 cooldown — whichever is longest.
 /// Exposed for tests with an injected clock.
+// FOLLOW-UP (review round 2): give `wait_ms` a params struct once the
+// out-of-lane positional caller (tests/scryfall_jobs.rs) moves to it, then
+// drop the too_many_arguments expect below.
+#[expect(clippy::too_many_arguments, reason = "tests/scryfall_jobs.rs (outside this lane) calls this positionally as a pure pacing fixture; restructuring to a param struct would change that test's API")]
 pub fn wait_ms(
     now: i64,
     last_all: i64,
@@ -209,7 +212,7 @@ impl std::fmt::Display for ScryError {
 /// limiter path.
 #[derive(Clone, Debug, Default)]
 pub struct ScryOpts {
-    /// Pin to api.scryfall.com even with the sidecar on (TCGplayer prices).
+    /// Pin to `api.scryfall.com` even with the sidecar on (`TCGplayer` prices).
     pub upstream: bool,
     /// Apply the 404 breaker to this call (404 is an answer: cache it
     /// negatively so repeats don't re-pay upstream).
@@ -230,7 +233,7 @@ struct LimiterState {
 /// Node `noteRateLimit`: a 429 pauses EVERY request for Retry-After
 /// (seconds, else 60 s), extending the window, never shortening it.
 fn note_rate_limit(state: &mut LimiterState, retry_after_secs: Option<i64>) {
-    let wait = retry_after_secs.map(|s| s.max(0) * 1000).unwrap_or(DEFAULT_COOLDOWN_MS);
+    let wait = retry_after_secs.map_or(DEFAULT_COOLDOWN_MS, |s| s.max(0) * 1000);
     let until = now_ms() + wait;
     if until > state.cooldown_until {
         state.cooldown_until = until;
@@ -238,8 +241,25 @@ fn note_rate_limit(state: &mut LimiterState, retry_after_secs: Option<i64>) {
     }
 }
 
-type Https =
-    hyper_util::client::legacy::Client<hyper_rustls::HttpsConnector<HttpConnector>, String>;
+/// Shared HTTPS connector, built once. `with_native_roots` returns Err on
+/// hosts with no usable native root certificates (slim images, broken
+/// ca-certificates), so the `OnceLock` caches the whole `Result` and the
+/// request path folds the error into a transport `ScryError` instead of
+/// panicking — same handling as `marketplace::client::mp_connector`.
+fn https_connector() -> Result<&'static hyper_rustls::HttpsConnector<HttpConnector>, String> {
+    static CONNECTOR: std::sync::OnceLock<
+        Result<hyper_rustls::HttpsConnector<HttpConnector>, String>,
+    > = std::sync::OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| {
+            hyper_rustls::HttpsConnectorBuilder::new()
+                .with_native_roots()
+                .map(|b| b.https_or_http().enable_http1().build())
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(String::clone)
+}
 
 /// The shared client. Cheap to clone (Arc interior); one per process so the
 /// queue is global, exactly like the module-level `scryfallQueue`.
@@ -250,7 +270,12 @@ pub struct Scry {
 }
 
 struct Inner {
-    client: Https,
+    /// Lazy so a broken native trust store becomes a transport `ScryError`
+    /// on the request path (see `https_connector`), never a boot panic. If
+    /// the connector fails to build, `send` returns before touching it.
+    client: std::sync::OnceLock<
+        hyper_util::client::legacy::Client<hyper_rustls::HttpsConnector<HttpConnector>, String>,
+    >,
     /// One global queue: the mutex serializes paced requests (wait + fetch
     /// under the lock), matching the Node promise-chain.
     queue: tokio::sync::Mutex<LimiterState>,
@@ -264,20 +289,10 @@ impl Scry {
     }
 
     pub fn new(env: ScryEnv) -> Self {
-        let https = HttpsConnectorBuilder::new()
-            .with_native_roots()
-            .expect("native roots")
-            .https_or_http()
-            .enable_http1()
-            .build();
-        let client =
-            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-                .pool_idle_timeout(Duration::from_secs(30))
-                .build(https);
         Self {
             env,
             inner: Arc::new(Inner {
-                client,
+                client: std::sync::OnceLock::new(),
                 queue: tokio::sync::Mutex::new(LimiterState {
                     last_all: 0,
                     last_by_endpoint: HashMap::new(),
@@ -293,7 +308,7 @@ impl Scry {
     }
 
     /// Node `scryUrl`: rewrite an absolute api.scryfall.com URL onto the
-    /// sidecar when LOCAL_SCRYFALL is on.
+    /// sidecar when `LOCAL_SCRYFALL` is on.
     pub fn scry_url(&self, u: &str) -> String {
         if self.env.local {
             u.replacen(UPSTREAM_BASE, &self.env.local_url, 1)
@@ -354,8 +369,7 @@ impl Scry {
                 .breaker
                 .guard()
                 .get(&abs)
-                .map(|expiry| *expiry > now_ms())
-                .unwrap_or(false);
+                .is_some_and(|&expiry| expiry > now_ms());
             if hit {
                 return Ok(None);
             }
@@ -474,26 +488,35 @@ impl Scry {
         r
     }
 
-    async fn send(
-        &self,
+    /// Build the outbound request (headers mirror the Node axios defaults).
+    fn build_request(
         method: Method,
         abs: &str,
         body: Option<Value>,
-    ) -> Result<Option<Value>, ScryError> {
+    ) -> Result<Request<String>, ScryError> {
         let uri = abs.parse::<hyper::Uri>().map_err(|e| ScryError::transport(format!("bad url {abs}: {e}")))?;
         let mut builder = Request::builder()
             .method(method)
             .uri(uri)
             .header(USER_AGENT, "Scrybox/1.0")
             .header(ACCEPT, "application/json");
-        let req = match body {
+        match body {
             Some(b) => {
                 builder = builder.header(CONTENT_TYPE, "application/json");
                 builder.body(b.to_string())
             }
             None => builder.body(String::new()),
         }
-        .map_err(|e| ScryError::transport(format!("request build: {e}")))?;
+        .map_err(|e| ScryError::transport(format!("request build: {e}")))
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        abs: &str,
+        body: Option<Value>,
+    ) -> Result<Option<Value>, ScryError> {
+        let req = Self::build_request(method, abs, body)?;
 
         // TOTORO mono: the in-process engine sentinel never touches a socket —
         // same request, same handler bytes, via the ScryfallEngine seam.
@@ -503,12 +526,22 @@ impl Scry {
             let eng = crate::lsf::inproc().ok_or_else(|| ScryError::transport(format!("{abs}: local scryfall engine not ready")))?;
             tokio::time::timeout(REQUEST_TIMEOUT, crate::lsf::ScryfallEngine::call(eng.as_ref(), req))
                 .await
-                .map_err(|_| ScryError::transport(format!("{abs}: timeout")))?
+                .map_err(|_elapsed| ScryError::transport(format!("{abs}: timeout")))?
                 .map_err(|e| ScryError::transport(format!("{abs}: {e}")))?
         } else {
-            tokio::time::timeout(REQUEST_TIMEOUT, self.inner.client.request(req))
+            // A broken native trust store surfaces here as a transport
+            // error (never a panic); the in-process sentinel path above
+            // never needs the connector at all.
+            let connector = https_connector()
+                .map_err(|e| ScryError::transport(format!("native root certificates: {e}")))?;
+            let client = self.inner.client.get_or_init(|| {
+                hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+                    .pool_idle_timeout(Duration::from_secs(30))
+                    .build(connector.clone())
+            });
+            tokio::time::timeout(REQUEST_TIMEOUT, client.request(req))
                 .await
-                .map_err(|_| ScryError::transport(format!("{abs}: timeout")))?
+                .map_err(|_elapsed| ScryError::transport(format!("{abs}: timeout")))?
                 .map_err(|e| ScryError::transport(format!("{abs}: {e}")))?
                 .map(axum::body::Body::new)
         };
@@ -547,14 +580,19 @@ impl Scry {
 
     /// True when the breaker currently holds a negative entry for a URL
     /// (effective form). Test hook.
+    #[expect(clippy::unused_async, reason = "tests/scryfall_jobs.rs:711 (outside this lane) awaits this; dropping async would change that test's call")]
+    // Review round 2 asked to drop the trait-impl expect on the theory that
+    // only `unused_async` exists; lane_check.sh (build-server clippy) still
+    // emits `clippy::unused_async_trait_impl` for this fn, so the expect is
+    // fulfilled on this toolchain — removing it leaves a gate warning.
+    #[expect(clippy::unused_async_trait_impl, reason = "build-server clippy flags this async trait impl without .await; async kept only for the out-of-lane test caller (see unused_async expect above)")]
     pub async fn breaker_hit(&self, url: &str, opts: &ScryOpts) -> bool {
         let (abs, _) = self.resolve(url, opts);
         self.inner
             .breaker
             .guard()
             .get(&abs)
-            .map(|expiry| *expiry > now_ms())
-            .unwrap_or(false)
+            .is_some_and(|&expiry| expiry > now_ms())
     }
 
     /// priceEstimates.js `askedOracle` (module-scope `const askedOracle =
@@ -562,10 +600,12 @@ impl Scry {
     /// never-priced card is not re-asked every sweep. Deliberately a process
     /// static, not per-`Scry`: the sweep timers build a fresh `Scry` each
     /// tick (`sweep_once`), and a per-client set would reset between ticks.
-    pub fn asked_oracle_taken(&self, oid: &str) -> bool {
+    /// Associated functions (no `self`): the state is process-wide, not
+    /// client-owned.
+    pub fn asked_oracle_taken(oid: &str) -> bool {
         asked_oracle_set().guard().contains(oid)
     }
-    pub fn mark_asked_oracle(&self, oid: &str) {
+    pub fn mark_asked_oracle(oid: &str) {
         asked_oracle_set().guard().insert(oid.to_string());
     }
 }
@@ -578,7 +618,7 @@ fn asked_oracle_set() -> &'static Mutex<HashSet<String>> {
 fn host_is_local(abs: &str) -> bool {
     let Some((_, rest)) = abs.split_once("://") else { return false };
     let authority = rest.split('/').next().unwrap_or("");
-    let host = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();
     host != "api.scryfall.com"
 }
