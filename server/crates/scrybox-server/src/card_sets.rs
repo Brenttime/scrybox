@@ -50,7 +50,7 @@ impl CacheErr {
 pub fn norm_set(set: &str) -> String {
     set.to_lowercase()
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
+        .filter(char::is_ascii_alphanumeric)
         .collect()
 }
 
@@ -58,18 +58,18 @@ fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0 && !f.is_nan()).unwrap_or(true),
+        Some(Value::Number(n)) => n.as_f64().is_none_or(|f| f != 0.0 && !f.is_nan()),
         Some(Value::String(s)) => !s.is_empty(),
         Some(_) => true,
     }
 }
 
 fn card_count(v: Option<&Value>) -> i64 {
-    v.and_then(|v| v.as_f64()).map(|f| f as i64).unwrap_or(0)
+    v.and_then(Value::as_f64).map_or(0, |f| f as i64)
 }
 
 /// cardSets.js `childAllowed(s, exclusions, excludeChildCodes)`.
-pub fn child_allowed(s: &Value, ex: &Exclusions, exclude_child_codes: &[String]) -> bool {
+pub fn child_allowed(s: &Value, ex: Exclusions, exclude_child_codes: &[String]) -> bool {
     let set_type = s.get("set_type").and_then(Value::as_str).unwrap_or("");
     if ex.tokens && set_type == "token" {
         return false;
@@ -86,19 +86,21 @@ pub fn child_allowed(s: &Value, ex: &Exclusions, exclude_child_codes: &[String])
     !exclude_child_codes.iter().any(|c| Some(c.as_str()) == s.get("code").and_then(Value::as_str))
 }
 
+/// The knobs `mtgSetFamilyQuery`/`fetchMtgSet` share: the user's scan
+/// exclusions, the caller's extra child-code denylist, and the language
+/// table used for `languages.resolve(lang).scryfall`.
+pub struct SetFamilyOpts<'a> {
+    pub exclusions: Exclusions,
+    pub exclude_child_codes: &'a [String],
+    pub langs: &'a [LangEntry],
+}
+
 /// cardSets.js `mtgSetFamilyQuery(set, lang, {excludeChildCodes})` — the
 /// query string only; the caller wraps it in the search URL.
 ///
-/// `sets` is the already-memoised Scryfall /sets list; `ex` the scan
-/// exclusions (Node re-queries app_settings per call; same answer).
-pub fn mtg_set_family_query(
-    set: &str,
-    lang: &str,
-    sets: &[Value],
-    ex: &Exclusions,
-    exclude_child_codes: &[String],
-    langs: &[LangEntry],
-) -> String {
+/// `sets` is the already-memoised Scryfall /sets list; `opts.exclusions` the
+/// scan exclusions (Node re-queries `app_settings` per call; same answer).
+pub fn mtg_set_family_query(set: &str, lang: &str, sets: &[Value], opts: &SetFamilyOpts<'_>) -> String {
     let code = norm_set(set);
     let mut codes: Vec<String> = vec![code.clone()];
     for s in sets {
@@ -110,7 +112,7 @@ pub fn mtg_set_family_query(
         if truthy(s.get("digital")) {
             continue;
         }
-        if !child_allowed(s, ex, exclude_child_codes) {
+        if !child_allowed(s, opts.exclusions, opts.exclude_child_codes) {
             continue;
         }
         if let Some(c) = s.get("code").and_then(Value::as_str) {
@@ -126,7 +128,7 @@ pub fn mtg_set_family_query(
         .join(" or ");
     // languages.resolve(lang).scryfall — `lang` here is already a code from
     // cacheSetCards (langOf), but resolve() accepts code/name/provider alike.
-    let scry_lang = crate::catalog_read::resolve_lang(langs, lang)
+    let scry_lang = crate::catalog_read::resolve_lang(opts.langs, lang)
         .scryfall
         .clone()
         .unwrap_or_else(|| "en".into());
@@ -153,13 +155,16 @@ fn mtg_search_path(query: &str, lang: &str, extra: &str, langs: &[LangEntry]) ->
 
 /// `encodeURIComponent` (unreserved set A-Za-z0-9-_.!~*'()).
 fn encode_uri_component(s: &str) -> String {
+    const HEX: [u8; 16] = *b"0123456789ABCDEF";
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
         let c = *b as char;
         if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')') {
             out.push(c);
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            out.push('%');
+            out.push(HEX[usize::from(b >> 4)] as char);
+            out.push(HEX[usize::from(b & 0x0F)] as char);
         }
     }
     out
@@ -214,23 +219,21 @@ pub async fn fetch_mtg_set_with_ex(
     memo: &ScryfallSetsMemo,
     set: &str,
     lang: &str,
-    exclude_child_codes: &[String],
-    langs: &[LangEntry],
-    ex: Exclusions,
+    opts: &SetFamilyOpts<'_>,
 ) -> Result<Vec<FetchedCard>, String> {
     let sets_list = scryfall_sets(scry, memo).await;
-    let q = mtg_set_family_query(set, lang, &sets_list, &ex, exclude_child_codes, langs);
-    let mut url = mtg_search_path(&q, lang, "&order=set", langs);
+    let q = mtg_set_family_query(set, lang, &sets_list, opts);
+    let mut url = mtg_search_path(&q, lang, "&order=set", opts.langs);
     let mut cards: Vec<FetchedCard> = Vec::new();
-    let opts = ScryOpts::default();
+    let scry_opts = ScryOpts::default();
     loop {
         let r = scry
-            .get_retried(&url, &opts, 4)
+            .get_retried(&url, &scry_opts, 4)
             .await
             .map_err(|e: ScryError| e.to_string())?
             .ok_or_else(|| "non-json scryfall response".to_string())?;
-        if let Some(data) = r.get("data").and_then(Value::as_array) {
-            for c in data {
+        if let Some(page) = r.get("data").and_then(Value::as_array) {
+            for c in page {
                 for img in mtg_card_images(c) {
                     cards.push(FetchedCard {
                         name: c
@@ -269,6 +272,7 @@ pub async fn fetch_mtg_set_with_ex(
 /// rusqlite Connection across an await: fetch (async, absent-flag on empty)
 /// then the sync cache write. Returns the fetched cards so the caller can
 /// count them.
+#[expect(clippy::too_many_arguments, reason = "signature pinned by catalog_build.rs (not in this lane); SB010 noted for the baseline owner")]
 pub async fn fetch_set_cards(
     scry: &Scry,
     memo: &ScryfallSetsMemo,
@@ -278,7 +282,8 @@ pub async fn fetch_set_cards(
     ex: Exclusions,
 ) -> Result<(Vec<FetchedCard>, String), CacheErr> {
     let code = to_code(langs, lang_display);
-    let cards = fetch_mtg_set_with_ex(scry, memo, set, &code, &[], langs, ex)
+    let opts = SetFamilyOpts { exclusions: ex, exclude_child_codes: &[], langs };
+    let cards = fetch_mtg_set_with_ex(scry, memo, set, &code, &opts)
         .await
         .map_err(CacheErr::Failed)?;
     if cards.is_empty() {
