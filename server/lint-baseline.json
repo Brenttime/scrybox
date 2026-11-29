@@ -430,17 +430,6 @@
   "trivial_casts": 1,
   "unused_qualifications": 12
  },
- "server/crates/scrybox-server/src/catalog_read.rs": {
-  "SB008": 2,
-  "SB011": 1,
-  "clippy::default_trait_access": 1,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::items_after_statements": 7,
-  "clippy::redundant_closure_for_method_calls": 6,
-  "clippy::too_many_lines": 2,
-  "let_underscore_drop": 1,
-  "unused_qualifications": 1
- },
  "server/crates/scrybox-server/src/collection.rs": {
   "SB009": 1,
   "clippy::assertions_on_constants": 3,
@@ -494,29 +483,6 @@
   "let_underscore_drop": 4,
   "unused_must_use": 1,
   "unused_qualifications": 26
- },
- "server/crates/scrybox-server/src/collq.rs": {
-  "SB016": 1,
-  "clippy::bool_to_int_with_if": 2,
-  "clippy::cast_lossless": 1,
-  "clippy::clone_on_ref_ptr": 4,
-  "clippy::doc_markdown": 29,
-  "clippy::fn_params_excessive_bools": 3,
-  "clippy::format_collect": 1,
-  "clippy::ignored_unit_patterns": 1,
-  "clippy::let_underscore_must_use": 1,
-  "clippy::map_unwrap_or": 2,
-  "clippy::match_same_arms": 1,
-  "clippy::needless_borrow": 4,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::struct_excessive_bools": 1,
-  "clippy::too_many_arguments": 1,
-  "clippy::too_many_lines": 3,
-  "clippy::unwrap_used": 1,
-  "clippy::used_underscore_binding": 1,
-  "let_underscore_drop": 1,
-  "unused_qualifications": 1
  },
  "server/crates/scrybox-server/src/cvscan.rs": {
   "SB008": 4,
@@ -895,38 +861,20 @@
   "unused_mut": 1
  },
  "server/crates/scrybox-server/src/migrations.rs": {
-  "SB008": 2,
   "clippy::cognitive_complexity": 2,
   "clippy::collapsible_if": 2,
   "clippy::doc_markdown": 17,
   "clippy::excessive_nesting": 1,
   "clippy::float_cmp": 1,
-  "clippy::items_after_statements": 1,
   "clippy::let_underscore_must_use": 2,
-  "clippy::map_unwrap_or": 3,
+  "clippy::map_unwrap_or": 2,
   "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::too_many_lines": 2,
   "clippy::type_complexity": 1,
   "clippy::uninlined_format_args": 12,
   "clippy::unnecessary_wraps": 1,
   "clippy::unreadable_literal": 1,
   "let_underscore_drop": 2,
   "unused_qualifications": 1
- },
- "server/crates/scrybox-server/src/model_assets.rs": {
-  "SB002": 1,
-  "SB008": 2,
-  "SB017": 2,
-  "clippy::disallowed_names": 1,
-  "clippy::implicit_clone": 1,
-  "clippy::items_after_statements": 1,
-  "clippy::let_underscore_must_use": 3,
-  "clippy::map_unwrap_or": 9,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::redundant_closure_for_method_calls": 7,
-  "clippy::too_many_lines": 2,
-  "let_underscore_drop": 3,
-  "unused_qualifications": 4
  },
  "server/crates/scrybox-server/src/moxfield.rs": {
   "SB008": 7,

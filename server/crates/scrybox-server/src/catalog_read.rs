@@ -11,16 +11,19 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use axum::{
-    extract::{Request, State},
-    response::Response,
-};
+use axum::extract::{Request, State};
+use axum::response::Response;
 use serde_json::{Map, Value};
 
-use crate::auth::{authenticate, bearer_token};
+use crate::auth::{authenticate, bearer_token, AuthUser};
 use crate::cards_tags::{json_error, json_response, query_param};
-use crate::collection_writes::node_exact;
+use crate::collection_writes::{
+    internal_error, is_json_ct, node_exact, parse_body, read_parts, too_large, BodyOutcome,
+    BODY_NORMAL,
+};
+use crate::db::DbPool;
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
@@ -38,7 +41,7 @@ pub(crate) fn load_languages(st: &AppState) -> Option<Vec<LangEntry>> {
     load_languages_dir(st.shared_dir.as_deref())
 }
 
-pub(crate) fn load_languages_dir(dir: Option<&std::path::Path>) -> Option<Vec<LangEntry>> {
+pub(crate) fn load_languages_dir(dir: Option<&Path>) -> Option<Vec<LangEntry>> {
     let file = dir?.join("languages.json");
     let text = std::fs::read_to_string(file).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
@@ -73,7 +76,7 @@ pub(crate) fn resolve_lang<'a>(langs: &'a [LangEntry], input: &str) -> &'a LangE
         .or_else(|| {
             langs
                 .iter()
-                .find(|l| l.scryfall.as_deref().map(|s| s.to_lowercase()) == Some(lower.clone()))
+                .find(|l| l.scryfall.as_deref().map(str::to_lowercase) == Some(lower.clone()))
         })
         .unwrap_or(&langs[0])
 }
@@ -137,7 +140,7 @@ fn embedded_ids(meta: &Path) -> Option<HashSet<String>> {
     let text = std::fs::read_to_string(meta).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
     match v.get("ids") {
-        None | Some(Value::Null) => Some(Default::default()),
+        None | Some(Value::Null) => Some(HashSet::new()),
         Some(Value::Array(items)) => Some(
             items
                 .iter()
@@ -166,6 +169,19 @@ fn meta_rows(meta: &Path) -> Option<usize> {
     }
 }
 
+/// `built` field of a language row: `{"rows": n}` from the local meta file,
+/// or JSON null when the meta has no usable ids.
+fn built_meta_value(meta: &Path) -> Value {
+    match meta_rows(meta) {
+        Some(rows) => {
+            let mut m = Map::new();
+            m.insert("rows".into(), Value::from(rows as i64));
+            Value::Object(m)
+        }
+        None => Value::Null,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // GET /api/admin/catalogs/languages
 // ---------------------------------------------------------------------------
@@ -173,7 +189,7 @@ fn meta_rows(meta: &Path) -> Option<usize> {
 /// `router.use(authenticateToken, requireAdmin)` from routes/admin.js —
 /// after the shared auth gate, an API key is refused on the admin surface
 /// and the role must be admin.
-fn admin_gate(user: &crate::auth::AuthUser) -> Option<Response> {
+fn admin_gate(user: &AuthUser) -> Option<Response> {
     if user.via_api_key {
         return Some(json_error(
             axum::http::StatusCode::FORBIDDEN,
@@ -189,17 +205,25 @@ fn admin_gate(user: &crate::auth::AuthUser) -> Option<Response> {
     None
 }
 
+/// Which Express router surface a method miss is replayed through: the admin
+/// router adds `requireAdmin` after the shared `authenticateToken` gate, the
+/// public router does not (enum over bool, SB011).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouteSurface {
+    Admin,
+    Public,
+}
+
 /// Node-zero: the method has no route here. Node runs the global
 /// normalJson (1 MiB strict → 413 / 500), the auth gate (+ requireAdmin on
 /// the admin router), then finalhandler's 404. Hybrid replays to Node.
-async fn standalone_miss(st: &AppState, req: Request, admin: bool) -> Response {
+async fn standalone_miss(st: &AppState, req: Request, surface: RouteSurface) -> Response {
     let pool = match st.db.clone() {
         Some(p) if st.cfg.node_upstream.is_empty() => p,
         _ => return crate::proxy(State(st.clone()), req).await,
     };
-    use crate::collection_writes::{internal_error, parse_body, read_parts, too_large, BodyOutcome, BODY_NORMAL};
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
-    if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
+    if oversize && is_json_ct(&parts.headers) {
         return too_large();
     }
     match parse_body(&parts.headers, &bytes) {
@@ -208,7 +232,7 @@ async fn standalone_miss(st: &AppState, req: Request, admin: bool) -> Response {
         BodyOutcome::Parsed(_) => {}
     }
     let is_get = parts.method == axum::http::Method::GET;
-    let token = bearer_token(&parts.headers).map(|s| s.to_string());
+    let token = bearer_token(&parts.headers).map(String::from);
     let user = match authenticate(&pool, token.as_deref(), is_get) {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -216,7 +240,7 @@ async fn standalone_miss(st: &AppState, req: Request, admin: bool) -> Response {
     if !is_get {
         crate::stats::on_native_write(st, user.id);
     }
-    if admin {
+    if surface == RouteSurface::Admin {
         if let Some(res) = admin_gate(&user) {
             return res;
         }
@@ -229,12 +253,37 @@ fn get_like(st: &AppState, m: &axum::http::Method) -> bool {
     m == axum::http::Method::GET || (m == axum::http::Method::HEAD && st.cfg.node_upstream.is_empty())
 }
 
+/// Shared bearer auth for the two GET handlers: authenticate the extracted
+/// Bearer token against the read pool as a GET. Auth failures replay Node's
+/// exact response verbatim. Takes the token owned (extracted before the
+/// await) so the future never borrows the request across an await point —
+/// `Request<Body>` is `Send` but not `Sync`, so a borrow there would make
+/// the handler future `!Send` and axum would reject it.
+#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+async fn authorize_get(pool: Arc<DbPool>, token: Option<String>) -> Result<AuthUser, Response> {
+    let outcome = authenticate(&pool, token.as_deref(), true);
+    match outcome {
+        Ok(u) => Ok(u),
+        Err(res) => Err(node_exact(res).await),
+    }
+}
+
+/// The Node-way Bearer token + raw query string for a request the handler
+/// has decided to answer in Rust itself (sync extraction: keep the request
+/// borrow away from any await point).
+fn token_and_query(req: &Request) -> (Option<String>, Option<String>) {
+    (
+        bearer_token(req.headers()).map(String::from),
+        req.uri().query().map(String::from),
+    )
+}
+
 pub async fn handle_catalog_languages(State(st): State<AppState>, req: Request) -> Response {
     if !st.owns("catalog_art") {
         return crate::proxy(State(st), req).await;
     }
     if !get_like(&st, req.method()) {
-        return standalone_miss(&st, req, true).await;
+        return standalone_miss(&st, req, RouteSurface::Admin).await;
     }
     let Some(pool) = st.db.clone() else {
         return crate::proxy(State(st.clone()), req).await;
@@ -245,12 +294,10 @@ pub async fn handle_catalog_languages(State(st): State<AppState>, req: Request) 
     };
     // Node: catalog.listLanguages(String(req.query.game || 'mtg')) — but the
     // whole router sits behind authenticateToken + requireAdmin first.
-    let headers = req.headers().clone();
-    let query = req.uri().query().map(|s| s.to_string());
-    let token = bearer_token(&headers).map(|s| s.to_string());
-    let user = match authenticate(&pool, token.as_deref(), true) {
+    let (token, query) = token_and_query(&req);
+    let user = match authorize_get(Arc::clone(&pool), token).await {
         Ok(u) => u,
-        Err(res) => return node_exact(res).await,
+        Err(res) => return res,
     };
     if let Some(res) = admin_gate(&user) {
         return res;
@@ -258,11 +305,7 @@ pub async fn handle_catalog_languages(State(st): State<AppState>, req: Request) 
     let game_raw = query_param(query.as_deref(), "game").unwrap_or_default();
     let game = if game_raw.is_empty() { "mtg".to_string() } else { game_raw };
     if game != "mtg" {
-        return json_response(axum::http::StatusCode::OK, &Value::Object({
-            let mut m = Map::new();
-            m.insert("languages".into(), Value::Array(vec![]));
-            m
-        }));
+        return languages_response(Vec::new());
     }
     // Node's MODEL_DIR defaults (CV_MODEL_DIR || <backend>/data/models);
     // Node-zero takes the same default instead of forwarding.
@@ -270,74 +313,80 @@ pub async fn handle_catalog_languages(State(st): State<AppState>, req: Request) 
         Some(m) => m,
         None if st.cfg.node_upstream.is_empty() => match crate::cvscan::model_dir_pub() {
             Some(m) => m,
-            None => return crate::collection_writes::internal_error(),
+            None => return internal_error(),
         },
         None => return crate::proxy(State(st.clone()), req).await,
     };
 
-    let result: Result<Vec<Value>, String> = (|| -> Result<Vec<Value>, String> {
-        let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
-        // catalog.listLanguages / list share this aggregate.
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT language, COUNT(*) cached, \
-                 SUM(CASE WHEN image_url IS NOT NULL AND image_url != '' THEN 1 ELSE 0 END) withArt \
-                 FROM card_cache GROUP BY language",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows: Vec<(Option<String>, i64, i64)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        // `r.language || 'English'` — NULL and '' are both falsy in JS.
-        let have: HashMap<String, (i64, i64)> = rows
-            .into_iter()
-            .map(|(l, c, a)| {
-                let key = match l.as_deref() {
-                    None | Some("") => "English".to_string(),
-                    Some(s) => s.to_string(),
-                };
-                (key, (c, a))
-            })
-            .collect();
-
-        let mut out = Vec::new();
-        for l in &langs {
-            if l.code == "en" {
-                continue; // English is a row of its own on /catalogs
-            }
-            let name = to_name(&langs, Some(&l.code));
-            let (cached, with_art) = have.get(&name).copied().unwrap_or((0, 0));
-            let built = meta_rows(&local_meta(&model, "mtg", &name))
-                .map(|rows| Value::Object({
-                    let mut m = Map::new();
-                    m.insert("rows".into(), Value::from(rows as i64));
-                    m
-                }));
-            let mut o = Map::new();
-            o.insert("game".into(), Value::String("mtg".into()));
-            o.insert("lang".into(), Value::String(name));
-            o.insert("code".into(), Value::String(l.code.clone()));
-            o.insert("cached".into(), Value::from(cached));
-            o.insert("withArt".into(), Value::from(with_art));
-            o.insert("built".into(), built.unwrap_or(Value::Null));
-            out.push(Value::Object(o));
-        }
-        Ok(out)
-    })();
-
-    match result {
-        Ok(list) => {
-            let mut m = Map::new();
-            m.insert("languages".into(), Value::Array(list));
-            json_response(axum::http::StatusCode::OK, &Value::Object(m))
-        }
+    match list_language_rows(&pool, &langs, &model) {
+        Ok(list) => languages_response(list),
         Err(e) => {
             tracing::error!(error = %e, "catalog languages listing failed");
             json_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Could not list languages")
         }
     }
+}
+
+/// The `{ "languages": [...] }` envelope both the non-mtg short-circuit and
+/// the successful listing answer with.
+fn languages_response(list: Vec<Value>) -> Response {
+    let mut m = Map::new();
+    m.insert("languages".into(), Value::Array(list));
+    json_response(axum::http::StatusCode::OK, &Value::Object(m))
+}
+
+/// catalog.listLanguages rows: the shared `card_cache` aggregate (cached /
+/// withArt per language) joined against the language table. English is a row
+/// of its own on /catalogs, so it is skipped here.
+fn list_language_rows(
+    pool: &DbPool,
+    langs: &[LangEntry],
+    model: &Path,
+) -> Result<Vec<Value>, String> {
+    let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
+    // catalog.listLanguages / list share this aggregate.
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT language, COUNT(*) cached, \
+             SUM(CASE WHEN image_url IS NOT NULL AND image_url != '' THEN 1 ELSE 0 END) withArt \
+             FROM card_cache GROUP BY language",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<(Option<String>, i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    // `r.language || 'English'` — NULL and '' are both falsy in JS.
+    let have: HashMap<String, (i64, i64)> = rows
+        .into_iter()
+        .map(|(l, c, a)| {
+            let key = match l.as_deref() {
+                None | Some("") => "English".to_string(),
+                Some(s) => s.to_string(),
+            };
+            (key, (c, a))
+        })
+        .collect();
+
+    let mut out = Vec::new();
+    for l in langs {
+        if l.code == "en" {
+            continue; // English is a row of its own on /catalogs
+        }
+        let name = to_name(langs, Some(&l.code));
+        let (cached, with_art) = have.get(&name).copied().unwrap_or((0, 0));
+        let built = built_meta_value(&local_meta(model, "mtg", &name));
+        let mut o = Map::new();
+        o.insert("game".into(), Value::String("mtg".into()));
+        o.insert("lang".into(), Value::String(name));
+        o.insert("code".into(), Value::String(l.code.clone()));
+        o.insert("cached".into(), Value::from(cached));
+        o.insert("withArt".into(), Value::from(with_art));
+        o.insert("built".into(), built);
+        out.push(Value::Object(o));
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +398,7 @@ pub async fn handle_scan_sets(State(st): State<AppState>, req: Request) -> Respo
         return crate::proxy(State(st), req).await;
     }
     if !get_like(&st, req.method()) {
-        return standalone_miss(&st, req, false).await;
+        return standalone_miss(&st, req, RouteSurface::Public).await;
     }
     let Some(pool) = st.db.clone() else {
         return crate::proxy(State(st.clone()), req).await;
@@ -360,92 +409,118 @@ pub async fn handle_scan_sets(State(st): State<AppState>, req: Request) -> Respo
     let Some(model) = model_dir(&st) else {
         return crate::proxy(State(st.clone()), req).await;
     };
-    let headers = req.headers().clone();
-    let query = req.uri().query().map(|s| s.to_string());
-    let token = bearer_token(&headers).map(|s| s.to_string());
-    let user = match authenticate(&pool, token.as_deref(), true) {
+    // Global gate only — scan-sets is not admin-only, so the identity is
+    // resolved (and rejected on failure) but never inspected beyond that.
+    let (token, query) = token_and_query(&req);
+    let user = match authorize_get(Arc::clone(&pool), token).await {
         Ok(u) => u,
-        Err(res) => return node_exact(res).await,
+        Err(res) => return res,
     };
-    let _ = user; // global gate only — scan-sets is not admin-only
-
+    // The identity is deliberately discarded after the gate passes
+    // (explicit drop, not `let _ =`, per H-ERR-3).
+    drop(user);
     let lang = to_name(&langs, query_param(query.as_deref(), "lang").as_deref());
 
-    let result: Result<Value, String> = (|| -> Result<Value, String> {
-        let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
-        // catalog.setCounts — one pass over card_cache, counts keyed by the
-        // lowercased set code (what the scan filter matches on), insertion
-        // order = row order (same unindexed scan Node performs).
-        let embedded = embedded_ids(&local_meta(&model, "mtg", &lang));
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT id, LOWER(set_id) sid FROM card_cache \
-                 WHERE language = ?1 AND set_id IS NOT NULL AND set_id != '' \
-                   AND image_url IS NOT NULL AND image_url != ''",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows: Vec<(String, String)> = stmt
-            .query_map([&lang], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map_err(|e| e.to_string())?
-            .collect::<Result<_, _>>()
-            .map_err(|e| e.to_string())?;
-        let mut sets: Map<String, Value> = Map::new();
-        for (id, sid) in rows {
-            let e = sets
-                .entry(sid)
-                .or_insert_with(|| Value::Object({
-                    let mut m = Map::new();
-                    m.insert("cached".into(), Value::from(0i64));
-                    m.insert("embedded".into(), Value::from(0i64));
-                    m
-                }));
-            // errors-maint L1: the entry is either the object we just
-            // built or one built the same way earlier, so bind it instead
-            // of unwrapping; bump reads defensively (no panic edge).
-            if let Some(m) = e.as_object_mut() {
-                let bump = |m: &mut Map<String, Value>, k: &str| {
-                    let cur = m.get(k).and_then(Value::as_i64).unwrap_or(0);
-                    m.insert(k.into(), Value::from(cur + 1));
-                };
-                bump(m, "cached");
-                if embedded.as_ref().is_some_and(|s| s.contains(&id)) {
-                    bump(m, "embedded");
-                }
-            }
-        }
-        let local = embedded.is_some();
-        let published = !local && is_built(&model, "mtg", &lang);
-
-        // cvScan.builtLangs — languages with a catalog OF THEIR OWN.
-        // English also answers from a published .npz, which is not a local
-        // build, so it rides at the front when no English local pair exists.
-        let names: Vec<String> = langs.iter().map(|l| l.name.clone()).collect();
-        let mut built_langs: Vec<Value> = names
-            .into_iter()
-            .filter(|n| has_local(&model, "mtg", n))
-            .map(Value::String)
-            .collect();
-        if !built_langs.iter().any(|v| v.as_str() == Some("English"))
-            && model.join("milo-mtg.npz").exists()
-        {
-            built_langs.insert(0, Value::String("English".into()));
-        }
-
-        let mut o = Map::new();
-        o.insert("game".into(), Value::String("mtg".into()));
-        o.insert("lang".into(), Value::String(lang));
-        o.insert("sets".into(), Value::Object(sets));
-        o.insert("local".into(), Value::Bool(local));
-        o.insert("published".into(), Value::Bool(published));
-        o.insert("builtLangs".into(), Value::Array(built_langs));
-        Ok(Value::Object(o))
-    })();
-
-    match result {
+    match scan_sets_payload(&langs, &pool, &model, &lang) {
         Ok(v) => json_response(axum::http::StatusCode::OK, &v),
         Err(e) => {
             tracing::error!(error = %e, "scan-sets failed");
-            json_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Could not read catalog set counts")
+            json_error(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not read catalog set counts",
+            )
         }
     }
+}
+
+/// The scan-sets JSON body: set counts for the requested language, the
+/// local/published build flags, and the built-language list.
+fn scan_sets_payload(
+    langs: &[LangEntry],
+    pool: &DbPool,
+    model: &Path,
+    lang: &str,
+) -> Result<Value, String> {
+    let embedded = embedded_ids(&local_meta(model, "mtg", lang));
+    let sets = set_counts(pool, lang, embedded.as_ref())?;
+    let local = embedded.is_some();
+    let published = !local && is_built(model, "mtg", lang);
+
+    let mut o = Map::new();
+    o.insert("game".into(), Value::String("mtg".into()));
+    o.insert("lang".into(), Value::String(lang.to_string()));
+    o.insert("sets".into(), Value::Object(sets));
+    o.insert("local".into(), Value::Bool(local));
+    o.insert("published".into(), Value::Bool(published));
+    o.insert("builtLangs".into(), Value::Array(built_langs(langs, model)));
+    Ok(Value::Object(o))
+}
+
+/// catalog.setCounts — one pass over `card_cache`, counts keyed by the
+/// lowercased set code (what the scan filter matches on), insertion
+/// order = row order (same unindexed scan Node performs).
+fn set_counts(
+    pool: &DbPool,
+    lang: &str,
+    embedded: Option<&HashSet<String>>,
+) -> Result<Map<String, Value>, String> {
+    let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, LOWER(set_id) sid FROM card_cache \
+             WHERE language = ?1 AND set_id IS NOT NULL AND set_id != '' \
+               AND image_url IS NOT NULL AND image_url != ''",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map([lang], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let mut sets: Map<String, Value> = Map::new();
+    for (id, sid) in rows {
+        let entry = sets.entry(sid).or_insert_with(new_set_entry);
+        // errors-maint L1: the entry is either the object we just
+        // built or one built the same way earlier, so bind it instead
+        // of unwrapping; bump reads defensively (no panic edge).
+        if let Some(counts) = entry.as_object_mut() {
+            bump_count(counts, "cached");
+            if embedded.is_some_and(|ids| ids.contains(&id)) {
+                bump_count(counts, "embedded");
+            }
+        }
+    }
+    Ok(sets)
+}
+
+/// The zeroed `{cached, embedded}` object a set code first opens with.
+fn new_set_entry() -> Value {
+    let mut m = Map::new();
+    m.insert("cached".into(), Value::from(0i64));
+    m.insert("embedded".into(), Value::from(0i64));
+    Value::Object(m)
+}
+
+/// `counts[key] += 1`, reading defensively (missing/non-number counts as 0).
+fn bump_count(counts: &mut Map<String, Value>, key: &str) {
+    let cur = counts.get(key).and_then(Value::as_i64).unwrap_or(0);
+    counts.insert(key.into(), Value::from(cur + 1));
+}
+
+/// cvScan.builtLangs — languages with a catalog OF THEIR OWN.
+/// English also answers from a published .npz, which is not a local
+/// build, so it rides at the front when no English local pair exists.
+fn built_langs(langs: &[LangEntry], model: &Path) -> Vec<Value> {
+    let names: Vec<String> = langs.iter().map(|l| l.name.clone()).collect();
+    let mut built: Vec<Value> = names
+        .into_iter()
+        .filter(|n| has_local(model, "mtg", n))
+        .map(Value::String)
+        .collect();
+    if !built.iter().any(|v| v.as_str() == Some("English"))
+        && model.join("milo-mtg.npz").exists()
+    {
+        built.insert(0, Value::String("English".into()));
+    }
+    built
 }
