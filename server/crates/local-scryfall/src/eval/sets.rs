@@ -3,7 +3,7 @@
 use super::scan;
 use crate::index::{Index, NFORMATS};
 use crate::prints;
-use crate::query::{Cmp, Filter};
+use crate::query::Cmp;
 use roaring::RoaringBitmap;
 pub(super) fn eval_set(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
     if let Some(b) = ix.set_idx.get(v) {
@@ -316,21 +316,3 @@ pub(super) fn eval_in_field(
     RoaringBitmap::new()
 }
 
-/// Dispatch for the filter variants handled by this module.
-pub(super) fn eval(f: &Filter, ix: &Index, w: &mut Vec<String>) -> Option<RoaringBitmap> {
-    match f {
-        Filter::Set(v) => Some(eval_set(v, ix, w)),
-        Filter::SetType(v) => Some(eval_set_type(v, ix, w)),
-        Filter::InVal(v) => Some(eval_in_value(v, ix, w)),
-        Filter::Block(v) => Some(eval_block(v, ix, w)),
-        Filter::Group(v) => Some(eval_group(v, ix, w)),
-        Filter::Games(v) => Some(eval_games(v, ix, w)),
-        Filter::Lang(v) => Some(eval_lang(v, ix, w)),
-        Filter::Format(f) => Some(eval_format(f, ix, w)),
-        Filter::Banned(fi) => Some(eval_banned(fi, ix, w)),
-        Filter::Restricted(fi) => Some(eval_restricted(fi, ix, w)),
-        Filter::Released(op, v) => Some(eval_released(op, v, ix, w)),
-        Filter::InField { kind, value } => Some(eval_in_field(kind, value, ix, w)),
-        _ => None,
-    }
-}

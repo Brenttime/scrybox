@@ -6,7 +6,10 @@ use crate::index::{Index, STAR};
 use crate::prints;
 use crate::prints::eff_price;
 use crate::query::{Cmp, Filter, Node, NumField, HAS_ARTSERIES};
+use color::ColorBasis;
+use mana::XRequirement;
 use nodes::eval_node;
+use print_attrs::CmcParity;
 use rayon::iter::IntoParallelIterator;
 use rayon::iter::ParallelIterator;
 use roaring::RoaringBitmap;
@@ -643,37 +646,71 @@ fn cmp_f(x: f32, op: Cmp, v: f32) -> bool {
     }
 }
 
-/// Top-level filter dispatch: hands the filter to the group module that
-/// owns its variant. The groups partition `Filter` exhaustively (mirrors
-/// the original single 1.4k-line match); a future variant with no owner
-/// lands on the loud fallback below instead of silently matching all.
+/// Top-level filter dispatch: one exhaustive match mapping every `Filter`
+/// variant to the group module that owns its evaluation. Exhaustiveness is
+/// enforced by the compiler — adding a variant without routing it here is a
+/// build error, never a silent match-all.
 fn eval_filter(f: &Filter, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    if let Some(b) = logic::eval(f, ix, w) {
-        return b;
+    match f {
+        Filter::IncludeVal(v) => logic::eval_include_val(v, ix, w),
+        Filter::Text(v) => logic::eval_key_text(v, ix, w),
+        Filter::Unique(u) => logic::eval_unique_mode(u, ix, w),
+        Filter::Warn0(msg) => logic::eval_warn_zero(msg, ix, w),
+        Filter::Fatal400(msg) => logic::eval_fatal_400(msg, ix, w),
+        Filter::Ignored(msg) => logic::eval_ignored(msg, ix, w),
+        Filter::OracleTag(v) => logic::eval_oracle_tag(v, ix, w),
+        Filter::CardTag(v) => logic::eval_card_tag(v, ix, w),
+        Filter::ArtTag(v) => logic::eval_art_tag(v, ix, w),
+        Filter::Name(v) => text::eval_filter_name(v, ix, w),
+        Filter::NameExact(v) => text::eval_filter_name_exact(v, ix, w),
+        Filter::NameText(q) => text::eval_filter_name_text(q, ix, w),
+        Filter::Oracle(v) => text::eval_filter_oracle(v, ix, w),
+        Filter::FullOracle(v) => text::eval_filter_full_oracle(v, ix, w),
+        Filter::FlavorText(v) => text::eval_filter_flavor_text(v, ix, w),
+        Filter::Type(v) => text::eval_filter_type(v, ix, w),
+        Filter::Keyword(v) => text::eval_filter_keyword(v, ix, w),
+        Filter::Mana(v) => text::eval_filter_mana(v, ix, w),
+        Filter::Artist(v) => text::eval_filter_artist(v, ix, w),
+        Filter::Regex { field, pat } => text::eval_filter_regex(field, pat, ix, w),
+        Filter::Colors { mask, op, identity } => {
+            color::eval_colors(mask, op, ColorBasis::of(*identity), ix, w)
+        }
+        Filter::ColorSpecial { identity, kind } => {
+            color::eval_color_special(ColorBasis::of(*identity), kind, ix, w)
+        }
+        Filter::Id(v) => color::eval_card_id(v, ix, w),
+        Filter::Cmp { field, op, val } => numeric::eval_compare_field(field, op, val, ix, w),
+        Filter::CmpRange { field, lo, hi } => numeric::eval_compare_range(field, lo, hi, ix, w),
+        Filter::CrossCmp { a, op, b } => numeric::eval_compare_cross(a, op, b, ix, w),
+        Filter::Rarity(r) => numeric::eval_rarity(r, ix, w),
+        Filter::ManaSyms(parts) => mana::eval_symbols(parts, ix, w),
+        Filter::Mana2 { need, gc, op } => mana::eval_mana_total(need, gc, op, ix, w),
+        Filter::ManaExact { syms, need_x } => {
+            mana::eval_mana_exact(syms, XRequirement::of(*need_x), ix, w)
+        }
+        Filter::ManaCover { need, gc, op } => mana::eval_mana_cover(need, gc, op, ix, w),
+        Filter::Devotion { reqs, total } => mana::eval_devotion(reqs, total, ix, w),
+        Filter::CnCmp { op, num, full } => print_attrs::eval_collector_number(op, num, full, ix, w),
+        Filter::HasField(kind) => print_attrs::eval_has_field(kind, ix, w),
+        Filter::PriceExists(kind) => print_attrs::eval_price_exists(kind, ix, w),
+        Filter::Layout(v) => print_attrs::eval_layout(v, ix, w),
+        Filter::Watermark(v) => print_attrs::eval_watermark(v, ix, w),
+        Filter::Produces(kind) => print_attrs::eval_produces(kind, ix, w),
+        Filter::Parity(even) => print_attrs::eval_cmc_parity(CmcParity::of(*even), ix, w),
+        Filter::NotVal(v) => print_attrs::eval_not_value(v, ix, w),
+        Filter::NewKind(mask) => print_attrs::eval_new_kind(mask, ix, w),
+        Filter::Set(v) => sets::eval_set(v, ix, w),
+        Filter::SetType(v) => sets::eval_set_type(v, ix, w),
+        Filter::InVal(v) => sets::eval_in_value(v, ix, w),
+        Filter::Block(v) => sets::eval_block(v, ix, w),
+        Filter::Group(v) => sets::eval_group(v, ix, w),
+        Filter::Games(v) => sets::eval_games(v, ix, w),
+        Filter::Lang(v) => sets::eval_lang(v, ix, w),
+        Filter::Format(f) => sets::eval_format(f, ix, w),
+        Filter::Banned(fi) => sets::eval_banned(fi, ix, w),
+        Filter::Restricted(fi) => sets::eval_restricted(fi, ix, w),
+        Filter::Released(op, v) => sets::eval_released(op, v, ix, w),
+        Filter::InField { kind, value } => sets::eval_in_field(kind, value, ix, w),
+        Filter::Is(tag) => is_tags::eval_is(tag, ix, w),
     }
-    if let Some(b) = text::eval(f, ix, w) {
-        return b;
-    }
-    if let Some(b) = color::eval(f, ix, w) {
-        return b;
-    }
-    if let Some(b) = numeric::eval(f, ix, w) {
-        return b;
-    }
-    if let Some(b) = mana::eval(f, ix, w) {
-        return b;
-    }
-    if let Some(b) = print_attrs::eval(f, ix, w) {
-        return b;
-    }
-    if let Some(b) = sets::eval(f, ix, w) {
-        return b;
-    }
-    if let Some(b) = is_tags::eval(f, ix, w) {
-        return b;
-    }
-    w.push(format!(
-        "unhandled filter variant {f:?} — treated as match-all"
-    ));
-    ix.universe.clone()
 }

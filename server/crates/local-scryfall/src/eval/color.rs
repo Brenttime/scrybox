@@ -2,7 +2,7 @@
 
 use super::scan;
 use crate::index::Index;
-use crate::query::{Filter, SubOp};
+use crate::query::SubOp;
 use roaring::RoaringBitmap;
 /// Which colour field a colour-style filter reads: the card's display
 /// colours or its oracle colour identity. Encapsulates the parsed
@@ -227,16 +227,3 @@ pub(super) fn eval_card_id(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringB
     }
 }
 
-/// Dispatch for the filter variants handled by this module.
-pub(super) fn eval(f: &Filter, ix: &Index, w: &mut Vec<String>) -> Option<RoaringBitmap> {
-    match f {
-        Filter::Colors { mask, op, identity } => {
-            Some(eval_colors(mask, op, ColorBasis::of(*identity), ix, w))
-        }
-        Filter::ColorSpecial { identity, kind } => {
-            Some(eval_color_special(ColorBasis::of(*identity), kind, ix, w))
-        }
-        Filter::Id(v) => Some(eval_card_id(v, ix, w)),
-        _ => None,
-    }
-}

@@ -5,7 +5,6 @@ use super::nodes::prefix_union;
 use super::scan;
 use crate::index::Index;
 use crate::prints;
-use crate::query::Filter;
 use rayon::iter::IndexedParallelIterator;
 use rayon::iter::IntoParallelRefIterator;
 use rayon::iter::ParallelIterator;
@@ -240,20 +239,3 @@ pub(super) fn eval_filter_regex(
     })
 }
 
-/// Dispatch for the filter variants handled by this module.
-pub(super) fn eval(f: &Filter, ix: &Index, w: &mut Vec<String>) -> Option<RoaringBitmap> {
-    match f {
-        Filter::Name(v) => Some(eval_filter_name(v, ix, w)),
-        Filter::NameExact(v) => Some(eval_filter_name_exact(v, ix, w)),
-        Filter::NameText(q) => Some(eval_filter_name_text(q, ix, w)),
-        Filter::Oracle(v) => Some(eval_filter_oracle(v, ix, w)),
-        Filter::FullOracle(v) => Some(eval_filter_full_oracle(v, ix, w)),
-        Filter::FlavorText(v) => Some(eval_filter_flavor_text(v, ix, w)),
-        Filter::Type(v) => Some(eval_filter_type(v, ix, w)),
-        Filter::Keyword(v) => Some(eval_filter_keyword(v, ix, w)),
-        Filter::Mana(v) => Some(eval_filter_mana(v, ix, w)),
-        Filter::Artist(v) => Some(eval_filter_artist(v, ix, w)),
-        Filter::Regex { field, pat } => Some(eval_filter_regex(field, pat, ix, w)),
-        _ => None,
-    }
-}

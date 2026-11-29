@@ -2,7 +2,7 @@
 
 use super::{mana_pips, scan};
 use crate::index::Index;
-use crate::query::{Cmp, Filter, Mp};
+use crate::query::{Cmp, Mp};
 use roaring::RoaringBitmap;
 /// Whether an `m:{X}`-style brace spec additionally requires an {X} symbol.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,7 +30,6 @@ pub(super) fn eval_symbols(parts: &[Mp], ix: &Index, w: &mut Vec<String>) -> Roa
     // card's MAX generic pip, and hybrid/phyrexian/gold segments
     // contribute nothing to plain colour needs (they match only
     // when spelled explicitly — sim overshoot 686 proved this).
-    let parts = parts.clone();
     scan(ix, move |i| {
         let raw = ix.cost_all(i).to_ascii_lowercase();
         let chars: Vec<char> = raw.chars().collect();
@@ -112,7 +111,7 @@ pub(super) fn eval_mana_total(
     ix: &Index,
     w: &mut Vec<String>,
 ) -> RoaringBitmap {
-    let (need, gc, op) = (need.clone(), *gc, *op);
+    let (gc, op) = (*gc, *op);
     scan(ix, move |i| {
         let cost = ix.mana_norm(i);
         let (cc, pip) = mana_pips(cost);
@@ -156,7 +155,6 @@ pub(super) fn eval_mana_exact(
     ix: &Index,
     w: &mut Vec<String>,
 ) -> RoaringBitmap {
-    let syms = syms.clone();
     let need_x = x_req == XRequirement::Required;
     scan(ix, move |i| {
         let raw = ix.s(ix.cards[i as usize].mana_cost).to_ascii_lowercase();
@@ -176,7 +174,7 @@ pub(super) fn eval_mana_cover(
     // totals: card's PURE coloured pips must satisfy each required
     // colour count; hybrid/phyrexian symbols never satisfy a spec
     // colour; generic compare by op (m: / m>= -> >=, m> -> >, ...).
-    let (need, gc, op) = (need.clone(), *gc, *op);
+    let (gc, op) = (*gc, *op);
     scan(ix, move |i| {
         let raw = ix.s(ix.cards[i as usize].mana_cost).to_ascii_lowercase();
         let mut d = [0u8; 5];
@@ -231,7 +229,7 @@ pub(super) fn eval_devotion(
     ix: &Index,
     w: &mut Vec<String>,
 ) -> RoaringBitmap {
-    let (reqs, total) = (reqs.clone(), *total);
+    let total = *total;
     // bare numeric devotion (devotion>=5 / devotion:5): upstream treats
     // any threshold as a has-coloured-pips gate (proven: 0 and 99 give
     // the same total), so filter to cards with >=1 coloured pip.
@@ -255,16 +253,3 @@ pub(super) fn eval_devotion(
     })
 }
 
-/// Dispatch for the filter variants handled by this module.
-pub(super) fn eval(f: &Filter, ix: &Index, w: &mut Vec<String>) -> Option<RoaringBitmap> {
-    match f {
-        Filter::ManaSyms(parts) => Some(eval_symbols(parts, ix, w)),
-        Filter::Mana2 { need, gc, op } => Some(eval_mana_total(need, gc, op, ix, w)),
-        Filter::ManaExact { syms, need_x } => {
-            Some(eval_mana_exact(syms, XRequirement::of(*need_x), ix, w))
-        }
-        Filter::ManaCover { need, gc, op } => Some(eval_mana_cover(need, gc, op, ix, w)),
-        Filter::Devotion { reqs, total } => Some(eval_devotion(reqs, total, ix, w)),
-        _ => None,
-    }
-}

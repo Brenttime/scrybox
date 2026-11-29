@@ -9,7 +9,7 @@ use crate::index::{
 };
 use crate::prints;
 use crate::query::{
-    Cmp, Filter, HAS_ALCHEMY, HAS_ARTIST, HAS_ARTSERIES, HAS_BOOSTER, HAS_ETCHED, HAS_EXTART,
+    Cmp, HAS_ALCHEMY, HAS_ARTIST, HAS_ARTSERIES, HAS_BOOSTER, HAS_ETCHED, HAS_EXTART,
     HAS_FLAVOR, HAS_FOIL, HAS_FULLART, HAS_HIRES, HAS_INDICATOR, HAS_NONFOIL, HAS_PROMO,
     HAS_REPRINT, HAS_SPOTLIGHT, HAS_TEXT, HAS_TEXTLESS, HAS_UNIQUE, HAS_VIDEO, HAS_WATERMARK,
 };
@@ -338,18 +338,3 @@ pub(super) fn eval_new_kind(mask: &u8, ix: &Index, w: &mut Vec<String>) -> Roari
     scan(ix, move |i| ix.cards[i as usize].new_flags & m == m)
 }
 
-/// Dispatch for the filter variants handled by this module.
-pub(super) fn eval(f: &Filter, ix: &Index, w: &mut Vec<String>) -> Option<RoaringBitmap> {
-    match f {
-        Filter::CnCmp { op, num, full } => Some(eval_collector_number(op, num, full, ix, w)),
-        Filter::HasField(kind) => Some(eval_has_field(kind, ix, w)),
-        Filter::PriceExists(kind) => Some(eval_price_exists(kind, ix, w)),
-        Filter::Layout(v) => Some(eval_layout(v, ix, w)),
-        Filter::Watermark(v) => Some(eval_watermark(v, ix, w)),
-        Filter::Produces(kind) => Some(eval_produces(kind, ix, w)),
-        Filter::Parity(even) => Some(eval_cmc_parity(CmcParity::of(*even), ix, w)),
-        Filter::NotVal(v) => Some(eval_not_value(v, ix, w)),
-        Filter::NewKind(mask) => Some(eval_new_kind(mask, ix, w)),
-        _ => None,
-    }
-}

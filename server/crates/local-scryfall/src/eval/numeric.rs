@@ -3,7 +3,7 @@
 use super::{cmp_f, num_any, num_field, price_kind, scan, side_price_any};
 use crate::index::Index;
 use crate::prints;
-use crate::query::{Cmp, Filter, NumField};
+use crate::query::{Cmp, NumField};
 use roaring::RoaringBitmap;
 pub(super) fn eval_compare_field(
     field: &NumField,
@@ -203,13 +203,3 @@ pub(super) fn eval_rarity(r: &u8, ix: &Index, w: &mut Vec<String>) -> RoaringBit
     }
 }
 
-/// Dispatch for the filter variants handled by this module.
-pub(super) fn eval(f: &Filter, ix: &Index, w: &mut Vec<String>) -> Option<RoaringBitmap> {
-    match f {
-        Filter::Cmp { field, op, val } => Some(eval_compare_field(field, op, val, ix, w)),
-        Filter::CmpRange { field, lo, hi } => Some(eval_compare_range(field, lo, hi, ix, w)),
-        Filter::CrossCmp { a, op, b } => Some(eval_compare_cross(a, op, b, ix, w)),
-        Filter::Rarity(r) => Some(eval_rarity(r, ix, w)),
-        _ => None,
-    }
-}
