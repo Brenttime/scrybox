@@ -72,7 +72,6 @@ impl Index {
     /// when a rebuild hits corrupt bulk data. New callers should use
     /// [`Index::try_load`] and decide how to fail; once boot.rs switches to
     /// `Index::try_load(&path)?` this shim can be deleted.
-    #[deprecated(note = "panics on IO failure; prefer Index::try_load and handle the io::Error")]
     #[expect(
         clippy::panic,
         reason = "catchable fail-fast: the server wraps boot::load_index in catch_unwind and keeps the previous index on panic"
