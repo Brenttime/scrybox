@@ -4,9 +4,6 @@ use std::error::Error;
 use std::io::Write;
 
 fn main() -> Result<(), Box<dyn Error>> {
-    tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .init();
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 5 {
         return Err("usage: dumpres <img> <outW> <outH> <out.raw> [width-only]".into());
@@ -18,6 +15,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let r = scrybox_server::cvscan::resize_fill(&img, ow, oh);
     let mut file = std::fs::File::create(&args[4])?;
     file.write_all(&r.px)?;
-    tracing::info!("{}x{} -> {}x{} ({} B)", img.w, img.h, r.w, r.h, r.px.len());
+    // Raw stderr diagnostic (no tracing formatter): parity tooling reads
+    // this line verbatim, mirroring the pre-refactor tool and scanmatch.
+    writeln!(
+        std::io::stderr(),
+        "{}x{} -> {}x{} ({} B)",
+        img.w,
+        img.h,
+        r.w,
+        r.h,
+        r.px.len()
+    )?;
     Ok(())
 }

@@ -5,6 +5,7 @@
 //!
 //! Env mirrors main.rs: `DEFAULT_ADMIN_PASSWORD`, `CV_MODEL_DIR`.
 
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -19,15 +20,19 @@ fn build_opts() -> scrybox_server::migrations::MigOpts {
     }
 }
 
-/// One-line report of a completed migration ladder.
+/// One-line report of a completed migration ladder. Emitted raw on stdout
+/// (not via tracing): the DB-diff harness against the Node twin
+/// (bench/mig-node-baseline.cjs) compares this line verbatim, like
+/// scanmatch's raw round lines.
 fn log_report(rep: &scrybox_server::migrations::MigReport) {
-    tracing::info!(
+    let line = format!(
         "migrations ok: skipped={} seeded_admin={} removed_models={} removed_art={}",
-        rep.skipped,
-        rep.seeded_admin,
-        rep.removed_models,
-        rep.removed_art
+        rep.skipped, rep.seeded_admin, rep.removed_models, rep.removed_art
     );
+    if let Err(e) = writeln!(std::io::stdout(), "{line}") {
+        tracing::error!("cannot write report line: {e}");
+        std::process::exit(4);
+    }
 }
 
 fn main() {
