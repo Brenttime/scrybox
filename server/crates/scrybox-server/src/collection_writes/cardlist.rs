@@ -3,7 +3,8 @@ use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rusqlite::types::Value as SqlValue;
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::sync::Arc;
 
 use crate::auth::authenticate_async;
 use crate::auth::bearer_token;
@@ -14,18 +15,21 @@ use crate::AppState;
 
 use super::entry::handle_entry;
 use super::helpers::get_i64;
+use super::BODY_NORMAL;
 use super::helpers::get_rows_map;
 use super::helpers::internal_error;
 use super::helpers::is_json_ct;
 use super::helpers::js_to_string;
 use super::helpers::js_parse_int_v;
 use super::helpers::json_error;
+use super::helpers::node_exact;
 use super::helpers::parse_body;
 use super::helpers::read_parts;
 use super::helpers::too_large;
 use super::helpers::tr;
 use super::helpers::unowned;
 use super::helpers::WriteError;
+use super::helpers::BodyOutcome;
 
 /// `GET /collection/cardlist` — routes/collection.js:349.
 pub async fn handle_cardlist(State(st): State<AppState>, req: Request) -> Response {
@@ -39,8 +43,8 @@ pub async fn handle_cardlist(State(st): State<AppState>, req: Request) -> Respon
     }
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
-    if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+    if oversize && is_json_ct(&parts.headers) {
+        return too_large();
     }
     let headers = parts.headers.clone();
     let uri = parts.uri.clone();
@@ -51,7 +55,7 @@ pub async fn handle_cardlist(State(st): State<AppState>, req: Request) -> Respon
         BodyOutcome::Parsed(_) => {}
     }
 
-    let token = bearer_token(&headers).map(|s| s.to_string());
+    let token = bearer_token(&headers).map(ToString::to_string);
     let user = match authenticate_async(&pool, token.as_deref(), true).await {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -74,7 +78,38 @@ fn norm(v: Option<&Value>) -> String {
     }
 }
 
-async fn cardlist(pool: &std::sync::Arc<DbPool>, user_id: i64, uri: &Uri, headers: &HeaderMap) -> Result<Response, WriteError> {
+/// `shared/cardListText.js` `buildCardListText`, over exactly the selected
+/// columns (no set_code/collector_number on these rows).
+fn card_list_lines(rows: &[Map<String, Value>], detailed: bool) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::with_capacity(rows.len());
+    for r in rows {
+        let qty = js_parse_int_v(r.get("quantity")).unwrap_or(1);
+        if qty <= 0 {
+            continue;
+        }
+        let name = norm(r.get("name"));
+        let line = if detailed {
+            let set = r
+                .get("set_id")
+                .map_or(String::new(), |v| if tr(Some(v)) { js_to_string(Some(v)).trim().to_uppercase() } else { String::new() });
+            let num = norm(r.get("number"));
+            let mut l = name;
+            if !set.is_empty() {
+                l = format!("{l} ({set})");
+            }
+            if !num.is_empty() {
+                l = format!("{l} {num}");
+            }
+            format!("{qty} {l}")
+        } else {
+            format!("{qty} {name}")
+        };
+        lines.push(line);
+    }
+    lines
+}
+
+async fn cardlist(pool: &Arc<DbPool>, user_id: i64, uri: &Uri, headers: &HeaderMap) -> Result<Response, WriteError> {
     let conn = pool.get_async().await?;
     // Node: `Number(unresolved && unresolved.count) > 0` — count is always
     // numeric from COUNT(*).
@@ -117,32 +152,7 @@ async fn cardlist(pool: &std::sync::Arc<DbPool>, user_id: i64, uri: &Uri, header
 
     // shared/cardListText.js buildCardListText, over exactly the selected
     // columns (no set_code/collector_number on these rows).
-    let mut lines: Vec<String> = Vec::with_capacity(rows.len());
-    for r in &rows {
-        let qty = js_parse_int_v(r.get("quantity")).unwrap_or(1);
-        if qty <= 0 {
-            continue;
-        }
-        let name = norm(r.get("name"));
-        let line = if detailed {
-            let set = r
-                .get("set_id")
-                .map(|v| if tr(Some(v)) { js_to_string(Some(v)).trim().to_uppercase() } else { String::new() })
-                .unwrap_or_default();
-            let num = norm(r.get("number"));
-            let mut l = name;
-            if !set.is_empty() {
-                l.push_str(&format!(" ({set})"));
-            }
-            if !num.is_empty() {
-                l.push_str(&format!(" {num}"));
-            }
-            format!("{qty} {l}")
-        } else {
-            format!("{qty} {name}")
-        };
-        lines.push(line);
-    }
+    let lines = card_list_lines(&rows, detailed);
     let text = lines.join("\n");
     let bytes = text.into_bytes();
     let tag = body_etag(&bytes);
@@ -195,7 +205,7 @@ mod worker_park_tests {
         let path = dir.path().join("cardlist-park.db");
         // DbPool opens READ_WRITE without CREATE — the file must exist.
         rusqlite::Connection::open(&path).unwrap();
-        let pool = std::sync::Arc::new(
+        let pool = Arc::new(
             DbPool::open_with(
                 &path,
                 PoolConfig { max: 1, cache_kb: 2048, mmap_kb: 0, live_max: 1 },
@@ -222,7 +232,7 @@ mod worker_park_tests {
             drop(held);
         });
 
-        let p1 = std::sync::Arc::clone(&pool);
+        let p1 = Arc::clone(&pool);
         let probe = tokio::spawn(async move {
             cardlist(
                 &p1,
@@ -241,7 +251,8 @@ mod worker_park_tests {
         // tokio::time::timeout registers its timer at construction.)
         tokio::time::timeout(std::time::Duration::from_millis(400), beat)
             .await
-            .expect("cardlist parked the runtime worker (heartbeat starved)");
+            .expect("cardlist parked the runtime worker (heartbeat starved)")
+            .expect("heartbeat task panicked");
         let resp = tokio::time::timeout(std::time::Duration::from_secs(5), probe)
             .await
             .expect("cardlist never completed after the cap released")

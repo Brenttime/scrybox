@@ -5,11 +5,12 @@ use axum::http::Method;
 use axum::response::Response;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::auth::authenticate_async;
 use crate::auth::bearer_token;
 use crate::collection::json_num;
+use crate::collection::js_parse_int;
 use crate::db::DbPool;
 use crate::stats;
 use crate::AppState;
@@ -20,7 +21,10 @@ use super::helpers::defined;
 use super::helpers::get_row_map;
 use super::helpers::get_rows_map;
 use super::helpers::internal_error;
+use super::helpers::js_fixed2;
+use super::helpers::js_parse_float;
 use super::helpers::js_parse_int_v;
+use super::helpers::math_round;
 use super::helpers::js_to_number;
 use super::helpers::js_to_string;
 use super::helpers::json_error;
@@ -41,6 +45,10 @@ use super::helpers::BULK_CONDITIONS;
 use super::helpers::BULK_PRINTINGS;
 use super::helpers::Tx;
 use super::helpers::WriteError;
+use super::helpers::is_json_ct;
+use super::helpers::BodyOutcome;
+use super::BODY_NORMAL;
+use axum::http::StatusCode;
 
 /// `POST /collection/bulk` — routes/collection.js:856.
 pub async fn handle_bulk(State(st): State<AppState>, req: Request) -> Response {
@@ -54,8 +62,8 @@ pub async fn handle_bulk(State(st): State<AppState>, req: Request) -> Response {
     }
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
-    if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+    if oversize && is_json_ct(&parts.headers) {
+        return too_large();
     }
     let headers = parts.headers.clone();
 
@@ -65,7 +73,7 @@ pub async fn handle_bulk(State(st): State<AppState>, req: Request) -> Response {
         BodyOutcome::Parsed(b) => b,
     };
 
-    let token = bearer_token(&headers).map(|s| s.to_string());
+    let token = bearer_token(&headers).map(ToString::to_string);
     let user = match authenticate_async(&pool, token.as_deref(), false).await {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -81,14 +89,13 @@ pub async fn handle_bulk(State(st): State<AppState>, req: Request) -> Response {
     if resp.status().is_success() {
         stats::on_proxied_write(&st, &Method::POST, "/api/collection/bulk", &headers);
     }
-    let _ = parts;
     resp
 }
 // ---------------------------------------------------------------------------
 // POST /collection/bulk
 // ---------------------------------------------------------------------------
 
-async fn bulk(pool: &std::sync::Arc<DbPool>, user_id: i64, body: &Value) -> Result<Response, WriteError> {
+async fn bulk(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Result<Response, WriteError> {
     // const { entry_ids = [], action, value } = req.body — a missing key
     // takes the [] default; an explicit null fails Array.isArray.
     let entry_ids_val = defined(body, "entry_ids").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
@@ -156,7 +163,7 @@ async fn bulk(pool: &std::sync::Arc<DbPool>, user_id: i64, body: &Value) -> Resu
     }
 }
 
-async fn bulk_delete(pool: &std::sync::Arc<DbPool>, user_id: i64, id_params: &[SqlValue], ph: &str) -> Result<Response, WriteError> {
+async fn bulk_delete(pool: &Arc<DbPool>, user_id: i64, id_params: &[SqlValue], ph: &str) -> Result<Response, WriteError> {
     let _guard = alloc_lock().lock().await;
     let conn = pool.get_async().await?;
     let mut tx = Tx::begin(&conn)?;
@@ -231,14 +238,9 @@ fn split_price(prices: &[f64], total: f64, method: &str) -> Vec<f64> {
         .collect()
 }
 
-async fn bulk_purchase_split(
-    pool: &std::sync::Arc<DbPool>,
-    user_id: i64,
-    value: Option<&Value>,
-    id_params: &[SqlValue],
-    ph: &str,
-) -> Result<Response, WriteError> {
-    // const total = parseFloat(value && value.total);
+/// `parseFloat(value && value.total)` — a falsy value or a primitive without
+/// a `total` property parses the string "undefined" (NaN).
+fn purchase_total(value: Option<&Value>) -> f64 {
     let total_str = match value {
         Some(v) if tr(Some(v)) && v.is_object() => match v.get("total") {
             Some(t) => js_to_string(Some(t)),
@@ -247,19 +249,56 @@ async fn bulk_purchase_split(
         // Falsy value, or a primitive without a `total` property.
         _ => "undefined".to_string(),
     };
-    let total = js_parse_float(&total_str);
+    js_parse_float(&total_str)
+}
+
+/// `value.method === 'equal' ? 'equal' : 'weighted'`.
+fn purchase_method(value: Option<&Value>) -> &'static str {
+    match value {
+        Some(v) if tr(Some(v)) && v.is_object() && v.get("method") == Some(&Value::String("equal".into())) => {
+            "equal"
+        }
+        _ => "weighted",
+    }
+}
+
+/// `r.price || 0` — falsy (null/0/''/NaN) prices count as 0.
+fn row_falsy_prices(rows: &[Map<String, Value>]) -> Vec<f64> {
+    rows.iter()
+        .map(|r| {
+            let p = r.get("price");
+            if tr(p) {
+                js_to_number(p)
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
+async fn bulk_purchase_split(
+    pool: &Arc<DbPool>,
+    user_id: i64,
+    value: Option<&Value>,
+    id_params: &[SqlValue],
+    ph: &str,
+) -> Result<Response, WriteError> {
+    // const total = parseFloat(value && value.total);
+    let total = purchase_total(value);
+    // NaN-safe negation: parseFloat of a non-numeric total is NaN, and
+    // !(NaN >= 0.0) is true while NaN < 0.0 is false — matching Node's
+    // `!(total >= 0)` guard exactly.
+    #[expect(
+        clippy::neg_cmp_op_on_partial_ord,
+        reason = "NaN semantics: !(NaN >= 0) must be true, unlike NaN < 0"
+    )]
     if !(total >= 0.0) {
         return Ok(json_error(
             StatusCode::BAD_REQUEST,
             "total must be a non-negative number",
         ));
     }
-    let method = match value {
-        Some(v) if tr(Some(v)) && v.is_object() && v.get("method") == Some(&Value::String("equal".into())) => {
-            "equal"
-        }
-        _ => "weighted",
-    };
+    let method = purchase_method(value);
 
     let conn = pool.get_async().await?;
     let mut params: Vec<SqlValue> = id_params.to_vec();
@@ -276,18 +315,7 @@ async fn bulk_purchase_split(
     if rows.is_empty() {
         return Ok(json_error(StatusCode::BAD_REQUEST, "No valid entries"));
     }
-    // r.price || 0 — falsy (null/0/''/NaN) prices count as 0.
-    let prices: Vec<f64> = rows
-        .iter()
-        .map(|r| {
-            let p = r.get("price");
-            if tr(p) {
-                js_to_number(p)
-            } else {
-                0.0
-            }
-        })
-        .collect();
+    let prices = row_falsy_prices(&rows);
     let sum: f64 = prices.iter().sum();
     let weighted = method == "weighted" && sum > 0.0;
     let shares = split_price(&prices, total, method);
@@ -389,8 +417,150 @@ pub(crate) fn validate_deck_addition(
     Ok(Ok(()))
 }
 
+/// A deck row's identity-collapse context: the deck/user being rewritten
+/// plus the two card-identity join keys the canonical matching uses.
+struct DeckRewrite {
+    deck_id: i64,
+    user_id: i64,
+    existing_key: String,
+    target_key: String,
+}
+
+impl DeckRewrite {
+    /// The deck row that already carries this game card (preferring the
+    /// exact printing), if any.
+    fn find_equivalent(
+        &self,
+        conn: &Connection,
+        row_card_id: &Value,
+    ) -> Result<Option<Value>, WriteError> {
+        let ek = &self.existing_key;
+        let tk = &self.target_key;
+        Ok(get_row_map(
+            conn,
+            &format!(
+                "SELECT dc.card_id
+                 FROM deck_cards dc
+                 JOIN card_cache existing_cc ON existing_cc.id = dc.card_id
+                 JOIN card_cache target_cc ON target_cc.id = ?1
+                 WHERE dc.deck_id = ?2
+                   AND {ek} = {tk}
+                 ORDER BY (dc.card_id = ?3) DESC, dc.card_id
+                 LIMIT 1"
+            ),
+            &[
+                json_to_sql_value(row_card_id),
+                SqlValue::Integer(self.deck_id),
+                json_to_sql_value(row_card_id),
+            ],
+        )?
+        .and_then(|r| r.get("card_id").cloned()))
+    }
+
+    /// Current deck quantity across every printing equivalent to `effective`.
+    fn current_quantity(
+        &self,
+        conn: &Connection,
+        effective: &Value,
+    ) -> Result<f64, WriteError> {
+        let ek = &self.existing_key;
+        let tk = &self.target_key;
+        Ok(get_row_map(
+            conn,
+            &format!(
+                "SELECT COALESCE(SUM(dc.quantity), 0) AS quantity
+                 FROM deck_cards dc
+                 JOIN card_cache existing_cc ON existing_cc.id = dc.card_id
+                 JOIN card_cache target_cc ON target_cc.id = ?1
+                 WHERE dc.deck_id = ?2
+                   AND {ek} = {tk}"
+            ),
+            &[json_to_sql_value(effective), SqlValue::Integer(self.deck_id)],
+        )?
+        .as_ref()
+        .map_or(0.0, |e| js_to_number(e.get("quantity"))))
+    }
+
+    /// Write the new quantity (collapsing equivalent rows or inserting),
+    /// guarded by the deck still being checked in. `Ok(Err(409))` is what
+    /// the caller returns when the guard matched no row.
+    fn apply_quantity(
+        &self,
+        conn: &Connection,
+        effective: &Value,
+        new_qty: f64,
+        collapse_into_existing: bool,
+    ) -> Result<Result<(), Response>, WriteError> {
+        let conflict = json_error(
+            StatusCode::CONFLICT,
+            "The deck was checked out before all selected cards could be added.",
+        );
+        let ek = &self.existing_key;
+        let tk = &self.target_key;
+        let changes = if collapse_into_existing {
+            // Collapse legacy alt-printing rows of this game card into the
+            // one row that carries the new quantity (then drop the zeros).
+            let changes = conn.execute(
+                &format!(
+                    "UPDATE deck_cards
+                     SET quantity = CASE WHEN card_id = ?1 THEN ?2 ELSE 0 END
+                     WHERE deck_id = ?3
+                       AND EXISTS (
+                         SELECT 1 FROM decks guarded_deck
+                         WHERE guarded_deck.id = deck_cards.deck_id
+                           AND guarded_deck.user_id = ?4
+                           AND guarded_deck.checked_out = 0
+                       )
+                       AND card_id IN (
+                         SELECT existing_cc.id
+                         FROM card_cache existing_cc
+                         JOIN card_cache target_cc ON target_cc.id = ?5
+                         WHERE {ek} = {tk}
+                       )"
+                ),
+                rusqlite::params_from_iter(vec![
+                    json_to_sql_value(effective),
+                    json_to_sql(Some(&json_num(new_qty)))?,
+                    SqlValue::Integer(self.deck_id),
+                    SqlValue::Integer(self.user_id),
+                    json_to_sql_value(effective),
+                ]),
+            )?;
+            if changes == 0 {
+                return Ok(Err(conflict));
+            }
+            conn.execute(
+                "DELETE FROM deck_cards WHERE deck_id = ? AND quantity <= 0",
+                rusqlite::params_from_iter(vec![SqlValue::Integer(self.deck_id)]),
+            )?
+        } else {
+            conn.execute(
+                "INSERT INTO deck_cards (deck_id, card_id, quantity)
+                 SELECT ?1, ?2, ?3
+                 WHERE EXISTS (
+                   SELECT 1 FROM decks guarded_deck
+                   WHERE guarded_deck.id = ?4
+                     AND guarded_deck.user_id = ?5
+                     AND guarded_deck.checked_out = 0
+                 )",
+                rusqlite::params_from_iter(vec![
+                    SqlValue::Integer(self.deck_id),
+                    json_to_sql_value(effective),
+                    json_to_sql(Some(&json_num(new_qty)))?,
+                    SqlValue::Integer(self.deck_id),
+                    SqlValue::Integer(self.user_id),
+                ]),
+            )?
+        };
+        if changes == 0 {
+            return Ok(Err(conflict));
+        }
+        Ok(Ok(()))
+    }
+}
+
 async fn bulk_add_to_deck(
-    pool: &std::sync::Arc<DbPool>,
+    pool: &Arc<DbPool>,
     user_id: i64,
     value: Option<&Value>,
     id_params: &[SqlValue],
@@ -434,48 +604,16 @@ async fn bulk_add_to_deck(
 
     let ek = sql_card_key("existing_cc");
     let tk = sql_card_key("target_cc");
+    let rewrite = DeckRewrite { deck_id, user_id, existing_key: ek, target_key: tk };
 
     let mut added: f64 = 0.0;
     let mut rejected: Vec<String> = Vec::new();
     for row in &rows {
         let row_card_id = row.get("card_id").cloned().unwrap_or(Value::Null);
-        let equivalent = get_row_map(
-            &conn,
-            &format!(
-                "SELECT dc.card_id
-                 FROM deck_cards dc
-                 JOIN card_cache existing_cc ON existing_cc.id = dc.card_id
-                 JOIN card_cache target_cc ON target_cc.id = ?1
-                 WHERE dc.deck_id = ?2
-                   AND {ek} = {tk}
-                 ORDER BY (dc.card_id = ?3) DESC, dc.card_id
-                 LIMIT 1"
-            ),
-            &[
-                json_to_sql_value(&row_card_id),
-                SqlValue::Integer(deck_id),
-                json_to_sql_value(&row_card_id),
-            ],
-        )?
-        .and_then(|r| r.get("card_id").cloned());
+        let equivalent = rewrite.find_equivalent(&conn, &row_card_id)?;
         let effective = equivalent.clone().unwrap_or_else(|| row_card_id.clone());
 
-        let existing = get_row_map(
-            &conn,
-            &format!(
-                "SELECT COALESCE(SUM(dc.quantity), 0) AS quantity
-                 FROM deck_cards dc
-                 JOIN card_cache existing_cc ON existing_cc.id = dc.card_id
-                 JOIN card_cache target_cc ON target_cc.id = ?1
-                 WHERE dc.deck_id = ?2
-                   AND {ek} = {tk}"
-            ),
-            &[json_to_sql_value(&effective), SqlValue::Integer(deck_id)],
-        )?;
-        let current = existing
-            .as_ref()
-            .map(|e| js_to_number(e.get("quantity")))
-            .unwrap_or(0.0);
+        let current = rewrite.current_quantity(&conn, &effective)?;
         let total_qty = js_to_number(row.get("total_qty"));
         let new_qty = current + total_qty;
 
@@ -484,80 +622,21 @@ async fn bulk_add_to_deck(
             continue;
         }
 
-        let conflict = json_error(
-            StatusCode::CONFLICT,
-            "The deck was checked out before all selected cards could be added.",
-        );
-        if equivalent.is_some() {
-            // Collapse legacy alt-printing rows of this game card into the
-            // one row that carries the new quantity (then drop the zeros).
-            let changes = conn.execute(
-                &format!(
-                    "UPDATE deck_cards
-                     SET quantity = CASE WHEN card_id = ?1 THEN ?2 ELSE 0 END
-                     WHERE deck_id = ?3
-                       AND EXISTS (
-                         SELECT 1 FROM decks guarded_deck
-                         WHERE guarded_deck.id = deck_cards.deck_id
-                           AND guarded_deck.user_id = ?4
-                           AND guarded_deck.checked_out = 0
-                       )
-                       AND card_id IN (
-                         SELECT existing_cc.id
-                         FROM card_cache existing_cc
-                         JOIN card_cache target_cc ON target_cc.id = ?5
-                         WHERE {ek} = {tk}
-                       )"
-                ),
-                rusqlite::params_from_iter(vec![
-                    json_to_sql_value(&effective),
-                    json_to_sql(Some(&json_num(new_qty)))?,
-                    SqlValue::Integer(deck_id),
-                    SqlValue::Integer(user_id),
-                    json_to_sql_value(&effective),
-                ]),
-            )?;
-            if changes == 0 {
-                return Ok(conflict);
-            }
-            conn.execute(
-                "DELETE FROM deck_cards WHERE deck_id = ? AND quantity <= 0",
-                rusqlite::params_from_iter(vec![SqlValue::Integer(deck_id)]),
-            )?;
-        } else {
-            let changes = conn.execute(
-                "INSERT INTO deck_cards (deck_id, card_id, quantity)
-                 SELECT ?1, ?2, ?3
-                 WHERE EXISTS (
-                   SELECT 1 FROM decks guarded_deck
-                   WHERE guarded_deck.id = ?4
-                     AND guarded_deck.user_id = ?5
-                     AND guarded_deck.checked_out = 0
-                 )",
-                rusqlite::params_from_iter(vec![
-                    SqlValue::Integer(deck_id),
-                    json_to_sql_value(&effective),
-                    json_to_sql(Some(&json_num(new_qty)))?,
-                    SqlValue::Integer(deck_id),
-                    SqlValue::Integer(user_id),
-                ]),
-            )?;
-            if changes == 0 {
-                return Ok(conflict);
-            }
+        if let Err(conflict) =
+            rewrite.apply_quantity(&conn, &effective, new_qty, equivalent.is_some())?
+        {
+            return Ok(conflict);
         }
         added += total_qty;
     }
 
     let added_display = js_to_string(Some(&json_num(added)));
-    let msg = if !rejected.is_empty() {
-        if added > 0.0 {
-            format!("Added {added_display} card(s). {}", rejected[0])
-        } else {
-            rejected[0].clone()
-        }
-    } else {
+    let msg = if rejected.is_empty() {
         format!("Added {added_display} card(s) to deck")
+    } else if added > 0.0 {
+        format!("Added {added_display} card(s). {}", rejected[0])
+    } else {
+        rejected[0].clone()
     };
     Ok(json_response(
         StatusCode::OK,

@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
@@ -12,7 +12,6 @@ use crate::auth::{authenticate_async, bearer_token};
 use crate::collection::js_parse_int;
 use crate::collection::sqlite_value;
 use crate::collection::truthy;
-use crate::db::DbPool;
 use crate::AppState;
 
 pub(crate) use crate::util::{json_error_express as json_error, json_response};
@@ -48,8 +47,6 @@ pub(crate) fn alloc_lock() -> &'static tokio::sync::Mutex<()> {
 // Response helpers (same Node-exact shape as auth_routes.rs: res.json emits
 // application/json; charset=utf-8 + the Express default weak body ETag)
 // ---------------------------------------------------------------------------
-
-pub(crate) use crate::util::{json_error_express as json_error, json_response};
 
 /// Re-stamp an error Response produced elsewhere (auth.rs builds axum::Json
 /// bodies without the Express charset/ETag) into Node's exact res.json form,
@@ -129,6 +126,90 @@ pub(crate) fn js_to_number(v: Option<&Value>) -> f64 {
 /// JS `parseInt(String(v), 10)` (NaN modelled as None).
 pub(crate) fn js_parse_int_v(v: Option<&Value>) -> Option<i64> {
     js_parse_int(&js_to_string(v))
+}
+
+/// `Math.round` (closest integer, ties toward +Infinity), NaN/Infinity
+/// passed through.
+pub(crate) fn math_round(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() {
+        return x;
+    }
+    let f = x.floor();
+    if x - f >= 0.5 {
+        f + 1.0
+    } else {
+        f
+    }
+}
+
+/// JS `parseFloat(String(s))` — longest valid numeric prefix, leading
+/// whitespace and sign allowed, "Infinity" recognised.
+pub(crate) fn js_parse_float(s: &str) -> f64 {
+    let trimmed = s.trim_start_matches(|c: char| c.is_whitespace());
+    let (sign, rest) = match trimmed.as_bytes().first() {
+        Some(b'+') => (1.0, &trimmed[1..]),
+        Some(b'-') => (-1.0, &trimmed[1..]),
+        _ => (1.0, trimmed),
+    };
+    if rest.starts_with("Infinity") {
+        return sign * f64::INFINITY;
+    }
+    let bytes = rest.as_bytes();
+    let mut pos = 0usize;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        pos += 1;
+    }
+    let int_digits = pos;
+    if pos < bytes.len() && bytes[pos] == b'.' {
+        let mut scan = pos + 1;
+        while scan < bytes.len() && bytes[scan].is_ascii_digit() {
+            scan += 1;
+        }
+        let frac_digits = scan - (pos + 1);
+        if int_digits == 0 && frac_digits == 0 {
+            return f64::NAN;
+        }
+        pos = scan;
+    } else if int_digits == 0 {
+        return f64::NAN;
+    }
+    if pos < bytes.len() && (bytes[pos] == b'e' || bytes[pos] == b'E') {
+        let mut scan = pos + 1;
+        if scan < bytes.len() && (bytes[scan] == b'+' || bytes[scan] == b'-') {
+            scan += 1;
+        }
+        let exp_start = scan;
+        while scan < bytes.len() && bytes[scan].is_ascii_digit() {
+            scan += 1;
+        }
+        if scan > exp_start {
+            pos = scan;
+        }
+    }
+    sign * rest[..pos].parse::<f64>().unwrap_or(f64::NAN)
+}
+
+/// `(total).toFixed(2)` for the purchase_split message. total >= 0 (or -0) is
+/// validated before this runs; per the spec ladder it reduces to the closest
+/// cent with ties toward +Infinity, i.e. Math.round(total*100) (brief +
+/// ECMA-262 agree here).
+pub(crate) fn js_fixed2(total: f64) -> String {
+    if total.is_nan() {
+        return "NaN".to_string();
+    }
+    if total.is_infinite() {
+        // Only +Infinity survives the total >= 0 gate (-Infinity fails).
+        return "Infinity".to_string();
+    }
+    let c = math_round(total * 100.0);
+    if c == 0.0 {
+        return "0.00".to_string(); // also the -0 case
+    }
+    if c.abs() >= 9.007_199_254_740_992e15 {
+        return format!("{total:.2}"); // unrealistic money; keep digits
+    }
+    let ci = c as i64;
+    format!("{}.{:02}", ci / 100, ci % 100)
 }
 
 /// Bind a JSON body value to SQLite the way Node's sqlite3 driver binds the
@@ -278,7 +359,7 @@ impl<'a> Tx<'a> {
     }
     pub(crate) fn rollback(&mut self) {
         if !self.done {
-            let _ = self.conn.execute_batch("ROLLBACK");
+            let _rollback = self.conn.execute_batch("ROLLBACK");
             self.done = true;
         }
     }
@@ -448,7 +529,7 @@ pub(crate) async fn standalone_unmatched(st: &AppState, req: Request) -> Respons
         if let Some(pool) = st.db.as_ref() {
             let is_get = method == Method::GET;
             if under("/api/admin", &lower) {
-                let user = match crate::auth::authenticate_async(pool, crate::auth::bearer_token(&parts.headers).map(|s| s.to_string()).as_deref(), is_get).await {
+                let user = match authenticate_async(pool, bearer_token(&parts.headers).map(ToString::to_string).as_deref(), is_get).await {
                     Ok(u) => u,
                     Err(r) => return r,
                 };
@@ -456,8 +537,8 @@ pub(crate) async fn standalone_unmatched(st: &AppState, req: Request) -> Respons
                     return r;
                 }
             } else {
-                let token = bearer_token(&parts.headers).map(|s| s.to_string());
-                if let Err(r) = crate::auth::authenticate_async(pool, token.as_deref(), is_get).await {
+                let token = bearer_token(&parts.headers).map(ToString::to_string);
+                if let Err(r) = authenticate_async(pool, token.as_deref(), is_get).await {
                     return r;
                 }
             }
@@ -520,7 +601,7 @@ pub(crate) async fn read_parts(req: Request, cap: usize) -> (axum::http::request
         Ok(b) => (parts, b.to_vec(), false),
         Err(_) => {
             let mut parts = parts;
-            parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+            parts.headers.remove(header::CONTENT_LENGTH);
             (parts, Vec::new(), true)
         }
     }

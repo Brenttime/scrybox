@@ -30,12 +30,17 @@ use super::helpers::logical_inventory_status;
 use super::helpers::node_exact;
 use super::helpers::parse_body;
 use super::helpers::read_parts;
+use super::helpers::rebuild;
 use super::helpers::too_large;
 use super::helpers::tr;
 use super::helpers::unowned;
 use super::helpers::PRINTING_VALUES;
 use super::helpers::Tx;
 use super::helpers::WriteError;
+use super::helpers::is_json_ct;
+use super::helpers::BodyOutcome;
+use super::BODY_NORMAL;
+use axum::http::StatusCode;
 
 /// routes/collection.js:695/816/834/840 — PUT and DELETE share it.
 const ENTRY_NOT_FOUND: &str = "Collection entry not found";
@@ -50,8 +55,8 @@ pub async fn handle_entry(Path(id): Path<String>, State(st): State<AppState>, re
     }
     let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
-    if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+    if oversize && is_json_ct(&parts.headers) {
+        return too_large();
     }
     let headers = parts.headers.clone();
 
@@ -61,7 +66,7 @@ pub async fn handle_entry(Path(id): Path<String>, State(st): State<AppState>, re
         BodyOutcome::Parsed(b) => b,
     };
 
-    let token = bearer_token(&headers).map(|s| s.to_string());
+    let token = bearer_token(&headers).map(ToString::to_string);
     let user = match authenticate_async(&pool, token.as_deref(), false).await {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -111,7 +116,7 @@ enum PutOutcome {
     Forward(String),
 }
 
-async fn put_entry(pool: &std::sync::Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> PutOutcome {
+async fn put_entry(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> PutOutcome {
     match put_inner(pool, id, user_id, body).await {
         Ok(PutOutcome::Response(r)) => PutOutcome::Response(r),
         Ok(PutOutcome::Forward(nc)) => PutOutcome::Forward(nc),
@@ -122,89 +127,155 @@ async fn put_entry(pool: &std::sync::Arc<DbPool>, id: &str, user_id: i64, body: 
     }
 }
 
-async fn put_inner(pool: &std::sync::Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> Result<PutOutcome, WriteError> {
-    let conn = pool.get_async().await?;
-
-    // Entry lookup — SELECT *, id bound as the raw TEXT route param exactly
-    // like Node (INTEGER affinity does the numeric comparison).
-    let id_param = SqlValue::Text(id.to_string());
-    let entry = match get_row_map(
-        &conn,
-        "SELECT * FROM collection WHERE id = ?1 AND user_id = ?2",
-        &[id_param, SqlValue::Integer(user_id)],
-    )? {
-        Some(e) => e,
-        None => return Ok(PutOutcome::Response(json_error(StatusCode::NOT_FOUND, ENTRY_NOT_FOUND))),
-    };
-
-    // Printing change: the new printing must be a different row of the same
-    // game card (canonical English name). BEFORE the body-printing
-    // validation, exactly as Node orders it.
-    let new_card_id: Option<String> = match defined(body, "card_id") {
+/// `body.card_id !== undefined && !null` and different from the entry's
+/// current card_id — Node's newCardId derivation.
+fn requested_new_card_id(body: &Value, entry: &Map<String, Value>) -> Option<String> {
+    match defined(body, "card_id") {
         Some(v) if !v.is_null() => {
             let s = js_to_string(Some(v));
-            if s != js_to_string(entry.get("card_id")) {
-                Some(s)
-            } else {
+            if s == js_to_string(entry.get("card_id")) {
                 None
+            } else {
+                Some(s)
             }
         }
         _ => None,
-    };
-
-    // Node's `updates`/`params` arrays: card_id is pushed by the printing
-    // branch (collection.js:718), the rest below in Node's order.
-    let mut updates: Vec<(&str, Value)> = Vec::new();
-
-    if let Some(nc) = &new_card_id {
-        // cardApi.hydrate is a no-op in Node; cache miss ⇒ Node fetches from
-        // Scryfall — not portable here, so forward the whole request.
-        let target = get_row_map(
-            &conn,
-            "SELECT * FROM card_cache WHERE id = ?1",
-            &[SqlValue::Text(nc.clone())],
-        )?;
-        let Some(target) = target else { return Ok(PutOutcome::Forward(nc.clone())) };
-
-        let current_name = get_row_map(
-            &conn,
-            "SELECT name FROM card_cache WHERE id = ?1",
-            &[json_to_sql(entry.get("card_id"))?],
-        )?
-        .and_then(|r| r.get("name").cloned());
-        let norm = |v: Option<&Value>| js_to_string(v).trim().to_string();
-        if norm(current_name.as_ref()) != norm(target.get("name")) {
-            return Ok(PutOutcome::Response(json_error(
-                StatusCode::BAD_REQUEST,
-                "A printing change must stay on the same card.",
-            )));
-        }
-        // Node collection.js:718 — updates.push('card_id = ?'); params.push(newCardId)
-        updates.push(("card_id", Value::String(nc.clone())));
     }
+}
 
-    // quantity !== undefined ? Math.max(1, parseInt(quantity, 10) || 1) : null
-    let requested_qty: Option<i64> = if defined(body, "quantity").is_some() {
-        let parsed = js_parse_int_v(defined(body, "quantity"));
-        let x = match parsed {
-            None | Some(0) => 1,
-            Some(p) => p,
-        };
-        Some(x.max(1))
-    } else {
-        None
-    };
+/// Outcome of validating a printing change against card_cache (Node runs this
+/// BEFORE the body-printing validation, exactly at collection.js:699-720).
+enum PrintingCheck {
+    /// Target row exists and is the same canonical card; apply the change.
+    Valid,
+    /// Target printing missing from card_cache — Node would hydrate it.
+    Forward(String),
+    /// Different game card: 400 "same card" error.
+    NotSameCard,
+}
 
+fn check_printing_change(
+    conn: &Connection,
+    new_card_id: &str,
+    entry: &Map<String, Value>,
+) -> Result<PrintingCheck, WriteError> {
+    // cardApi.hydrate is a no-op in Node; cache miss ⇒ Node fetches from
+    // Scryfall — not portable here, so forward the whole request.
+    let target = get_row_map(
+        conn,
+        "SELECT * FROM card_cache WHERE id = ?1",
+        &[SqlValue::Text(new_card_id.to_string())],
+    )?;
+    let Some(target) = target else { return Ok(PrintingCheck::Forward(new_card_id.to_string())) };
+
+    let current_name = get_row_map(
+        conn,
+        "SELECT name FROM card_cache WHERE id = ?1",
+        &[json_to_sql(entry.get("card_id"))?],
+    )?
+    .and_then(|r| r.get("name").cloned());
+    let norm = |v: Option<&Value>| js_to_string(v).trim().to_string();
+    if norm(current_name.as_ref()) != norm(target.get("name")) {
+        return Ok(PrintingCheck::NotSameCard);
+    }
+    Ok(PrintingCheck::Valid)
+}
+
+/// Node's `cardIdForStack` + target_* merge for the allocation check and the
+/// stack recompute (collection.js:742-758).
+struct StackIdentity {
+    card_id: Value,
+    condition: Value,
+    printing: Value,
+    language: Value,
+    is_proxy: bool,
+}
+
+fn stack_identity(
+    body: &Value,
+    current_entry: &Map<String, Value>,
+    new_card_id: &Option<String>,
+) -> StackIdentity {
+    let fallback = |key: &str| current_entry.get(key).cloned().unwrap_or(Value::Null);
+    StackIdentity {
+        card_id: match new_card_id {
+            Some(s) => Value::String(s.clone()),
+            None => fallback("card_id"),
+        },
+        condition: defined(body, "condition").cloned().unwrap_or_else(|| fallback("condition")),
+        printing: defined(body, "printing").cloned().unwrap_or_else(|| fallback("printing")),
+        language: defined(body, "language").cloned().unwrap_or_else(|| fallback("language")),
+        is_proxy: match defined(body, "is_proxy") {
+            Some(v) => tr(Some(v)),
+            None => tr(current_entry.get("is_proxy")),
+        },
+    }
+}
+
+/// sibling quantity for the identity (Node adds the current entry's own
+/// quantity on top to get `projected`), each clamped at 0 like Node's
+/// `Math.max(0, ...)`.
+fn stack_sibling_total(
+    conn: &Connection,
+    user_id: i64,
+    identity: &StackIdentity,
+    exclude_entry_id: &Value,
+) -> Result<f64, WriteError> {
+    let siblings = get_rows_map(
+        conn,
+        "SELECT quantity FROM collection
+         WHERE user_id = ?1 AND card_id = ?2 AND condition = ?3 AND printing = ?4
+           AND language = ?5 AND id != ?6 AND quantity > 0
+           AND COALESCE(is_proxy, 0) = ?7",
+        &[
+            SqlValue::Integer(user_id),
+            json_to_sql(Some(&identity.card_id))?,
+            json_to_sql(Some(&identity.condition))?,
+            json_to_sql(Some(&identity.printing))?,
+            json_to_sql(Some(&identity.language))?,
+            json_to_sql_value(exclude_entry_id),
+            SqlValue::Integer(i64::from(identity.is_proxy)),
+        ],
+    )?;
+    let mut projected = 0.0;
+    for s in siblings.iter() {
+        projected += js_to_number(s.get("quantity")).max(0.0);
+    }
+    Ok(projected)
+}
+
+/// Node's allocation guard: a missing inventory row conflicts, otherwise
+/// owned minus the reduction must still cover locked.
+fn allocation_conflicts(
+    conn: &Connection,
+    user_id: i64,
+    card_id: &Value,
+    reduction: f64,
+) -> Result<bool, WriteError> {
+    let status = logical_inventory_status(conn, user_id, card_id)?;
+    Ok(match status {
+        None => true,
+        Some(s) => {
+            js_to_number(s.get("owned_qty")) - reduction < js_to_number(s.get("locked_qty"))
+        }
+    })
+}
+
+/// The body-driven half of Node's `updates` array, in Node's push order.
+/// card_id is pushed by the printing branch at the call site
+/// (collection.js:718). `Err(response)` is the invalid-printing 400.
+fn collect_put_updates(body: &Value) -> Result<Vec<(&'static str, Value)>, Response> {
+    let mut updates: Vec<(&'static str, Value)> = Vec::new();
     if let Some(v) = defined(body, "condition") {
         updates.push(("condition", v.clone()));
     }
     if let Some(v) = defined(body, "printing") {
         let ok = PRINTING_VALUES.iter().any(|p| Some(*p) == v.as_str());
         if !ok {
-            return Ok(PutOutcome::Response(json_error(
+            return Err(json_error(
                 StatusCode::BAD_REQUEST,
                 &format!("Invalid printing: {}", js_to_string(Some(v))),
-            )));
+            ));
         }
         updates.push(("printing", v.clone()));
     }
@@ -223,6 +294,61 @@ async fn put_inner(pool: &std::sync::Arc<DbPool>, id: &str, user_id: i64, body: 
     if let Some(v) = defined(body, "is_proxy") {
         updates.push(("is_proxy", Value::Bool(tr(Some(v)))));
     }
+    Ok(updates)
+}
+
+async fn put_inner(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> Result<PutOutcome, WriteError> {
+    let conn = pool.get_async().await?;
+
+    // Entry lookup — SELECT *, id bound as the raw TEXT route param exactly
+    // like Node (INTEGER affinity does the numeric comparison).
+    let id_param = SqlValue::Text(id.to_string());
+    let entry = match get_row_map(
+        &conn,
+        "SELECT * FROM collection WHERE id = ?1 AND user_id = ?2",
+        &[id_param, SqlValue::Integer(user_id)],
+    )? {
+        Some(e) => e,
+        None => return Ok(PutOutcome::Response(json_error(StatusCode::NOT_FOUND, ENTRY_NOT_FOUND))),
+    };
+
+    // Printing change: the new printing must be a different row of the same
+    // game card (canonical English name). BEFORE the body-printing
+    // validation, exactly as Node orders it.
+    let new_card_id = requested_new_card_id(body, &entry);
+
+    // Node's `updates`/`params` arrays: card_id is pushed by the printing
+    // branch (collection.js:718), the rest below in Node's order.
+    let mut updates: Vec<(&str, Value)> = Vec::new();
+    if let Some(nc) = &new_card_id {
+        match check_printing_change(&conn, nc, &entry)? {
+            PrintingCheck::Valid => updates.push(("card_id", Value::String(nc.clone()))),
+            PrintingCheck::Forward(nc) => return Ok(PutOutcome::Forward(nc)),
+            PrintingCheck::NotSameCard => {
+                return Ok(PutOutcome::Response(json_error(
+                    StatusCode::BAD_REQUEST,
+                    "A printing change must stay on the same card.",
+                )));
+            }
+        }
+    }
+
+    // quantity !== undefined ? Math.max(1, parseInt(quantity, 10) || 1) : null
+    let requested_qty: Option<i64> = if defined(body, "quantity").is_some() {
+        let parsed = js_parse_int_v(defined(body, "quantity"));
+        let x = match parsed {
+            None | Some(0) => 1,
+            Some(p) => p,
+        };
+        Some(x.max(1))
+    } else {
+        None
+    };
+
+    match collect_put_updates(body) {
+        Ok(rest) => updates.extend(rest),
+        Err(resp) => return Ok(PutOutcome::Response(resp)),
+    }
 
     let touches_physical_stack = defined(body, "quantity").is_some()
         || new_card_id.is_some()
@@ -231,28 +357,10 @@ async fn put_inner(pool: &std::sync::Arc<DbPool>, id: &str, user_id: i64, body: 
         || defined(body, "language").is_some()
         || defined(body, "is_proxy").is_some();
 
-    let run_update = |conn: &Connection, current_entry: &Map<String, Value>| -> Result<(), WriteError> {
-        if updates.is_empty() {
-            return Ok(());
-        }
-        let cols: Vec<String> = updates.iter().map(|(c, _)| format!("{c} = ?")).collect();
-        let mut params: Vec<SqlValue> = updates
-            .iter()
-            .map(|(_, v)| json_to_sql(Some(v)))
-            .collect::<Result<_, _>>()?;
-        params.push(json_to_sql_value(current_entry.get("id").unwrap_or(&Value::Null)));
-        params.push(SqlValue::Integer(user_id));
-        conn.execute(
-            &format!("UPDATE collection SET {} WHERE id = ? AND user_id = ?", cols.join(", ")),
-            rusqlite::params_from_iter(params.iter()),
-        )?;
-        Ok(())
-    };
-
     if !touches_physical_stack {
         // Node: saveEntry() without the allocation lock — the entry read up
         // front, a plain UPDATE, no quantity reconciliation.
-        run_update(&conn, &entry)?;
+        run_collection_update(&conn, &entry, &updates, user_id)?;
         return Ok(PutOutcome::Response(json_response(
             StatusCode::OK,
             &json!({ "message": "Collection entry updated successfully" }),
@@ -285,65 +393,21 @@ async fn put_inner(pool: &std::sync::Arc<DbPool>, id: &str, user_id: i64, body: 
     };
 
     if let Some(tq) = requested_qty {
-        // cardIdForStack = newCardId || currentEntry.card_id
-        let card_id_for_stack: Value = match &new_card_id {
-            Some(s) => Value::String(s.clone()),
-            None => current_entry.get("card_id").cloned().unwrap_or(Value::Null),
-        };
-        let target_condition = defined(body, "condition")
-            .cloned()
-            .unwrap_or_else(|| current_entry.get("condition").cloned().unwrap_or(Value::Null));
-        let target_printing = defined(body, "printing")
-            .cloned()
-            .unwrap_or_else(|| current_entry.get("printing").cloned().unwrap_or(Value::Null));
-        let target_language = defined(body, "language")
-            .cloned()
-            .unwrap_or_else(|| current_entry.get("language").cloned().unwrap_or(Value::Null));
-        let target_proxy = match defined(body, "is_proxy") {
-            Some(v) => tr(Some(v)),
-            None => tr(current_entry.get("is_proxy")),
-        };
-
-        let siblings = get_rows_map(
-            &conn,
-            "SELECT quantity FROM collection
-             WHERE user_id = ?1 AND card_id = ?2 AND condition = ?3 AND printing = ?4
-               AND language = ?5 AND id != ?6 AND quantity > 0
-               AND COALESCE(is_proxy, 0) = ?7",
-            &[
-                SqlValue::Integer(user_id),
-                json_to_sql(Some(&card_id_for_stack))?,
-                json_to_sql(Some(&target_condition))?,
-                json_to_sql(Some(&target_printing))?,
-                json_to_sql(Some(&target_language))?,
-                json_to_sql_value(entry.get("id").unwrap_or(&Value::Null)),
-                SqlValue::Integer(if target_proxy { 1 } else { 0 }),
-            ],
-        )?;
-
-        let mut projected = js_to_number(current_entry.get("quantity")).max(0.0);
-        for s in &siblings {
-            projected += js_to_number(s.get("quantity")).max(0.0);
-        }
+        let identity = stack_identity(body, &current_entry, &new_card_id);
+        let projected = js_to_number(current_entry.get("quantity")).max(0.0)
+            + stack_sibling_total(&conn, user_id, &identity, entry.get("id").unwrap_or(&Value::Null))?;
         let reduction = (projected - tq as f64).max(0.0);
-        if reduction > 0.0 {
-            let status = logical_inventory_status(&conn, user_id, current_entry.get("card_id").unwrap_or(&Value::Null))?;
-            let conflict = match status {
-                None => true,
-                Some(s) => {
-                    js_to_number(s.get("owned_qty")) - reduction < js_to_number(s.get("locked_qty"))
-                }
-            };
-            if conflict {
-                tx.rollback();
-                return Ok(PutOutcome::Response(json_error(StatusCode::CONFLICT, ALLOCATION_CONFLICT)));
-            }
+        if reduction > 0.0
+            && allocation_conflicts(&conn, user_id, current_entry.get("card_id").unwrap_or(&Value::Null), reduction)?
+        {
+            tx.rollback();
+            return Ok(PutOutcome::Response(json_error(StatusCode::CONFLICT, ALLOCATION_CONFLICT)));
         }
     }
 
     // run_update binds current_entry.id exactly like Node binds entry.id
     // (both are the same integer row id).
-    run_update(&conn, &current_entry)?;
+    run_collection_update(&conn, &current_entry, &updates, user_id)?;
     if let Some(tq) = requested_qty {
         set_stack_quantity(&conn, user_id, entry.get("id").unwrap_or(&Value::Null), tq)?;
     }
@@ -358,7 +422,32 @@ async fn put_inner(pool: &std::sync::Arc<DbPool>, id: &str, user_id: i64, body: 
 // DELETE /collection/:id
 // ---------------------------------------------------------------------------
 
-async fn delete_entry(pool: &std::sync::Arc<DbPool>, id: &str, user_id: i64) -> Response {
+/// Node's `runUpdate` (saveEntry): bind every column update, the row id and
+/// the user, then issue a single UPDATE.
+fn run_collection_update(
+    conn: &Connection,
+    current_entry: &Map<String, Value>,
+    updates: &[(&str, Value)],
+    user_id: i64,
+) -> Result<(), WriteError> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let cols: Vec<String> = updates.iter().map(|(c, _)| format!("{c} = ?")).collect();
+    let mut params: Vec<SqlValue> = updates
+        .iter()
+        .map(|(_, v)| json_to_sql(Some(v)))
+        .collect::<Result<_, _>>()?;
+    params.push(json_to_sql_value(current_entry.get("id").unwrap_or(&Value::Null)));
+    params.push(SqlValue::Integer(user_id));
+    conn.execute(
+        &format!("UPDATE collection SET {} WHERE id = ? AND user_id = ?", cols.join(", ")),
+        rusqlite::params_from_iter(params.iter()),
+    )?;
+    Ok(())
+}
+
+async fn delete_entry(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
     match delete_inner(pool, id, user_id).await {
         Ok(r) => r,
         Err(e) => {
@@ -368,7 +457,7 @@ async fn delete_entry(pool: &std::sync::Arc<DbPool>, id: &str, user_id: i64) -> 
     }
 }
 
-async fn delete_inner(pool: &std::sync::Arc<DbPool>, id: &str, user_id: i64) -> Result<Response, WriteError> {
+async fn delete_inner(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Result<Response, WriteError> {
     let _guard = alloc_lock().lock().await;
     let conn = pool.get_async().await?;
     let mut tx = Tx::begin(&conn)?;
@@ -437,7 +526,34 @@ fn set_stack_quantity(
         Some(r) => r,
         None => return Ok(()), // Node returns 0 (no-op)
     };
-    let siblings = get_rows_map(
+    let siblings = stack_siblings(conn, user_id, entry_id, &row)?;
+
+    let mut current: f64 = js_to_number(row.get("quantity")).max(0.0);
+    for s in &siblings {
+        current += js_to_number(s.get("quantity")).max(0.0);
+    }
+
+    grow_stack(conn, user_id, &row, &mut current, target)?;
+    shrink_siblings(conn, user_id, &siblings, &mut current, target)?;
+
+    if current > target as f64 {
+        conn.execute(
+            "UPDATE collection SET quantity = ? WHERE id = ? AND user_id = ?",
+            rusqlite::params_from_iter(vec![SqlValue::Integer(target), json_to_sql_value(entry_id), SqlValue::Integer(user_id)]),
+        )?;
+    }
+    Ok(())
+}
+
+/// Sibling rows sharing the edited row's physical identity, newest first
+/// (Node's shrink order).
+fn stack_siblings(
+    conn: &Connection,
+    user_id: i64,
+    entry_id: &Value,
+    row: &Map<String, Value>,
+) -> Result<Vec<Map<String, Value>>, WriteError> {
+    get_rows_map(
         conn,
         "SELECT id, quantity FROM collection
          WHERE user_id = ?1 AND card_id = ?2 AND condition = ?3 AND printing = ?4
@@ -446,22 +562,25 @@ fn set_stack_quantity(
          ORDER BY id DESC",
         &[
             SqlValue::Integer(user_id),
-            json_to_sql_value(&dv(&row, "card_id")),
-            json_to_sql_value(&dv(&row, "condition")),
-            json_to_sql_value(&dv(&row, "printing")),
-            json_to_sql_value(&dv(&row, "language")),
+            json_to_sql_value(&dv(row, "card_id")),
+            json_to_sql_value(&dv(row, "condition")),
+            json_to_sql_value(&dv(row, "printing")),
+            json_to_sql_value(&dv(row, "language")),
             json_to_sql_value(entry_id),
-            SqlValue::Integer(if tr(row.get("is_proxy")) { 1 } else { 0 }),
+            SqlValue::Integer(i64::from(tr(row.get("is_proxy")))),
         ],
-    )?;
+    )
+}
 
-    let mut current: f64 = js_to_number(row.get("quantity")).max(0.0);
-    for s in &siblings {
-        current += js_to_number(s.get("quantity")).max(0.0);
-    }
-
-    // Grow: one single-card row per missing copy, mirroring the edited row.
-    while current < target as f64 {
+/// Grow: one single-card row per missing copy, mirroring the edited row.
+fn grow_stack(
+    conn: &Connection,
+    user_id: i64,
+    row: &Map<String, Value>,
+    current: &mut f64,
+    target: i64,
+) -> Result<(), WriteError> {
+    while *current < target as f64 {
         conn.execute(
             "INSERT INTO collection (
                card_id, user_id, quantity, condition, printing, language, purchase_price,
@@ -476,20 +595,29 @@ fn set_stack_quantity(
                 json_to_sql(row.get("purchase_price"))?,
                 json_to_sql(row.get("is_trade"))?,
                 json_to_sql(row.get("favorite"))?,
-                SqlValue::Integer(if tr(row.get("is_proxy")) { 1 } else { 0 }),
+                SqlValue::Integer(i64::from(tr(row.get("is_proxy")))),
             ]),
         )?;
-        current += 1.0;
+        *current += 1.0;
     }
+    Ok(())
+}
 
-    // Shrink: trim candidates (newest first) first, edited row last.
-    for s in &siblings {
-        if current <= target as f64 {
+/// Shrink: trim candidates (newest first) first, edited row last.
+fn shrink_siblings(
+    conn: &Connection,
+    user_id: i64,
+    siblings: &[Map<String, Value>],
+    current: &mut f64,
+    target: i64,
+) -> Result<(), WriteError> {
+    for s in siblings {
+        if *current <= target as f64 {
             break;
         }
         let have = js_to_number(s.get("quantity")).max(0.0);
-        let drop = have.min(current - target as f64);
-        current -= drop;
+        let drop = have.min(*current - target as f64);
+        *current -= drop;
         if drop >= have {
             conn.execute(
                 "DELETE FROM collection WHERE id = ? AND user_id = ?",
@@ -505,13 +633,6 @@ fn set_stack_quantity(
                 ]),
             )?;
         }
-    }
-
-    if current > target as f64 {
-        conn.execute(
-            "UPDATE collection SET quantity = ? WHERE id = ? AND user_id = ?",
-            rusqlite::params_from_iter(vec![SqlValue::Integer(target), json_to_sql_value(entry_id), SqlValue::Integer(user_id)]),
-        )?;
     }
     Ok(())
 }
