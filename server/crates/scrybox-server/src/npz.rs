@@ -375,6 +375,9 @@ fn parse_npy_header(b: &[u8]) -> Result<(String, bool, Vec<usize>, usize), Strin
         return Err("not npy".into());
     }
     let major = b[6];
+    if major != 1 && b.len() < 12 {
+        return Err("truncated npy header".into());
+    }
     let (hlen, hstart) = if major == 1 {
         (u16(b, 8) as usize, 10usize)
     } else {
