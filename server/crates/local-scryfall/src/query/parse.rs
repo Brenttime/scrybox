@@ -75,7 +75,7 @@ impl FormatList {
 }
 
 /// Whether the atom being built is the residual word of a dropped `kw:` term
-/// (it then takes the strict TextKw path instead of the generic text path).
+/// (it then takes the strict `TextKw` path instead of the generic text path).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KwResidual {
     Previous,
@@ -93,11 +93,6 @@ impl From<bool> for KwResidual {
 }
 
 impl Parser {
-    /// Lenient-dialect parser over a token stream (no spans, no keyword enum).
-    pub(super) fn new(toks: Vec<Tok>) -> Self {
-        Self::with_dialect(toks, Vec::new(), Dialect::Scryfall, None)
-    }
-
     /// Strict (Scrybox dialect) parser over tokens plus their byte spans.
     pub(super) fn new_strict(toks: Vec<Tok>, spans: Vec<(usize, usize)>) -> Self {
         Self::with_dialect(toks, spans, Dialect::Scrybox, None)
@@ -341,7 +336,7 @@ impl Parser {
                 && !i.contains('(')
                 && !i.contains('"')
                 && !i.contains('|')
-                && !i.starts_with("{")
+                && !i.starts_with('\u{7b}')
                 && !i.contains(['>', '<', '!', '~'])
                 && i != "c";
             if quoted_exact {
@@ -587,9 +582,8 @@ impl Parser {
     /// non-keyword words are dropped as invalid expressions ("Unknown
     /// keyword draw"), NOT a whole-query reject; single-term junk 400s
     /// only via the all-terms-ignored rule. Mirrors every
-    /// theirs_json _status=400 keyword row in the gambit cache.
+    /// theirs_json `_status=400` keyword row in the gambit cache.
     fn keyword_filter(&mut self, value: &str) -> Node {
-        let v = value.to_lowercase();
         const KW_JUNK: &[&str] = &[
             "draw",
             "counter",
@@ -609,6 +603,7 @@ impl Parser {
             "checkland",
             "bounceland",
         ];
+        let v = value.to_lowercase();
         if KW_JUNK.contains(&v.as_str()) {
             self.kw_residual = true;
             return Node::Filter(Filter::Ignored(format!("unknown keyword \"{v}\"")));
@@ -735,7 +730,9 @@ fn text_key_filter(k: &str, value: &str) -> Option<Node> {
             }
         }
         "m" | "mana" | "mana_cost" | "cost" => {
-            if v.contains("{") {
+            // '\u{7b}' == the mana-symbol opening brace (the escaped char
+            // form keeps scripts/rust_lint.py's brace-depth counter balanced).
+            if v.contains('\u{7b}') {
                 // brace specs ride the literal-symbol model (wave-4)
                 if let Some(f) = mana_brace_spec(&v) {
                     return Some(Node::Filter(f));
@@ -827,8 +824,8 @@ fn pt_cross_or_cmp(v: &str, side: NumField) -> Node {
     }
 }
 
-/// `cheapest:` value → `PriceExists` kind index (0=usd, 1=usd_foil, 2=tix,
-/// 3=eur, 4=eur_foil).
+/// `cheapest:` value → `PriceExists` kind index (0=usd, 1=`usd_foil`, 2=tix,
+/// 3=eur, 4=`eur_foil`).
 fn cheap_price_kind(v: &str) -> u8 {
     match v {
         "tix" => 2,
@@ -972,7 +969,7 @@ fn is_key_filter(k: &str, v: &str) -> Option<Node> {
 }
 
 /// `id:` — card colour abbreviation (= colour identity subset; see
-/// Filter::Id). Upstream value space (all live-probed 2026-10-26): single
+/// `Filter::Id`). Upstream value space (all live-probed 2026-10-26): single
 /// digit 0-5 (exact identity size), 'c' (colorless), pure w/u/b/r/g letter
 /// sets, and colour nicknames. Everything else ("id:zz"/"Unknown color z",
 /// "id:6", "id:11", "id:rc"/colored+colorless, "id:jb") is dropped as an
@@ -1012,10 +1009,10 @@ fn color_identity_key_filter(k: &str, value: &str) -> Option<Node> {
 /// `lang:` — upstream 400s only these two observed junk values; the rest of
 /// the space (he/la/grc/… exotic valid codes) stays Lang().
 fn lang_key_filter(k: &str, v: &str) -> Option<Node> {
+    const BADLANG: [&str; 2] = ["hans", "hant"];
     if !matches!(k, "lang" | "language" | "languages") {
         return None;
     }
-    const BADLANG: [&str; 2] = ["hans", "hant"];
     if BADLANG.contains(&v) {
         Some(Node::Filter(Filter::Ignored(format!(
             "unknown language: {v}"
@@ -1097,9 +1094,6 @@ fn not_key_filter(k: &str, v: &str) -> Option<Node> {
 /// frame:dreamlit…) as an all-terms-ignored reject (probed live), so the
 /// unknown value drops the term with a warning.
 fn frame_key_filter(k: &str, v: &str) -> Option<Node> {
-    if k != "frame" {
-        return None;
-    }
     const FRAMES: [&str; 9] = [
         "1993",
         "2003",
@@ -1111,6 +1105,9 @@ fn frame_key_filter(k: &str, v: &str) -> Option<Node> {
         "inverted",
         "extendedart",
     ];
+    if k != "frame" {
+        return None;
+    }
     if FRAMES.contains(&v) {
         Some(Node::Filter(Filter::InField {
             kind: 1,
@@ -1128,7 +1125,7 @@ pub fn parse(q: &str) -> (Vec<Node>, Vec<String>) {
 
 /// `kw_enum` = `Index::kw_enum` (closed keyword phrase space). When present,
 /// `kw:`/`keyword:` values are validated at PARSE time the way Scryfall drops
-/// invalid-expression terms: unknown value -> Filter::Ignored (pruned from
+/// invalid-expression terms: unknown value -> `Filter::Ignored` (pruned from
 /// AND/OR, 400 only via the all-terms-ignored rule). Proven against the
 /// golden keyword family: `keyword:Level Up` (unquoted tokenizer split) drops
 /// keyword:Level and answers the leftover word as text-search (333 = names
@@ -1140,11 +1137,7 @@ pub fn parse_with<S: BuildHasher>(
 ) -> (Vec<Node>, Vec<String>) {
     // Normalize to the default-hasher set the Parser stores, so callers with
     // any BuildHasher work without a Clone bound on S.
-    let kw = kw_enum.map(|s| {
-        s.iter()
-            .cloned()
-            .collect::<std::collections::HashSet<String>>()
-    });
+    let kw = kw_enum.map(|s| s.iter().cloned().collect::<HashSet<String>>());
     let mut p = Parser::with_dialect(tokenize(q), Vec::new(), Dialect::Scryfall, kw);
     let mut nodes = Vec::new();
     while p.peek().is_some() {

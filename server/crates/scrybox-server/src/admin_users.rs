@@ -519,13 +519,14 @@ fn apply_role_update(
 /// PUT 404 gate (`backend` admin.js route try-block): confirm the target row
 /// exists. The row itself is otherwise unread by Node, so only existence
 /// matters; pool exhaustion and query failures answer the route catch arm
-/// (`Failed to update user`), a missing row answers 404.
-fn verify_target_user(pool: &DbPool, id: &str) -> Result<(), Response> {
+/// (`Failed to update user`), a missing row answers 404. Returns the
+/// early-reply response when the request must not proceed.
+fn verify_target_user(pool: &DbPool, id: &str) -> Option<Response> {
     let conn = match pool.get() {
         Ok(c) => c,
         Err(e) => {
             tracing::error!(error = %e, "admin_users PUT pool");
-            return Err(json_error(
+            return Some(json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to update user",
             ));
@@ -536,11 +537,11 @@ fn verify_target_user(pool: &DbPool, id: &str) -> Result<(), Response> {
         "SELECT id, username, role FROM users WHERE id = ?",
         &[SqlValue::Text(id.to_string())],
     ) {
-        Ok(Some(_)) => Ok(()),
-        Ok(None) => Err(json_error(StatusCode::NOT_FOUND, "User not found")),
+        Ok(Some(_)) => None,
+        Ok(None) => Some(json_error(StatusCode::NOT_FOUND, "User not found")),
         Err(e) => {
             tracing::error!(error = ?e, "admin_users PUT lookup");
-            Err(json_error(
+            Some(json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to update user",
             ))
@@ -573,7 +574,7 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
             // --- route try { } catch → 'Failed to update user' ---
             // The SELECT is Node's 404 gate: the row is read only to decide
             // existence; pool/lookup failures mirror the route catch arm.
-            if let Err(res) = verify_target_user(&pool, &id) {
+            if let Some(res) = verify_target_user(&pool, &id) {
                 return res;
             }
             // password !== undefined gate: an explicit null RUNS the arm.

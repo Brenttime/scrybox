@@ -20,7 +20,6 @@ fn build_opts() -> scrybox_server::migrations::MigOpts {
 }
 
 /// One-line report of a completed migration ladder.
-#[expect(clippy::cognitive_complexity, reason = "macro expands wide")]
 fn log_report(rep: &scrybox_server::migrations::MigReport) {
     tracing::info!(
         "migrations ok: skipped={} seeded_admin={} removed_models={} removed_art={}",
