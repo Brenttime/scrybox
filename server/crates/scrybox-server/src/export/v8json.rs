@@ -160,7 +160,7 @@ impl JsonP<'_> {
             }
         }
     }
-    /// StrDecimalLiteral per V8: sign, leading-zero rule, fraction, exponent.
+    /// `StrDecimalLiteral` per V8: sign, leading-zero rule, fraction, exponent.
     fn number(&mut self) -> Result<(), JErr> {
         if self.peek() == Some(0x2d) {
             self.i += 1;
