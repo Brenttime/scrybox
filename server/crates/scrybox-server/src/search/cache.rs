@@ -7,12 +7,11 @@ use std::{
 };
 use tokio::sync::{OnceCell, Semaphore};
 
-use axum::response::Response;
 use bytes::Bytes;
 use serde_json::Value;
 
 use crate::poison::LockExt;
-use crate::{collq, sidecar, AppState};
+use crate::AppState;
 
 // ---------------------------------------------------------------------------
 // Cache
