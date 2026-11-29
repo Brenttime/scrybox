@@ -1,43 +1,25 @@
 use std::{
     collections::HashMap,
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
-    },
+    sync::{Arc, OnceLock},
 };
-use tokio::sync::{OnceCell, Semaphore};
 
-use axum::{
-    body::Body,
-    extract::{ConnectInfo, Request, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
-    response::Response,
-};
-use bytes::Bytes;
 use rusqlite::{Connection, Row};
 use serde_json::{json, Map, Value};
 
 use crate::poison::LockExt;
 use crate::{
-    auth, collq,
-    collection::{
-        body_etag, etag_matches, gzip_bytes, parse_array_col, sqlite_value, truthy,
-        wants_encoding,
-    },
+    collection::{parse_array_col, sqlite_value, truthy},
     db::DbPool,
-    ip_limit,
     name_index::{self, NameIndex, OwnedCache, Txn},
-    sidecar, AppState,
+    AppState,
 };
-use crate::util::{json_error, now_ms};
+use crate::util::now_ms;
 
+#[expect(clippy::wildcard_imports, reason = "shared module-internal search surface")]
 use super::lang::*;
+#[expect(clippy::wildcard_imports, reason = "shared module-internal search surface")]
 use super::plan::*;
-use super::cache::*;
-use super::live::*;
-use super::prices::*;
-use super::handler::*;
-use super::*;
+
 /// `cardSearchSql.localCacheQuery` — same SQL text, same parameter order.
 /// `candidates_json` (from the name index, when honoured) is a JSON array of
 /// rowids: the predicate only *narrows the scan* — the LIKE clause stays, so
@@ -63,7 +45,9 @@ pub(super) fn local_cache_query(p: &SearchQuery, candidates_json: Option<&str>) 
     let set_list: Vec<String> = p.set.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
     if !set_list.is_empty() {
         let clause = set_list.iter().map(|_| "(set_name LIKE ? OR set_id = ?)").collect::<Vec<_>>().join(" OR ");
-        sql.push_str(&format!(" AND ({clause})"));
+        sql.push_str(" AND (");
+        sql.push_str(&clause);
+        sql.push(')');
         for s in &set_list {
             params.push(Sql::Text(format!("%{s}%")));
             params.push(Sql::Text(s.clone()));
@@ -89,7 +73,7 @@ pub(super) fn local_cache_query(p: &SearchQuery, candidates_json: Option<&str>) 
 // ---------------------------------------------------------------------------
 
 /// JS `\s` exactly (regex-crate `\s` also matches U+0085, JS's does not, and
-/// JS's includes U+FEFF, Unicode White_Space does not).
+/// JS's includes U+FEFF, Unicode `White_Space` does not).
 pub(super) const JS_WS_CLASS: &str = r"[\t\n\x0b\x0c\r\x20\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]";
 
 pub(super) fn number_re() -> &'static regex::Regex {
@@ -112,7 +96,7 @@ pub(super) fn all_digits(s: &str) -> bool {
 /// `cardSearchSql.numberClause` — same accept regex (JS `/i`), the same
 /// leading-zero strip, and the same OR-list of exact / cleaned / stripped /
 /// CAST-numeric terms. Operates on the already-normalized number (runSearch's
-/// clean_number ran first), so its own `String(number || '').trim()` is the
+/// `clean_number` ran first), so its own `String(number || '').trim()` is the
 /// no-op it is in JS.
 pub(super) fn number_clause(column: &str, number: &str) -> Option<(String, Vec<String>)> {
     let exact = number.trim().to_string();
@@ -122,8 +106,7 @@ pub(super) fn number_clause(column: &str, number: &str) -> Option<(String, Vec<S
     let clean = number_re()
         .captures(&exact)
         .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_string())
-        .unwrap_or_else(|| exact.clone());
+        .map_or_else(|| exact.clone(), |m| m.as_str().to_string());
     let stripped = clean.trim_start_matches('0').to_string();
     let mut terms = vec![format!("{column} = ?")];
     let mut params = vec![exact.clone()];
@@ -142,12 +125,10 @@ pub(super) fn number_clause(column: &str, number: &str) -> Option<(String, Vec<S
     Some((format!("({})", terms.join(" OR ")), params))
 }
 
-/// `cardSearchSql.collectionQuery` — same SQL text, same filter order
-/// (name, number, sets) and parameter order. `sqlCardKey('owned_cc')` is
-/// expanded inline (`LOWER(TRIM(COALESCE(owned_cc.name, '')))`), mirroring
-/// the JS helper call.
-pub(super) fn collection_owned_sql(o: &CollectionOwned) -> (String, Vec<rusqlite::types::Value>) {
-    use rusqlite::types::Value as Sql;
+/// The collectionQuery FILTER (WHERE ...) fragments: nameClause,
+/// numberClause and setSqlFilter, in Node's order, each with its SQL-side
+/// parameters.
+fn collection_owned_filters(o: &CollectionOwned) -> Vec<(String, Vec<String>)> {
     let mut filters: Vec<(String, Vec<String>)> = Vec::new();
     // nameClause('owned.', name)
     if !o.name.is_empty() {
@@ -173,6 +154,16 @@ pub(super) fn collection_owned_sql(o: &CollectionOwned) -> (String, Vec<rusqlite
         let params = set_list.iter().flat_map(|s| [format!("%{s}%"), s.clone()]).collect();
         filters.push((format!("({inner})"), params));
     }
+    filters
+}
+
+/// `cardSearchSql.collectionQuery` — same SQL text, same filter order
+/// (name, number, sets) and parameter order. `sqlCardKey('owned_cc')` is
+/// expanded inline (`LOWER(TRIM(COALESCE(owned_cc.name, '')))`), mirroring
+/// the JS helper call.
+pub(super) fn collection_owned_sql(o: &CollectionOwned) -> (String, Vec<rusqlite::types::Value>) {
+    use rusqlite::types::Value as Sql;
+    let filters = collection_owned_filters(o);
     let matching_filter = if filters.is_empty() {
         String::new()
     } else {
@@ -245,7 +236,7 @@ pub(super) fn build_owned_body(pool: &DbPool, o: &CollectionOwned) -> Result<Vec
 /// (`SELECT *`, so the statement's own column list is the contract), with
 /// the JSON array columns parsed; a missing array column is appended, which
 /// is what the JS object spread does.
-pub(super) fn row_to_object(row: &Row) -> Result<Map<String, Value>, String> {
+pub(super) fn row_to_object(row: &Row<'_>) -> Result<Map<String, Value>, String> {
     let ncols = row.as_ref().column_count();
     let names: Vec<String> =
         (0..ncols).map(|i| row.as_ref().column_name(i).unwrap_or("").to_string()).collect();
@@ -266,35 +257,8 @@ pub(super) fn row_to_object(row: &Row) -> Result<Map<String, Value>, String> {
     Ok(obj)
 }
 
-/// `attachOwnedQty` from routes/collection.js — verbatim SQL with the
-/// `sqlCardKey` helper expanded (`LOWER(TRIM(COALESCE(alias.name, '')))`).
-/// Assigns `owned_qty` on each card (appended key, JS assignment).
-pub(super) fn attach_owned_qty(conn: &Connection, cards: &mut [Value], user_id: i64) -> Result<(), String> {
-    if cards.is_empty() {
-        return Ok(());
-    }
-    // targets: card_id = card.card_id || card.id, name = card.name (JS ||).
-    let targets: Vec<Map<String, Value>> = cards
-        .iter()
-        .map(|c| {
-            let o = c.as_object();
-            let card_id = o
-                .and_then(|m| m.get("card_id"))
-                .filter(|v| truthy(v))
-                .cloned()
-                .or_else(|| o.and_then(|m| m.get("id")).cloned())
-                .unwrap_or(Value::Null);
-            let name = o
-                .and_then(|m| m.get("name"))
-                .filter(|v| truthy(v))
-                .cloned()
-                .unwrap_or(Value::Null);
-            Map::from_iter([("card_id".to_string(), card_id), ("name".to_string(), name)])
-        })
-        .collect();
-    let targets_json = serde_json::to_string(&targets).map_err(|e| e.to_string())?;
-
-    let sql = "
+/// SQL twin of `attachOwnedQty`'s query (verbatim).
+const OWNED_QTY_SQL: &str = "
      WITH target_cards AS (
        SELECT
          CAST(key AS INTEGER) AS target_index,
@@ -324,6 +288,36 @@ pub(super) fn attach_owned_qty(conn: &Connection, cards: &mut [Value], user_id: 
      FROM target_identity
      LEFT JOIN owned ON owned.card_key = target_identity.card_key
      ORDER BY target_identity.target_index";
+
+/// `attachOwnedQty` from routes/collection.js — verbatim SQL with the
+/// `sqlCardKey` helper expanded (`LOWER(TRIM(COALESCE(alias.name, '')))`).
+/// Assigns `owned_qty` on each card (appended key, JS assignment).
+pub(super) fn attach_owned_qty(conn: &Connection, cards: &mut [Value], user_id: i64) -> Result<(), String> {
+    if cards.is_empty() {
+        return Ok(());
+    }
+    // targets: card_id = card.card_id || card.id, name = card.name (JS ||).
+    let targets: Vec<Map<String, Value>> = cards
+        .iter()
+        .map(|c| {
+            let o = c.as_object();
+            let card_id = o
+                .and_then(|m| m.get("card_id"))
+                .filter(|v| truthy(v))
+                .cloned()
+                .or_else(|| o.and_then(|m| m.get("id")).cloned())
+                .unwrap_or(Value::Null);
+            let name = o
+                .and_then(|m| m.get("name"))
+                .filter(|v| truthy(v))
+                .cloned()
+                .unwrap_or(Value::Null);
+            Map::from_iter([("card_id".to_string(), card_id), ("name".to_string(), name)])
+        })
+        .collect();
+    let targets_json = serde_json::to_string(&targets).map_err(|e| e.to_string())?;
+
+    let sql = OWNED_QTY_SQL;
     let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
     let mut rows = stmt.query(rusqlite::params![targets_json, user_id]).map_err(|e| e.to_string())?;
     let mut owned: HashMap<i64, Value> = HashMap::new();
@@ -478,7 +472,7 @@ pub(super) fn name_index_probe(idx: &NameIndex, pool: &DbPool, now: Option<i64>,
     IndexProbe::Candidates(cj)
 }
 
-/// The queryLocal stale predicate (scryfallApi.js, CACHE_AGE_LIMIT_MS =
+/// The queryLocal stale predicate (`scryfallApi.js`, `CACHE_AGE_LIMIT_MS` =
 /// 3 days): rows older than 3 days get re-fetched AFTER the cached answer
 /// is served. Unparseable/NULL last_updated is NaN in Node's comparison →
 /// never stale.
@@ -489,11 +483,36 @@ pub(super) fn is_stale_row(now_ms: i64, row: &Map<String, Value>) -> bool {
         .is_some_and(|at| now_ms - at.timestamp_millis() > 3 * 24 * 60 * 60 * 1000)
 }
 
-/// `bulkFetchByIdentifier` (scryfallApi.js) as the queryLocal background
+/// Node's identifier pick for one stale row: `scryfallUuid` → {id}, else
+/// `set_id`+`number` → {set, collector_number}, else {name}.
+fn stale_identifier(row: &Value) -> Value {
+    let id = row
+        .get("id")
+        .and_then(|v| v.as_str())
+        .or_else(|| row.get("card_id").and_then(|v| v.as_str()));
+    if let Some(uuid) = crate::card_norm::scryfall_uuid(id) {
+        return json!({ "id": uuid });
+    }
+    let set_id = match row.get("set_id") {
+        Some(v) if !v.is_null() => crate::mfx_payload::js_to_string(v).to_lowercase(),
+        _ => String::new(),
+    };
+    let num = match row.get("number") {
+        Some(v) if !v.is_null() => crate::mfx_payload::js_to_string(v),
+        _ => String::new(),
+    };
+    if !set_id.is_empty() && !num.is_empty() {
+        json!({ "set": set_id, "collector_number": num })
+    } else {
+        json!({ "name": row.get("name").and_then(|v| v.as_str()).unwrap_or("") })
+    }
+}
+
+/// `bulkFetchByIdentifier` (`scryfallApi.js`) as the queryLocal background
 /// refresh uses it: 75-identifier batches POSTed to `/cards/collection`
 /// through the shared Scry client (sidecar swap, paced upstream), then
-/// normalizeCard + cacheCards. Identifier pick mirrors Node: scryfallUuid
-/// → {id}, else set_id+number → {set, collector_number}, else {name}.
+/// `normalizeCard` + `cacheCards`. Identifier pick mirrors Node: `scryfallUuid`
+/// → `{id}`, else `set_id`+`number` → `{set, collector_number}`, else `{name}`.
 /// `pairs`/`not_found` are unused on this leg and dropped. A transport
 /// failure after the retries is Node's caught error — log (its message
 /// verbatim) and abandon the whole refresh.
@@ -502,32 +521,8 @@ pub(super) async fn bulk_refresh_stale(st: &AppState, rows: &[Value]) {
     let Some(pool) = st.db.as_ref().map(Arc::clone) else { return };
     let lang_name = to_name(None);
     for chunk in rows.chunks(COLLECTION_BATCH) {
-        let identifiers: Vec<Value> = chunk
-            .iter()
-            .map(|row| {
-                let id = row
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| row.get("card_id").and_then(|v| v.as_str()));
-                if let Some(uuid) = crate::card_norm::scryfall_uuid(id) {
-                    return json!({ "id": uuid });
-                }
-                let set_id = match row.get("set_id") {
-                    Some(v) if !v.is_null() => crate::mfx_payload::js_to_string(v).to_lowercase(),
-                    _ => String::new(),
-                };
-                let num = match row.get("number") {
-                    Some(v) if !v.is_null() => crate::mfx_payload::js_to_string(v),
-                    _ => String::new(),
-                };
-                if !set_id.is_empty() && !num.is_empty() {
-                    json!({ "set": set_id, "collector_number": num })
-                } else {
-                    json!({ "name": row.get("name").and_then(|v| v.as_str()).unwrap_or("") })
-                }
-            })
-            .collect();
-        let mut body = serde_json::Map::new();
+        let identifiers: Vec<Value> = chunk.iter().map(stale_identifier).collect();
+        let mut body = Map::new();
         body.insert("identifiers".into(), Value::Array(identifiers));
         let resp = st
             .scry
@@ -538,7 +533,7 @@ pub(super) async fn bulk_refresh_stale(st: &AppState, rows: &[Value]) {
                 4,
             )
             .await;
-        let data = match resp {
+        let batch_cards = match resp {
             Ok(Some(v)) => v
                 .get("data")
                 .and_then(|v| v.as_array())
@@ -552,11 +547,11 @@ pub(super) async fn bulk_refresh_stale(st: &AppState, rows: &[Value]) {
                 return;
             }
         };
-        if data.is_empty() {
+        if batch_cards.is_empty() {
             continue;
         }
-        let maps: Vec<serde_json::Map<String, Value>> =
-            data.iter().map(|raw| crate::sidecar::normalize_card(raw, &lang_name)).collect();
+        let maps: Vec<Map<String, Value>> =
+            batch_cards.iter().map(|raw| crate::sidecar::normalize_card(raw, &lang_name)).collect();
         let pool_w = Arc::clone(&pool);
         let wrote = tokio::task::spawn_blocking(move || -> Result<(), String> {
             let conn = pool_w.get().map_err(|e| e.to_string())?;
