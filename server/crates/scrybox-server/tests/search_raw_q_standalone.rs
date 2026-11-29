@@ -1,17 +1,13 @@
 //! MVP standalone: GET /api/search with a raw Scryfall-syntax `q` on the
 //! database/internet scopes (the Add Cards search box). In hybrid mode this
 //! leg proxies to Node; with no Node upstream it used to answer 502
-//! "Upstream unavailable". It is now served natively (search.rs RawQ).
-#![expect(
-    clippy::unwrap_used,
-    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
-)]
+//! "Upstream unavailable". It is now served natively (`search.rs` `RawQ`).
 
-use std::{
-    collections::BTreeSet,
-    net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex},
-};
+use std::collections::BTreeSet;
+use std::net::IpAddr;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use axum::{
     body::Body,
@@ -32,10 +28,11 @@ async fn mock_scryfall(hits: Hits) -> String {
     let r = Router::new().route(
         "/cards/search",
         get(move |Query(qs): Query<std::collections::HashMap<String, String>>| {
-            let hits = hits.clone();
+            let hits = Arc::clone(&hits);
             async move {
                 let q = qs.get("q").cloned().unwrap_or_default();
-                hits.lock().unwrap().push(q.clone());
+                // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+                hits.lock().expect("test mutex never poisoned").push(q.clone());
                 if q.contains("zzznomatch") {
                     return (StatusCode::NOT_FOUND, axum::Json(json!({"object":"error","status":404}))).into_response();
                 }
@@ -57,9 +54,10 @@ async fn mock_scryfall(hits: Hits) -> String {
             }
         }),
     );
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("ephemeral loopback bind");
+    let addr = l.local_addr().expect("listener has a local addr");
+    tokio::spawn(async move { axum::serve(l, r).await.expect("mock server serves") });
     format!("http://{addr}")
 }
 
@@ -71,21 +69,25 @@ struct H {
 }
 
 async fn harness() -> H {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let dir = tempfile::tempdir().expect("tempdir sandbox");
     let db = dir.path().join("t.db");
-    let conn = Connection::open(&db).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    let conn = Connection::open(&db).expect("test db opens");
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    conn.execute_batch(include_str!("schema_fixture.sql")).expect("test SQL runs");
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'u1','x','member','tok-1',1,NULL);
          INSERT INTO sessions (token, user_id, expires_at) VALUES ('sess-1', 1, '2099-01-01 00:00:00');",
     )
-    .unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    .expect("test SQL runs");
     drop(conn);
     let hits: Hits = Arc::new(Mutex::new(Vec::new()));
-    let base = mock_scryfall(hits.clone()).await;
+    let base = mock_scryfall(Arc::clone(&hits)).await;
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        bind: "127.0.0.1:0".parse().expect("static test value parses"),
         node_upstream: String::new(),
         static_dir: None,
         rust_routes: ["search".to_string()].into_iter().collect::<BTreeSet<_>>(),
@@ -106,13 +108,16 @@ async fn get_search(r: &Router, qs: &str) -> (StatusCode, axum::http::HeaderMap,
     let req = Request::builder()
         .uri(format!("/api/search?{qs}"))
         .header("authorization", "Bearer sess-1")
-        .extension(ConnectInfo(SocketAddr::new("127.0.0.9".parse::<IpAddr>().unwrap(), 5555)))
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        .extension(ConnectInfo(SocketAddr::new("127.0.0.9".parse::<IpAddr>().expect("static test value parses"), 5555)))
         .body(Body::empty())
-        .unwrap();
-    let res = r.clone().oneshot(req).await.unwrap();
+        .expect("test request builds");
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let res = r.clone().oneshot(req).await.expect("router answers");
     let st = res.status();
     let h = res.headers().clone();
-    let b = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let b = axum::body::to_bytes(res.into_body(), usize::MAX).await.expect("response body collects");
     (st, h, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
@@ -125,6 +130,7 @@ async fn standalone_raw_q_internet_search_is_native() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{v}");
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let arr = v.as_array().expect("array");
     assert_eq!(arr.len(), 2);
     assert_eq!(arr[0]["name"], "Lightning Bolt");
@@ -133,12 +139,15 @@ async fn standalone_raw_q_internet_search_is_native() {
     assert_eq!(hd["x-total-count"], "2");
     assert_eq!(hd["x-source"], "scryfall");
     // Verbatim (parser-rejected subset) upstream query, English unscoped.
-    assert_eq!(h.hits.lock().unwrap()[0], "!\"lightning bolt\" unique:prints", "toScryfall(ast): Node lowercases name leaves");
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    assert_eq!(h.hits.lock().expect("test mutex never poisoned")[0], "!\"lightning bolt\" unique:prints", "toScryfall(ast): Node lowercases name leaves");
     // cacheCards wrote the printings.
     let n: i64 = Connection::open(&h.db)
-        .unwrap()
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        .expect("test db opens")
         .query_row("SELECT COUNT(*) FROM card_cache WHERE name='Lightning Bolt'", [], |r| r.get(0))
-        .unwrap();
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        .expect("test query runs");
     assert_eq!(n, 2);
 }
 
@@ -152,5 +161,6 @@ async fn standalone_raw_q_error_arms() {
     // Non-English: (q) scoping + lang:code + include_multilingual.
     let (st, _, _) = get_search(&h.router, "q=bolt&lang=ja").await;
     assert_eq!(st, StatusCode::OK);
-    assert!(h.hits.lock().unwrap().iter().any(|q| q == "(bolt) lang:ja"), "{:?}", h.hits.lock().unwrap());
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    assert!(h.hits.lock().expect("test mutex never poisoned").iter().any(|q| q == "(bolt) lang:ja"), "{:?}", h.hits.lock().expect("test mutex never poisoned"));
 }
