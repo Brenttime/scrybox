@@ -14,7 +14,7 @@
 //! plus live byte-pinning against the :3312 container (lr_* parity cases).
 //!
 //! Key JS semantics reproduced deliberately:
-//!   * `res.json`'s Express-default weak ETag + `If-None-Match/304` with the
+//!   * `res.json`'s Express-default weak `ETag` + `If-None-Match/304` with the
 //!     `fresh@0.5.2` standalone-no-cache gate (shared twin in `decks_reads`).
 //!   * `GET /card-matches`' answer object is keyed by numeric `list_id` — a JS
 //!     object orders integer-like keys ASCENDING NUMERICALLY regardless of
@@ -29,7 +29,7 @@
 //!   * cardlist: `res.type('text/plain').send(text)` — text/plain ETag/304
 //!     path; `?missing=1` gates the owned CTE (`WHERE ? = 1`) so quantities
 //!     become requested-minus-owned and covered lines drop out; detailed
-//!     style renders `qty Name (SET) num` from cc.set_id/cc.number.
+//!     style renders `qty Name (SET) num` from `cc.set_id/cc.number`.
 //!   * buildCardListText: `parseInt(quantity,10)` NaN -> qty 1, qty<=0 line
 //!     dropped (filter(Boolean)); name is norm(String(v).trim()) — a null
 //!     name still emits "3 " with trailing space (truthy line, kept).
@@ -652,7 +652,7 @@ fn merge_minimum_values(body: &mut Map<String, Value>, conn: &Connection, list_i
     Ok(())
 }
 
-/// currentRows: PER list_cards row (unfolded), priced through
+/// currentRows: PER `list_cards` row (unfolded), priced through
 /// currentPrintingPrice, folded by deckCurrentPrintValues.
 fn merge_current_print_values(body: &mut Map<String, Value>, conn: &Connection, list_id: &str) -> Result<(), ListError> {
     let current_rows = rows_map(
@@ -832,7 +832,7 @@ fn card_list_line(row: &Map<String, Value>, style: CardListStyle) -> Option<Stri
     Some(format!("{qty} {l}"))
 }
 
-/// `shared/cardListText.js` `norm`: String(v == null ? '' : v).trim().
+/// `shared/cardListText.js` `norm`: `String(v == null ? '' : v).trim()`.
 fn norm(v: Option<&Value>) -> String {
     match v {
         None | Some(Value::Null) => String::new(),

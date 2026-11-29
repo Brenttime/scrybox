@@ -181,14 +181,22 @@ async fn fetch_missing_bulk(c: &Https, dir: &Path, ty: &str, out: &str, pinned: 
     let url = resolve_fetch_url(c, ty, pinned).await;
     tracing::info!("fetch-data: downloading {out} from {url}");
     let part = dir.join(format!("{out}.part"));
-    let Ok(n) = download(c, &url, &part).await else {
-        // fetch-data.sh keeps boot alive on any download failure.
-        tracing::warn!(
-            "fetch-data: WARN {out} download failed — continuing; search runs without it (otag:/cards need it)"
-        );
-        return;
-    };
-    promote_fetched_bulk(dir, out, &part, &url, n);
+    if let Some(n) = fetch_bulk_part(c, &url, &part, out).await {
+        promote_fetched_bulk(dir, out, &part, &url, n);
+    }
+}
+
+/// fetch-data.sh download leg: a failure only warns (boot stays alive).
+async fn fetch_bulk_part(c: &Https, url: &str, part: &Path, out: &str) -> Option<u64> {
+    match download(c, url, part).await {
+        Ok(n) => Some(n),
+        Err(_) => {
+            tracing::warn!(
+                "fetch-data: WARN {out} download failed — continuing; search runs without it (otag:/cards need it)"
+            );
+            None
+        }
+    }
 }
 
 /// fetch-data.sh URL resolution: the live `jsonl_download_uri`, or the pinned
