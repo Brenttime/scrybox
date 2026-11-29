@@ -652,15 +652,15 @@ fn cmp_f(x: f32, op: Cmp, v: f32) -> bool {
 /// build error, never a silent match-all.
 fn eval_filter(f: &Filter, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
     match f {
-        Filter::IncludeVal(v) => logic::eval_include_val(v, ix, w),
-        Filter::Text(v) => logic::eval_key_text(v, ix, w),
-        Filter::Unique(u) => logic::eval_unique_mode(u, ix, w),
-        Filter::Warn0(msg) => logic::eval_warn_zero(msg, ix, w),
-        Filter::Fatal400(msg) => logic::eval_fatal_400(msg, ix, w),
+        Filter::IncludeVal(_) => logic::eval_include_val(ix),
+        Filter::Text(_) => logic::eval_key_text(ix),
+        Filter::Unique(_) => logic::eval_unique_mode(ix),
+        Filter::Warn0(msg) => logic::eval_warn_zero(msg, w),
+        Filter::Fatal400(msg) => logic::eval_fatal_400(msg, w),
         Filter::Ignored(msg) => logic::eval_ignored(msg, ix, w),
         Filter::OracleTag(v) => logic::eval_oracle_tag(v, ix, w),
-        Filter::CardTag(v) => logic::eval_card_tag(v, ix, w),
-        Filter::ArtTag(v) => logic::eval_art_tag(v, ix, w),
+        Filter::CardTag(v) => logic::eval_card_tag(v, w),
+        Filter::ArtTag(v) => logic::eval_art_tag(v, w),
         Filter::Name(v) => text::eval_filter_name(v, ix, w),
         Filter::NameExact(v) => text::eval_filter_name_exact(v, ix, w),
         Filter::NameText(q) => text::eval_filter_name_text(q, ix, w),
