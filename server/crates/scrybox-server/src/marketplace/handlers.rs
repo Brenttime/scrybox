@@ -17,10 +17,10 @@ use crate::AppState;
 
 use super::client::{
     email_valid, fetch_manapool_order, js_len, js_num_json, mask_email, mask_secret,
-    order_number_shape_ok, to_str_or_empty, Creds,
+    order_number_shape_ok, to_str_or_empty, Creds, MpError,
 };
 use super::client::manapool_recent_order_summaries;
-use super::orders::{add_fold, parse_order_payload, preview_fold, AddErr, ParsedOrder};
+use super::orders::{add_fold, parse_order_payload, preview_fold, AddErr, AddResult, ParsedOrder};
 use super::orders::{MP_NOT_CONNECTED_MSG, MP_SOURCES};
 
 const RECENT_LIMIT: usize = 3;
@@ -108,7 +108,7 @@ pub(super) async fn handle_accounts_put(State(st): State<AppState>, req: Request
     // 500 and oversize the 413 BEFORE auth (collection_writes convention).
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     let headers = parts.headers.clone();
     let body = match parse_body(&headers, &bytes) {
@@ -130,6 +130,21 @@ pub(super) async fn handle_accounts_put(State(st): State<AppState>, req: Request
     // can park on the live-cap Condvar, which must never happen on a worker.
     let user_id = user.id;
     let resp = tokio::task::spawn_blocking(move || -> Response {
+        accounts_put_hop(pool, user_id, mp)
+    })
+    .await;
+    match resp {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(error=%e, "marketplace accounts put hop");
+            internal_error()
+        }
+    }
+}
+
+/// The PUT /accounts load-merge-save RMW on the blocking pool: the row read,
+/// the credential mutation, the single UPDATE and the fresh account view.
+fn accounts_put_hop(pool: std::sync::Arc<DbPool>, user_id: i64, mp: Value) -> Response {
     let conn = match pool.get() {
         Ok(c) => c,
         Err(e) => {
@@ -146,44 +161,11 @@ pub(super) async fn handle_accounts_put(State(st): State<AppState>, req: Request
         }
     };
 
-    let mut sets: Vec<String> = Vec::new();
-    let mut params: Vec<SqlValue> = Vec::new();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-
-    // `manapool === null || manapool.clear` — property reads on primitives
-    // answer undefined (Value::get -> None).
-    if mp.is_null() || !js_falsy(mp.get("clear")) {
-        sets.push("manapool_email = NULL".into());
-        sets.push("manapool_token = NULL".into());
-        sets.push("manapool_enabled = 0".into());
-        sets.push("manapool_saved_at = NULL".into());
-    } else {
-        let email_s = to_str_or_empty(mp.get("email"));
-        let token_s = to_str_or_empty(mp.get("token"));
-        let email = js_trim(&email_s).to_string();
-        let token = js_trim(&token_s).to_string();
-        let row_configured =
-            !js_falsy(row.get("manapool_email")) && !js_falsy(row.get("manapool_token"));
-        let enabled_off = matches!(mp.get("enabled"), Some(Value::Bool(false)));
-        if email.is_empty() && token.is_empty() && row_configured {
-            // Enabled-only: keep the credential and its savedAt stamp.
-            sets.push("manapool_enabled = ?".into());
-            params.push(SqlValue::Integer(if enabled_off { 0 } else { 1 }));
-        } else if !email_valid(&email) {
-            return json_error(StatusCode::BAD_REQUEST, "ManaPool email is not valid");
-        } else if token.is_empty() || js_len(&token) > 4096 {
-            return json_error(StatusCode::BAD_REQUEST, "A ManaPool access token is required");
-        } else {
-            sets.push("manapool_email = ?".into());
-            sets.push("manapool_token = ?".into());
-            sets.push("manapool_enabled = ?".into());
-            sets.push("manapool_saved_at = ?".into());
-            params.push(SqlValue::Text(email));
-            params.push(SqlValue::Text(token));
-            params.push(SqlValue::Integer(if enabled_off { 0 } else { 1 }));
-            params.push(SqlValue::Text(now));
-        }
-    }
+    let (sets, params) = match plan_credential_update(&row, &mp, &now) {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
 
     // Node awaits a single db.run; every branch above pushed at least one
     // SET, so the statement can never be empty.
@@ -206,15 +188,53 @@ pub(super) async fn handle_accounts_put(State(st): State<AppState>, req: Request
     out.insert("ok".into(), json!(true));
     out.insert("accounts".into(), account_view(&fresh));
     json_response(StatusCode::OK, &Value::Object(out))
-    })
-    .await;
-    match resp {
-        Ok(r) => r,
-        Err(e) => {
-            tracing::error!(error=%e, "marketplace accounts put hop");
-            internal_error()
-        }
+}
+
+/// The credential mutation as (column sets, params) in bind order; `Err` is
+/// the 400 answer the route returns directly.
+fn plan_credential_update(
+    row: &Map<String, Value>,
+    mp: &Value,
+    now: &str,
+) -> Result<(Vec<String>, Vec<SqlValue>), Response> {
+    let mut sets: Vec<String> = Vec::new();
+    let mut params: Vec<SqlValue> = Vec::new();
+
+    // `manapool === null || manapool.clear` — property reads on primitives
+    // answer undefined (Value::get -> None).
+    if mp.is_null() || !js_falsy(mp.get("clear")) {
+        sets.push("manapool_email = NULL".into());
+        sets.push("manapool_token = NULL".into());
+        sets.push("manapool_enabled = 0".into());
+        sets.push("manapool_saved_at = NULL".into());
+        return Ok((sets, params));
     }
+    let email_s = to_str_or_empty(mp.get("email"));
+    let token_s = to_str_or_empty(mp.get("token"));
+    let email = js_trim(&email_s).to_string();
+    let token = js_trim(&token_s).to_string();
+    let row_configured =
+        !js_falsy(row.get("manapool_email")) && !js_falsy(row.get("manapool_token"));
+    let enabled_off = matches!(mp.get("enabled"), Some(Value::Bool(false)));
+    if email.is_empty() && token.is_empty() && row_configured {
+        // Enabled-only: keep the credential and its savedAt stamp.
+        sets.push("manapool_enabled = ?".into());
+        params.push(SqlValue::Integer(i64::from(!enabled_off)));
+    } else if !email_valid(&email) {
+        return Err(json_error(StatusCode::BAD_REQUEST, "ManaPool email is not valid"));
+    } else if token.is_empty() || js_len(&token) > 4096 {
+        return Err(json_error(StatusCode::BAD_REQUEST, "A ManaPool access token is required"));
+    } else {
+        sets.push("manapool_email = ?".into());
+        sets.push("manapool_token = ?".into());
+        sets.push("manapool_enabled = ?".into());
+        sets.push("manapool_saved_at = ?".into());
+        params.push(SqlValue::Text(email));
+        params.push(SqlValue::Text(token));
+        params.push(SqlValue::Integer(i64::from(!enabled_off)));
+        params.push(SqlValue::Text(now.to_string()));
+    }
+    Ok((sets, params))
 }
 
 pub(super) async fn handle_recent(State(st): State<AppState>, source: String, req: Request) -> Response {
@@ -233,37 +253,7 @@ pub(super) async fn handle_recent(State(st): State<AppState>, source: String, re
     }
     // M5: read checkout + gates on the blocking pool (see handle_accounts_get).
     let user_id = user.id;
-    let prep = tokio::task::spawn_blocking(move || -> Result<Result<Creds, Response>, ()> {
-        let conn = match pool.get() {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::error!(error=?e, "marketplace read pool");
-                return Err(());
-            }
-        };
-        let row = match load_row(&conn, user_id) {
-            Ok(Some(r)) => r,
-            Ok(None) => return Ok(Err(json_error(StatusCode::NOT_FOUND, "User not found"))),
-            Err(e) => {
-                tracing::error!(error=?e, "marketplace recent load");
-                return Err(());
-            }
-        };
-        if js_falsy(row.get("manapool_email"))
-            || js_falsy(row.get("manapool_token"))
-            || js_falsy(row.get("manapool_enabled"))
-        {
-            return Ok(Err(json_error(
-                StatusCode::BAD_REQUEST,
-                "ManaPool is not configured or is turned off",
-            )));
-        }
-        Ok(Ok(Creds {
-            email: to_str_or_empty(row.get("manapool_email")),
-            token: to_str_or_empty(row.get("manapool_token")),
-        }))
-    })
-    .await;
+    let prep = tokio::task::spawn_blocking(move || recent_creds_hop(pool, user_id)).await;
     let creds = match prep {
         Ok(Ok(Ok(c))) => c,
         Ok(Ok(Err(res))) => return res,
@@ -277,45 +267,94 @@ pub(super) async fn handle_recent(State(st): State<AppState>, source: String, re
         .map(|(_, v)| v.into_owned());
     let offset = offset_raw.as_deref().and_then(js_parse_int).unwrap_or(0).max(0);
 
-    let http = st.mp_http.clone();
+    let http = std::sync::Arc::clone(&st.mp_http);
     match manapool_recent_order_summaries(http.as_ref(), &creds, RECENT_LIMIT, offset as f64).await
     {
-        Ok((orders, total)) => {
-            let mut out = Map::new();
-            out.insert("source".into(), json!(source));
-            out.insert("orders".into(), Value::Array(orders));
-            out.insert("offset".into(), json!(offset));
-            out.insert("total".into(), match total {
-                Some(t) => json!(t),
-                None => Value::Null,
-            });
-            let has_more = match total {
-                Some(t) => offset + (RECENT_LIMIT as i64) < t,
-                None => false,
-            };
-            out.insert("hasMore".into(), json!(has_more));
-            json_response(StatusCode::OK, &Value::Object(out))
-        }
-        Err(e) => {
-            let status = match e.status {
-                Some(s) if s != 0 => s,
-                _ => 502,
-            };
-            let list_unavailable = e.list_unavailable || status == 502;
-            let message = if e.message.is_empty() {
-                "Recent orders could not be read".to_string()
-            } else {
-                e.message
-            };
-            let mut out = Map::new();
-            out.insert("error".into(), Value::String(message));
-            out.insert("list_unavailable".into(), json!(list_unavailable));
-            json_response(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-                &Value::Object(out),
-            )
-        }
+        Ok((orders, total)) => recent_ok_response(source, orders, offset, total),
+        Err(e) => recent_error_response(e),
     }
+}
+
+/// The recent route's credential gate on the blocking pool: the row read and
+/// the configured/enabled gates. `Ok(Err(response))` answers in place,
+/// `Err(())` = the hop itself failed (generic 500).
+fn recent_creds_hop(
+    pool: std::sync::Arc<DbPool>,
+    user_id: i64,
+) -> Result<Result<Creds, Response>, ()> {
+    let conn = match pool.get() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error=?e, "marketplace read pool");
+            return Err(());
+        }
+    };
+    let row = match load_row(&conn, user_id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return Ok(Err(json_error(StatusCode::NOT_FOUND, "User not found"))),
+        Err(e) => {
+            tracing::error!(error=?e, "marketplace recent load");
+            return Err(());
+        }
+    };
+    if js_falsy(row.get("manapool_email"))
+        || js_falsy(row.get("manapool_token"))
+        || js_falsy(row.get("manapool_enabled"))
+    {
+        return Ok(Err(json_error(
+            StatusCode::BAD_REQUEST,
+            "ManaPool is not configured or is turned off",
+        )));
+    }
+    Ok(Ok(Creds {
+        email: to_str_or_empty(row.get("manapool_email")),
+        token: to_str_or_empty(row.get("manapool_token")),
+    }))
+}
+
+/// The picker list body (key order of the Node literal).
+fn recent_ok_response(
+    source: String,
+    orders: Vec<Value>,
+    offset: i64,
+    total: Option<i64>,
+) -> Response {
+    let mut out = Map::new();
+    out.insert("source".into(), json!(source));
+    out.insert("orders".into(), Value::Array(orders));
+    out.insert("offset".into(), json!(offset));
+    out.insert("total".into(), match total {
+        Some(t) => json!(t),
+        None => Value::Null,
+    });
+    let has_more = match total {
+        Some(t) => offset + (RECENT_LIMIT as i64) < t,
+        None => false,
+    };
+    out.insert("hasMore".into(), json!(has_more));
+    json_response(StatusCode::OK, &Value::Object(out))
+}
+
+/// mpRecentOrderSummaries failure → the route's response shape: the
+/// axios-status arm (0/absent answers 502) with the list_unavailable sidecar.
+fn recent_error_response(e: MpError) -> Response {
+    let status = match e.status {
+        Some(s) if s != 0 => s,
+        _ => 502,
+    };
+    let list_unavailable = e.list_unavailable || status == 502;
+    let message = if e.message.is_empty() {
+        "Recent orders could not be read".to_string()
+    } else {
+        e.message
+    };
+    let mut out = Map::new();
+    out.insert("error".into(), Value::String(message));
+    out.insert("list_unavailable".into(), json!(list_unavailable));
+    json_response(
+        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        &Value::Object(out),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -327,6 +366,16 @@ pub(super) async fn handle_recent(State(st): State<AppState>, source: String, re
 /// helper already answered (the `fail()` contract that keeps the caller from
 /// sending a second response).
 async fn order_from_request(
+    st: &AppState,
+    pool: &std::sync::Arc<DbPool>,
+    body: &Value,
+    user_id: i64,
+) -> Result<(ParsedOrder, bool), Box<Response>> {
+    // The boxed `Err` keeps the Ok arm small (the fail() answer is big).
+    order_from_request_inner(st, pool, body, user_id).await.map_err(Box::new)
+}
+
+async fn order_from_request_inner(
     st: &AppState,
     pool: &std::sync::Arc<DbPool>,
     body: &Value,
@@ -345,41 +394,8 @@ async fn order_from_request(
     }
     // M5 (REVIEW): checkout + credential read on the blocking pool — the
     // synchronous pool.get() parks on the live-cap Condvar (iter-70/82/83).
-    let pool_hop = pool.clone();
-    let prep = tokio::task::spawn_blocking(move || -> Result<Result<Creds, Response>, ()> {
-        let conn = match pool_hop.get() {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::error!(error = %e, "marketplace: cannot open read connection");
-                return Err(());
-            }
-        };
-        let row = match load_row(&conn, user_id) {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::error!(error = %e, "marketplace: credential lookup failed");
-                return Err(());
-            }
-        };
-        drop(conn);
-        let Some(row) = row else {
-            return Ok(Err(json_error(StatusCode::NOT_FOUND, "User not found")));
-        };
-        // The fetchManapoolOrder enabled-gate has to live here too (route
-        // comment): this lookup happens first, so a Settings switch-off would be
-        // cosmetic for preview/add without it.
-        if js_falsy(row.get("manapool_email"))
-            || js_falsy(row.get("manapool_token"))
-            || js_falsy(row.get("manapool_enabled"))
-        {
-            return Ok(Err(json_error(StatusCode::BAD_REQUEST, MP_NOT_CONNECTED_MSG)));
-        }
-        Ok(Ok(Creds {
-            email: js_to_string(row.get("manapool_email")),
-            token: js_to_string(row.get("manapool_token")),
-        }))
-    })
-    .await;
+    let pool_hop = std::sync::Arc::clone(pool);
+    let prep = tokio::task::spawn_blocking(move || order_creds_hop(pool_hop, user_id)).await;
     let creds = match prep {
         Ok(Ok(Ok(c))) => c,
         Ok(Ok(Err(res))) => return Err(res),
@@ -387,49 +403,91 @@ async fn order_from_request(
     };
     let fetched = match fetch_manapool_order(st.mp_http.as_ref(), &creds, &number).await {
         Ok(f) => f,
-        Err(e) => {
-            let status = match e.status {
-                Some(s) if s != 0 => s,
-                _ => 502,
-            };
-            let mut out = Map::new();
-            out.insert(
-                "error".into(),
-                Value::String(if e.message.is_empty() {
-                    "Order fetch failed".to_string()
-                } else {
-                    e.message
-                }),
-            );
-            return Err(json_response(
-                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-                &Value::Object(out),
-            ));
-        }
+        Err(e) => return Err(mp_fetch_error(e)),
     };
     let include_extras = matches!(body.get("include_extras"), Some(Value::Bool(true)));
-    parse_order_payload(&fetched.body, &number, include_extras).map(|p| (p, include_extras)).map_err(|e| {
-        let status = match e.status {
-            Some(s) if s != 0 => s,
-            _ => 502,
-        };
-        let mut out = Map::new();
-        out.insert(
-            "error".into(),
-            Value::String(if e.message.is_empty() {
-                "Order could not be read".to_string()
-            } else {
-                e.message
-            }),
-        );
+    parse_order_payload(&fetched.body, &number, include_extras)
+        .map(|p| (p, include_extras))
+        .map_err(mp_parse_error)
+}
+
+/// The order routes' credential gate on the blocking pool (same fold as
+/// /recent plus the fetchManapoolOrder enabled-gate, which has to live here
+/// too: this lookup happens first, so a Settings switch-off would otherwise
+/// be cosmetic for preview/add).
+fn order_creds_hop(
+    pool: std::sync::Arc<DbPool>,
+    user_id: i64,
+) -> Result<Result<Creds, Response>, ()> {
+    let conn = match pool.get() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "marketplace: cannot open read connection");
+            return Err(());
+        }
+    };
+    let row = match load_row(&conn, user_id) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(error = %e, "marketplace: credential lookup failed");
+            return Err(());
+        }
+    };
+    drop(conn);
+    let Some(row) = row else {
+        return Ok(Err(json_error(StatusCode::NOT_FOUND, "User not found")));
+    };
+    if js_falsy(row.get("manapool_email"))
+        || js_falsy(row.get("manapool_token"))
+        || js_falsy(row.get("manapool_enabled"))
+    {
+        return Ok(Err(json_error(StatusCode::BAD_REQUEST, MP_NOT_CONNECTED_MSG)));
+    }
+    Ok(Ok(Creds {
+        email: js_to_string(row.get("manapool_email")),
+        token: js_to_string(row.get("manapool_token")),
+    }))
+}
+
+/// The route fail() shape for a provider-fetch MpError (status ? : 502; the
+/// fetch arm carries no observedKeys).
+fn mp_fetch_error(e: MpError) -> Response {
+    mp_error_response(e, "Order fetch failed", WithObservedKeys::No)
+}
+
+/// The route fail() shape for a parseOrderPayload MpError (same fold, plus
+/// the observedKeys sidecar the detail-not-found/parse arms carry).
+fn mp_parse_error(e: MpError) -> Response {
+    mp_error_response(e, "Order could not be read", WithObservedKeys::Yes)
+}
+
+/// Whether the fail() body carries the observedKeys sidecar (only the
+/// parse/detail-not-found arms set it).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WithObservedKeys {
+    Yes,
+    No,
+}
+
+fn mp_error_response(e: MpError, fallback: &str, observed: WithObservedKeys) -> Response {
+    let status = match e.status {
+        Some(s) if s != 0 => s,
+        _ => 502,
+    };
+    let mut out = Map::new();
+    out.insert(
+        "error".into(),
+        Value::String(if e.message.is_empty() { fallback.to_string() } else { e.message }),
+    );
+    if observed == WithObservedKeys::Yes {
         if let Some(keys) = e.observed_keys {
             out.insert("observedKeys".into(), Value::Array(keys));
         }
-        json_response(
-            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
-            &Value::Object(out),
-        )
-    })
+    }
+    json_response(
+        StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+        &Value::Object(out),
+    )
 }
 
 fn mp_error_json(message: String) -> Response {
@@ -442,9 +500,9 @@ pub(super) async fn handle_preview(st: AppState, req: Request) -> Response {
     let headers: HeaderMap = req.headers().clone();
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
-    let _ = parts;
+    drop(parts);
     let body = match parse_body(&headers, &bytes) {
         BodyOutcome::Parsed(b) => b,
         BodyOutcome::Invalid => return internal_error(),
@@ -460,10 +518,10 @@ pub(super) async fn handle_preview(st: AppState, req: Request) -> Response {
     stats::on_proxied_write(&st, &Method::POST, "/api/marketplace/preview", &headers);
     let (parsed, include_extras) = match order_from_request(&st, &pool, &body, user.id).await {
         Ok(v) => v,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     let mut out = parsed.to_json();
-    let preview = match preview_fold(&st, &pool, user.id, &parsed.lines, include_extras).await {
+    let preview = match preview_fold(&st, &pool, user.id, &parsed.lines, include_extras.into()).await {
         Ok(m) => m,
         Err(msg) if st.cfg.node_upstream.is_empty() => {
             // Node-free: the route catch — `err.message || 'Could not
@@ -485,9 +543,9 @@ pub(super) async fn handle_add(st: AppState, req: Request) -> Response {
     let headers: HeaderMap = req.headers().clone();
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
-    let _ = parts;
+    drop(parts);
     let body = match parse_body(&headers, &bytes) {
         BodyOutcome::Parsed(b) => b,
         BodyOutcome::Invalid => return internal_error(),
@@ -501,7 +559,7 @@ pub(super) async fn handle_add(st: AppState, req: Request) -> Response {
     stats::on_proxied_write(&st, &Method::POST, "/api/marketplace/add", &headers);
     let (parsed, _include_extras) = match order_from_request(&st, &pool, &body, user.id).await {
         Ok(v) => v,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     let body_obj = body.as_object().cloned().unwrap_or_default();
     let result = match add_fold(&st, &pool, user.id, &parsed.lines, &body_obj).await {
@@ -518,6 +576,12 @@ pub(super) async fn handle_add(st: AppState, req: Request) -> Response {
             return replay_post(st, &headers, "/api/marketplace/add", &body).await
         }
     };
+    add_ok_json(&parsed, result)
+}
+
+/// The add response body: order summary, counters and the summary message
+/// (key order of the Node literal).
+fn add_ok_json(parsed: &ParsedOrder, result: AddResult) -> Response {
     let mut out = Map::new();
     let mut order = Map::new();
     order.insert("number".into(), parsed.number.clone());
@@ -534,7 +598,7 @@ pub(super) async fn handle_add(st: AppState, req: Request) -> Response {
         format!(
             "Added {} card{} from order {}.",
             js_to_string(Some(&js_num_json(result.added))),
-            if result.added == 1.0 { "" } else { "s" },
+            if result.added.total_cmp(&1.0) == std::cmp::Ordering::Equal { "" } else { "s" },
             if js_falsy(Some(&parsed.number)) {
                 "?".to_string()
             } else {
@@ -550,7 +614,7 @@ pub(super) async fn handle_add(st: AppState, req: Request) -> Response {
 /// decides to forward; same helper shape as the Secret Lair twins).
 async fn replay_post(st: AppState, headers: &HeaderMap, path: &str, body: &Value) -> Response {
     let mut rb = Request::builder().method(Method::POST).uri(path);
-    for (k, v) in headers.iter() {
+    for (k, v) in headers {
         if k != axum::http::header::CONTENT_LENGTH {
             rb = rb.header(k, v);
         }

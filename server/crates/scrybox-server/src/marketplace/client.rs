@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -63,7 +64,7 @@ type MpClient = Client<HttpsConnector<HttpConnector>, String>;
 
 /// Shared HTTPS connector, cached. `with_native_roots` returns Err on hosts
 /// with no usable native root certificates (slim images, broken
-/// ca-certificates), so the OnceLock caches the whole `Result` and callers
+/// ca-certificates), so the `OnceLock` caches the whole `Result` and callers
 /// fold the error into their own 502 path instead of panicking on a request
 /// path.
 fn mp_connector() -> Result<&'static HttpsConnector<HttpConnector>, String> {
@@ -98,27 +99,39 @@ pub(crate) fn mp_client_checked() -> Result<&'static MpClient, String> {
 
 /// Shared client for sibling legs that carry no typed error of their own
 /// (decks_combos providers). Its signature is owned outside this lane, so on
-/// the (already certificate-broken) zero-root host the OnceLock init panics
-/// once per call (the lock stays empty and retries); the marketplace request
-/// path never touches this — it goes through `mp_client_checked` and answers
-/// the existing 502.
-#[expect(clippy::panic, reason = "zero-root host has no viable TLS connector; \
-    decks_combos (outside this lane) owns this signature and fails every TLS \
-    request identically — see doc comment")]
+/// the (already certificate-broken) zero-root host it degrades to a client
+/// with an EMPTY trust store instead of panicking: every TLS handshake then
+/// fails with a typed per-request error, which those callers fold into their
+/// existing network-failure arms. The marketplace request path never touches
+/// this — it goes through `mp_client_checked` and answers the existing 502.
 pub(crate) fn mp_client() -> &'static MpClient {
-    static CLIENT: OnceLock<MpClient> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        mp_client_with(mp_connector().cloned().unwrap_or_else(|e| {
-            // A zero-root host can build no TLS connector at all; every TLS
-            // request fails identically either way, so fail loudly here.
-            panic!("no native root certificates: {e}")
-        }))
-    })
+    match mp_client_checked() {
+        Ok(client) => client,
+        Err(e) => {
+            tracing::error!(error = %e, "marketplace: no native root certificates; TLS requests will fail per-request");
+            static ZERO_ROOTS: OnceLock<MpClient> = OnceLock::new();
+            ZERO_ROOTS.get_or_init(mp_client_with_zero_roots)
+        }
+    }
+}
+
+/// The zero-root fallback connector: same http1-or-http shape as
+/// `mp_connector`, but trusting no roots so the client still builds and
+/// every handshake fails UnknownIssuer at request time.
+fn mp_client_with_zero_roots() -> MpClient {
+    // INFALLIBLE: an empty trust store has nothing to parse and the
+    // default verifier accepts it — ClientConfig::builder() only fails on
+    // malformed roots/ciphers, neither of which is supplied here.
+    let config = tokio_rustls::rustls::ClientConfig::builder()
+        .with_root_certificates(tokio_rustls::rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let https = HttpsConnector::from((HttpConnector::new(), Arc::new(config)));
+    mp_client_with(https)
 }
 
 /// `Number(process.env.MARKETPLACE_TIMEOUT_MS || 16000)` — the `||` runs on
 /// the RAW string (unset/'' take the default); Number('0')=0 keeps axios'
-/// "no timeout" (modelled with u64::MAX), a `NaN` timeout arms an instant
+/// "no timeout" (modelled with `u64::MAX`), a `NaN` timeout arms an instant
 /// axios timer (clamped to 1 ms; tokio rejects 0 with the same observable
 /// instant failure).
 fn http_timeout_ms() -> u64 {
@@ -309,8 +322,8 @@ fn is_js_ws(c: char) -> bool {
     )
 }
 
-/// /^[^@\s]+@[^@\s]+\.[^@\s]+$/ with JS's exact \s class (JS \s excludes
-/// U+0085 and includes U+FEFF — not `Rust`'s \p{White_Space}).
+/// `/^[^@\s]+@[^@\s]+\.[^@\s]+$/` with JS's exact \s class (JS \s excludes
+/// `U+0085` and includes `U+FEFF` — not `Rust`'s `\p{White_Space}`).
 pub(super) fn email_valid(email: &str) -> bool {
     let in_class = |c: char| c != '@' && !is_js_ws(c);
     let chars: Vec<char> = email.chars().collect();
@@ -350,13 +363,13 @@ pub(super) fn mp_uuid(num: &str) -> bool {
             .all(|(p, l)| p.len() == l && p.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// utils pick(): first name where `obj && obj[n] != null && obj[n] !== ''`.
+/// utils `pick()`: first name where `obj && obj[n] != null && obj[n] !== ''`.
 /// (obj falsy — null/0/''/false — reads nothing at all.)
 pub(super) fn pick(obj: Option<&Value>, names: &[&str]) -> Option<Value> {
     let o = obj.filter(|v| !js_falsy(Some(v)))?;
     for n in names {
         if let Some(v) = o.get(n) {
-            let ok = !v.is_null() && v.as_str().map_or(true, |s| !s.is_empty());
+            let ok = !v.is_null() && v.as_str().is_none_or(|s| !s.is_empty());
             if ok {
                 return Some(v.clone());
             }
@@ -672,7 +685,7 @@ const CONDITION_TABLE: &[(&str, &str)] = &[
 ];
 
 fn map_condition_fb(raw: Option<&Value>, fallback: &str) -> String {
-    let is_blank = raw.map_or(true, |v| v.is_null() || v.as_str() == Some(""));
+    let is_blank = raw.is_none_or(|v| v.is_null() || v.as_str() == Some(""));
     if is_blank {
         return fallback.to_string();
     }
@@ -758,19 +771,8 @@ impl From<bool> for IncludeExtras {
 }
 
 impl IncludeExtras {
-    fn on(self) -> bool {
+    pub(crate) fn on(self) -> bool {
         matches!(self, IncludeExtras::Yes)
-    }
-
-    /// Bridge for the JS-shaped bool parameter of `parse_order_payload`
-    /// (truthiness, so non-zero numbers would be Yes there — Rust callers
-    /// pass the variants directly).
-    pub(crate) fn from_js_truthy(on: bool) -> Self {
-        if on {
-            IncludeExtras::Yes
-        } else {
-            IncludeExtras::No
-        }
     }
 }
 
@@ -805,7 +807,7 @@ pub fn order_lines(raw: &Value, include_extras: impl Into<IncludeExtras>) -> Ord
     OrderLines { lines: out, card_copies, card_lines, extras }
 }
 
-/// The LINE_KEYS selection with its two fallbacks (`orderItems`, then the
+/// The `LINE_KEYS` selection with its two fallbacks (`orderItems`, then the
 /// nested seller items), preserving the Node `length`-gate order.
 fn select_line_items(src: &Value) -> Vec<Value> {
     for k in LINE_KEYS {
@@ -817,7 +819,7 @@ fn select_line_items(src: &Value) -> Vec<Value> {
     }
     let mut lines = Vec::new();
     if let Some(Value::Array(a)) = src.get("orderItems") {
-        lines = a.clone();
+        a.clone_into(&mut lines);
     }
     if lines.is_empty() {
         lines = manapool_nested_items(src);
@@ -826,7 +828,7 @@ fn select_line_items(src: &Value) -> Vec<Value> {
 }
 
 /// One line item's fold: the sealed/junk counting (always counted), the
-/// includeExtras gate (`None` = dropped), and the OrderLine fields.
+/// `includeExtras` gate (`None` = dropped), and the `OrderLine` fields.
 fn classify_line(
     item: &Value,
     prod: &Value,
@@ -842,7 +844,7 @@ fn classify_line(
     }
     let name = line_name(prod, item);
     let (set, number) = line_set_and_number(prod, item);
-    let scryfall = pick(Some(&prod), &["scryfallId", "scryfall_id"])
+    let scryfall = pick(Some(prod), &["scryfallId", "scryfall_id"])
         .filter(|v| !js_falsy(Some(v)))
         .or_else(|| pick(Some(item), &["scryfallId"]).filter(|v| !js_falsy(Some(v))));
     let tcg_id = line_tcg_id(item, prod);
@@ -876,7 +878,7 @@ fn classify_line(
             .map_or(Value::Null, js_num_json),
         is_foil: is_foilish(item) || is_foilish(prod),
         condition: line_condition(item, prod),
-        year: pick(Some(&prod), &["year", "printed_year", "printedYear"]).unwrap_or(Value::Null),
+        year: pick(Some(prod), &["year", "printed_year", "printedYear"]).unwrap_or(Value::Null),
         sealed: sealed_line,
         junk: junk_line,
     })
@@ -884,7 +886,7 @@ fn classify_line(
 
 fn line_name(prod: &Value, item: &Value) -> String {
     js_trim(
-        &pick(Some(&prod), &["name", "cardName", "title"])
+        &pick(Some(prod), &["name", "cardName", "title"])
             .filter(|v| !js_falsy(Some(v)))
             .or_else(|| {
                 pick(Some(item), &["name", "productName", "description"])
@@ -897,10 +899,10 @@ fn line_name(prod: &Value, item: &Value) -> String {
 }
 
 fn line_set_and_number(prod: &Value, item: &Value) -> (Option<Value>, Option<Value>) {
-    let set = pick(Some(&prod), &["set", "setCode", "set_code", "expansion", "expansionName"])
+    let set = pick(Some(prod), &["set", "setCode", "set_code", "expansion", "expansionName"])
         .filter(|v| !js_falsy(Some(v)))
         .or_else(|| pick(Some(item), &["set", "setCode"]).filter(|v| !js_falsy(Some(v))));
-    let number = pick(Some(&prod), &["number", "collectorNumber", "cardNumber", "collector_number"])
+    let number = pick(Some(prod), &["number", "collectorNumber", "cardNumber", "collector_number"])
         .or_else(|| pick(Some(item), &["number", "collectorNumber"]));
     (set, number)
 }

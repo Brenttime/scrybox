@@ -368,52 +368,20 @@
   "clippy::too_many_lines": 2
  },
  "server/crates/scrybox-server/src/marketplace/client.rs": {
-  "SB002": 1,
-  "clippy::assigning_clones": 1,
-  "clippy::doc_markdown": 8,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::needless_borrow": 5,
-  "clippy::unnecessary_map_or": 2
+  "clippy::doc_markdown": 2,
+  "clippy::items_after_statements": 1
  },
  "server/crates/scrybox-server/src/marketplace/handlers.rs": {
-  "SB008": 3,
-  "clippy::bool_to_int_with_if": 2,
-  "clippy::clone_on_ref_ptr": 2,
   "clippy::cognitive_complexity": 1,
-  "clippy::explicit_iter_loop": 1,
-  "clippy::float_cmp": 1,
-  "clippy::result_large_err": 1,
-  "clippy::too_many_lines": 4,
-  "let_underscore_drop": 2,
-  "unused_qualifications": 3
+  "clippy::doc_markdown": 6,
+  "clippy::needless_pass_by_value": 5,
+  "clippy::result_large_err": 2
  },
  "server/crates/scrybox-server/src/marketplace/mod.rs": {
-  "clippy::doc_lazy_continuation": 1,
-  "clippy::doc_markdown": 5
+  "clippy::doc_lazy_continuation": 1
  },
  "server/crates/scrybox-server/src/marketplace/orders.rs": {
-  "SB008": 2,
-  "SB011": 2,
-  "SB018": 4,
-  "clippy::clone_on_ref_ptr": 3,
-  "clippy::cognitive_complexity": 3,
-  "clippy::comparison_to_empty": 1,
-  "clippy::doc_markdown": 10,
-  "clippy::excessive_nesting": 9,
-  "clippy::explicit_iter_loop": 1,
-  "clippy::fn_params_excessive_bools": 3,
-  "clippy::if_not_else": 1,
-  "clippy::items_after_statements": 3,
-  "clippy::large_enum_variant": 2,
-  "clippy::manual_clamp": 1,
-  "clippy::map_unwrap_or": 5,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::semicolon_if_nothing_returned": 2,
-  "clippy::single_match_else": 1,
-  "clippy::too_many_lines": 2,
-  "clippy::unnested_or_patterns": 2,
-  "unused_imports": 1,
-  "unused_mut": 1
+  "clippy::doc_markdown": 11
  },
  "server/crates/scrybox-server/src/migrations.rs": {
   "clippy::cognitive_complexity": 2,
