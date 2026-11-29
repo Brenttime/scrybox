@@ -1773,7 +1773,9 @@ pub(crate) fn trim_heap() {
     {
         // SAFETY: malloc_trim(0) is safe from any thread at any time; glibc
         // serialises it internally and it only releases unused heap pages.
-        libc::malloc_trim(0);
+        unsafe {
+            libc::malloc_trim(0);
+        }
     }
 }
 
