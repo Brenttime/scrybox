@@ -55,16 +55,36 @@ pub const BULK: [(&str, &str, &str); 2] = [
 
 pub(crate) type Https = Client<hyper_rustls::HttpsConnector<HttpConnector>, Empty<Bytes>>;
 
-/// TLS client with the platform root store (the host script's curl).
-pub(crate) fn client() -> Https {
+/// TLS client with the platform root store, or the reason the store could
+/// not be read. `with_native_roots` touches the filesystem and environment
+/// at runtime (`SSL_CERT_FILE`/`SSL_CERT_DIR`, a bind-mounted `/etc/ssl`,
+/// non-image runs), so it genuinely can fail — every network leg in this
+/// module goes through here and treats failure as warn-and-skip.
+pub(crate) fn try_client() -> Result<Https, String> {
     let https = HttpsConnectorBuilder::new()
         .with_native_roots()
-        // INFALLIBLE: build contract — Dockerfile.rust copies ca-certificates.crt into the scratch rootfs and fails the image build without it, so rustls-native-certs always finds a store.
-        .expect("native roots")
+        .map_err(|e| format!("native roots: {e}"))?
         .https_or_http()
         .enable_http1()
         .build();
-    Client::builder(TokioExecutor::new()).build(https)
+    Ok(Client::builder(TokioExecutor::new()).build(https))
+}
+
+/// [`try_client`] for callers that cannot absorb failure.
+///
+/// DEBT (pre-existing panic path, kept deliberately): this panics when the
+/// platform root store cannot be read — a real runtime possibility outside
+/// the production image (tests, dev hosts, bad `SSL_CERT_FILE`). It stays only
+/// because the out-of-lane callers (`scan_engine/jobs.rs`,
+/// `scan_engine/nightly.rs`) take `Https` by value; they should migrate to
+/// [`try_client`] and warn-and-skip. This module's boot/refresh paths never
+/// call it.
+pub(crate) fn client() -> Https {
+    try_client()
+        .inspect_err(|e| tracing::error!("lsf_data: TLS client unavailable for out-of-lane caller: {e}"))
+        // Tracked pre-existing debt (SB002 baseline): a real panic path, kept
+        // only for the by-value Https callers above — not infallible.
+        .expect("native roots")
 }
 
 fn bulk_meta_base() -> String {
@@ -84,7 +104,7 @@ async fn get(c: &Https, url: &str, timeout: Duration) -> Result<hyper::Response<
         .map_err(|e| e.to_string())?;
     let res = tokio::time::timeout(timeout, c.request(req))
         .await
-        .map_err(|e| format!("{url}: timeout after {timeout:?} ({e:?})"))?
+        .map_err(|_elapsed| format!("{url}: timeout after {timeout:?}"))?
         .map_err(|e| format!("{url}: {e}"))?;
     if !res.status().is_success() {
         return Err(format!("{url}: HTTP {}", res.status().as_u16()));
@@ -160,7 +180,13 @@ pub async fn ensure_data(dir: &Path) {
         tracing::warn!(dir = %dir.display(), "fetch-data: cannot create data dir: {e}");
         return;
     }
-    let c = client();
+    let c = match try_client() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("fetch-data: cannot build TLS client: {e} — skipping boot bulk download");
+            return;
+        }
+    };
     for (ty, out, pinned) in BULK {
         fetch_missing_bulk(&c, dir, ty, out, pinned).await;
     }
@@ -186,9 +212,9 @@ async fn fetch_missing_bulk(c: &Https, dir: &Path, ty: &str, out: &str, pinned: 
 async fn fetch_bulk_part(c: &Https, url: &str, part: &Path, out: &str) -> Option<u64> {
     match download(c, url, part).await {
         Ok(n) => Some(n),
-        Err(_) => {
+        Err(e) => {
             tracing::warn!(
-                "fetch-data: WARN {out} download failed — continuing; search runs without it (otag:/cards need it)"
+                "fetch-data: WARN {out} download failed — continuing; search runs without it (otag:/cards need it): {e}"
             );
             None
         }
@@ -389,7 +415,13 @@ async fn restore_index_if_empty(eng: &Arc<InProcessEngine>) {
 pub async fn refresh_pass(eng: &Arc<InProcessEngine>) -> bool {
     let dir = eng.data_dir.clone();
     let Some(_lock) = try_lock(&dir) else { return false };
-    let c = client();
+    let c = match try_client() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("scryfall refresh: cannot build TLS client: {e} — skipping pass");
+            return false;
+        }
+    };
     let changed = refresh_bulk_files(&c, &dir).await;
     let stale = eng.current().is_none_or(|l| l.fingerprint != crate::lsf::fingerprint(&dir));
     if changed.is_empty() && !stale {
