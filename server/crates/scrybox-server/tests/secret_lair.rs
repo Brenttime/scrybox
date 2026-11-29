@@ -150,8 +150,8 @@ fn idx(name: &str, code: &str, type_: &str, file_name: &str) -> Value {
             "fileName": file_name })
 }
 
-/// The SL rows every test uses: a base drop, its MTGJSON FoilEdition twin
-/// (`fileName` carries the contiguous "FoilEdition", name carries the spaced
+/// The SL rows every test uses: a base drop, its MTGJSON `FoilEdition` twin
+/// (`fileName` carries the contiguous `FoilEdition`, name carries the spaced
 /// "Foil Edition" that `baseName` strips), a same-name duplicate pair (slot
 /// fold / first-wins), and a NON-Secret-Lair control row.
 fn sl_deck_list() -> Value {
@@ -1161,8 +1161,8 @@ async fn standalone_add_scryfall_error_is_route_catch() {
     assert_eq!(n, 0);
 }
 
-/// Node-free: a localized printing absent from card_cache used to replay the
-/// whole add to Node (502 with no Node). Now the getPrintingInLang leg runs
+/// Node-free: a localized printing absent from `card_cache` used to replay the
+/// whole add to Node (502 with no Node). Now the `getPrintingInLang` leg runs
 /// natively (mock: no Japanese printing → 404 → English rows kept, filed
 /// with language Japanese — Node's own fallback).
 #[tokio::test]
