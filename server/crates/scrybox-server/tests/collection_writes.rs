@@ -6,6 +6,10 @@
 //! backend/src/routes/collection.js (and its helpers collectionHelpers.js,
 //! deckRules.js, splitPrice.js, cardIdentity.js, shared/cardListText.js) —
 //! the Node source is the parity reference. Harness mirrors tests/collection.rs.
+#![expect(
+    clippy::unwrap_used, clippy::panic,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, path::PathBuf};
 

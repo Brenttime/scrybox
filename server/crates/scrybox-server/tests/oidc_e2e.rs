@@ -2,6 +2,10 @@
 //! ladder: authorization-URL construction (PKCE/S256, sealed state token),
 //! code exchange (client_secret_basic), claim validation, provisioning,
 //! username linking, and the front-end redirect encoding.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::HashMap,

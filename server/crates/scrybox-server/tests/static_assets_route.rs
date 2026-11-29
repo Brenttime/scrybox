@@ -8,6 +8,10 @@
 //! The portal env gate (LOCAL_WEB_PORTAL_ENABLED at router build,
 //! LOCAL_SCRYFALL_URL per request) is process-global; all portal asserts
 //! therefore live in ONE test function that mutates env sequentially.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

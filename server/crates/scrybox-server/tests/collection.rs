@@ -1,6 +1,10 @@
 //! Ported `GET /api/collection` tests. These encode the Node parity contract
 //! (status, exact bodies, key order, ETag/304, X-Total-Count, auth errors)
 //! against a temp DB built from the prod schema fixture.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

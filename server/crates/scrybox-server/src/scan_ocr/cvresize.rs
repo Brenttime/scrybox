@@ -34,7 +34,6 @@ fn coeffs(ssize: usize, dsize: usize) -> (Vec<usize>, Vec<[i16; 2]>) {
     (ofs, coef)
 }
 
-#[expect(clippy::many_single_char_names, reason = "w/h are the OpenCV dst-size names carried through the port")]
 pub fn resize_linear(src: &Rgb, w: usize, h: usize) -> Rgb {
     if w == src.w && h == src.h {
         return src.clone();

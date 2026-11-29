@@ -8,6 +8,10 @@
 //! (`router.use(authenticateToken)` before POST/DELETE `/:cardId`);
 //! routes/admin.js (`router.use(authenticateToken, requireAdmin)`);
 //! routes/cardscan.js (`req.body.length < 100` → Missing image).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 use axum::{body::Body, extract::Request, http::StatusCode, response::Response};
 use scrybox_server::migrations::{run_boot_migration, MigOpts};
 use scrybox_server::{app, AppState, Config};

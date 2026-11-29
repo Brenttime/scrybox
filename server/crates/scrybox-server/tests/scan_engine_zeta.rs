@@ -3,6 +3,10 @@
 //! onto two lines, and a `C 0031` / `SLZ • EN` footer with no printed total.
 //! Frames are 1920x1080 webcam-style scenes synthesised from the Scryfall
 //! scans (card ~600 px tall).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use scrybox_server::scan_engine::{self, scene};
 use serde_json::Value;

@@ -2,6 +2,10 @@
 //! (backend/src/oracleTags.js, server.js daily timer). A local axum mock
 //! serves /bulk-data/* metadata, the bulk files (gzip + plain JSONL), and
 //! /cards/collection for the residual exact-id fallback.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::io::Write;
 use std::sync::{Arc, Mutex};

@@ -1,4 +1,8 @@
 //! P0 exit-criteria tests: the proxy is transparent and health tracks Node.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr};
 

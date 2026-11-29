@@ -8,6 +8,10 @@
 //! secheaders NodeProxied marker): no twin re-stamping, no duplicate COEP.
 //! Kill-switch arms: group off, or group on without a dist dir, every
 //! non-API path proxies to Node, exactly like a dist-less Node install.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

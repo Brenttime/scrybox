@@ -6,6 +6,10 @@
 //! the params in different orders — the cause of the flaky
 //! `lsf_inproc::inprocess_engine_replaces_sidecar_byte_identically`.
 //! The links must now preserve the REQUEST's param order exactly.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::path::PathBuf;
 

@@ -9,6 +9,10 @@
 //! for every query a SQL leg can answer — the exact owned rows (entry ids,
 //! in order) + COUNT of compileCollectionQuery for two users × eligibleOnly,
 //! a LIMIT/OFFSET window, and compileRawQuery's card ids for two languages.
+#![expect(
+    clippy::unwrap_used, clippy::panic,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use rusqlite::{params_from_iter, Connection};
 use scrybox_server::scryq;

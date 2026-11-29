@@ -2,6 +2,10 @@
 //! database/internet scopes (the Add Cards search box). In hybrid mode this
 //! leg proxies to Node; with no Node upstream it used to answer 502
 //! "Upstream unavailable". It is now served natively (search.rs RawQ).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::BTreeSet,

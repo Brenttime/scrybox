@@ -17,6 +17,10 @@
 //!   * cheapest-printings skips demands that are ALREADY aligned
 //!     (`if (!misaligned) continue;`) — the move only fires when the list
 //!     holds a non-cheapest row for the key.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

@@ -7,6 +7,10 @@
 //! 429-retry), suggest dedup/cap/empty paths, cotd determinism (day-hash
 //! pick, show flag, payload shape, per-day cache) — plus the whole-request
 //! replays (fake Node answers with x-node: 1).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 mod mock_scryfall;
 

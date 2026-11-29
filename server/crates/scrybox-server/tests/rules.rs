@@ -11,6 +11,10 @@
 //! mined-reminder fold (tie = first-observed wins, per-row card count),
 //! the kwMem memo + refresh rebuild, ETag conditional GET, and the
 //! method/subpath fall-throughs.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc};
 

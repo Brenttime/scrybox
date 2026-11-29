@@ -19,6 +19,10 @@
 //! 200 vs 422 by anythingResolved, per-card {card_id,error,index} failures,
 //! Normal-then-Holofoil group order with per-group index restart, and the
 //! whole-request forwards for Scryfall client errors).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 mod mock_scryfall;
 

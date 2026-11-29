@@ -7,6 +7,10 @@
 //! mock; the down/sidecar-unreachable arms live in
 //! tests/cardscan_sidecar_down.rs. Tests run in parallel over one shared
 //! hit log: every leg carries a body/marker unique to its test.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::BTreeSet,

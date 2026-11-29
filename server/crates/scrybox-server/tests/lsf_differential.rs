@@ -16,6 +16,10 @@
 //! portal files. Per request: status, content-type, cache-control and the
 //! FULL body bytes (only `took_ms` wall-clock scrubbed); for searches the
 //! ids, their order and total_cards are additionally tallied.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::time::{Duration, Instant};
 

@@ -9,6 +9,10 @@
 //!                helmet set.
 //! Red before the fix: the 401 had no security headers at all and the
 //! authenticated request answered 502 {"error":"Upstream unavailable"}.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 use axum::{body::Body, extract::Request, http::StatusCode};
 use scrybox_server::migrations::{run_boot_migration, MigOpts};
 use scrybox_server::{app, AppState, Config};

@@ -3,6 +3,10 @@
 //! backend/src/utils/oidc.js source and cross-checked against the live Node
 //! instance on :3312. Register-success lives in tests/auth_register.rs
 //! (env-var lifetimes are per test binary).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::net::SocketAddr;
 

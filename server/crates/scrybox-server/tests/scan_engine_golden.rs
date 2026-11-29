@@ -2,6 +2,10 @@
 //! (cv2 5.0.0, image cardscan:local-scanspeed). Fixtures in
 //! tests/fixtures/scan_engine were captured from the throwaway reference
 //! container by bench/scan-engine/py_drive.py.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use scrybox_server::scan_engine::{self, scene};
 use serde_json::Value;

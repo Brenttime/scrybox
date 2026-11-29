@@ -16,6 +16,10 @@
 //! the EDHREC two-tier cache (mem memo for 404s, fresh-disk short circuit,
 //! stale-disk fallback, best-effort write-through) and the partner-pair
 //! slug ladder.
+#![expect(
+    clippy::unwrap_used, clippy::panic,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::{BTreeSet, VecDeque}, net::SocketAddr, path::PathBuf, sync::{Arc, Mutex}};
 

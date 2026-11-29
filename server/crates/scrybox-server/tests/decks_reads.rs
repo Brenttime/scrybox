@@ -9,6 +9,10 @@
 //! shape (owned-printing swap incl. deck_list_card_id key order,
 //! current/cheapest prices, maybeboard), the 404/422 error paths, and the
 //! coverage rows (locked exclusion, basic-land flag, missing-desc sort).
+#![expect(
+    clippy::unwrap_used, clippy::panic,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

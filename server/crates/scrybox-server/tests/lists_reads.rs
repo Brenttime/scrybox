@@ -10,6 +10,10 @@
 //! object (short-q {}, LIKE-escape, numeric-key ascending order), the detail
 //! 404/422/200 paths (owned_qty, current vs minimum totals, parseCardRow
 //! arrays), and the cardlist text twin (plain/detailed/missing=1, ETag/304).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

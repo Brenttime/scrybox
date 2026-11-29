@@ -10,6 +10,10 @@
 //! review flagged. The consumed-bytes assertion is the red-before-fix leg;
 //! the status legs pin the parity behaviour (413 custom body for the
 //! parser-oversize arms, auth ordering on bigJson paths).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::io;
 use std::pin::Pin;

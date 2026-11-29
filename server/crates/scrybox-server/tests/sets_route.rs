@@ -1,6 +1,10 @@
 //! Native `GET /api/sets` tests (Lane B unit 1): auth gate, byte-shape of
 //! the flat list, Cache-Control/ETag/304/gzip behaviour, and the ?tree=1
 //! family fold against the mock Scryfall list.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 

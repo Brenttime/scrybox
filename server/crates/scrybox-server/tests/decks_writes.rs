@@ -7,6 +7,10 @@
 //! order, the PUT falsiness contract and Node-driver binding shapes, the
 //! deck delete transaction (incl. deck_list_revision invalidation), and the
 //! logical-card delete (all printings of the same name leave the deck).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

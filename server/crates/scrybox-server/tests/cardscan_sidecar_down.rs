@@ -6,6 +6,10 @@
 //! {ok:false,unavailable:true,error:'Scanner service is not running'}.
 //! The DNS arm lives in cardscan_dns_down.rs; the junk-body 502 arm lives in
 //! the main cardscan_route suite via the mock's 502 route.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, path::PathBuf};
 

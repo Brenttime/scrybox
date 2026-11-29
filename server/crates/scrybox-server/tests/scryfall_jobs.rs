@@ -2,6 +2,10 @@
 //! breaker) + the set-sync and price-sweep jobs, tested against the scripted
 //! mock (no live Scryfall; the limiter is exercised with the mock standing in
 //! for upstream via SCRYFALL_BASE_URL-style base override).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 #[path = "mock_scryfall.rs"]
 mod mock_scryfall;

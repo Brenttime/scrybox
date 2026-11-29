@@ -15,6 +15,10 @@
 //! 500, malformed file → 502, the uniq/cardIdsByName folds, the
 //! source='precon' insert, and the whole-request forwards (unmatched row /
 //! Scryfall client error) that keep Node-authored answers byte-exact.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 mod mock_scryfall;
 

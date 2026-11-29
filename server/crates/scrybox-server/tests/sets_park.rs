@@ -9,6 +9,10 @@
 //! from a runtime task and asserts the request still completes within 10s.
 //! RED-BEFORE-GREEN: neuter sets::handle back to `authenticate`/inline
 //! `pool.get()` and every pin dies at recv_timeout with 'never completed'.
+#![expect(
+    clippy::unwrap_used, clippy::panic,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::sync::{mpsc, Arc};
 

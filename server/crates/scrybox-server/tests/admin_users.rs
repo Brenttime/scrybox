@@ -13,6 +13,10 @@
 //! null-gates (null password → route-catch 500), self-demotion, DELETE's
 //! 400/404/409 arms, and the FK-ON cascade (decks go with the user, matching
 //! db.js's dedicated transaction client).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::sync::Arc;
 

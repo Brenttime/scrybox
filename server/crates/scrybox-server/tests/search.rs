@@ -3,6 +3,10 @@
 //! column order) with `owned_qty` appended, `X-Source: cache`, the Express
 //! default body ETag, and proxy fallback for every request Node would answer
 //! from Scryfall/the sidecar instead.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::BTreeSet,

@@ -2,6 +2,10 @@
 //! closure-fold shape of /oracle-tags (direct + inherited, via lists),
 //! role-tags grouping/validation, tag-stats noise filter + ranking, and the
 //! getOracleText cached/fetch legs incl. rules-text-only backfill.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 

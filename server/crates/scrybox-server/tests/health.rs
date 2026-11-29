@@ -1,6 +1,10 @@
 //! Iter-17 tests: the cached `/api/health` handler serves Node's healthy
 //! response from memory while fresh, re-probes when stale, degrades to the
 //! live 503 path when Node goes bad, and honours the kill switch.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     net::SocketAddr,

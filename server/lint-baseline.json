@@ -1147,7 +1147,6 @@
   "clippy::map_unwrap_or": 2,
   "clippy::too_many_lines": 1,
   "clippy::type_complexity": 1,
-  "clippy::unwrap_used": 22,
   "unused_imports": 1,
   "unused_mut": 1
  },
@@ -1155,8 +1154,7 @@
   "clippy::allow_attributes": 1,
   "clippy::allow_attributes_without_reason": 1,
   "clippy::doc_markdown": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unwrap_used": 2
+  "clippy::redundant_closure_for_method_calls": 1
  },
  "server/crates/scrybox-server/tests/auth.rs": {
   "clippy::assert_is_empty": 1,
@@ -1164,7 +1162,6 @@
   "clippy::redundant_clone": 1,
   "clippy::too_many_lines": 3,
   "clippy::unreadable_literal": 2,
-  "clippy::unwrap_used": 1,
   "unused_variables": 1
  },
  "server/crates/scrybox-server/tests/auth_common.rs": {
@@ -1183,11 +1180,9 @@
   "clippy::clone_on_ref_ptr": 3,
   "clippy::doc_markdown": 15,
   "clippy::let_underscore_must_use": 4,
-  "clippy::panic": 1,
   "clippy::redundant_clone": 1,
   "clippy::too_many_arguments": 1,
   "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 14,
   "let_underscore_drop": 1
  },
  "server/crates/scrybox-server/tests/body_limits.rs": {
@@ -1195,8 +1190,7 @@
   "clippy::disallowed_names": 2,
   "clippy::doc_markdown": 3,
   "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_arguments": 1,
-  "clippy::unwrap_used": 10
+  "clippy::too_many_arguments": 1
  },
  "server/crates/scrybox-server/tests/cards_meta_route.rs": {
   "clippy::assert_is_empty": 3,
@@ -1204,21 +1198,18 @@
   "clippy::doc_markdown": 3,
   "clippy::fn_params_excessive_bools": 1,
   "clippy::many_single_char_names": 2,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unwrap_used": 13
+  "clippy::redundant_closure_for_method_calls": 1
  },
  "server/crates/scrybox-server/tests/cards_tags_route.rs": {
   "clippy::clone_on_ref_ptr": 4,
   "clippy::needless_pass_by_value": 1,
   "clippy::redundant_closure_for_method_calls": 2,
   "clippy::too_many_lines": 7,
-  "clippy::unused_async": 2,
-  "clippy::unwrap_used": 27
+  "clippy::unused_async": 2
  },
  "server/crates/scrybox-server/tests/cardscan_dns_down.rs": {
   "clippy::doc_markdown": 2,
-  "clippy::semicolon_if_nothing_returned": 1,
-  "clippy::unwrap_used": 8
+  "clippy::semicolon_if_nothing_returned": 1
  },
  "server/crates/scrybox-server/tests/cardscan_park.rs": {
   "clippy::allow_attributes": 1,
@@ -1227,11 +1218,9 @@
   "clippy::doc_markdown": 16,
   "clippy::excessive_nesting": 1,
   "clippy::let_underscore_must_use": 4,
-  "clippy::panic": 1,
   "clippy::redundant_clone": 1,
   "clippy::redundant_closure_for_method_calls": 4,
   "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 21,
   "let_underscore_drop": 1
  },
  "server/crates/scrybox-server/tests/cardscan_route.rs": {
@@ -1243,7 +1232,6 @@
   "clippy::semicolon_if_nothing_returned": 1,
   "clippy::single_char_pattern": 1,
   "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 25,
   "dead_code": 1,
   "let_underscore_drop": 1
  },
@@ -1254,7 +1242,6 @@
   "clippy::ptr_as_ptr": 2,
   "clippy::semicolon_if_nothing_returned": 1,
   "clippy::undocumented_unsafe_blocks": 1,
-  "clippy::unwrap_used": 10,
   "trivial_casts": 2,
   "unused_qualifications": 2
  },
@@ -1264,16 +1251,14 @@
   "clippy::missing_assert_message": 1,
   "clippy::redundant_closure_for_method_calls": 1,
   "clippy::too_many_lines": 5,
-  "clippy::unused_async": 1,
-  "clippy::unwrap_used": 24
+  "clippy::unused_async": 1
  },
  "server/crates/scrybox-server/tests/catalog_build_route.rs": {
   "clippy::doc_markdown": 1,
   "clippy::map_unwrap_or": 4,
   "clippy::missing_assert_message": 7,
   "clippy::redundant_closure_for_method_calls": 6,
-  "clippy::unused_async": 1,
-  "clippy::unwrap_used": 18
+  "clippy::unused_async": 1
  },
  "server/crates/scrybox-server/tests/collection.rs": {
   "clippy::assert_is_empty": 1,
@@ -1284,7 +1269,6 @@
   "clippy::redundant_closure_for_method_calls": 3,
   "clippy::type_complexity": 1,
   "clippy::unreadable_literal": 1,
-  "clippy::unwrap_used": 21,
   "dead_code": 1,
   "unused_qualifications": 1
  },
@@ -1292,10 +1276,8 @@
   "clippy::assert_is_empty": 1,
   "clippy::doc_markdown": 1,
   "clippy::needless_question_mark": 1,
-  "clippy::panic": 1,
   "clippy::redundant_closure_for_method_calls": 2,
   "clippy::too_many_arguments": 1,
-  "clippy::unwrap_used": 13,
   "clippy::useless_format": 1
  },
  "server/crates/scrybox-server/tests/decks_combos.rs": {
@@ -1303,10 +1285,8 @@
   "clippy::doc_markdown": 2,
   "clippy::inconsistent_digit_grouping": 1,
   "clippy::needless_pass_by_value": 1,
-  "clippy::panic": 1,
   "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::type_complexity": 3,
-  "clippy::unwrap_used": 19
+  "clippy::type_complexity": 3
  },
  "server/crates/scrybox-server/tests/decks_reads.rs": {
   "clippy::assert_is_empty": 2,
@@ -1314,9 +1294,7 @@
   "clippy::items_after_statements": 1,
   "clippy::many_single_char_names": 2,
   "clippy::needless_lifetimes": 1,
-  "clippy::panic": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unwrap_used": 13
+  "clippy::redundant_closure_for_method_calls": 1
  },
  "server/crates/scrybox-server/tests/decks_writes.rs": {
   "clippy::doc_markdown": 2,
@@ -1324,8 +1302,7 @@
   "clippy::many_single_char_names": 1,
   "clippy::redundant_closure_for_method_calls": 1,
   "clippy::too_many_lines": 1,
-  "clippy::unreadable_literal": 3,
-  "clippy::unwrap_used": 15
+  "clippy::unreadable_literal": 3
  },
  "server/crates/scrybox-server/tests/export_route.rs": {
   "clippy::assert_is_empty": 2,
@@ -1333,14 +1310,12 @@
   "clippy::doc_markdown": 4,
   "clippy::needless_raw_string_hashes": 1,
   "clippy::redundant_closure_for_method_calls": 3,
-  "clippy::too_many_lines": 2,
-  "clippy::unwrap_used": 13
+  "clippy::too_many_lines": 2
  },
  "server/crates/scrybox-server/tests/health.rs": {
   "clippy::default_trait_access": 1,
   "clippy::doc_markdown": 5,
-  "clippy::semicolon_if_nothing_returned": 6,
-  "clippy::unwrap_used": 14
+  "clippy::semicolon_if_nothing_returned": 6
  },
  "server/crates/scrybox-server/tests/limited.rs": {
   "clippy::assert_is_empty": 1,
@@ -1348,14 +1323,12 @@
   "clippy::format_collect": 2,
   "clippy::needless_pass_by_value": 1,
   "clippy::uninlined_format_args": 2,
-  "clippy::unwrap_used": 11,
   "unused_imports": 2
  },
  "server/crates/scrybox-server/tests/lists_body_writes.rs": {
   "clippy::doc_markdown": 4,
   "clippy::redundant_closure_for_method_calls": 1,
   "clippy::unreadable_literal": 3,
-  "clippy::unwrap_used": 19,
   "let_underscore_drop": 1
  },
  "server/crates/scrybox-server/tests/lists_reads.rs": {
@@ -1363,7 +1336,6 @@
   "clippy::doc_markdown": 2,
   "clippy::many_single_char_names": 2,
   "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unwrap_used": 12,
   "unused_variables": 1
  },
  "server/crates/scrybox-server/tests/lists_writes.rs": {
@@ -1371,8 +1343,7 @@
   "clippy::doc_markdown": 1,
   "clippy::many_single_char_names": 1,
   "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 13
+  "clippy::too_many_lines": 1
  },
  "server/crates/scrybox-server/tests/lsf_differential.rs": {
   "clippy::default_trait_access": 2,
@@ -1384,7 +1355,6 @@
   "clippy::redundant_closure_for_method_calls": 1,
   "clippy::stable_sort_primitive": 1,
   "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 3,
   "elided_lifetimes_in_paths": 1
  },
  "server/crates/scrybox-server/tests/lsf_inproc.rs": {
@@ -1394,13 +1364,11 @@
   "clippy::many_single_char_names": 1,
   "clippy::needless_pass_by_value": 1,
   "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 8
+  "clippy::too_many_lines": 1
  },
  "server/crates/scrybox-server/tests/lsf_page_links.rs": {
   "clippy::clone_on_ref_ptr": 2,
-  "clippy::doc_markdown": 1,
-  "clippy::unwrap_used": 1
+  "clippy::doc_markdown": 1
  },
  "server/crates/scrybox-server/tests/manabox_sync.rs": {
   "clippy::allow_attributes": 2,
@@ -1425,7 +1393,6 @@
   "clippy::uninlined_format_args": 1,
   "clippy::unreadable_literal": 1,
   "clippy::unused_async": 1,
-  "clippy::unwrap_used": 38,
   "clippy::used_underscore_binding": 5,
   "let_underscore_drop": 1,
   "trivial_casts": 2,
@@ -1440,13 +1407,11 @@
   "clippy::let_underscore_must_use": 4,
   "clippy::map_unwrap_or": 1,
   "clippy::needless_pass_by_value": 1,
-  "clippy::panic": 2,
   "clippy::partial_pub_fields": 1,
   "clippy::redundant_clone": 1,
   "clippy::redundant_closure_for_method_calls": 3,
   "clippy::too_many_lines": 1,
   "clippy::type_complexity": 1,
-  "clippy::unwrap_used": 33,
   "let_underscore_drop": 1,
   "unused_imports": 1,
   "unused_qualifications": 2,
@@ -1457,12 +1422,10 @@
   "clippy::explicit_iter_loop": 2,
   "clippy::let_underscore_must_use": 4,
   "clippy::map_unwrap_or": 3,
-  "clippy::panic": 1,
   "clippy::string_add": 2,
   "clippy::too_many_lines": 2,
   "clippy::type_complexity": 1,
   "clippy::uninlined_format_args": 9,
-  "clippy::unwrap_used": 20,
   "let_underscore_drop": 4,
   "unused_qualifications": 1
  },
@@ -1493,7 +1456,6 @@
   "clippy::too_many_arguments": 1,
   "clippy::too_many_lines": 4,
   "clippy::unused_async": 1,
-  "clippy::unwrap_used": 39,
   "let_underscore_drop": 1
  },
  "server/crates/scrybox-server/tests/oidc_e2e.rs": {
@@ -1506,7 +1468,6 @@
   "clippy::single_match_else": 1,
   "clippy::too_many_lines": 2,
   "clippy::unnecessary_get_then_check": 1,
-  "clippy::unwrap_used": 16,
   "dead_code": 1,
   "let_underscore_drop": 1,
   "unused_qualifications": 1,
@@ -1518,12 +1479,10 @@
  "server/crates/scrybox-server/tests/oracle_tags_jobs.rs": {
   "clippy::clone_on_ref_ptr": 2,
   "clippy::doc_markdown": 1,
-  "clippy::format_collect": 1,
-  "clippy::unwrap_used": 9
+  "clippy::format_collect": 1
  },
  "server/crates/scrybox-server/tests/panic_500.rs": {
-  "clippy::doc_markdown": 5,
-  "clippy::unwrap_used": 6
+  "clippy::doc_markdown": 5
  },
  "server/crates/scrybox-server/tests/precons.rs": {
   "clippy::assert_is_empty": 4,
@@ -1533,8 +1492,7 @@
   "clippy::doc_markdown": 3,
   "clippy::expect_fun_call": 1,
   "clippy::fn_params_excessive_bools": 2,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unwrap_used": 28
+  "clippy::redundant_closure_for_method_calls": 1
  },
  "server/crates/scrybox-server/tests/profile_hit_path.rs": {
   "clippy::cast_lossless": 4,
@@ -1542,15 +1500,13 @@
   "clippy::items_after_statements": 1,
   "clippy::let_underscore_must_use": 1,
   "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unwrap_used": 5,
   "let_underscore_drop": 1
  },
  "server/crates/scrybox-server/tests/proxy.rs": {
   "clippy::allow_attributes": 1,
   "clippy::allow_attributes_without_reason": 1,
   "clippy::fn_params_excessive_bools": 1,
-  "clippy::semicolon_if_nothing_returned": 1,
-  "clippy::unwrap_used": 17
+  "clippy::semicolon_if_nothing_returned": 1
  },
  "server/crates/scrybox-server/tests/rules.rs": {
   "clippy::assert_is_empty": 1,
@@ -1564,12 +1520,10 @@
   "clippy::needless_borrows_for_generic_args": 1,
   "clippy::redundant_closure_for_method_calls": 1,
   "clippy::unnecessary_get_then_check": 1,
-  "clippy::unwrap_used": 36,
   "unused_imports": 1
  },
  "server/crates/scrybox-server/tests/scan_engine_golden.rs": {
-  "clippy::doc_markdown": 2,
-  "clippy::unwrap_used": 4
+  "clippy::doc_markdown": 2
  },
  "server/crates/scrybox-server/tests/scan_engine_mode.rs": {
   "clippy::doc_markdown": 1,
@@ -1581,8 +1535,7 @@
   "let_underscore_drop": 1
  },
  "server/crates/scrybox-server/tests/scan_engine_zeta.rs": {
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::unwrap_used": 2
+  "clippy::redundant_closure_for_method_calls": 2
  },
  "server/crates/scrybox-server/tests/scan_match_route.rs": {
   "clippy::await_holding_lock": 4,
@@ -1591,13 +1544,11 @@
   "clippy::multiple_unsafe_ops_per_block": 2,
   "clippy::redundant_closure_for_method_calls": 1,
   "clippy::undocumented_unsafe_blocks": 4,
-  "clippy::unwrap_used": 14,
   "unused_qualifications": 1
  },
  "server/crates/scrybox-server/tests/scan_ocr_golden.rs": {
   "clippy::doc_markdown": 2,
-  "clippy::many_single_char_names": 1,
-  "clippy::unwrap_used": 1
+  "clippy::many_single_char_names": 1
  },
  "server/crates/scrybox-server/tests/scryfall_jobs.rs": {
   "clippy::assert_is_empty": 1,
@@ -1607,17 +1558,14 @@
   "clippy::let_underscore_must_use": 1,
   "clippy::redundant_clone": 1,
   "clippy::too_many_lines": 2,
-  "clippy::unwrap_used": 23,
   "let_underscore_drop": 2
  },
  "server/crates/scrybox-server/tests/scryq_differential.rs": {
   "clippy::cast_lossless": 1,
   "clippy::doc_markdown": 1,
   "clippy::many_single_char_names": 1,
-  "clippy::panic": 1,
   "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 7
+  "clippy::too_many_lines": 1
  },
  "server/crates/scrybox-server/tests/search.rs": {
   "clippy::assert_is_empty": 4,
@@ -1632,7 +1580,6 @@
   "clippy::stable_sort_primitive": 1,
   "clippy::too_many_arguments": 2,
   "clippy::too_many_lines": 2,
-  "clippy::unwrap_used": 50,
   "dead_code": 1,
   "let_underscore_drop": 1,
   "unused_qualifications": 8,
@@ -1648,13 +1595,11 @@
   "clippy::redundant_closure_for_method_calls": 2,
   "clippy::too_many_lines": 3,
   "clippy::unreadable_literal": 3,
-  "clippy::unwrap_used": 14,
   "let_underscore_drop": 1
  },
  "server/crates/scrybox-server/tests/search_raw_q_standalone.rs": {
   "clippy::clone_on_ref_ptr": 2,
-  "clippy::doc_markdown": 1,
-  "clippy::unwrap_used": 12
+  "clippy::doc_markdown": 1
  },
  "server/crates/scrybox-server/tests/secret_lair.rs": {
   "clippy::assigning_clones": 1,
@@ -1666,7 +1611,6 @@
   "clippy::many_single_char_names": 1,
   "clippy::needless_pass_by_value": 1,
   "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unwrap_used": 33,
   "unused_qualifications": 2
  },
  "server/crates/scrybox-server/tests/seed_cards.rs": {
@@ -1674,7 +1618,6 @@
   "clippy::doc_markdown": 1,
   "clippy::many_single_char_names": 1,
   "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 11,
   "clippy::useless_conversion": 7,
   "unused_imports": 1
  },
@@ -1683,10 +1626,8 @@
   "clippy::doc_markdown": 13,
   "clippy::fn_params_excessive_bools": 1,
   "clippy::let_underscore_must_use": 4,
-  "clippy::panic": 1,
   "clippy::redundant_clone": 1,
   "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 14,
   "let_underscore_drop": 1
  },
  "server/crates/scrybox-server/tests/sets_route.rs": {
@@ -1694,7 +1635,6 @@
   "clippy::redundant_closure_for_method_calls": 1,
   "clippy::too_many_lines": 2,
   "clippy::unused_async": 1,
-  "clippy::unwrap_used": 11,
   "trivial_casts": 1,
   "unused_imports": 1,
   "unused_qualifications": 1
@@ -1704,7 +1644,6 @@
   "clippy::items_after_statements": 1,
   "clippy::manual_string_new": 1,
   "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unwrap_used": 19,
   "unused_qualifications": 1
  },
  "server/crates/scrybox-server/tests/shutdown_signal.rs": {
@@ -1714,21 +1653,18 @@
  "server/crates/scrybox-server/tests/spa_route.rs": {
   "clippy::doc_markdown": 2,
   "clippy::mem_forget": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unwrap_used": 16
+  "clippy::redundant_closure_for_method_calls": 1
  },
  "server/crates/scrybox-server/tests/standalone_coll.rs": {
   "clippy::clone_on_ref_ptr": 7,
   "clippy::doc_markdown": 1,
   "clippy::fn_params_excessive_bools": 2,
-  "clippy::map_unwrap_or": 1,
-  "clippy::unwrap_used": 14
+  "clippy::map_unwrap_or": 1
  },
  "server/crates/scrybox-server/tests/standalone_collq_full.rs": {
   "clippy::clone_on_ref_ptr": 2,
   "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 3,
-  "clippy::unwrap_used": 14
+  "clippy::doc_markdown": 3
  },
  "server/crates/scrybox-server/tests/standalone_fallback.rs": {
   "clippy::doc_markdown": 3,
@@ -1736,35 +1672,30 @@
   "clippy::format_push_string": 1,
   "clippy::missing_assert_message": 3,
   "clippy::semicolon_if_nothing_returned": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 18
+  "clippy::too_many_lines": 1
  },
  "server/crates/scrybox-server/tests/standalone_lists_decks.rs": {
   "clippy::clone_on_ref_ptr": 2,
   "clippy::doc_markdown": 1,
-  "clippy::map_unwrap_or": 1,
-  "clippy::unwrap_used": 13
+  "clippy::map_unwrap_or": 1
  },
  "server/crates/scrybox-server/tests/standalone_routing.rs": {
   "clippy::format_push_string": 1,
   "clippy::semicolon_if_nothing_returned": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 17
+  "clippy::too_many_lines": 1
  },
  "server/crates/scrybox-server/tests/standalone_scan.rs": {
   "clippy::doc_markdown": 6,
   "clippy::fn_params_excessive_bools": 1,
   "clippy::format_push_string": 1,
   "clippy::semicolon_if_nothing_returned": 1,
-  "clippy::too_many_arguments": 1,
-  "clippy::unwrap_used": 14
+  "clippy::too_many_arguments": 1
  },
  "server/crates/scrybox-server/tests/standalone_search.rs": {
   "clippy::clone_on_ref_ptr": 4,
   "clippy::doc_markdown": 2,
   "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 3,
-  "clippy::unwrap_used": 13
+  "clippy::redundant_closure_for_method_calls": 3
  },
  "server/crates/scrybox-server/tests/static_assets_route.rs": {
   "clippy::bool_assert_comparison": 1,
@@ -1772,8 +1703,7 @@
   "clippy::len_zero": 1,
   "clippy::mem_forget": 1,
   "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 12
+  "clippy::too_many_lines": 1
  },
  "server/crates/scrybox-server/tests/stats.rs": {
   "clippy::clone_on_ref_ptr": 1,
@@ -1783,7 +1713,6 @@
   "clippy::redundant_clone": 2,
   "clippy::redundant_closure_for_method_calls": 1,
   "clippy::too_many_lines": 3,
-  "clippy::unwrap_used": 21,
   "let_underscore_drop": 4,
   "unused_qualifications": 3
  },
@@ -1791,13 +1720,11 @@
   "clippy::await_holding_lock": 3,
   "clippy::clone_on_ref_ptr": 3,
   "clippy::doc_markdown": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unwrap_used": 7
+  "clippy::redundant_closure_for_method_calls": 1
  },
  "server/crates/scrybox-server/tests/stats_subs.rs": {
   "clippy::doc_markdown": 7,
   "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unwrap_used": 16,
   "let_underscore_drop": 2,
   "unused_qualifications": 1
  },
@@ -1805,8 +1732,7 @@
   "clippy::doc_markdown": 8,
   "clippy::let_underscore_must_use": 1,
   "clippy::manual_is_multiple_of": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 8
+  "clippy::too_many_lines": 1
  },
  "server/crates/scrybox-server/tests/unit7_seed_login_probe.rs": {
   "clippy::doc_markdown": 3,

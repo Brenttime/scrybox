@@ -6,6 +6,10 @@
 //! BYTE — schema (sqlite_master text incl. trigger bodies), columns, and
 //! data. Remaining tests cover the user_version gate, idempotency, the
 //! admin-seed/adopt path, and the cardArt.cleanupRetiredData twin.
+#![expect(
+    clippy::unwrap_used, clippy::panic,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::path::{Path, PathBuf};
 

@@ -11,6 +11,10 @@
 //! pins every timestamp far in the past or the future, so the rolling 7d/30d
 //! windows classify identically forever; bench/parity.mjs additionally
 //! re-validates these bodies against the live Node handler every iteration.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

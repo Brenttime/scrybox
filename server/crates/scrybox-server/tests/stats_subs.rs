@@ -8,6 +8,10 @@
 //! and bench/parity.mjs ss_* live cross-server byte diffs. The history body
 //! depends on Date.now() (target labels/values), so no static byte oracle is
 //! possible for it — structural assertions here plus live parity cover it.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

@@ -15,6 +15,10 @@
 //! upstream network (limited short-circuits at the empty-decklist 400;
 //! combos 404s on the missing deck; export reads an empty collection; the
 //! bogus-token arms die inside the two auth SELECTs).
+#![expect(
+    clippy::unwrap_used, clippy::panic,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::sync::{mpsc, Arc};
 

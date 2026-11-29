@@ -4,6 +4,10 @@
 //! query keys, the `is:<type>` → `t:` rewrite, the raw-q card_cache
 //! fallback when Scryfall is down, and the field-search live-merge failure
 //! verdicts (429 / 503). Every expectation is Node's own answer.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::BTreeSet,

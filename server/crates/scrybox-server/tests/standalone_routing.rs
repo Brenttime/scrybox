@@ -3,6 +3,10 @@
 //! matching (server.js sets neither `case sensitive routing` nor `strict
 //! routing`), the global JSON parser before the /api gate, and the admin
 //! router's auth+requireAdmin for unmatched /api/admin/*.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 use axum::{body::Body, extract::Request, http::StatusCode};
 use scrybox_server::migrations::{run_boot_migration, MigOpts};
 use scrybox_server::{app, AppState, Config};

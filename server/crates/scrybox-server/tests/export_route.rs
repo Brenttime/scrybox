@@ -8,6 +8,10 @@
 //! The seeded shape mirrors what parity.mjs pins against the live Node
 //! container: a proxy row (market_price = Number(price_trend||0)||0) and a
 //! non-proxy row (market_price key ABSENT from JSON, 0 in CSV).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 mod mock_scryfall;
 

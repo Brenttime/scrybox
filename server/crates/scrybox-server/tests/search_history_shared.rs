@@ -10,6 +10,10 @@
 //! independently, Express default ETag 304 replay, and the shared route's
 //! key order / proxy-rarity / stats fold / qs quirks on a deterministic
 //! fixture.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

@@ -3,6 +3,10 @@
 //! cards-tags handlers. Every case here used to reach `crate::proxy` (or an
 //! export replay) and, with no Node, answered 502 "Upstream unavailable" or
 //! the wrong finalhandler 404. Each assertion pins Node's own answer.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::BTreeSet,

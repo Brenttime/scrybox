@@ -4,6 +4,10 @@
 //! (normalJson 500/413 BEFORE auth), the auth twins, the scryfall chunking
 //! (BATCH=75, 429 retry ladder, non-2xx → 502), the DFC front-name keying
 //! and the res.json shape (key order + ETag). GET rides the proxy verbatim.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{net::SocketAddr, sync::Arc};
 

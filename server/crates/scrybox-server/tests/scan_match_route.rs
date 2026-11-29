@@ -12,6 +12,10 @@
 //! them holds ENV_LOCK across set+call, so parallel tests cannot interleave
 //! different values. Limiter state is per peer IP, and each test gets its
 //! own ConnectInfo address.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::BTreeSet,

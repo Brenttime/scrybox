@@ -5,6 +5,10 @@
 //! Node's own legs: answerLocally (upstream mode), the local-scryfall walk
 //! (sidecar mode, by printing id for printing-level terms), and the
 //! engine-outage local-fallback / 503.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::BTreeSet,

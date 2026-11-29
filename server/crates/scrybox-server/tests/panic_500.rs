@@ -14,6 +14,10 @@
 //! `application/json; charset=utf-8`, express res.send stamp order
 //! CT→CL→ETag with ETag W/"21-<b64 sha1[..27]>" (same twin as
 //! static_assets::express_json, live-pinned there at :3312).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr};
 

@@ -4,6 +4,10 @@
 //! tests in one binary would share whichever URL snapshotted first, and the
 //! second test would silently exercise the wrong failure mode (both map to
 //! the same upstreamError 503 body, so it passed vacuously — iter-19 fix).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, path::PathBuf};
 

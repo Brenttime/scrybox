@@ -3,6 +3,10 @@
 //! unavailable" (card_cache-miss hydration Forwards) or finalhandler's 404
 //! (HEAD on Express GET routes, GET|DELETE /api/lists/order which Express
 //! routes to `/:id`). Every response here must be Node's.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::BTreeSet,

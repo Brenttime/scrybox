@@ -8,6 +8,10 @@
 //! pre-builds for users who REQUESTED stats (`seen`), and
 //! `hist_store`/sub-route caches are untouched by these paths, so the store
 //! growing is exclusively the boot warm.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::BTreeSet,

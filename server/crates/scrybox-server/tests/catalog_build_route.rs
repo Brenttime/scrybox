@@ -2,6 +2,10 @@
 //! (RUST_ROUTES=catalog_build). Auth ladder, list/progress shapes, build
 //! lifecycle smoke (start → done → last), stop-when-idle, unknown-game 409,
 //! body-parser forwards, models status/download, kill-switch proxying.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr};
 

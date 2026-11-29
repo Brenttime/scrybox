@@ -11,6 +11,10 @@
 //! release task can never run and the request never completes — the
 //! red-before-green signal. Fix shape: authenticate_async + ONE
 //! spawn_blocking hop per DB leg (marketplace iter-83/84).
+#![expect(
+    clippy::unwrap_used, clippy::panic,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::sync::{Arc, OnceLock};
 

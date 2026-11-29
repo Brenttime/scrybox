@@ -11,6 +11,10 @@
 //! changes==0 -> 404); delete (cascade-twin removes list_cards);
 //! order (Number-filter survival table, post-filter index, 400 gates);
 //! kill-switch proxying and the never-405 dispatcher.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

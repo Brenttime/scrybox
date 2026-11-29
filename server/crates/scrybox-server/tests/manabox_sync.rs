@@ -3,6 +3,10 @@
 //! routes). Pure folds are asserted directly; routes run through the real
 //! axum app against a real SQLite copy; the bulk-fetch leg rides the shared
 //! Scryfall mock. No live upstream.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 

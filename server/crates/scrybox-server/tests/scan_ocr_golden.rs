@@ -2,6 +2,10 @@
 //! (Pillow 12.3 / cv2 5.0.0 / RapidFuzz 3.14.3, image cardscan:local-scanspeed)
 //! — see tests/fixtures/scan_ocr. Strip prep must be byte-identical and the
 //! title matcher must return the same (name, score) as `find_card_by_ocr`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use scrybox_server::scan_ocr::{cvresize, names::Oracle, pil::Rgb};
 use std::collections::HashSet;

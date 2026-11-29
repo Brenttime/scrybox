@@ -1,6 +1,10 @@
 //! Micro-profile of the cached-hit blocking work: auth lookup + revision
 //! probe + cache probe, as the handlers run them per request. Run with
 //! `cargo test --release -- --ignored --nocapture`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::time::Instant;
 

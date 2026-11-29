@@ -6,6 +6,10 @@
 //! transaction rolled back), the 208-insert shape (random qty/price pinned
 //! only by PREDICATES — the count is random by design and asserted against
 //! SUM(quantity) instead), the set-scoped DELETE, and the non-POST proxy.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{net::SocketAddr, sync::Arc};
 

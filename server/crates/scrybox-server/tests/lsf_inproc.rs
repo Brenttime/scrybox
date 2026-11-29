@@ -14,6 +14,10 @@
 //!   body bytes must be identical for every probe.
 //! * Explicit external URL keeps the HTTP fallback (SCRYBOX_SIDECAR_URL /
 //!   LOCAL_SCRYFALL_URL win over the in-process sentinel).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 

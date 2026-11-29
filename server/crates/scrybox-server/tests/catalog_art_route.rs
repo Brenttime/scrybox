@@ -4,6 +4,10 @@
 //! local / published / builtLangs, and /api/admin/catalogs/languages auth
 //! ladder + per-language counts. Mutating card-art routes and the catalog
 //! build controls must fall through to the proxy.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr};
 

@@ -11,6 +11,10 @@
 //! parseInt-prefix clamping, the base-url scheme/trailing-slash rules and
 //! the non-string crash divergence (Node dies on .trim, Rust answers the
 //! route-catch 500), and the version route's check gate + 6 h update cache.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 

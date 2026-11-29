@@ -14,6 +14,10 @@
 //! it), and the proxy fallback for everything unregistered (never 405).
 //! The ManaPool leg is exercised through an injected stub client, exactly
 //! like the Node unit tests inject `httpGet`.
+#![expect(
+    clippy::unwrap_used, clippy::panic,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::collections::VecDeque;
 use std::future::Future;

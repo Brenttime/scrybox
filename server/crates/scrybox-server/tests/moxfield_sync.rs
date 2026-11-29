@@ -2,6 +2,10 @@
 //! routes, driven against a scripted mock Moxfield (the real client execs
 //! `curl` — the tests exercise that path for real, pointed at localhost) and
 //! the shared Scryfall mock for the card backfill leg. No live upstream.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::HashMap,

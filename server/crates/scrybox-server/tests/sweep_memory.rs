@@ -9,6 +9,10 @@
 //! mock and asserts the process peak (VmHWM) grew by less than a fixed
 //! budget while the sweep ran. The mock's scripted batches are built BEFORE
 //! the baseline sample so the mock's own retention cannot pollute the delta.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 #[path = "mock_scryfall.rs"]
 mod mock_scryfall;
