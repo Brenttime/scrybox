@@ -4,7 +4,7 @@
 //! Architecture
 //! ------------
 //! Every leg that used to talk HTTP to the sidecar (Scry client with
-//! LOCAL_SCRYFALL on, the field-filter / collection-names walks over
+//! `LOCAL_SCRYFALL` on, the field-filter / collection-names walks over
 //! `SCRYBOX_SIDECAR_URL`, the `/scryfall-portal` proxy) still builds the
 //! same request against a base URL — but when no external URL is configured
 //! that base is the sentinel [`INPROC_BASE`], and [`send`] hands the request
@@ -148,8 +148,8 @@ impl InProcessEngine {
 
     /// Build a fresh index from the data dir (blocking; run off-runtime).
     /// None = no default-cards yet. A panic inside the loader propagates to
-    /// the `spawn_blocking` callers, which report the JoinError and keep the
-    /// engine-down arms — the ban on panic capture (SB013) means no
+    /// the `spawn_blocking` callers, which report the `JoinError` and keep
+    /// the engine-down arms — SB013 (no panic capture) means no
     /// in-closure recovery here.
     pub fn build(&self) -> Option<Loaded> {
         let opts = self.boot_opts();
@@ -344,7 +344,7 @@ fn engine_runtime(threads: usize) -> Option<tokio::runtime::Runtime> {
 /// Create the engine (dedicated runtime + empty slot). Idempotent; returns
 /// None (with the reason logged) when the runtime or its parking thread
 /// cannot be created — the process then runs engine-less and every in-proc
-/// request takes the NotReady arm, like a sidecar that never came up.
+/// request takes the `NotReady` arm, like a sidecar that never came up.
 /// Does NOT load anything — see [`start_from_env`].
 pub fn init(data_dir: PathBuf, static_dir: String, vendored_dir: Option<PathBuf>) -> Option<&'static Arc<InProcessEngine>> {
     if let Some(eng) = INPROC.get() {
@@ -362,17 +362,19 @@ pub fn init(data_dir: PathBuf, static_dir: String, vendored_dir: Option<PathBuf>
         return None;
     }
     // Concurrent init races: the first setter wins, everyone observes it.
-    match INPROC.set(Arc::new(InProcessEngine {
-        rt: handle,
-        live: RwLock::new(None),
-        data_dir,
-        static_dir,
-        vendored_dir,
-        boot_started: Instant::now(),
-        ready_ms: std::sync::atomic::AtomicU64::new(0),
-    })) {
-        Ok(()) => {}
-        Err(_) => tracing::debug!("local scryfall: concurrent engine init — first winner kept"),
+    if INPROC
+        .set(Arc::new(InProcessEngine {
+            rt: handle,
+            live: RwLock::new(None),
+            data_dir,
+            static_dir,
+            vendored_dir,
+            boot_started: Instant::now(),
+            ready_ms: std::sync::atomic::AtomicU64::new(0),
+        }))
+        .is_err()
+    {
+        tracing::debug!("local scryfall: concurrent engine init — first winner kept");
     }
     INPROC.get()
 }

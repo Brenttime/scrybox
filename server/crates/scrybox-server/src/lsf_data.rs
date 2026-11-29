@@ -178,12 +178,7 @@ async fn fetch_missing_bulk(c: &Https, dir: &Path, ty: &str, out: &str, pinned: 
         tracing::info!("fetch-data: {out} already present, skipping");
         return;
     }
-    let url = if let Some(u) = live_url(c, ty).await {
-        u
-    } else {
-        tracing::warn!("fetch-data: {ty}: could not resolve live URL, using pinned {pinned}");
-        pinned.to_string()
-    };
+    let url = resolve_fetch_url(c, ty, pinned).await;
     tracing::info!("fetch-data: downloading {out} from {url}");
     let part = dir.join(format!("{out}.part"));
     let Ok(n) = download(c, &url, &part).await else {
@@ -193,16 +188,31 @@ async fn fetch_missing_bulk(c: &Https, dir: &Path, ty: &str, out: &str, pinned: 
         );
         return;
     };
-    if let Err(e) = std::fs::rename(&part, &dest) {
+    promote_fetched_bulk(dir, out, &part, &url, n);
+}
+
+/// fetch-data.sh URL resolution: the live `jsonl_download_uri`, or the pinned
+/// 2026-10-24 URL when the fleet does not answer.
+async fn resolve_fetch_url(c: &Https, ty: &str, pinned: &str) -> String {
+    if let Some(u) = live_url(c, ty).await {
+        return u;
+    }
+    tracing::warn!("fetch-data: {ty}: could not resolve live URL, using pinned {pinned}");
+    pinned.to_string()
+}
+
+/// fetch-data.sh commit leg: `.part` → atomic rename → version stamp.
+fn promote_fetched_bulk(dir: &Path, out: &str, part: &Path, url: &str, n: u64) {
+    if let Err(e) = std::fs::rename(part, dir.join(out)) {
         tracing::warn!("fetch-data: WARN {out} rename failed: {e}");
-        best_effort(&format!("remove {}", part.display()), std::fs::remove_file(&part));
+        best_effort(&format!("remove {}", part.display()), std::fs::remove_file(part));
         return;
     }
     let sd = dir.join(".refresh-stamps");
     best_effort("create .refresh-stamps dir", std::fs::create_dir_all(&sd));
     best_effort(
         &format!("write stamp for {out}"),
-        std::fs::write(sd.join(format!("{out}.stamp")), format!("{}\n", stamp_of(&url))),
+        std::fs::write(sd.join(format!("{out}.stamp")), format!("{}\n", stamp_of(url))),
     );
     tracing::info!("fetch-data: {out} OK ({n} bytes)");
 }
@@ -387,19 +397,22 @@ pub async fn refresh_pass(eng: &Arc<InProcessEngine>) -> bool {
             tracing::info!(changed = ?changed, "scryfall-local refreshed & healthy (in-process hot swap)");
             true
         }
-        None if changed.is_empty() => {
-            // Externally changed files that do not load: keep serving the old
-            // index, and do not retry until they change again.
-            tracing::error!("ALERT local scryfall: bulk files changed on disk but the new index failed to build/health-check — old index kept");
-            false
-        }
-        None => {
-            tracing::error!(changed = ?changed, "ALERT local scryfall unhealthy after refresh — rolling back");
-            rollback_changed(&dir, &changed);
-            restore_index_if_empty(eng).await;
-            false
-        }
+        None => recover_failed_refresh(eng, &dir, &changed).await,
     }
+}
+
+/// The failed-rebuild arm of a pass: externally changed files that do not
+/// load keep serving the old index (no retry until they change again); files
+/// this pass applied are rolled back from `.backup/`.
+async fn recover_failed_refresh(eng: &Arc<InProcessEngine>, dir: &Path, changed: &[String]) -> bool {
+    if changed.is_empty() {
+        tracing::error!("ALERT local scryfall: bulk files changed on disk but the new index failed to build/health-check — old index kept");
+        return false;
+    }
+    tracing::error!(changed = ?changed, "ALERT local scryfall unhealthy after refresh — rolling back");
+    rollback_changed(dir, changed);
+    restore_index_if_empty(eng).await;
+    false
 }
 
 /// Seconds until the next local HH:MM (default 05:00 — the host cron's slot).
