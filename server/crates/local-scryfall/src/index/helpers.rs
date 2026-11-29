@@ -4,8 +4,6 @@
 use super::flags::{L_BANNED, L_LEGAL, L_NOT_LEGAL, L_RESTRICTED, RARITY_OTHER};
 use serde_json::Value;
 
-use super::text::strip_paren_text;
-
 pub(crate) fn legality_code(s: &str) -> u32 {
     match s {
         "legal" => L_LEGAL,
@@ -74,9 +72,9 @@ pub(crate) fn str_of_rarity(r: u8) -> &'static str {
         1 => "uncommon",
         2 => "rare",
         3 => "mythic",
-        4 => "special",
         5 => "bonus",
         6 => "timeshifted",
+        // 4 ("special") and any out-of-rank value render as "special".
         _ => "special",
     }
 }
@@ -131,7 +129,7 @@ pub fn norm_name_text(name: &str, flavor_name: &str) -> String {
 /// 0/* creatures (golden pow<1 1064 vs numeric-only 807), but pow=3 does not.
 pub const STAR: f32 = -3.0;
 
-pub(crate) fn pt_num(v: Option<&serde_json::Value>) -> f32 {
+pub(crate) fn pt_num(v: Option<&Value>) -> f32 {
     match v {
         None => f32::NAN,
         Some(x) => match x.as_str() {

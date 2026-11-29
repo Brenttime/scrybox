@@ -85,10 +85,10 @@ pub struct Card {
 
 /// Pack card_faces numeric attributes into the 4×(8-bit×8) words stored on
 /// Card (see face_pow). 0 = absent, 1..=254 = value+1, 255 = '*' wildcard.
-pub fn pack_face_nums(faces: &[serde_json::Value]) -> (u64, u64, u64, u64) {
-    let code = |f: &serde_json::Value, k: &str| -> u64 {
+pub fn pack_face_nums(faces: &[Value]) -> (u64, u64, u64, u64) {
+    let code = |f: &Value, k: &str| -> u64 {
         match f.get(k) {
-            Some(serde_json::Value::String(s)) => {
+            Some(Value::String(s)) => {
                 let t = s.trim();
                 if t.is_empty() {
                     return 0;
@@ -101,7 +101,7 @@ pub fn pack_face_nums(faces: &[serde_json::Value]) -> (u64, u64, u64, u64) {
                     _ => 0,
                 }
             }
-            Some(serde_json::Value::Number(n)) => match n.as_f64() {
+            Some(Value::Number(n)) => match n.as_f64() {
                 Some(x) if x >= 0.0 => ((x as u32).min(253) + 1) as u64,
                 _ => 0,
             },

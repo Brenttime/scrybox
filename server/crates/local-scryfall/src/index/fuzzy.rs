@@ -102,34 +102,34 @@ impl Index {
 /// Some(d) when d is within tolerance: 2 edits for words of 4+ chars, 1 edit
 /// for 3-char words (below that fuzzy is pure noise). None otherwise.
 pub fn prefix_edit_dist(q: &str, t: &str) -> Option<u8> {
-    let qc: Vec<char> = q.chars().collect();
-    let n = qc.len();
-    if n < 3 {
+    let query: Vec<char> = q.chars().collect();
+    let qlen = query.len();
+    if qlen < 3 {
         return None;
     }
-    let maxd: usize = if n >= 4 { 2 } else { 1 };
-    let tc: Vec<char> = t.chars().take(n + maxd).collect();
-    let m = tc.len();
-    if m + maxd < n {
+    let tolerance: usize = usize::from(qlen >= 4) + 1;
+    let token: Vec<char> = t.chars().take(qlen + tolerance).collect();
+    let tlen = token.len();
+    if tlen + tolerance < qlen {
         return None; // token too short to reach q within tolerance
     }
-    let jmax = m.min(n + maxd);
+    let jmax = tlen.min(qlen + tolerance);
     // rolling DP rows: dp[i][j] = edit distance q[..i] -> t[..j]; the answer is
     // min dp[n][j] over prefix lengths j, so we never require consuming all of t.
     let mut prev2 = vec![0u16; jmax + 1]; // dp[i-2]
     let mut prev = vec![0u16; jmax + 1]; // dp[i-1]
     let mut cur = vec![0u16; jmax + 1]; // dp[i]
-    for j in 0..=jmax {
-        prev[j] = j as u16; // dp[0][j] = j insertions
+    for (j, cell) in prev.iter_mut().enumerate() {
+        *cell = u16::try_from(j).unwrap_or(u16::MAX); // dp[0][j] = j insertions
     }
-    for i in 1..=n {
-        cur[0] = i as u16; // dp[i][0] = i deletions
+    for i in 1..=qlen {
+        cur[0] = u16::try_from(i).unwrap_or(u16::MAX); // dp[i][0] = i deletions
         for j in 1..=jmax {
-            let cost = if qc[i - 1] == tc[j - 1] { 0 } else { 1 };
+            let cost = u16::from(query[i - 1] != token[j - 1]);
             let mut d = prev[j] + 1; // delete from q
             d = d.min(cur[j - 1] + 1); // insert into q
             d = d.min(prev[j - 1] + cost); // substitute / match
-            if i >= 2 && j >= 2 && qc[i - 1] == tc[j - 2] && qc[i - 2] == tc[j - 1] {
+            if i >= 2 && j >= 2 && query[i - 1] == token[j - 2] && query[i - 2] == token[j - 1] {
                 d = d.min(prev2[j - 2] + 1); // adjacent transposition
             }
             cur[j] = d;
@@ -137,13 +137,42 @@ pub fn prefix_edit_dist(q: &str, t: &str) -> Option<u8> {
         std::mem::swap(&mut prev2, &mut prev);
         std::mem::swap(&mut prev, &mut cur);
     }
-    let mut best = u16::MAX;
-    for j in n.saturating_sub(maxd)..=jmax {
-        best = best.min(prev[j]);
+    let best = prev[qlen.saturating_sub(tolerance)..=jmax]
+        .iter()
+        .copied()
+        .min()
+        .unwrap_or(u16::MAX);
+    usize::from(best).le(&tolerance).then_some(best as u8)
+}
+#[cfg(test)]
+mod tests {
+    use super::prefix_edit_dist;
+
+    #[test]
+    fn prefix_edit_dist_fuzzy_cases() {
+        // the five regression words vs their intended tokens
+        assert_eq!(prefix_edit_dist("lotsu", "lotus"), Some(1)); // transposition
+        assert_eq!(prefix_edit_dist("lite", "lightning"), Some(2)); // prefix "ligh"
+        assert_eq!(prefix_edit_dist("rital", "ritual"), Some(1)); // insert
+        assert_eq!(prefix_edit_dist("planezwalker", "planeswalker"), Some(1)); // sub
+        assert_eq!(prefix_edit_dist("tasigur", "tasigur"), Some(0));
+        // exact prefix is free
+        assert_eq!(prefix_edit_dist("dark", "darkness"), Some(0));
+        // 3-char words stay at 1 edit; note the comparison is against any
+        // PREFIX of the token: "drc" -> "dr" (prefix of druid) is 1 deletion,
+        // while "drc" -> "dar"/"dark" needs 2 edits (n=3 caps tolerance at 1).
+        assert_eq!(prefix_edit_dist("drc", "druid"), Some(1));
+        assert_eq!(prefix_edit_dist("drc", "dark"), None);
+        // bare type words must fuzzy-match the type-line vocabulary too
+        assert_eq!(prefix_edit_dist("instantt", "instant"), Some(1));
+        assert_eq!(prefix_edit_dist("enchanment", "enchantment"), Some(1));
     }
-    if (best as usize) <= maxd {
-        Some(best as u8)
-    } else {
-        None
+
+    #[test]
+    fn prefix_edit_dist_rejects_far_words() {
+        assert_eq!(prefix_edit_dist("mountain", "swamp"), None);
+        assert_eq!(prefix_edit_dist("goblin", "elves"), None);
+        assert_eq!(prefix_edit_dist("ab", "anything"), None); // q too short for fuzzy
+        assert_eq!(prefix_edit_dist("bolt", "lightning"), None); // >2 edits
     }
 }

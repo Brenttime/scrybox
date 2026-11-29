@@ -227,3 +227,15 @@ pub const FIN_ETCHED: u8 = 4;
 
 // produced_mana bitmask (Card::produced): W U B R G + colorless
 pub const PR_C: u8 = 32;
+
+// new_flags bits (Card::new_flags): first-in-oracle occurrences
+pub const NEW_ART: u8 = 1;
+pub const NEW_ARTIST: u8 = 2;
+pub const NEW_FLAVOR: u8 = 4;
+pub const NEW_FRAME: u8 = 8;
+pub const NEW_RARITY: u8 = 16;
+pub const NEW_LANGUAGE: u8 = 32;
+pub const NEW_PREVIEW: u8 = 64;
+
+/// Rarity ranks.
+pub const RARITY_OTHER: u8 = 7;

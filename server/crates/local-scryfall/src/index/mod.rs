@@ -17,7 +17,7 @@
 //! - [`fuzzy`] — prefix search + Damerau-Levenshtein token fuzzy matching.
 
 use roaring::RoaringBitmap;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 mod flags;
 mod fuzzy;
@@ -31,40 +31,38 @@ mod types;
 mod vocab;
 
 pub use flags::{
-    BD_BLACK, BD_BORDERLESS, BD_GOLD, BD_SILVER, BD_WHITE, BD_YELLOW, BORDER_NAMES,
-    FIN_ETCHED, FIN_FOIL, FIN_NONFOIL, FORMATS, F2_ALLCT, F2_ANGEL, F2_BEAR, F2_BG_ANY, F2_CBC,
-    F2_CLASS_OUTLAW, F2_CLASS_PARTY, F2_COMPANION, F2_CRE_MAIN, F2_FRENCH, F2_HIST_WORD,
-    F2_HIDDEN, F2_HYBRID, F2_LAND_MAIN, F2_LEG_MAIN, F2_LEGCRE_ANY, F2_MAIN_TEXT, F2_MELDTEXT,
-    F2_NAME_SLASH, F2_PW_ANY, F2_PW_MAIN, F2_SC_PREVIEW, F2_TOKEN, F2_VANILLA, F2_VEH_MAIN,
-    F_ARTIFACT, F_BASIC, F_BATTLE, F_BOOSTER_FLAG, F_COLORLESS, F_CREATURE, F_DIGITAL,
-    F_ENCHANTMENT, F_FULLART, F_GAMECHANGER, F_HAS_FACES, F_HAS_IND, F_HAS_TEXT, F_HAS_WM,
-    F_HIRES, F_INSTANT, F_LAND, F_LEGENDARY, F_MULTICOLORED, F_OVERSIZED, F_PERMANENT,
-    F_PLANESWALKER, F_PREVIEW, F_PROMO, F_RESERVED, F_SNOW, F_SORCERY, F_SPELL, F_SPOTLIGHT,
-    F_TEXTLESS, F_VANILLA, FRAME_NAMES, FR_1993, FR_1997, FR_2003, FR_2015, FR_FUTURE,
-    G_ARENA, G_MTGO, G_PAPER, L_BANNED, L_LEGAL, L_NOT_LEGAL, L_RESTRICTED, NFORMATS,
-    NEW_ART, NEW_ARTIST, NEW_FLAVOR, NEW_FRAME, NEW_LANGUAGE, NEW_PREVIEW, NEW_RARITY,
-    PR_C, RARITY_OTHER, STAMP_NAMES,
+    BD_BLACK, BD_BORDERLESS, BD_GOLD, BD_SILVER, BD_WHITE, BD_YELLOW, BORDER_NAMES, F2_ALLCT,
+    F2_ANGEL, F2_BEAR, F2_BG_ANY, F2_CBC, F2_CLASS_OUTLAW, F2_CLASS_PARTY, F2_COMPANION,
+    F2_CRE_MAIN, F2_FRENCH, F2_HIDDEN, F2_HIST_WORD, F2_HYBRID, F2_LAND_MAIN, F2_LEGCRE_ANY,
+    F2_LEG_MAIN, F2_MAIN_TEXT, F2_MELDTEXT, F2_NAME_SLASH, F2_PW_ANY, F2_PW_MAIN, F2_SC_PREVIEW,
+    F2_TOKEN, F2_VANILLA, F2_VEH_MAIN, FFX_LIST, FIN_ETCHED, FIN_FOIL, FIN_NONFOIL, FORMATS,
+    FRAME_NAMES, FR_1993, FR_1997, FR_2003, FR_2015, FR_FUTURE, F_ARTIFACT, F_BASIC, F_BATTLE,
+    F_BOOSTER_FLAG, F_COLORLESS, F_CREATURE, F_DIGITAL, F_ENCHANTMENT, F_FULLART, F_GAMECHANGER,
+    F_HAS_FACES, F_HAS_IND, F_HAS_TEXT, F_HAS_WM, F_HIRES, F_INSTANT, F_LAND, F_LEGENDARY,
+    F_MULTICOLORED, F_OVERSIZED, F_PERMANENT, F_PLANESWALKER, F_PREVIEW, F_PROMO, F_RESERVED,
+    F_SNOW, F_SORCERY, F_SPELL, F_SPOTLIGHT, F_TEXTLESS, F_VANILLA, G_ARENA, G_MTGO, G_PAPER,
+    L_BANNED, L_LEGAL, L_NOT_LEGAL, L_RESTRICTED, NEW_ART, NEW_ARTIST, NEW_FLAVOR, NEW_FRAME,
+    NEW_LANGUAGE, NEW_PREVIEW, NEW_RARITY, NFORMATS, PR_C, RARITY_OTHER, STAMP_NAMES, ST_ACORN,
+    ST_ARENA, ST_CIRCLE, ST_HEART, ST_NONE, ST_OVAL, ST_TRIANGLE,
 };
+pub use fuzzy::prefix_edit_dist;
 pub use helpers::{norm_name_text, parse_cn, rarity_rank, STAR};
 pub use text::{for_each_token, pip_pack, strip_paren_text, tokenize};
 pub use types::{Card, OTag, OracleStats, Orders, SetEntry};
 pub use vocab::{
-    NSET_TYPES, SET_TYPE_NAMES, ST_ACORN, ST_ALCHEMY, ST_ARCHENEMY, ST_ARSENAL, ST_ARENA,
-    ST_ASSET, ST_BOX, ST_CIRCLE, ST_COMMANDER, ST_CUBE, ST_CORE, ST_DRAFT_INNOVATION,
-    ST_DUEL_DECK, ST_ETERNAL, ST_EXPANSION, ST_FROM_THE_VAULT, ST_FUNNY, ST_GALLERY, ST_HEART,
-    ST_MASTERPIECE, ST_MASTERS, ST_MEMORABILIA, ST_MINIGAME, ST_NONE, ST_OVAL, ST_PLANECHASE,
-    ST_PREMIUM_DECK, ST_PROMO, ST_SPELLBOOK, ST_STARTER, ST_STOCK, ST_TRIANGLE,
-    ST_TREASURE_CHEST, ST_TOKEN, ST_VANGUARD,
+    fv_printing_ok, id_good_layout, id_good_set_type, is_aux_layout, is_aux_set_type,
+    is_hidden_set_code, is_hidden_set_type, is_pool_hidden_set, json_is_preview, keyword_only_text,
+    normalize_otag_value, otag_good_layout, otag_good_set_code, otag_good_set_type, FV_VOCAB,
+    ID_BLOCKED_ORACLES, ID_EXTRA_HIDDEN_LAYOUTS, ID_EXTRA_HIDDEN_SET_TYPES, OTAG_BLOCKED_ORACLES,
+    OTAG_HIDDEN_LAYOUTS, OTAG_HIDDEN_SETS, OTAG_HIDDEN_SET_TYPES,
 };
 pub use vocab::{
-    FV_VOCAB, ID_BLOCKED_ORACLES, ID_EXTRA_HIDDEN_LAYOUTS, ID_EXTRA_HIDDEN_SET_TYPES,
-    OTAG_BLOCKED_ORACLES, OTAG_HIDDEN_LAYOUTS, OTAG_HIDDEN_SETS, OTAG_HIDDEN_SET_TYPES,
-    fv_printing_ok, id_good_layout, id_good_set_type, is_aux_layout, is_aux_set_type,
-    is_hidden_set_code, is_hidden_set_type, is_pool_hidden_set, json_is_preview,
-    keyword_only_text, otag_good_layout, otag_good_set_code, otag_good_set_type,
-    normalize_otag_value,
+    NSET_TYPES, SET_TYPE_NAMES, ST_ALCHEMY, ST_ARCHENEMY, ST_ARSENAL, ST_ASSET, ST_BOX,
+    ST_COMMANDER, ST_CORE, ST_CUBE, ST_DRAFT_INNOVATION, ST_DUEL_DECK, ST_ETERNAL, ST_EXPANSION,
+    ST_FROM_THE_VAULT, ST_FUNNY, ST_GALLERY, ST_MASTERPIECE, ST_MASTERS, ST_MEMORABILIA,
+    ST_MINIGAME, ST_PLANECHASE, ST_PREMIUM_DECK, ST_PROMO, ST_SPELLBOOK, ST_STARTER, ST_STOCK,
+    ST_TOKEN, ST_TREASURE_CHEST, ST_VANGUARD,
 };
-pub use fuzzy::prefix_edit_dist;
 
 /// Initial per-card capacity for the streaming build (default-cards has
 /// ~120k rows; slack is released once the stream ends).
@@ -115,7 +113,7 @@ pub struct Index {
     /// (word-token "double" also inside Double strike / Double team).
     pub keyword_phrase: HashMap<Box<str>, RoaringBitmap>,
     /// lowercased full-phrase keyword enum (closed value space for kw:).
-    pub kw_enum: std::collections::HashSet<String>,
+    pub kw_enum: HashSet<String>,
     /// (name_lc offset, card idx) sorted by lowercased name — prefix search + suggest.
     pub prefix: Vec<(u32, u32)>,
 
@@ -126,8 +124,8 @@ pub struct Index {
     /// not the union-mask contains (639/699/657).
     pub color_incl: [RoaringBitmap; 32],
     pub ci_bits: [RoaringBitmap; 5],
-    pub subsets: [RoaringBitmap; 32],   // colors ⊆ m
-    pub exacts: [RoaringBitmap; 32],    // colors == m
+    pub subsets: [RoaringBitmap; 32], // colors ⊆ m
+    pub exacts: [RoaringBitmap; 32],  // colors == m
     pub ci_subsets: [RoaringBitmap; 32],
     pub ci_exacts: [RoaringBitmap; 32],
     pub rarity_idx: [RoaringBitmap; 8],
@@ -140,13 +138,13 @@ pub struct Index {
     /// type-token id -> token string + same first-2-bytes buckets (type fuzzy)
     pub type_tok_list: Vec<Box<str>>,
     pub type_tok_buckets: HashMap<u16, Vec<u32>>,
-    pub format_legal: [RoaringBitmap; flags::NFORMATS],
-    pub format_banned: [RoaringBitmap; flags::NFORMATS],
-    pub format_restricted: [RoaringBitmap; flags::NFORMATS],
+    pub format_legal: [RoaringBitmap; NFORMATS],
+    pub format_banned: [RoaringBitmap; NFORMATS],
+    pub format_restricted: [RoaringBitmap; NFORMATS],
 
     // ---- parity extras (syntax-parity work, Oct 2026) ----
     /// per-oracle aggregate stats for prints=, sets=, paperprints=, artists>, ...
-    pub oracle_stats: Vec<types::OracleStats>,
+    pub oracle_stats: Vec<OracleStats>,
     /// oracle row -> printing card indices (for oracle-level filters).
     pub oracle_prints: Vec<RoaringBitmap>,
     /// "ever printed in" oracle-row indexes for `in:`.
@@ -181,7 +179,7 @@ pub struct Index {
     /// today as YYYYMMDD (for released:>now / date>now), captured at load.
     pub today: u32,
     /// land-cycle name sets (is:dual etc), loaded from data/land_cycles.json.
-    pub land_cycles: std::collections::HashMap<String, Vec<String>>,
+    pub land_cycles: HashMap<String, Vec<String>>,
 
     // oracle table (otag:)
     /// per-card -> oracle row index
@@ -206,7 +204,7 @@ pub struct Index {
     pub side: crate::prints::SideIdx,
 
     // oracle tags (otag:)
-    pub otags: Vec<types::OTag>,
+    pub otags: Vec<OTag>,
     /// normalized slug -> tag index
     pub otag_slug: HashMap<Box<str>, u32>,
     /// normalized alias -> tag indices
@@ -214,9 +212,9 @@ pub struct Index {
     /// true once oracle-tags.jsonl.gz was loaded
     pub otag_ready: bool,
 
-    pub orders: types::Orders,
+    pub orders: Orders,
     /// Aggregated set rows for /api/sets, sorted by released desc (built in load()).
-    pub sets: Vec<types::SetEntry>,
+    pub sets: Vec<SetEntry>,
     /// Pre-serialized JSON envelope per set for /api/set/{code}, keyed by the
     /// SetEntry.code string offset (built once by load_set_meta — one pass).
     pub set_detail_json: HashMap<u32, Box<str>>,

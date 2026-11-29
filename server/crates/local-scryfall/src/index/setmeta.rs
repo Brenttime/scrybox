@@ -3,13 +3,26 @@
 //! `/api/set/{code}` envelopes — built once at startup, served verbatim.
 
 use super::helpers::str_of;
-use super::types::SetEntry;
-use super::vocab::set_type_code;
+use super::load::log_line;
 use super::Index;
-use crate::api::json_str;
 use roaring::RoaringBitmap;
-use std::collections::{HashMap, HashSet};
+use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
+
+/// One set's merged fields from the vendored sets-meta row.
+struct MetaFields {
+    block: Option<u32>,
+    parent: Option<u32>,
+    icon: Option<u32>,
+    digital: bool,
+    foil_only: bool,
+    nonfoil_only: bool,
+    printed_size: Option<u32>,
+}
+
+/// code -> (block name, rank in vendored block order).
+type BlockOf = HashMap<String, (String, u32)>;
 
 impl Index {
     /// Merge the build-time-vendored Scryfall set metadata into the startup
@@ -22,312 +35,348 @@ impl Index {
     /// blocks stay unknown and `order=block` falls back to the legacy
     /// set_type-grouped ordering.
     pub fn load_set_meta(&mut self, blocks_path: &Path, meta_path: &Path) -> bool {
-        let meta: HashMap<String, Value> = match std::fs::read_to_string(meta_path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-        {
-            Some(v) => v,
-            None => {
-                eprintln!(
-                    "set meta: {} not found — block/parent/icon fields stay empty",
-                    meta_path.display()
-                );
-                return false;
-            }
+        let Some(meta) = read_json_object(meta_path) else {
+            log_line(format_args!(
+                "set meta: {} not found — block/parent/icon fields stay empty",
+                meta_path.display()
+            ));
+            return false;
         };
-        let blocks: Vec<Value> = std::fs::read_to_string(blocks_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.get("blocks").and_then(|b| b.as_array().cloned()))
+        let blocks: Vec<Value> = read_json_object(blocks_path)
+            .and_then(|root| {
+                root.get("blocks")
+                    .and_then(Value::as_array)
+                    .map(|b| b.to_vec())
+            })
             .unwrap_or_default();
 
-        // code -> (block name, rank in vendored block order)
-        let mut block_of: HashMap<String, (String, u32)> = HashMap::new();
-        for (rank, b) in blocks.iter().enumerate() {
-            let name = b
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            if let Some(sets) = b.get("sets").and_then(|v| v.as_array()) {
-                for s in sets {
-                    if let Some(code) = s.get("code").and_then(|v| v.as_str()) {
-                        block_of.insert(code.to_lowercase(), (name.clone(), rank as u32));
-                    }
-                }
-            }
-        }
+        let block_of = build_block_of(&blocks);
+        let str_cache = intern_set_meta_strings(&block_of, &meta, self);
+        self.merge_set_meta_rows(&block_of, &meta, &str_cache);
+        self.build_set_detail_json();
+        self.load_land_cycles(meta_path);
+        self.build_block_and_group_indexes(&block_of);
+        true
+    }
 
-        // Pre-intern every string we might attach (done BEFORE touching
-        // self.sets so no simultaneous &mut borrow of sets + strings occurs).
-        let mut str_cache: HashMap<String, u32> = HashMap::new();
-        {
-            let intern = |s: &str, ix: &mut Index, cache: &mut HashMap<String, u32>| -> u32 {
-                if let Some(&o) = cache.get(s) {
-                    return o;
-                }
-                let o = ix.strings.push(s);
-                cache.insert(s.to_string(), o);
-                o
-            };
-            let mut wanted: Vec<&str> = Vec::new();
-            for (bn, _) in block_of.values() {
-                wanted.push(bn);
-            }
-            for m in meta.values() {
-                for k in ["block", "parent_set", "icon_svg_uri"] {
-                    if let Some(s) = m.get(k).and_then(|v| v.as_str()) {
-                        if !s.is_empty() {
-                            wanted.push(s);
-                        }
-                    }
-                }
-            }
-            for w in wanted {
-                intern(w, self, &mut str_cache);
-            }
-        }
-
-        // Merge pass: index-based loop; read code/meta first, then write the
-        // entry — keeps borrows sequential (interned offsets are cache hits).
+    /// Merge pass over the set rows: read code/meta first, then write the
+    /// entry — keeps borrows sequential (interned offsets are cache hits).
+    fn merge_set_meta_rows(
+        &mut self,
+        block_of: &BlockOf,
+        meta: &HashMap<String, Value>,
+        str_cache: &HashMap<String, u32>,
+    ) {
         for i in 0..self.sets.len() {
             let code = self.s(self.sets[i].code).to_lowercase();
             let blk = block_of
                 .get(&code)
                 .map(|(bn, rank)| (*str_cache.get(bn.as_str()).unwrap_or(&u32::MAX), *rank));
-            let m = meta.get(&code);
-            let meta_block = m
-                .and_then(|m| m.get("block"))
-                .and_then(|v| v.as_str())
-                .and_then(|s| str_cache.get(s).copied());
-            let meta_parent = m
-                .and_then(|m| m.get("parent_set"))
-                .and_then(|v| v.as_str())
-                .and_then(|s| str_cache.get(s).copied());
-            let meta_icon = m
-                .and_then(|m| m.get("icon_svg_uri"))
-                .and_then(|v| v.as_str())
-                .and_then(|s| str_cache.get(s).copied());
-            let (digital, foil_only, nonfoil_only, printed) =
-                m.map_or((false, false, false, None), |m| {
-                    (
-                        m.get("digital").and_then(|v| v.as_bool()).unwrap_or(false),
-                        m.get("foil_only")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false),
-                        m.get("nonfoil_only")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false),
-                        m.get("printed_size")
-                            .and_then(|v| v.as_u64())
-                            .map(|v| v as u32),
-                    )
-                });
+            let mf = meta_fields(meta.get(&code), str_cache);
             let e = &mut self.sets[i];
             if let Some((off, rank)) = blk {
                 e.block = off;
                 e.block_rank = rank;
             } else if e.block == u32::MAX {
-                if let Some(off) = meta_block {
+                if let Some(off) = mf.block {
                     e.block = off;
                 }
             }
-            if let Some(off) = meta_parent {
+            if let Some(off) = mf.parent {
                 e.parent_set = off;
             }
-            if let Some(off) = meta_icon {
+            if let Some(off) = mf.icon {
                 e.icon = off;
             }
-            e.digital = digital;
-            e.foil_only = foil_only;
-            e.nonfoil_only = nonfoil_only;
-            if let Some(ps) = printed {
+            e.digital = mf.digital;
+            e.foil_only = mf.foil_only;
+            e.nonfoil_only = mf.nonfoil_only;
+            if let Some(ps) = mf.printed_size {
                 e.printed_size = ps;
             }
         }
+    }
 
-        // One cached pass: pre-serialize the /api/set/{code} envelopes.
-        // (Collect first, insert after — avoids borrowing self inside the loop.)
+    /// One cached pass: pre-serialize the /api/set/{code} envelopes.
+    /// (Collect first, insert after — avoids borrowing self inside the loop.)
+    fn build_set_detail_json(&mut self) {
         let mut out: Vec<(u32, Box<str>)> = Vec::with_capacity(self.sets.len());
         for e in self.sets.iter() {
-            let s_of = |off: u32| -> Option<String> {
-                if off == u32::MAX {
-                    None
-                } else {
-                    Some(self.s(off).to_string())
-                }
-            };
-            let released = if e.released == 0 {
-                "null".to_string()
-            } else {
-                let d = e.released.to_string();
-                format!("\"{}-{}-{}\"", &d[0..4], &d[4..6], &d[6..8])
-            };
-            let code = self.s(e.code).to_string();
-            let mut body = String::with_capacity(512);
-            body.push_str("{\"object\":\"set\",\"code\":");
-            body.push_str(&crate::api::json_str(&code));
-            body.push_str(",\"name\":");
-            body.push_str(&crate::api::json_str(self.s(e.name)));
-            body.push_str(",\"set_type\":");
-            body.push_str(&crate::api::json_str(self.s(e.set_type)));
-            body.push_str(",\"released_at\":");
-            body.push_str(&released);
-            body.push_str(",\"card_count\":");
-            body.push_str(&e.card_count.to_string());
-            body.push_str(",\"printed_size\":");
-            body.push_str(&if e.printed_size == u32::MAX {
-                "null".into()
-            } else {
-                e.printed_size.to_string()
-            });
-            body.push_str(",\"sample_image\":");
-            body.push_str(&match s_of(e.sample_image) {
-                Some(s) => crate::api::json_str(&s),
-                None => "null".into(),
-            });
-            body.push_str(",\"icon_svg_uri\":");
-            body.push_str(&match s_of(e.icon) {
-                Some(s) => crate::api::json_str(&s),
-                None => "null".into(),
-            });
-            body.push_str(",\"block\":");
-            body.push_str(&match s_of(e.block) {
-                Some(s) => crate::api::json_str(&s),
-                None => "null".into(),
-            });
-            body.push_str(",\"parent_set\":");
-            body.push_str(&match s_of(e.parent_set) {
-                Some(s) => crate::api::json_str(&s),
-                None => "null".into(),
-            });
-            body.push_str(&format!(
-                ",\"digital\":{},\"foil_only\":{},\"nonfoil_only\":{}",
-                e.digital, e.foil_only, e.nonfoil_only
-            ));
-            body.push_str(",\"scryfall_uri\":");
-            body.push_str(&crate::api::json_str(&format!(
-                "https://scryfall.com/sets/{code}"
-            )));
-            body.push_str(",\"search_uri\":");
-            body.push_str(&crate::api::json_str(&format!(
-                "/api/cards/search?q=s%3A{}+include%3Aextras&order=set",
-                code
-            )));
-            body.push_str(&format!(
-                ",\"counts\":{{\"creatures\":{},\"noncreatures\":{},\"lands\":{}}}",
-                e.n_creatures, e.n_noncreatures, e.n_lands
-            ));
-            body.push('}');
+            let body = self.set_envelope(e);
             out.push((e.code, body.into_boxed_str()));
         }
         self.set_detail_json = out.into_iter().collect();
-
-        // land-cycle name sets (is:dual etc.) — same dir as sets-meta
-        if let Some(dir) = meta_path.parent() {
-            let lc = dir.join("land_cycles.json");
-            if let Ok(txt) = std::fs::read_to_string(&lc) {
-                if let Ok(m) =
-                    serde_json::from_str::<std::collections::HashMap<String, Vec<String>>>(&txt)
-                {
-                    self.land_cycles = m;
-                }
-            }
-        }
-
-        // b: (block) and g: (group) printing indexes. b:<block name or any
-        // member set code> -> all printings of all sets in the block; g:<set
-        // code or name> -> printings of the set's release group (self, parent,
-        // siblings sharing a parent, children).
-        {
-            let mut block_bm: HashMap<Box<str>, RoaringBitmap> = HashMap::new();
-            let mut parent_of: HashMap<String, String> = HashMap::new();
-            let mut children_of: HashMap<String, Vec<String>> = HashMap::new();
-            let mut name_of: HashMap<String, String> = HashMap::new();
-            for e in &self.sets {
-                let code = self.s(e.code).to_lowercase();
-                let name = self.s(e.name).to_lowercase();
-                name_of.insert(code.clone(), name);
-                if let Some(ps) = if e.parent_set == u32::MAX {
-                    None
-                } else {
-                    Some(self.s(e.parent_set))
-                } {
-                    let p = ps.to_lowercase();
-                    if !p.is_empty() {
-                        parent_of.insert(code.clone(), p.clone());
-                        children_of.entry(p).or_default().push(code.clone());
-                    }
-                }
-            }
-            for (code, (bname, _rank)) in &block_of {
-                if let Some(bm) = self.set_idx.get(code.as_str()) {
-                    block_bm
-                        .entry(bname.clone().into())
-                        .or_default()
-                        .extend(bm.iter());
-                }
-            }
-            // block membership by member set code too (b:mmq)
-            let mut by_member: Vec<(String, String)> = Vec::new();
-            for (code, (bname, _)) in &block_of {
-                by_member.push((code.clone(), bname.clone()));
-            }
-            for (code, bname) in by_member {
-                if let Some(bm) = block_bm.get(bname.as_str()) {
-                    block_bm.insert(code.into(), bm.clone());
-                }
-            }
-            // parser lowercases filter values, so expose case-insensitive
-            // block-name keys too (b:Urza and b:urza both resolve).
-            let name_keys: Vec<String> = block_bm.keys().map(|k| k.to_string()).collect();
-            for k in name_keys {
-                let lk = k.to_lowercase();
-                if lk != k {
-                    if let Some(bm) = block_bm.get(k.as_str()) {
-                        block_bm.insert(lk.into(), bm.clone());
-                    }
-                }
-            }
-            self.block_idx = block_bm;
-
-            // set-name -> block-name map for the b: member-set fallback
-            // (b:legacy matches set "Urza's Legacy" -> block "Urza").
-            let mut sn: HashMap<Box<str>, Box<str>> = HashMap::new();
-            for i in 0..self.sets.len() {
-                let e = &self.sets[i];
-                if e.block != u32::MAX {
-                    let name = self.s(e.name).to_lowercase();
-                    let blk = self.s(e.block).to_lowercase();
-                    sn.entry(name.into()).or_insert(blk.into());
-                }
-            }
-            self.block_setname = sn;
-
-            let mut group_bm: HashMap<Box<str>, RoaringBitmap> = HashMap::new();
-            let codes: Vec<String> = name_of.keys().cloned().collect();
-            for code in codes {
-                let mut members: Vec<String> = vec![code.clone()];
-                if let Some(p) = parent_of.get(&code) {
-                    members.push(p.clone());
-                    if let Some(sibs) = children_of.get(p) {
-                        members.extend(sibs.iter().cloned());
-                    }
-                }
-                if let Some(kids) = children_of.get(&code) {
-                    members.extend(kids.iter().cloned());
-                }
-                let mut bm = RoaringBitmap::new();
-                for m in members.iter().filter_map(|c| self.set_idx.get(c.as_str())) {
-                    bm.extend(m.iter());
-                }
-                if let Some(name) = name_of.get(&code) {
-                    group_bm.insert(name.clone().into(), bm.clone());
-                }
-                group_bm.insert(code.into(), bm);
-            }
-            self.group_idx = group_bm;
-        }
-        true
     }
+
+    /// The `/api/set/{code}` JSON envelope for one set row.
+    fn set_envelope(&self, e: &super::types::SetEntry) -> String {
+        let s_of = |off: u32| -> Option<String> {
+            if off == u32::MAX {
+                None
+            } else {
+                Some(self.s(off).to_string())
+            }
+        };
+        let json_opt = |s: Option<String>| -> String {
+            match s {
+                Some(s) => crate::api::json_str(&s),
+                None => "null".into(),
+            }
+        };
+        let code = self.s(e.code).to_string();
+        let mut body = String::with_capacity(512);
+        body.push_str("{\"object\":\"set\",\"code\":");
+        body.push_str(&crate::api::json_str(&code));
+        body.push_str(",\"name\":");
+        body.push_str(&crate::api::json_str(self.s(e.name)));
+        body.push_str(",\"set_type\":");
+        body.push_str(&crate::api::json_str(self.s(e.set_type)));
+        body.push_str(",\"released_at\":");
+        body.push_str(&released_at_json(e.released));
+        body.push_str(",\"card_count\":");
+        body.push_str(&e.card_count.to_string());
+        body.push_str(",\"printed_size\":");
+        body.push_str(&if e.printed_size == u32::MAX {
+            "null".into()
+        } else {
+            e.printed_size.to_string()
+        });
+        body.push_str(",\"sample_image\":");
+        body.push_str(&json_opt(s_of(e.sample_image)));
+        body.push_str(",\"icon_svg_uri\":");
+        body.push_str(&json_opt(s_of(e.icon)));
+        body.push_str(",\"block\":");
+        body.push_str(&json_opt(s_of(e.block)));
+        body.push_str(",\"parent_set\":");
+        body.push_str(&json_opt(s_of(e.parent_set)));
+        body.push_str(&format!(
+            ",\"digital\":{},\"foil_only\":{},\"nonfoil_only\":{}",
+            e.digital, e.foil_only, e.nonfoil_only
+        ));
+        body.push_str(",\"scryfall_uri\":");
+        body.push_str(&crate::api::json_str(&format!(
+            "https://scryfall.com/sets/{code}"
+        )));
+        body.push_str(",\"search_uri\":");
+        body.push_str(&crate::api::json_str(&format!(
+            "/api/cards/search?q=s%3A{code}+include%3Aextras&order=set"
+        )));
+        body.push_str(&format!(
+            ",\"counts\":{{\"creatures\":{},\"noncreatures\":{},\"lands\":{}}}",
+            e.n_creatures, e.n_noncreatures, e.n_lands
+        ));
+        body.push('}');
+        body
+    }
+
+    /// land-cycle name sets (is:dual etc.) — same dir as sets-meta.
+    fn load_land_cycles(&mut self, meta_path: &Path) {
+        let Some(dir) = meta_path.parent() else {
+            return;
+        };
+        let Ok(txt) = std::fs::read_to_string(dir.join("land_cycles.json")) else {
+            return;
+        };
+        if let Ok(m) = serde_json::from_str::<HashMap<String, Vec<String>>>(&txt) {
+            self.land_cycles = m;
+        }
+    }
+
+    /// b: (block) and g: (group) printing indexes. b:<block name or any
+    /// member set code> -> all printings of all sets in the block; g:<set
+    /// code or name> -> printings of the set's release group (self, parent,
+    /// siblings sharing a parent, children).
+    fn build_block_and_group_indexes(&mut self, block_of: &BlockOf) {
+        let mut parent_of: HashMap<String, String> = HashMap::new();
+        let mut children_of: HashMap<String, Vec<String>> = HashMap::new();
+        let mut name_of: HashMap<String, String> = HashMap::new();
+        for e in &self.sets {
+            let code = self.s(e.code).to_lowercase();
+            let name = self.s(e.name).to_lowercase();
+            name_of.insert(code.clone(), name);
+            let Some(ps) = (e.parent_set != u32::MAX).then(|| self.s(e.parent_set)) else {
+                continue;
+            };
+            let p = ps.to_lowercase();
+            if p.is_empty() {
+                continue;
+            }
+            parent_of.insert(code.clone(), p.clone());
+            children_of.entry(p).or_default().push(code.clone());
+        }
+        self.block_idx = self.build_block_index(block_of);
+        self.block_setname = self.build_block_setname_map();
+        self.group_idx = self.build_group_index(&name_of, &parent_of, &children_of);
+    }
+
+    /// b: index keyed by block name, member set code and lowercase alias.
+    fn build_block_index(&mut self, block_of: &BlockOf) -> HashMap<Box<str>, RoaringBitmap> {
+        let mut block_bm: HashMap<Box<str>, RoaringBitmap> = HashMap::new();
+        for (code, (bname, _rank)) in block_of {
+            if let Some(bm) = self.set_idx.get(code.as_str()) {
+                block_bm
+                    .entry(bname.clone().into())
+                    .or_default()
+                    .extend(bm.iter());
+            }
+        }
+        // block membership by member set code too (b:mmq)
+        let by_member: Vec<(String, String)> = block_of
+            .iter()
+            .map(|(code, (bname, _))| (code.clone(), bname.clone()))
+            .collect();
+        for (code, bname) in by_member {
+            if let Some(bm) = block_bm.get(bname.as_str()) {
+                block_bm.insert(code.into(), bm.clone());
+            }
+        }
+        // parser lowercases filter values, so expose case-insensitive
+        // block-name keys too (b:Urza and b:urza both resolve).
+        let name_keys: Vec<String> = block_bm.keys().map(|k| k.to_string()).collect();
+        for k in name_keys {
+            let lk = k.to_lowercase();
+            if lk != k {
+                if let Some(bm) = block_bm.get(k.as_str()) {
+                    block_bm.insert(lk.into(), bm.clone());
+                }
+            }
+        }
+        block_bm
+    }
+
+    /// set-name -> block-name map for the b: member-set fallback
+    /// (b:legacy matches set "Urza's Legacy" -> block "Urza").
+    fn build_block_setname_map(&self) -> HashMap<Box<str>, Box<str>> {
+        let mut sn: HashMap<Box<str>, Box<str>> = HashMap::new();
+        for e in &self.sets {
+            if e.block == u32::MAX {
+                continue;
+            }
+            let name = self.s(e.name).to_lowercase();
+            let blk = self.s(e.block).to_lowercase();
+            sn.entry(name.into()).or_insert(blk.into());
+        }
+        sn
+    }
+
+    /// g: index keyed by set code and set name for every release group.
+    fn build_group_index(
+        &self,
+        name_of: &HashMap<String, String>,
+        parent_of: &HashMap<String, String>,
+        children_of: &HashMap<String, Vec<String>>,
+    ) -> HashMap<Box<str>, RoaringBitmap> {
+        let mut group_bm: HashMap<Box<str>, RoaringBitmap> = HashMap::new();
+        for code in name_of.keys() {
+            let mut members: Vec<String> = vec![code.clone()];
+            if let Some(p) = parent_of.get(code) {
+                members.push(p.clone());
+                if let Some(sibs) = children_of.get(p) {
+                    members.extend(sibs.iter().cloned());
+                }
+            }
+            if let Some(kids) = children_of.get(code) {
+                members.extend(kids.iter().cloned());
+            }
+            let mut bm = RoaringBitmap::new();
+            for m in members.iter().filter_map(|c| self.set_idx.get(c.as_str())) {
+                bm.extend(m.iter());
+            }
+            if let Some(name) = name_of.get(code) {
+                group_bm.insert(name.clone().into(), bm.clone());
+            }
+            group_bm.insert(code.as_str().into(), bm);
+        }
+        group_bm
+    }
+}
+
+/// Parse a JSON object file; None when missing or malformed.
+fn read_json_object(path: &Path) -> Option<HashMap<String, Value>> {
+    let s = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
+/// code -> (block name, rank in vendored block order) from blocks.json.
+fn build_block_of(blocks: &[Value]) -> BlockOf {
+    let mut block_of: BlockOf = HashMap::new();
+    for (rank, b) in blocks.iter().enumerate() {
+        let name = str_of(b, "name").to_string();
+        let Some(sets) = b.get("sets").and_then(Value::as_array) else {
+            continue;
+        };
+        for s in sets {
+            if let Some(code) = s.get("code").and_then(Value::as_str) {
+                block_of.insert(
+                    code.to_lowercase(),
+                    (name.clone(), u32::try_from(rank).unwrap_or(u32::MAX)),
+                );
+            }
+        }
+    }
+    block_of
+}
+
+/// Pre-intern every string we might attach (done BEFORE touching self.sets
+/// so no simultaneous &mut borrow of sets + strings occurs).
+fn intern_set_meta_strings(
+    block_of: &BlockOf,
+    meta: &HashMap<String, Value>,
+    ix: &mut Index,
+) -> HashMap<String, u32> {
+    let mut cache: HashMap<String, u32> = HashMap::new();
+    let mut wanted: Vec<&str> = Vec::new();
+    for (bn, _) in block_of.values() {
+        wanted.push(bn);
+    }
+    for m in meta.values() {
+        for k in ["block", "parent_set", "icon_svg_uri"] {
+            let s = str_of(m, k);
+            if !s.is_empty() {
+                wanted.push(s);
+            }
+        }
+    }
+    for w in wanted {
+        if !cache.contains_key(w) {
+            let o = ix.strings.push(w);
+            cache.insert(w.to_string(), o);
+        }
+    }
+    cache
+}
+
+/// One set row's merged fields (string offsets via the intern cache).
+fn meta_fields(m: Option<&Value>, str_cache: &HashMap<String, u32>) -> MetaFields {
+    let cached = |key: &str| -> Option<u32> {
+        m.and_then(|m| m.get(key))
+            .and_then(Value::as_str)
+            .and_then(|s| str_cache.get(s).copied())
+    };
+    let flag = |key: &str| -> bool {
+        m.and_then(|m| m.get(key))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    MetaFields {
+        block: cached("block"),
+        parent: cached("parent_set"),
+        icon: cached("icon_svg_uri"),
+        digital: flag("digital"),
+        foil_only: flag("foil_only"),
+        nonfoil_only: flag("nonfoil_only"),
+        printed_size: m
+            .and_then(|m| m.get("printed_size"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok()),
+    }
+}
+
+/// released_at rendering for the envelope (null for unknown).
+fn released_at_json(released: u32) -> String {
+    if released == 0 {
+        return "null".to_string();
+    }
+    let d = released.to_string();
+    format!("\"{}-{}-{}\"", &d[0..4], &d[4..6], &d[6..8])
 }

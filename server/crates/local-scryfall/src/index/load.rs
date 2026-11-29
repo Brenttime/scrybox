@@ -22,14 +22,15 @@ use super::vocab::{
 };
 use super::{Index, CARD_CAP_GUESS};
 use flate2::read::GzDecoder;
-use rayon::iter::IntoParallelIterator;
 use rayon::iter::IntoParallelRefIterator;
 use rayon::iter::ParallelIterator;
+use rayon::iter::{IndexedParallelIterator, IntoParallelIterator};
 use roaring::RoaringBitmap;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
+use std::mem::size_of;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -95,7 +96,12 @@ impl Index {
             let chunk = read_chunk(&mut reader);
             source_bytes += chunk.bytes;
             let tp = Instant::now();
-            let parsed: Vec<RawC> = chunk.lines.par_iter().filter_map(parse_line).collect();
+            let parsed: Vec<RawC> = chunk
+                .lines
+                .par_iter()
+                .map(String::as_str)
+                .filter_map(parse_line)
+                .collect();
             parse_dur += tp.elapsed();
             // intern each parsed chunk immediately: the build never holds
             // more than one chunk of parse intermediates (streaming build).
@@ -114,7 +120,7 @@ impl Index {
                     set_name_lc,
                     mana_norm,
                     pip,
-                    intern_table,
+                    &mut intern_table,
                     strings,
                     r,
                 );
@@ -175,7 +181,7 @@ impl Index {
             .chain(self.keyword_tokens.iter())
             .map(|(k, v)| k.len() + 48 + v.serialized_size())
             .sum();
-        (jsons + strs + toks + std::mem::size_of::<Card>() * self.cards.len()) / (1 << 20)
+        (jsons + strs + toks + size_of::<Card>() * self.cards.len()) / (1 << 20)
     }
 }
 
@@ -184,7 +190,7 @@ impl Index {
 /// sits outside the lane's editable set (an out-of-lane sweep reverted the
 /// tracing dep once and broke the build), and the standalone bin has no
 /// subscriber, so `tracing::info!` would render nothing there.
-fn log_line(args: std::fmt::Arguments<'_>) {
+pub(crate) fn log_line(args: std::fmt::Arguments<'_>) {
     use std::io::Write;
     // Best-effort: a failed stderr write during boot must not abort startup.
     std::io::stderr()
@@ -482,7 +488,7 @@ impl Index {
             illus_seen[r].insert(c.illustration);
         }
         for (i, c) in self.cards.iter().enumerate() {
-            let r = self.card_oracle[i] as u32;
+            let r = self.card_oracle[i];
             index_oracle_membership(
                 &self.strings[c.set as usize],
                 &self.strings[c.set_type as usize],
@@ -515,11 +521,7 @@ impl Index {
         for r in 0..n_or {
             let mut rows: Vec<u32> = self.oracle_prints[r].iter().collect();
             if rows.len() <= 1 {
-                if let Some(&i) = rows.first() {
-                    if self.cards[i as usize].flags & F_PREVIEW != 0 {
-                        self.cards[i as usize].new_flags |= NEW_PREVIEW;
-                    }
-                }
+                self.assign_singleton_preview_flag(rows.first().copied());
                 continue;
             }
             rows.sort_unstable_by_key(|&i| (self.cards[i as usize].released, i));
@@ -558,6 +560,14 @@ impl Index {
         }
     }
 
+    /// A single-printing oracle keeps the other `new:` bits at 0 but still
+    /// earns NEW_PREVIEW when it is a preview print.
+    fn assign_singleton_preview_flag(&mut self, card: Option<u32>) {
+        if let Some(i) = card.filter(|&i| self.cards[i as usize].flags & F_PREVIEW != 0) {
+            self.cards[i as usize].new_flags |= NEW_PREVIEW;
+        }
+    }
+
     /// Prefix table sorted by lowercased name.
     fn build_prefix_table(&mut self) {
         let n = self.cards.len();
@@ -586,12 +596,15 @@ impl Index {
 
     /// 4. membership bitmaps (colours, rarity, enums, formats).
     fn build_membership_bitmaps(&mut self) {
-        for (i, c) in self.cards.iter().enumerate() {
-            let i = i as u32;
+        // index loop: the helpers need &mut self, so the card is copied out
+        // (Card is #[repr(C)] POD / Copy) instead of borrowed from self.cards.
+        for i in 0..self.cards.len() {
+            let c = self.cards[i];
+            let i = u32::try_from(i).unwrap_or(u32::MAX);
             self.universe.insert(i);
-            insert_colour_buckets(self, i, c);
-            insert_enum_indexes(self, i, c);
-            insert_format_indexes(self, i, c);
+            insert_colour_buckets(self, i, &c);
+            insert_enum_indexes(self, i, &c);
+            insert_format_indexes(self, i, &c);
         }
     }
 
@@ -1136,10 +1149,17 @@ fn insert_enum_indexes(ix: &mut Index, i: u32, c: &Card) {
 /// Format legality bitmaps for one printing.
 fn insert_format_indexes(ix: &mut Index, i: u32, c: &Card) {
     for fi in 0..NFORMATS {
-        match ((c.legal >> (fi as u32 * 2)) & 3) as u32 {
-            L_LEGAL => ix.format_legal[fi].insert(i),
-            L_BANNED => ix.format_banned[fi].insert(i),
-            L_RESTRICTED => ix.format_restricted[fi].insert(i),
+        let code = ((c.legal >> (u32::try_from(fi).unwrap_or(0) * 2)) & 3) as u32;
+        match code {
+            L_LEGAL => {
+                ix.format_legal[fi].insert(i);
+            }
+            L_BANNED => {
+                ix.format_banned[fi].insert(i);
+            }
+            L_RESTRICTED => {
+                ix.format_restricted[fi].insert(i);
+            }
             _ => {}
         }
     }
