@@ -119,8 +119,11 @@ pub(crate) fn mp_client() -> &'static MpClient {
 /// `mp_connector`, but trusting no roots so the client still builds and
 /// every handshake fails UnknownIssuer at request time.
 fn mp_client_with_zero_roots() -> MpClient {
-    let config = hyper_rustls::rustls::ClientConfig::builder()
-        .with_root_certificates(hyper_rustls::rustls::RootCertStore::empty())
+    // INFALLIBLE: an empty trust store has nothing to parse and the
+    // default verifier accepts it — ClientConfig::builder() only fails on
+    // malformed roots/ciphers, neither of which is supplied here.
+    let config = tokio_rustls::rustls::ClientConfig::builder()
+        .with_root_certificates(tokio_rustls::rustls::RootCertStore::empty())
         .with_no_client_auth();
     let https = HttpsConnector::from((HttpConnector::new(), Arc::new(config)));
     mp_client_with(https)

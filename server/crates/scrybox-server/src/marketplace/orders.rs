@@ -376,7 +376,11 @@ fn preview_resolve_pairs(bulk: &BulkOut, uniq: &[OrderLine]) -> Vec<Map<String, 
 
 /// One resolved row: card fields win, the order line back-fills name,
 /// set/number, quantity, foil, condition and price.
-fn preview_row(card: &Value, line: &OrderLine, idv: Option<&Value>) -> Map<String, Value> {
+fn preview_row(
+    card: &Map<String, Value>,
+    line: &OrderLine,
+    idv: Option<&Value>,
+) -> Map<String, Value> {
     let mut r = Map::new();
     r.insert("card_id".into(), idv.cloned().unwrap_or(Value::Null));
     r.insert(
@@ -1020,7 +1024,7 @@ fn hydration_planned(
         return None;
     }
     Some(match hydration.resolved.iter().find(|(i, _)| *i == index) {
-        Some((_, ResolvedAdd::Ready(pp))) => Planned::Ready((**pp).clone()),
+        Some((_, ResolvedAdd::Ready(pp))) => Planned::Ready(Box::new((**pp).clone())),
         Some((_, ResolvedAdd::Reject(msg))) => Planned::Reject(msg.clone()),
         None => Planned::Reject("Failed to add card".into()),
     })

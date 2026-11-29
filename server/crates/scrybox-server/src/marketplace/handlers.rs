@@ -614,7 +614,7 @@ fn add_ok_json(parsed: &ParsedOrder, result: AddResult) -> Response {
 /// decides to forward; same helper shape as the Secret Lair twins).
 async fn replay_post(st: AppState, headers: &HeaderMap, path: &str, body: &Value) -> Response {
     let mut rb = Request::builder().method(Method::POST).uri(path);
-    for (k, v) in &headers {
+    for (k, v) in headers {
         if k != axum::http::header::CONTENT_LENGTH {
             rb = rb.header(k, v);
         }
