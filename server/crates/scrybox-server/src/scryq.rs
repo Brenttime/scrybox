@@ -90,7 +90,7 @@ pub const TYPE_WORDS: &[&str] = &[
     "battle", "legendary", "basic", "snow", "tribal", "kindred", "world", "ongoing",
     "basic-land", "conspiracy", "plane", "phenomenon", "scheme", "vanguard", "dungeon",
 ];
-/// oracleTags.js LOCAL_COLLECTION_OPERATORS.
+/// `oracleTags.js` `LOCAL_COLLECTION_OPERATORS`.
 const LOCAL_COLLECTION_OPERATORS: &[&str] = &[
     "color", "identity", "rarity", "lang", "mv", "otag",
     "include", "unique", "order", "sort", "direction", "prefer", "display",
@@ -210,6 +210,7 @@ pub fn js_parse_int(s: &str) -> Option<f64> {
 
 /// Numeric value of a radix-prefixed integer literal ("0x…", "0o…", "0b…").
 /// `None` = no radix prefix; `Some(None)` = malformed (NaN in JS).
+#[expect(clippy::option_option, reason = "the two-level Option is the JS distinction between 'not a radix literal' and 'malformed radix literal' — a dedicated enum would obscure the caller's match")]
 fn radix_prefixed_number(lower: &str) -> Option<Option<f64>> {
     for (prefix, radix) in [("0x", 16u32), ("0o", 8u32), ("0b", 2u32)] {
         let Some(digits) = lower.strip_prefix(prefix) else {
@@ -749,7 +750,7 @@ fn mv_match(p: &mut Vec<Sql>, leaf: &OpLeaf) -> String {
     if v == "even" || v == "odd" {
         let sql = format!(
             "cc.cmc IS NOT NULL AND CAST(cc.cmc AS REAL) = CAST(cc.cmc AS INTEGER) AND CAST(cc.cmc AS INTEGER) % 2 = {}",
-            if v == "even" { 0 } else { 1 }
+            u8::from(v == "even")
         );
         return if leaf.cmp == "!=" { format!("(cc.cmc IS NOT NULL AND NOT ({sql}))") } else { format!("({sql})") };
     }

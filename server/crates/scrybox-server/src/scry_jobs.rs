@@ -3,7 +3,7 @@
 //! sweep) from `backend/src/scryfallApi.js`, plus the server.js timer
 //! schedule. Gated by `RUST_JOBS=scryfall`; when a job is enabled here the
 //! Node twin in the test container is disabled via
-//! SCRYBOX_DISABLE_SETS_REFRESH / SCRYBOX_DISABLE_PRICE_SWEEP (server.js).
+//! `SCRYBOX_DISABLE_SETS_REFRESH` / `SCRYBOX_DISABLE_PRICE_SWEEP` (`server.js`).
 
 use std::collections::HashMap;
 
@@ -249,10 +249,10 @@ fn normalize_items(batch: &[Value]) -> Vec<Map<String, Value>> {
         .collect()
 }
 
-/// Node's pairing: byKey is keyed from the REQUEST rows (id:/sn:/n:), and
+/// Node's pairing: `byKey` is keyed from the REQUEST rows (`id:`/`sn:`/`n:`), and
 /// each response card resolves its row through the same fallback chain —
-/// id:, then sn: (norm set|number), then n: (norm name). Yields the
-/// (row, price_trend) arguments Node hands to recordPrice.
+/// `id:`, then `sn:` (norm set|number), then `n:` (norm name). Yields the
+/// (`row`, `price_trend`) arguments Node hands to `recordPrice`.
 fn paired_rows(chunk: &[SweepRow], batch: &[Value], fresh: &[Map<String, Value>]) -> Vec<(SweepRow, f64)> {
     let mut by_key: Vec<(String, &SweepRow)> = Vec::new();
     for row in chunk {
@@ -390,8 +390,8 @@ fn write_sweep_autocommits(
 }
 
 /// Write phase, cj L3 grouped shape. One BEGIN IMMEDIATE … COMMIT
-/// (Node's db.withTransaction verb) per write_tx_rows priced rows:
-/// the chunk's card_cache UPSERTs + its recordPrice rows land
+/// (Node's `db.withTransaction` verb) per write_tx_rows priced rows:
+/// the chunk's card_cache `UPSERTs` + its `recordPrice` rows land
 /// atomically, so ~20k row autocommits — each firing the
 /// stats/collection revision triggers — collapse to ceil(n/chunk)
 /// commits. Final DB state is identical to the autocommit path

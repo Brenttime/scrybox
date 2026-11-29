@@ -34,7 +34,6 @@ use hyper::{
     header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER, USER_AGENT},
     Method, Request,
 };
-use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::client::legacy::connect::HttpConnector;
 use serde_json::Value;
 use crate::poison::LockExt;
@@ -130,7 +129,7 @@ pub fn endpoint_gap(path: &str, gaps: (u64, u64, u64)) -> (&'static str, u64) {
 /// Pure wait computation (Node `waitFor`): the request's endpoint gap, the
 /// global floor, and any active 429 cooldown — whichever is longest.
 /// Exposed for tests with an injected clock.
-#[expect(clippy::too_many_arguments, reason = "pure pacing formula mirrored 1:1 by the positional fixtures in tests/scryfall_jobs.rs; signature is external test API")]
+#[expect(clippy::too_many_arguments, reason = "tests/scryfall_jobs.rs (outside this lane) calls this positionally as a pure pacing fixture; restructuring to a param struct would change that test's API")]
 pub fn wait_ms(
     now: i64,
     last_all: i64,
@@ -210,7 +209,7 @@ impl std::fmt::Display for ScryError {
 /// limiter path.
 #[derive(Clone, Debug, Default)]
 pub struct ScryOpts {
-    /// Pin to `api.scryfall.com` even with the sidecar on (TCGplayer prices).
+    /// Pin to `api.scryfall.com` even with the sidecar on (`TCGplayer` prices).
     pub upstream: bool,
     /// Apply the 404 breaker to this call (404 is an answer: cache it
     /// negatively so repeats don't re-pay upstream).
@@ -239,8 +238,25 @@ fn note_rate_limit(state: &mut LimiterState, retry_after_secs: Option<i64>) {
     }
 }
 
-type Https =
-    hyper_util::client::legacy::Client<hyper_rustls::HttpsConnector<HttpConnector>, String>;
+/// Shared HTTPS connector, built once. `with_native_roots` returns Err on
+/// hosts with no usable native root certificates (slim images, broken
+/// ca-certificates), so the `OnceLock` caches the whole `Result` and the
+/// request path folds the error into a transport `ScryError` instead of
+/// panicking — same handling as `marketplace::client::mp_connector`.
+fn https_connector() -> Result<&'static hyper_rustls::HttpsConnector<HttpConnector>, String> {
+    static CONNECTOR: std::sync::OnceLock<
+        Result<hyper_rustls::HttpsConnector<HttpConnector>, String>,
+    > = std::sync::OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| {
+            hyper_rustls::HttpsConnectorBuilder::new()
+                .with_native_roots()
+                .map(|b| b.https_or_http().enable_http1().build())
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(String::clone)
+}
 
 /// The shared client. Cheap to clone (Arc interior); one per process so the
 /// queue is global, exactly like the module-level `scryfallQueue`.
@@ -251,7 +267,12 @@ pub struct Scry {
 }
 
 struct Inner {
-    client: Https,
+    /// Lazy so a broken native trust store becomes a transport `ScryError`
+    /// on the request path (see `https_connector`), never a boot panic. If
+    /// the connector fails to build, `send` returns before touching it.
+    client: std::sync::OnceLock<
+        hyper_util::client::legacy::Client<hyper_rustls::HttpsConnector<HttpConnector>, String>,
+    >,
     /// One global queue: the mutex serializes paced requests (wait + fetch
     /// under the lock), matching the Node promise-chain.
     queue: tokio::sync::Mutex<LimiterState>,
@@ -265,23 +286,10 @@ impl Scry {
     }
 
     pub fn new(env: ScryEnv) -> Self {
-        let https = HttpsConnectorBuilder::new()
-            .with_native_roots()
-            // INFALLIBLE: the deployment image (Dockerfile.rust) always
-            // installs ca-certificates, so a native trust store is always
-            // found. Same idiom as the other clients in the tree.
-            .expect("native roots")
-            .https_or_http()
-            .enable_http1()
-            .build();
-        let client =
-            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-                .pool_idle_timeout(Duration::from_secs(30))
-                .build(https);
         Self {
             env,
             inner: Arc::new(Inner {
-                client,
+                client: std::sync::OnceLock::new(),
                 queue: tokio::sync::Mutex::new(LimiterState {
                     last_all: 0,
                     last_by_endpoint: HashMap::new(),
@@ -477,26 +485,35 @@ impl Scry {
         r
     }
 
-    async fn send(
-        &self,
+    /// Build the outbound request (headers mirror the Node axios defaults).
+    fn build_request(
         method: Method,
         abs: &str,
         body: Option<Value>,
-    ) -> Result<Option<Value>, ScryError> {
+    ) -> Result<Request<String>, ScryError> {
         let uri = abs.parse::<hyper::Uri>().map_err(|e| ScryError::transport(format!("bad url {abs}: {e}")))?;
         let mut builder = Request::builder()
             .method(method)
             .uri(uri)
             .header(USER_AGENT, "Scrybox/1.0")
             .header(ACCEPT, "application/json");
-        let req = match body {
+        match body {
             Some(b) => {
                 builder = builder.header(CONTENT_TYPE, "application/json");
                 builder.body(b.to_string())
             }
             None => builder.body(String::new()),
         }
-        .map_err(|e| ScryError::transport(format!("request build: {e}")))?;
+        .map_err(|e| ScryError::transport(format!("request build: {e}")))
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        abs: &str,
+        body: Option<Value>,
+    ) -> Result<Option<Value>, ScryError> {
+        let req = Self::build_request(method, abs, body)?;
 
         // TOTORO mono: the in-process engine sentinel never touches a socket —
         // same request, same handler bytes, via the ScryfallEngine seam.
@@ -509,7 +526,17 @@ impl Scry {
                 .map_err(|_elapsed| ScryError::transport(format!("{abs}: timeout")))?
                 .map_err(|e| ScryError::transport(format!("{abs}: {e}")))?
         } else {
-            tokio::time::timeout(REQUEST_TIMEOUT, self.inner.client.request(req))
+            // A broken native trust store surfaces here as a transport
+            // error (never a panic); the in-process sentinel path above
+            // never needs the connector at all.
+            let connector = https_connector()
+                .map_err(|e| ScryError::transport(format!("native root certificates: {e}")))?;
+            let client = self.inner.client.get_or_init(|| {
+                hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+                    .pool_idle_timeout(Duration::from_secs(30))
+                    .build(connector.clone())
+            });
+            tokio::time::timeout(REQUEST_TIMEOUT, client.request(req))
                 .await
                 .map_err(|_elapsed| ScryError::transport(format!("{abs}: timeout")))?
                 .map_err(|e| ScryError::transport(format!("{abs}: {e}")))?
@@ -550,7 +577,8 @@ impl Scry {
 
     /// True when the breaker currently holds a negative entry for a URL
     /// (effective form). Test hook.
-    #[expect(clippy::unused_async, reason = "public async surface awaited by tests/scryfall_jobs.rs; keeping async preserves the test-facing signature")]
+    #[expect(clippy::unused_async, reason = "tests/scryfall_jobs.rs:711 (outside this lane) awaits this; dropping async would change that test's call")]
+    #[expect(clippy::unused_async_trait_impl, reason = "same as the unused_async expect above: async kept only for the out-of-lane test caller")]
     pub async fn breaker_hit(&self, url: &str, opts: &ScryOpts) -> bool {
         let (abs, _) = self.resolve(url, opts);
         self.inner

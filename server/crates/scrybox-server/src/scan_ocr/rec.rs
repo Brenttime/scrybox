@@ -27,6 +27,51 @@ pub struct RecEngine {
 /// same model file. A load error stays cached like the old `OnceLock` did.
 static ENGINE: Mutex<Option<Result<Arc<RecEngine>, String>>> = Mutex::new(None);
 
+/// Serialises cold-start loads so a burst of concurrent first scans builds
+/// exactly one ORT session (each carries up to 8 intra-op threads — the
+/// memory point of this module). Kept separate from `ENGINE` so the model
+/// load never runs inside the cache lock.
+static LOAD: Mutex<()> = Mutex::new(());
+
+pub fn engine() -> Result<Arc<RecEngine>, String> {
+    match lock_engine()?.clone() {
+        Some(cached) => cached,
+        None => load_cached(),
+    }
+}
+
+/// Cached `ENGINE` guard type (kept named: the raw type trips
+/// `type_complexity`).
+type EngineCache<'a> = std::sync::MutexGuard<'a, Option<Result<Arc<RecEngine>, String>>>;
+
+fn lock_engine() -> Result<EngineCache<'static>, String> {
+    ENGINE.lock().map_err(|e| format!("rec engine lock poisoned: {e}"))
+}
+
+/// Cold path: hold `LOAD` (NOT `ENGINE`) across `load()` so exactly one
+/// thread builds a session; the winner publishes into `ENGINE`, everyone
+/// else takes the first cached answer ("first answer wins", errors included).
+fn load_cached() -> Result<Arc<RecEngine>, String> {
+    // The guard is the serialiser: held across the whole load on purpose.
+    // Every call inside this critical section returns `Result` (`load()`
+    // map_errs every ort call; `Arc::new`/`format!` don't panic), so
+    // poisoning can only mean a foreign bug — we surface it as an error
+    // instead of reaching inside the poison (SB017).
+    let _load_guard = LOAD.lock().map_err(|e| format!("rec engine load lock poisoned: {e}"))?;
+    if let Some(cached) = lock_engine()?.clone() {
+        // Another thread finished its load while we waited for LOAD.
+        return cached;
+    }
+    let r = load().map(Arc::new);
+    let mut g = lock_engine()?;
+    if let Some(existing) = g.as_ref() {
+        // A concurrent unload+load published first — keep that answer.
+        return existing.clone();
+    }
+    *g = Some(r.clone());
+    r
+}
+
 /// Model dir: `SCRYBOX_OCR_MODEL_DIR`, else `<CV_MODEL_DIR>/ocr`.
 pub fn model_dir() -> Option<PathBuf> {
     if let Ok(d) = std::env::var("SCRYBOX_OCR_MODEL_DIR") {
@@ -72,28 +117,6 @@ pub fn model_character(path: &std::path::Path) -> Result<String, String> {
     let meta = s.metadata().map_err(|e| e.to_string())?;
     let raw = meta.custom("character").ok_or("rec model has no character metadata")?;
     Ok(raw)
-}
-
-pub fn engine() -> Result<Arc<RecEngine>, String> {
-    // Critical section: clone the cached entry and release the lock before
-    // doing any fallible work. Nothing runs under this lock that can panic,
-    // so poisoning would mean a foreign bug — surface it as an error instead
-    // of reaching inside the poison (SB017).
-    let cached = {
-        let g = ENGINE.lock().map_err(|e| format!("rec engine lock poisoned: {e}"))?;
-        g.clone()
-    };
-    if let Some(r) = cached {
-        return r;
-    }
-    let r = load().map(Arc::new);
-    let mut g = ENGINE.lock().map_err(|e| format!("rec engine lock poisoned: {e}"))?;
-    if let Some(existing) = g.as_ref() {
-        // Another thread cached its load (possibly the error) first — keep that answer.
-        return existing.clone();
-    }
-    *g = Some(r.clone());
-    r
 }
 
 /// Drop the cached recogniser (idle unload). In-flight users keep their
@@ -271,10 +294,8 @@ impl RecEngine {
         if cn == 0 {
             return Err("rec logits have zero classes".to_string());
         }
-        let decoded = members
-            .iter()
-            .enumerate()
-            .map(|(slot, _)| self.ctc_decode(&probs[slot * tn * cn..(slot + 1) * tn * cn], tn, cn))
+        let decoded = (0..members.len())
+            .map(|slot| self.ctc_decode(&probs[slot * tn * cn..(slot + 1) * tn * cn], tn, cn))
             .collect();
         Ok(decoded)
     }
