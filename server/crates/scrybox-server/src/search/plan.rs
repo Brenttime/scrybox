@@ -6,8 +6,7 @@ use serde_json::{Map, Value};
 use crate::collq;
 use crate::util::js_parse_int;
 
-#[expect(clippy::wildcard_imports, reason = "shared module-internal language helpers")]
-use super::lang::*;
+use super::lang::{lang_codes, to_name};
 
 /// The `scope=collection` field-filter leg (`cardSearchSql.collectionQuery`,
 /// reached from `runSearch` line 732): pure SQL over the user's OWN rows —
@@ -645,13 +644,21 @@ pub(super) struct StandaloneWindow {
     expected_snapshot: Option<String>,
 }
 
+/// Which `collq::LocalQ` leaf set a standalone leg answers: the plain rows
+/// leg or the Oracle Tags leg (SB011 — enum over bool).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalLeg {
+    Rows,
+    Tags,
+}
+
 impl StandaloneWindow {
     /// The answerLocally shape over the parsed AST (outage_fallback stays
     /// false on this leg — the parser already judged the query).
-    fn local_q(&self, user_id: i64, ast: &crate::scryq::Node, tag_leg: bool) -> collq::LocalQ {
+    fn local_q(&self, user_id: i64, ast: &crate::scryq::Node, leg: LocalLeg) -> collq::LocalQ {
         collq::LocalQ {
             user_id,
-            tag_leg,
+            tag_leg: leg == LocalLeg::Tags,
             has_window: self.has_window,
             page: self.page,
             limit: self.limit,
@@ -702,7 +709,7 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMo
     };
     if let Some(a) = &parsed {
         if a.local && engine == ScryfallMode::Upstream {
-            return Plan::CollectionLocalRows(Arc::new(window.local_q(user_id, &a.ast, false)));
+            return Plan::CollectionLocalRows(Arc::new(window.local_q(user_id, &a.ast, LocalLeg::Rows)));
         }
     }
     let walk_base = parsed
@@ -724,7 +731,7 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMo
         fallback_ast: parsed.as_ref().filter(|a| a.local && engine == ScryfallMode::Enabled).map(|a| a.ast.clone()),
     };
     if let Some(a) = parsed.as_ref().filter(|a| crate::scryq::supports_local_collection_query(a)) {
-        return Plan::CollectionLocalTags { tags: Arc::new(window.local_q(user_id, &a.ast, true)), walk: Arc::new(walk) };
+        return Plan::CollectionLocalTags { tags: Arc::new(window.local_q(user_id, &a.ast, LocalLeg::Tags)), walk: Arc::new(walk) };
     }
     Plan::CollectionQ(Arc::new(walk))
 }

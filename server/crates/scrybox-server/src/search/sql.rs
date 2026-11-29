@@ -6,7 +6,6 @@ use std::{
 use rusqlite::{Connection, Row};
 use serde_json::{json, Map, Value};
 
-use crate::poison::LockExt;
 use crate::{
     collection::{parse_array_col, sqlite_value, truthy},
     db::DbPool,
@@ -15,10 +14,8 @@ use crate::{
 };
 use crate::util::now_ms;
 
-#[expect(clippy::wildcard_imports, reason = "shared module-internal search surface")]
-use super::lang::*;
-#[expect(clippy::wildcard_imports, reason = "shared module-internal search surface")]
-use super::plan::*;
+use super::lang::to_name;
+use super::plan::{CollectionOwned, SearchQuery};
 
 /// `cardSearchSql.localCacheQuery` — same SQL text, same parameter order.
 /// `candidates_json` (from the name index, when honoured) is a JSON array of
