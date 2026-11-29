@@ -636,3 +636,45 @@ fn shrink_siblings(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod put_null_body_tests {
+    //! LANE-18 review regression: PUT must treat an explicit JSON null as
+    //! a defined value (Node `x !== undefined`). `{"notes": null}` has to
+    //! write NULL to the row, and `{"printing": null}` has to fail with the
+    //! 400 `Invalid printing: null` — both broke when `defined` briefly
+    //! filtered out nulls.
+
+    use super::*;
+
+    #[test]
+    fn put_notes_null_writes_null_update() {
+        let body = json!({ "notes": null });
+        let updates = collect_put_updates(&body).expect("notes: null must not be rejected");
+        assert_eq!(
+            updates,
+            vec![("notes", Value::Null)],
+            "{{\"notes\": null}} must push (notes, NULL) like Node's updates array"
+        );
+    }
+
+    #[test]
+    fn put_printing_null_is_400() {
+        let body = json!({ "printing": null });
+        let err = collect_put_updates(&body).expect_err("{{\"printing\": null}} must 400 like Node");
+        assert_eq!(
+            err.status(),
+            StatusCode::BAD_REQUEST,
+            "null printing must hit the PRINTING_VALUES check, not be skipped"
+        );
+    }
+
+    #[test]
+    fn put_absent_keys_push_nothing() {
+        let body = json!({ "unrelated": 1 });
+        assert!(
+            collect_put_updates(&body).unwrap().is_empty(),
+            "absent keys stay undefined and must not appear in updates"
+        );
+    }
+}

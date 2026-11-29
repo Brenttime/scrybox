@@ -613,7 +613,9 @@ pub(crate) fn rebuild(parts: axum::http::request::Parts, bytes: &[u8]) -> Reques
 
 /// Express `x !== undefined` for a body key.
 pub(crate) fn defined<'a>(body: &'a Value, key: &str) -> Option<&'a Value> {
-    body.get(key).filter(|v| !v.is_null())
+    // `x !== undefined` after JSON destructure: the key being present is
+    // exactly "defined" (a JSON null IS defined in Node's check).
+    body.get(key)
 }
 
 #[cfg(test)]
@@ -686,5 +688,37 @@ mod tx_tests {
             .query_row("SELECT COUNT(*) FROM parent WHERE id = 7", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1, "successful commit must persist");
+    }
+}
+
+#[cfg(test)]
+mod defined_tests {
+    //! LANE-18 review regression: `defined` models Node's `x !== undefined`
+    //! after JSON destructure, so an explicit JSON null IS defined. An
+    //! earlier refactor added `.filter(|v| !v.is_null())`, which silently
+    //! changed PUT /collection/:id semantics ({"notes": null} stopped
+    //! writing NULL, {"printing": null} lost its 400, null stack keys
+    //! skipped the allocation lock). These tests pin the null-is-defined
+    //! contract.
+
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn explicit_null_is_defined() {
+        let body = json!({ "notes": null, "purchase_price": null });
+        assert_eq!(
+            defined(&body, "notes"),
+            Some(&Value::Null),
+            "{{\"notes\": null}} must count as defined (Node: null !== undefined)"
+        );
+        assert_eq!(defined(&body, "purchase_price"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn absent_key_is_undefined() {
+        let body = json!({ "notes": "keep" });
+        assert_eq!(defined(&body, "notes"), Some(&Value::String("keep".into())));
+        assert_eq!(defined(&body, "condition"), None, "missing key is undefined");
     }
 }
