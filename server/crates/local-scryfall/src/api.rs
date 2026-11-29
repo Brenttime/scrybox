@@ -41,7 +41,7 @@ fn err(status: StatusCode, msg: &str) -> Response {
 
 /// Append preformatted text to a String buffer.
 /// INFALLIBLE: writing to a String never fails; the `fmt::Result` is consumed
-/// via `unwrap_or` so no must_use value is silently discarded.
+/// via `unwrap_or` so no `must_use` value is silently discarded.
 fn push_fmt(out: &mut String, args: Arguments<'_>) {
     out.write_fmt(args).unwrap_or(());
 }
@@ -656,7 +656,7 @@ fn lookup_card(ix: &Index, id: &str) -> Option<usize> {
 /// POST /cards/collection — Scryfall's bulk identifier lookup (≤75 per
 /// request). The backend leans on this for price refresh and limited-mode
 /// matching, so the local sidecar answers it or those features break under
-/// `LOCAL_SCRYFALL_ENABLED`. Same shape: {object:"list", data:[…], not_found:[…]}.
+/// `LOCAL_SCRYFALL_ENABLED`. Same shape: `{object:"list", data:[…], not_found:[…]}`.
 pub async fn collection(State(st): State<SharedState>, Json(body): Json<serde_json::Value>) -> Response {
     let ix = &st.ix;
     let identifiers: Vec<serde_json::Value> = body
