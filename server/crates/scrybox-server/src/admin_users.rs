@@ -210,6 +210,24 @@ async fn handle_get(State(st): State<AppState>, req: Request) -> Response {
             );
         }
     };
+    // Every per-row failure answer is the same 500 body, so the merge
+    // helper signals failure with None and the message lives here.
+    let Some(out) = user_list_rows(&conn, users) else {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to retrieve users list",
+        );
+    };
+    json_response(StatusCode::OK, &Value::Array(out))
+}
+
+/// The per-user list rows: SELECT row plus stats merge, Node's
+/// `stats.x || 0` defensiveness. `None` mirrors the route's single 500
+/// answer for a stats-query failure.
+fn user_list_rows(
+    conn: &rusqlite::Connection,
+    users: Vec<Map<String, Value>>,
+) -> Option<Vec<Value>> {
     let mut out: Vec<Value> = Vec::with_capacity(users.len());
     for u in users {
         let uid = match u.get("id") {
@@ -221,10 +239,7 @@ async fn handle_get(State(st): State<AppState>, req: Request) -> Response {
             Ok(None) => Map::new(), // COUNT always returns a row; defensive like `stats.x || 0`
             Err(e) => {
                 tracing::error!(error = ?e, "admin_users GET stats query");
-                return json_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Failed to retrieve users list",
-                );
+                return None;
             }
         };
         let mut m = u; // SELECT order: id, username, role, share_enabled, created_at
@@ -242,7 +257,7 @@ async fn handle_get(State(st): State<AppState>, req: Request) -> Response {
         );
         out.push(Value::Object(m));
     }
-    json_response(StatusCode::OK, &Value::Array(out))
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -430,16 +445,20 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
             if let Err(res) = insert_user_row(&conn, &spec, &hashed) {
                 return res;
             }
-            let username = &spec.username;
-            json_response(
-                StatusCode::CREATED,
-                &Value::Object(Map::from_iter([(
-                    "message".to_string(),
-                    Value::String(format!("User \"{username}\" created successfully.")),
-                )])),
-            )
+            created_response(&spec.username)
         }
     }
+}
+
+/// The 201 body Node answers after a successful INSERT.
+fn created_response(username: &str) -> Response {
+    json_response(
+        StatusCode::CREATED,
+        &Value::Object(Map::from_iter([(
+            "message".to_string(),
+            Value::String(format!("User \"{username}\" created successfully.")),
+        )])),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -621,6 +640,40 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
 // DELETE /api/admin/users/:id — admin.js:238
 // ---------------------------------------------------------------------------
 
+/// The transaction twin's sentinel: the 404/409/vanished cases ride out as
+/// SQLITE_CONSTRAINT errors tagged by message.
+fn tx_sentinel(tag: &str) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
+        Some(tag.into()),
+    )
+}
+
+/// 409 guard: a user with any checked-out deck cannot be deleted.
+fn ensure_no_checkouts(
+    conn: &rusqlite::Connection,
+    id: &str,
+    rollback: impl FnOnce(),
+) -> Result<(), rusqlite::Error> {
+    let checked = match get_row_map(
+        conn,
+        "SELECT COUNT(*) AS count FROM decks WHERE user_id = ? AND checked_out = 1",
+        &[SqlValue::Text(id.to_string())],
+    ) {
+        Ok(Some(c)) => c,
+        Ok(None) => Map::new(),
+        Err(e) => {
+            rollback();
+            return Err(werr(e));
+        }
+    };
+    if checked.get("count").and_then(Value::as_i64).unwrap_or(0) > 0 {
+        rollback();
+        return Err(tx_sentinel("409"));
+    }
+    Ok(())
+}
+
 /// The BEGIN IMMEDIATE transaction body (withDedicatedSqliteTransaction
 /// twin): the 404/409/vanished sentinels ride out as SQLITE_CONSTRAINT
 /// errors tagged by message; the three DELETE executes propagate with `?`.
@@ -641,10 +694,7 @@ fn delete_user_tx(conn: &rusqlite::Connection, id: &str) -> Result<String, rusql
         Ok(Some(t)) => t,
         Ok(None) => {
             rollback();
-            return Err(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-                Some("404".into()),
-            ));
+            return Err(tx_sentinel("404"));
         }
         Err(e) => {
             rollback();
@@ -655,26 +705,7 @@ fn delete_user_tx(conn: &rusqlite::Connection, id: &str) -> Result<String, rusql
         .get("username")
         .map(|v| js_to_string(Some(v)))
         .unwrap_or_default();
-    let checked = match get_row_map(
-        conn,
-        "SELECT COUNT(*) AS count FROM decks WHERE user_id = ? AND checked_out = 1",
-        &[SqlValue::Text(id.to_string())],
-    ) {
-        Ok(Some(c)) => c,
-        Ok(None) => Map::new(),
-        Err(e) => {
-            rollback();
-            return Err(werr(e));
-        }
-    };
-    let checked_count = checked.get("count").and_then(Value::as_i64).unwrap_or(0);
-    if checked_count > 0 {
-        rollback();
-        return Err(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-            Some("409".into()),
-        ));
-    }
+    ensure_no_checkouts(conn, id, rollback)?;
     conn.execute(
         "DELETE FROM sessions WHERE user_id = ?",
         rusqlite::params![id],
@@ -686,10 +717,7 @@ fn delete_user_tx(conn: &rusqlite::Connection, id: &str) -> Result<String, rusql
     let deleted = conn.execute("DELETE FROM users WHERE id = ?", rusqlite::params![id])?;
     if deleted != 1 {
         rollback();
-        return Err(rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
-            Some("vanished".into()),
-        ));
+        return Err(tx_sentinel("vanished"));
     }
     conn.execute_batch("COMMIT")?;
     Ok(username)

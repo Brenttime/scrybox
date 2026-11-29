@@ -159,6 +159,45 @@ pub async fn authenticate_async(
     authenticate_on(&conn, token, access)
 }
 
+/// Node's exact seven selected columns (middleware/auth.js selects them for
+/// req.user); the tuple maps
+/// (user_id, username, role, share_token, share_enabled, api_key, oidc_sub).
+type AuthRow = (
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+);
+
+/// Row-visibility inputs: the row's own api-key flag plus the route's
+/// API-key write policy (Node's GET-only rule + the HEAD re-dispatch flag).
+struct RowAccess {
+    via_api_key: bool,
+    api_key_allowed: bool,
+}
+
+/// Row → `AuthUser`; `None` when the row arrived via API key and the route
+/// does not allow API-key writes (Node's 403 arm).
+fn user_from_row(row: AuthRow, access: RowAccess) -> Option<AuthUser> {
+    if access.via_api_key && !access.api_key_allowed {
+        return None;
+    }
+    let (id, username, role, share_token, share_enabled, api_key, oidc_sub) = row;
+    Some(AuthUser {
+        id,
+        role,
+        via_api_key: access.via_api_key,
+        username,
+        share_token,
+        share_enabled,
+        api_key,
+        oidc_sub,
+    })
+}
+
 /// The shared lookup body: Node's exact two queries, in order, on an
 /// already-held connection.
 #[expect(clippy::result_large_err, reason = "route-edge error type")]
@@ -167,24 +206,12 @@ fn authenticate_on(
     token: &str,
     access: ApiKeyAccess,
 ) -> Result<AuthUser, Response> {
-    // Node's exact two queries, in order. All seven columns come back
-    // (middleware/auth.js selects them for req.user); the tuple maps
-    // (user_id, username, role, share_token, share_enabled, api_key, oidc_sub).
-    type Row = (
-        i64,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-    );
     // A HEAD re-dispatched as GET (standalone routing layer) is still
     // `req.method === 'HEAD'` to Node's API-key GET-only rule.
     let api_key_allowed = matches!(access, ApiKeyAccess::ReadOnlyAllowed)
         && !HEAD_AS_GET.try_with(|v| *v).unwrap_or(false);
-    let lookup = (|| -> rusqlite::Result<Option<(Row, bool)>> {
-        let map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Row> {
+    let lookup = (|| -> rusqlite::Result<Option<(AuthRow, bool)>> {
+        let map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<AuthRow> {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -207,26 +234,20 @@ fn authenticate_on(
     })();
 
     match lookup {
-        Ok(Some((
-            (id, username, role, share_token, share_enabled, api_key, oidc_sub),
-            via_api_key,
-        ))) => {
-            if via_api_key && !api_key_allowed {
-                return Err(json_error(
+        Ok(Some((row, via_api_key))) => {
+            match user_from_row(
+                row,
+                RowAccess {
+                    via_api_key,
+                    api_key_allowed,
+                },
+            ) {
+                Some(user) => Ok(user),
+                None => Err(json_error(
                     StatusCode::FORBIDDEN,
                     "API keys are read-only. Use a login session for this request.",
-                ));
+                )),
             }
-            Ok(AuthUser {
-                id,
-                role,
-                via_api_key,
-                username,
-                share_token,
-                share_enabled,
-                api_key,
-                oidc_sub,
-            })
         }
         Ok(None) => Err(json_error(
             StatusCode::UNAUTHORIZED,

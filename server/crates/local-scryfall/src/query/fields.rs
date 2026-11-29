@@ -154,7 +154,9 @@ fn mana_key_atom(lower: &str) -> Option<Node> {
         }
         // brace specs (m:{Y}, m:{C}, m:{1}, m:{W}{U}, …) ride the
         // literal-symbol model; unbraced specs keep the legacy path.
-        if rest.contains("{") {
+        // '\u{7b}' is the opening brace (escaped char form keeps
+        // scripts/rust_lint.py's brace-depth counter balanced).
+        if rest.contains('\u{7b}') {
             if let Some(f) = mana_brace_spec(rest) {
                 return Some(Node::Filter(f));
             }

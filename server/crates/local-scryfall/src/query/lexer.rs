@@ -75,8 +75,10 @@ pub(super) fn tokenize_dialect(input: &str, dialect: Dialect) -> Result<Tokenize
 }
 
 /// Character-classification state machine for one input. One field group per
-/// concern: output (toks/spans), the atom under construction (cur/started/
-/// first_quoted/start), and the open literal (in_quote/in_regex/escaped).
+/// concern: output (`toks`/`spans`), the atom under construction (`cur`/
+/// `started`/`first_quoted`/`start`), and the open literal
+/// (`in_quote`/`in_regex`/`escaped`).
+#[expect(clippy::struct_excessive_bools, reason = "independent scanner flags")]
 struct Lexer<'a> {
     input: &'a str,
     strict: bool,
