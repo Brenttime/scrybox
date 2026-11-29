@@ -27,9 +27,9 @@ struct RawTag {
 
 impl Index {
     /// Wave-5 item 3: load the language side-table
-    /// ({oracle_id: [lang codes...]} gzipped JSON, from the FULL
+    /// (`{oracle_id: [lang codes...]}` gzipped JSON, from the FULL
     /// all-cards bulk — default-cards is English-slimmed) and build
-    /// oracle_lang_idx: lang -> all printings of oracles with >=1 print
+    /// `oracle_lang_idx`: lang -> all printings of oracles with >=1 print
     /// in that lang. `en` is skipped: the print-level lang_idx built from
     /// the dump already answers lang:en (33,909 vs upstream 33,827,
     /// CLOSE). Codes kept verbatim (zhs/zht); `zh` aliases to zhs in the
@@ -179,11 +179,11 @@ impl Index {
     }
 
     /// `id:` — Scryfall's "card name abbreviation" operator. Proven semantics
-    /// (live full-set diffs, see the ID_EXTRA_HIDDEN_* notes): a card matches
-    /// iff its ORACLE-level color_identity is a subset of the value's colour
+    /// (live full-set diffs, see the `ID_EXTRA_HIDDEN_*` notes): a card matches
+    /// iff its ORACLE-level `color_identity` is a subset of the value's colour
     /// letters; value "c" matches colorless identities only. Restricted to the
-    /// unique-card pool (oracle_id_vis). Result counts must be taken over
-    /// DISTINCT ORACLES to match Scryfall's total_cards.
+    /// unique-card pool (`oracle_id_vis`). Result counts must be taken over
+    /// DISTINCT ORACLES to match Scryfall's `total_cards`.
     pub fn id_bitmap(&self, mask: u8) -> RoaringBitmap {
         let mut hits: Vec<u32> = Vec::with_capacity(4096);
         for (i, &row) in self.card_oracle.iter().enumerate() {
@@ -199,7 +199,7 @@ impl Index {
 /// Union of the printing bitmaps over a set of oracle rows.
 fn printings_of_rows(ix: &Index, rows: &RoaringBitmap) -> RoaringBitmap {
     let mut bm = RoaringBitmap::new();
-    for r in rows.iter() {
+    for r in rows {
         if let Some(p) = ix.oracle_prints.get(r as usize) {
             bm |= p;
         }

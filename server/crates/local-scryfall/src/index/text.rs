@@ -49,7 +49,7 @@ pub fn tokenize(s: &str) -> Vec<&str> {
     out
 }
 
-/// Pack coloured pip counts from a raw mana_cost ("{W}{U}{W/U}" -> w=2,u=2)
+/// Pack coloured pip counts from a raw `mana_cost` ("{W}{U}{W/U}" -> w=2,u=2)
 /// into 4 bits per colour (order w,u,b,r,g). Hybrids/phyrexians count 1 pip
 /// for each colour letter (matches Scryfall devotion rules).
 pub fn pip_pack(mana_cost: &str) -> u32 {

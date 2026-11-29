@@ -46,7 +46,7 @@ impl Index {
             .and_then(|root| {
                 root.get("blocks")
                     .and_then(Value::as_array)
-                    .map(|b| b.to_vec())
+                    .map(|b| b.clone())
             })
             .unwrap_or_default();
 
@@ -101,7 +101,7 @@ impl Index {
     /// (Collect first, insert after — avoids borrowing self inside the loop.)
     fn build_set_detail_json(&mut self) {
         let mut out: Vec<(u32, Box<str>)> = Vec::with_capacity(self.sets.len());
-        for e in self.sets.iter() {
+        for e in &self.sets {
             let body = self.set_envelope(e);
             out.push((e.code, body.into_boxed_str()));
         }
@@ -153,10 +153,12 @@ impl Index {
         body.push_str(&json_opt(s_of(e.block)));
         body.push_str(",\"parent_set\":");
         body.push_str(&json_opt(s_of(e.parent_set)));
-        body.push_str(&format!(
-            ",\"digital\":{},\"foil_only\":{},\"nonfoil_only\":{}",
-            e.digital, e.foil_only, e.nonfoil_only
-        ));
+        body.push_str(",\"digital\":");
+        body.push_str(if e.digital { "true" } else { "false" });
+        body.push_str(",\"foil_only\":");
+        body.push_str(if e.foil_only { "true" } else { "false" });
+        body.push_str(",\"nonfoil_only\":");
+        body.push_str(if e.nonfoil_only { "true" } else { "false" });
         body.push_str(",\"scryfall_uri\":");
         body.push_str(&crate::api::json_str(&format!(
             "https://scryfall.com/sets/{code}"
@@ -165,10 +167,13 @@ impl Index {
         body.push_str(&crate::api::json_str(&format!(
             "/api/cards/search?q=s%3A{code}+include%3Aextras&order=set"
         )));
-        body.push_str(&format!(
-            ",\"counts\":{{\"creatures\":{},\"noncreatures\":{},\"lands\":{}}}",
-            e.n_creatures, e.n_noncreatures, e.n_lands
-        ));
+        body.push_str(",\"counts\":{\"creatures\":");
+        body.push_str(&e.n_creatures.to_string());
+        body.push_str(",\"noncreatures\":");
+        body.push_str(&e.n_noncreatures.to_string());
+        body.push_str(",\"lands\":");
+        body.push_str(&e.n_lands.to_string());
+        body.push_str("}");
         body.push('}');
         body
     }
@@ -236,7 +241,7 @@ impl Index {
         }
         // parser lowercases filter values, so expose case-insensitive
         // block-name keys too (b:Urza and b:urza both resolve).
-        let name_keys: Vec<String> = block_bm.keys().map(|k| k.to_string()).collect();
+        let name_keys: Vec<String> = block_bm.keys().map(ToString::to_string).collect();
         for k in name_keys {
             let lk = k.to_lowercase();
             if lk != k {
@@ -376,7 +381,7 @@ fn meta_fields(m: Option<&Value>, str_cache: &HashMap<String, u32>) -> MetaField
     }
 }
 
-/// released_at rendering for the envelope (null for unknown).
+/// `released_at` rendering for the envelope (null for unknown).
 fn released_at_json(released: u32) -> String {
     if released == 0 {
         return "null".to_string();
