@@ -115,7 +115,21 @@ pub(crate) fn get_cheapest_prices(
         .collect())
 }
 
-/// getDeckMinimumValues + computeMinimumValues (deck flavour).
+/// Unique truthy non-missing `card_key`s of the requirement rows, first-seen
+/// order (the Node `new Set` over `row.card_key`).
+fn unique_requirement_keys(requirements: &[Map<String, Value>]) -> Vec<String> {
+    let mut card_keys: Vec<String> = Vec::new();
+    for r in requirements {
+        if let Some(Value::String(k)) = r.get("card_key") {
+            if !k.is_empty() && !k.starts_with("missing:") && !card_keys.contains(k) {
+                card_keys.push(k.clone());
+            }
+        }
+    }
+    card_keys
+}
+
+/// `getDeckMinimumValues` + `computeMinimumValues` (deck flavour).
 pub(super) fn get_deck_minimum_values(
     conn: &Connection,
     deck_ids: &[i64],
@@ -133,16 +147,7 @@ pub(super) fn get_deck_minimum_values(
         return Ok(HashMap::new());
     }
     let requirements = get_deck_requirements(conn, &normalized)?;
-
-    // unique truthy non-missing keys, first-seen order
-    let mut card_keys: Vec<String> = Vec::new();
-    for r in &requirements {
-        if let Some(Value::String(k)) = r.get("card_key") {
-            if !k.is_empty() && !k.starts_with("missing:") && !card_keys.contains(k) {
-                card_keys.push(k.clone());
-            }
-        }
-    }
+    let card_keys = unique_requirement_keys(&requirements);
     let cheapest = get_cheapest_prices(conn, &card_keys)?;
 
     for r in &requirements {

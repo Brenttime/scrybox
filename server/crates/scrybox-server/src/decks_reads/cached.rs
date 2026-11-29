@@ -125,7 +125,7 @@ fn build_deck_list(conn: &Connection, user_id: i64) -> Result<Vec<u8>, rusqlite:
 
 /// Attach the ownership, minimum-value and commander fields the Node list
 /// route spreads onto every deck row (insertion order = Node object-literal
-/// order, preserved by serde_json preserve_order).
+/// order, preserved by `serde_json` preserve_order).
 fn enrich_deck_row(
     row: &mut Map<String, Value>,
     id: Option<i64>,

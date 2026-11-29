@@ -4,7 +4,7 @@
 //! everything else on /api/decks (POSTs, checkout/return, combos, synergy,
 //! register-collection) stays proxied to Node untouched. PUT/DELETE on the
 //! shared shapes delegate to `decks_writes` when that group is owned
-//! (`route_entry` in `lib.rs`, `handle_card` in decks_writes).
+//! (`route_entry` in `lib.rs`, `handle_card` in `decks_writes`).
 //!
 //! Every status, body and message was written against the actual Node source
 //! (routes/decks.js:85-156, 337-520, utils/deckPricing.js, deckCommander.js,
@@ -18,18 +18,18 @@
 //!     the `DECK_LIST_CACHE=0` kill and the "only store if the revision did not
 //!     move while building" rule. The store lives on `AppState` (per process,
 //!     like Node's module-level Map).
-//!   * `res.json`'s Express-default weak ETag + `If-None-Match`/304 with the
-//!     `fresh@0.5.2` standalone-no-cache gate (same twin as search_history).
+//!   * `res.json`'s Express-default weak `ETag` + `If-None-Match`/304 with the
+//!     `fresh@0.5.2` standalone-no-cache gate (same twin as `search_history`).
 //!   * JSON key order is the object-literal/spread order of the Node code
 //!     (`serde_json` `preserve_order` + first-position-stable re-insert).
 //!   * `Number()`/`||`/falsy collapse rules on the price paths.
 //!   * `String.prototype.localeCompare` (full-icu CLDR root) for the
-//!     locations tie-break and the owned-printing pick, via icu_collator's
+//!     locations tie-break and the owned-printing pick, via `icu_collator`'s
 //!     root collator — 0-diff vs the container's ICU 78.3 on the whole
-//!     card_cache name corpus + 22k pairwise probes.
+//!     `card_cache` name corpus + 22k pairwise probes.
 //!
-//! Layout: js.rs (JS twins), rows.rs (DB row plumbing), pricing.rs,
-//! minimum_value.rs, printings.rs, cached.rs (deck-list cache), detail.rs
+//! Layout: `js.rs` (JS twins), `rows.rs` (DB row plumbing), `pricing.rs`,
+//! `minimum_value.rs`, `printings.rs`, `cached.rs` (deck-list cache), `detail.rs`
 //! (detail + locations); this file holds the route entries and the shared
 //! read-response plumbing.
 

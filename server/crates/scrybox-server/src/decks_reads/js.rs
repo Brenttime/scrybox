@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 
 use serde_json::Value;
 
-/// ECMAScript WhiteSpace + LineTerminator set used by `Number(String)`.
+/// ECMAScript WhiteSpace + `LineTerminator` set used by `Number(String)`.
 /// Identical to the JS regex `\s` class (used by the decklist importer).
 pub(crate) fn js_trim(s: &str) -> &str {
     let is_ws = |c: char| {
@@ -53,8 +53,7 @@ pub(crate) fn js_number(v: Option<&Value>) -> f64 {
                     };
                     if body.len() > 2 && body.starts_with("0x") {
                         return i64::from_str_radix(&body[2..], 16)
-                            .map(|i| sign * i as f64)
-                            .unwrap_or(f64::NAN);
+                            .map_or(f64::NAN, |i| sign * i as f64);
                     }
                     js_decimal(body).map_or(f64::NAN, |f| sign * f)
                 }

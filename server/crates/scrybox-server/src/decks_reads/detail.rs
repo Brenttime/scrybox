@@ -184,23 +184,47 @@ pub(super) fn build_deck_detail(
     let maybeboard = fetch_maybeboard(conn, deck_id, user_id)?;
 
     let mut body = deck;
-    let mins = deck_id_num
-        .and_then(|i| values.get(&i))
-        .cloned()
-        .unwrap_or_else(empty_deck_minimum_value);
-    for k in [
+    attach_detail_values(
+        &mut body,
+        deck_id_num,
+        &values,
+        &current_values,
+        formatted,
+        maybeboard,
+    );
+    Ok(serde_json::to_vec(&Value::Object(body)).unwrap_or_else(|_| b"{}".to_vec()))
+}
+
+/// Node's detail response tail: the minimum-value and current-printing
+/// fields spread onto the deck row, then cards and maybeboard appended in
+/// object-literal order.
+fn attach_detail_values(
+    body: &mut Map<String, Value>,
+    deck_id_num: Option<i64>,
+    values: &HashMap<i64, Map<String, Value>>,
+    current_values: &Map<String, Value>,
+    formatted: Vec<Map<String, Value>>,
+    maybeboard: Vec<Value>,
+) {
+    const MIN_KEYS: [&str; 4] = [
         "minimum_value",
         "minimum_value_currency",
         "unpriced_cards",
         "unpriced_card_types",
-    ] {
-        body.insert(k.into(), mins.get(k).cloned().unwrap_or(Value::Null));
-    }
-    for k in [
+    ];
+    const CURRENT_KEYS: [&str; 3] = [
         "current_printing_value",
         "current_unpriced_cards",
         "current_estimated_cards",
-    ] {
+    ];
+    let mins = deck_id_num
+        .and_then(|i| values.get(&i))
+        .cloned()
+        .unwrap_or_else(empty_deck_minimum_value);
+    for k in MIN_KEYS {
+        body.insert(k.into(), mins.get(k).cloned().unwrap_or(Value::Null));
+    }
+    for k in CURRENT_KEYS {
         body.insert(
             k.into(),
             current_values.get(k).cloned().unwrap_or(Value::Null),
@@ -211,10 +235,9 @@ pub(super) fn build_deck_detail(
         Value::Array(formatted.into_iter().map(Value::Object).collect()),
     );
     body.insert("maybeboard".into(), Value::Array(maybeboard));
-    Ok(serde_json::to_vec(&Value::Object(body)).unwrap_or_else(|_| b"{}".to_vec()))
 }
 
-/// Non-empty string card_keys of the formatted card rows, first-seen order.
+/// Non-empty string `card_keys` of the formatted card rows, first-seen order.
 fn collect_card_keys(cards: &[Map<String, Value>]) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     for c in cards {

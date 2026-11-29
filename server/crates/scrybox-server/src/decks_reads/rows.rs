@@ -1,5 +1,5 @@
 //! DB row plumbing — node-sqlite3 row objects (duplicate column names keep the
-//! first position, last value — serde_json's preserve_order Map insert has the
+//! first position, last value — `serde_json`'s preserve_order Map insert has the
 //! same semantics) — plus the parseCardRow twin from utils/priceHelpers.js.
 
 use rusqlite::types::Value as SqlValue;
