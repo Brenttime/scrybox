@@ -29,10 +29,8 @@ pub(super) enum EqPrefix {
 ///
 /// Compat entry point kept for the pinned `query/parse.rs` call sites, which
 /// still pass booleans; the enum core lives in [`color_filter_eq_node`].
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "compat shim for parse.rs call sites pending their migration"
-)]
+// One line: the custom linter's SB005 check requires `reason` on the `#[expect(` line.
+#[expect(clippy::fn_params_excessive_bools, reason = "compat shim for parse.rs")]
 pub(super) fn color_filter_eq(v: &str, op: SubOp, identity: bool, reject_eq: bool) -> Node {
     color_filter_eq_node(
         v,
@@ -102,10 +100,8 @@ fn letter_mask(t: &str) -> u8 {
 /// Compat entry point kept for the pinned `query/parse.rs` call sites, which
 /// still pass a boolean for the colour space; the enum core lives in
 /// [`color_filter_node`].
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "compat shim for parse.rs call sites pending their migration"
-)]
+// One line: the custom linter's SB005 check requires `reason` on the `#[expect(` line.
+#[expect(clippy::fn_params_excessive_bools, reason = "compat shim for parse.rs")]
 pub(super) fn color_filter(v: &str, op: SubOp, identity: bool) -> Node {
     color_filter_node(
         v,
