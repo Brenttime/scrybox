@@ -11,6 +11,7 @@ use rayon::iter::IntoParallelIterator;
 use rayon::iter::ParallelIterator;
 use roaring::RoaringBitmap;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Arguments;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Instant;
@@ -38,6 +39,13 @@ fn err(status: StatusCode, msg: &str) -> Response {
     json_response(format!("{{\"status_code\":{},\"details\":{}}}", status.as_u16(), json_str(msg)), status)
 }
 
+/// Append preformatted text to a String buffer.
+/// INFALLIBLE: writing to a String never fails; the `fmt::Result` is consumed
+/// via `unwrap_or` so no must_use value is silently discarded.
+fn push_fmt(out: &mut String, args: Arguments<'_>) {
+    out.write_fmt(args).unwrap_or(());
+}
+
 pub(crate) fn json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -49,8 +57,7 @@ pub(crate) fn json_str(s: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if (c as u32) < 0x20 => {
-                // INFALLIBLE: writing to a String never fails.
-                let _ = write!(out, "\\u{:04x}", c as u32);
+                push_fmt(out, format_args!("\\u{:04x}", c as u32));
             }
             c => out.push(c),
         }
@@ -89,8 +96,7 @@ fn urlencode(s: &str) -> String {
                 out.push(b as char);
             }
             _ => {
-                // INFALLIBLE: writing to a String never fails.
-                let _ = write!(out, "%{b:02X}");
+                push_fmt(out, format_args!("%{b:02X}"));
             }
         }
     }
@@ -195,19 +201,19 @@ fn parse_search_paging(p: &HashMap<String, String>) -> SearchPaging<'_> {
         .get("offset")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or((page as usize - 1) * per);
-    let order = p.get("order").or(p.get("sort")).as_deref().unwrap_or("name");
+    let order = p.get("order").or(p.get("sort")).map_or("name", String::as_str);
     let desc = p.get("dir").is_some_and(|d| d == "desc");
     SearchPaging { per, page, offset, order, desc }
 }
 
 /// Wave-4 reject parity: filters/parse arms that mirror upstream's hard
-/// 400s (unknown k: enums, id: junk letters, frame:/lang:/r:/has: bad
-/// values, m:{K}, `!(`, c:=) push a \u{1}-sentinel warning; turn that into
+/// 400s (unknown `k:` enums, `id:` junk letters, `frame:/lang:/r:/has:` bad
+/// values, `m:{K}`, `!(`, `c:=`) push a `\u{1}`-sentinel warning; turn that into
 /// the same 400 Scryfall returns. Wave-5 item 1: the body code is
-/// "bad_request" — verified against the gambit_w5 cached upstream error
+/// `"bad_request"` — verified against the `gambit_w5` cached upstream error
 /// bodies for the 65 THEIRS-REJECT rows (5 carry the full body:
-/// code="bad_request", details="All of your terms were ignored."; the
-/// other 60 are _status=400). Upstream never emits invalid_search_syntax
+/// code=`"bad_request"`, details="All of your terms were ignored."; the
+/// other 60 are `_status=400`). Upstream never emits `invalid_search_syntax`
 /// on /cards/search. None = no sentinel present.
 fn reject_sentinel(warnings: &mut Vec<String>) -> Option<Response> {
     let pos = warnings.iter().position(|x| x.starts_with('\u{1}'))?;
@@ -277,7 +283,7 @@ fn apply_pool_gate(ix: &Index, nodes: &[crate::query::Node], mode: DedupMode, bm
     }
 }
 
-/// total_cards for the page: one hit per oracle (or oracle+art pair) in the
+/// `total_cards` for the page: one hit per oracle (or oracle+art pair) in the
 /// dedup modes, every printing in `Prints` mode.
 fn result_total(ix: &Index, bm: &RoaringBitmap, mode: DedupMode) -> u64 {
     if mode == DedupMode::Prints {
@@ -372,7 +378,7 @@ struct SearchPage {
     next_link: Option<String>,
 }
 
-/// The `self`/`next_page` links for one search page, plus the has_more flag
+/// The `self`/`next_page` links for one search page, plus the `has_more` flag
 /// derived from the page fill vs. the total. Follows the request's own
 /// paging style: offset in, offset out; otherwise page+1.
 fn search_page_links(
@@ -631,7 +637,7 @@ fn lookup_card(ix: &Index, id: &str) -> Option<usize> {
     let segs: Vec<&str> = id.split('/').collect();
     if (segs.len() == 2 || segs.len() == 3) && !segs[0].is_empty() && !segs[1].is_empty() {
         if let Some(bm) = ix.set_idx.get(segs[0].to_lowercase().as_str()) {
-            for i in &bm {
+            for i in bm {
                 if ix.s(ix.cards[i as usize].collector_number) == segs[1] {
                     return Some(i as usize);
                 }
@@ -650,7 +656,7 @@ fn lookup_card(ix: &Index, id: &str) -> Option<usize> {
 /// POST /cards/collection — Scryfall's bulk identifier lookup (≤75 per
 /// request). The backend leans on this for price refresh and limited-mode
 /// matching, so the local sidecar answers it or those features break under
-/// LOCAL_SCRYFALL_ENABLED. Same shape: {object:"list", data:[…], not_found:[…]}.
+/// `LOCAL_SCRYFALL_ENABLED`. Same shape: {object:"list", data:[…], not_found:[…]}.
 pub async fn collection(State(st): State<SharedState>, Json(body): Json<serde_json::Value>) -> Response {
     let ix = &st.ix;
     let identifiers: Vec<serde_json::Value> = body
@@ -738,6 +744,7 @@ pub async fn sets_list_scryfall(
 
 /// Which wire envelope the set list gets: the Scryfall /sets list shape or
 /// the sidecar portal shape (enum over the old `scryfall: bool` parameter).
+#[derive(Clone, Copy)]
 enum SetsEnvelope {
     Scryfall,
     Portal,
@@ -748,7 +755,7 @@ fn sets_response(st: &SharedState, p: &HashMap<String, String>, envelope: SetsEn
     let ix = &st.ix;
     let types = parse_set_type_filter(p);
     let q = p.get("q").map(|s| s.to_lowercase()).unwrap_or_default();
-    let order = p.get("order").as_deref().unwrap_or("date");
+    let order = p.get("order").map_or("date", String::as_str);
 
     let mut rows: Vec<&crate::index::SetEntry> =
         ix.sets.iter().filter(|e| set_row_matches(ix, e, &types, &q)).collect();
@@ -781,7 +788,7 @@ fn parse_set_type_filter(p: &HashMap<String, String>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Row filter: optional set_type list (exact match on lowercased values)
+/// Row filter: optional `set_type` list (exact match on lowercased values)
 /// plus the q substring over name and code.
 fn set_row_matches(ix: &Index, e: &crate::index::SetEntry, types: &[String], q: &str) -> bool {
     if !types.is_empty() && !types.iter().any(|t| ix.s(e.set_type) == *t) {
@@ -845,7 +852,7 @@ fn sort_set_rows(ix: &Index, rows: &mut [&crate::index::SetEntry], order: &str) 
     }
 }
 
-/// Append `off`'s arena string as a JSON string, or `null` for the u32::MAX
+/// Append `off`'s arena string as a JSON string, or `null` for the `u32::MAX`
 /// "absent" sentinel.
 fn push_arena_or_null(ix: &Index, out: &mut String, off: u32) {
     if off == u32::MAX {
@@ -870,12 +877,10 @@ fn set_record_json(ix: &Index, e: &crate::index::SetEntry) -> String {
         out.push_str("null");
     } else {
         let d = e.released.to_string();
-        // INFALLIBLE: writing to a String never fails.
-        let _ = write!(out, "\"{}-{}-{}\"", &d[0..4], &d[4..6], &d[6..8]);
+        push_fmt(out, format_args!("\"{}-{}-{}\"", &d[0..4], &d[4..6], &d[6..8]));
     }
     out.push_str(",\"card_count\":");
-    // INFALLIBLE: writing to a String never fails.
-    let _ = write!(out, "{}", e.card_count);
+    push_fmt(out, format_args!("{}", e.card_count));
     out.push_str(",\"sample_image\":");
     push_arena_or_null(ix, &mut out, e.sample_image);
     // --- additive fields (vendored Scryfall set metadata) ---
@@ -893,11 +898,9 @@ fn set_record_json(ix: &Index, e: &crate::index::SetEntry) -> String {
     if e.printed_size == u32::MAX {
         out.push_str("null");
     } else {
-        // INFALLIBLE: writing to a String never fails.
-        let _ = write!(out, "{}", e.printed_size);
+        push_fmt(out, format_args!("{}", e.printed_size));
     }
-    // INFALLIBLE: writing to a String never fails.
-    let _ = write!(out, ",\"digital\":{},\"foil_only\":{},\"nonfoil_only\":{}", e.digital, e.foil_only, e.nonfoil_only);
+    push_fmt(out, format_args!(",\"digital\":{},\"foil_only\":{},\"nonfoil_only\":{}", e.digital, e.foil_only, e.nonfoil_only));
     out.push('}');
     out
 }
