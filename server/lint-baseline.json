@@ -818,34 +818,68 @@
   "clippy::single_match_else": 1,
   "clippy::unnecessary_map_or": 1
  },
- "server/crates/scrybox-server/src/stats.rs": {
-  "SB009": 1,
-  "clippy::bool_to_int_with_if": 1,
+ "server/crates/scrybox-server/src/stats/cache.rs": {
   "clippy::cast_lossless": 1,
-  "clippy::clone_on_ref_ptr": 5,
-  "clippy::default_trait_access": 2,
-  "clippy::doc_markdown": 38,
-  "clippy::duration_suboptimal_units": 1,
-  "clippy::excessive_nesting": 9,
+  "clippy::clone_on_ref_ptr": 3,
+  "clippy::doc_markdown": 8,
+  "clippy::redundant_closure_for_method_calls": 1,
+  "clippy::ref_option": 1,
+  "clippy::unchecked_time_subtraction": 1
+ },
+ "server/crates/scrybox-server/src/stats/handler.rs": {
+  "SB002": 1,
+  "SB008": 1,
+  "clippy::redundant_closure_for_method_calls": 3,
+  "clippy::too_many_lines": 1,
+  "unused_imports": 3
+ },
+ "server/crates/scrybox-server/src/stats/jsnum.rs": {
+  "SB002": 2,
+  "clippy::doc_markdown": 9,
+  "clippy::excessive_nesting": 3,
+  "clippy::many_single_char_names": 1,
+  "clippy::unreadable_literal": 4
+ },
+ "server/crates/scrybox-server/src/stats/mod.rs": {
+  "clippy::doc_markdown": 2,
+  "clippy::single_match": 1
+ },
+ "server/crates/scrybox-server/src/stats/query.rs": {
+  "SB008": 1,
+  "clippy::default_trait_access": 1,
+  "clippy::doc_markdown": 3,
+  "clippy::excessive_nesting": 2,
   "clippy::if_not_else": 1,
   "clippy::items_after_statements": 1,
   "clippy::let_underscore_must_use": 2,
-  "clippy::manual_let_else": 2,
-  "clippy::many_single_char_names": 2,
   "clippy::map_err_ignore": 4,
   "clippy::missing_assert_message": 1,
-  "clippy::redundant_closure_for_method_calls": 6,
-  "clippy::ref_option": 1,
-  "clippy::single_match": 1,
-  "clippy::too_many_lines": 4,
+  "clippy::too_many_lines": 2,
   "clippy::type_complexity": 1,
-  "clippy::unchecked_time_subtraction": 1,
-  "clippy::unnested_or_patterns": 1,
-  "clippy::unreadable_literal": 4,
-  "elided_lifetimes_in_paths": 1,
   "let_underscore_drop": 2,
-  "unused_mut": 1,
-  "unused_qualifications": 32
+  "unused_mut": 1
+ },
+ "server/crates/scrybox-server/src/stats/sql.rs": {
+  "clippy::bool_to_int_with_if": 1,
+  "clippy::doc_markdown": 2,
+  "elided_lifetimes_in_paths": 1
+ },
+ "server/crates/scrybox-server/src/stats/time.rs": {
+  "clippy::doc_markdown": 1,
+  "clippy::many_single_char_names": 1,
+  "clippy::redundant_closure_for_method_calls": 1
+ },
+ "server/crates/scrybox-server/src/stats/warm.rs": {
+  "SB008": 1,
+  "clippy::clone_on_ref_ptr": 2,
+  "clippy::default_trait_access": 1,
+  "clippy::doc_markdown": 13,
+  "clippy::excessive_nesting": 4,
+  "clippy::manual_let_else": 2,
+  "clippy::redundant_closure_for_method_calls": 1,
+  "clippy::too_many_lines": 1,
+  "clippy::unnested_or_patterns": 1,
+  "unused_imports": 2
  },
  "server/crates/scrybox-server/src/stats_subs.rs": {
   "clippy::doc_markdown": 7,
