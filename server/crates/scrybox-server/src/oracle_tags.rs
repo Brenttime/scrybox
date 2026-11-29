@@ -847,9 +847,9 @@ fn log_tags_status(tags: &Result<TagsStatus, String>) {
 /// Node `runMaintenance` (callers serialize via the jobs-thread guard).
 pub async fn run_maintenance(conn: &Connection, http: &BulkHttp, scry: &Scry) -> MaintenanceResult {
     let now = now_ms();
-    let tags = refresh_oracle_tags(conn, http, now, false).await;
+    let tags = refresh_oracle_tags(conn, http, now, Gating::Respect).await;
     log_tags_status(&tags);
-    let backfill = backfill_oracle_ids(conn, http, scry, now, false).await;
+    let backfill = backfill_oracle_ids(conn, http, scry, now, Gating::Respect).await;
     if let Err(e) = &backfill {
         tracing::error!("oracle_id backfill failed: {e}");
     }
