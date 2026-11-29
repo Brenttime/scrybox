@@ -63,35 +63,41 @@ extern "C" {
     fn malloc_trim(pad: usize) -> i32;
 }
 
-/// Preformatted line to stdout. These probes report *through* writing, so the
-/// macros SB012 bans (`println!` etc.) are replaced by one `write_fmt` site.
-fn report_line(args: std::fmt::Arguments<'_>) {
+/// One newline-terminated line to stdout. These probes report *through*
+/// writing, so the macros SB012 bans (`println!` etc.) are replaced by one
+/// `writeln!` site; the newline that `println!` used to add is explicit here.
+/// A failed write (e.g. broken pipe when piping to `head`) is surfaced by
+/// `main` as a non-zero exit.
+fn report_line(args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
     use std::io::Write;
-    let mut out = std::io::stdout();
-    // INFALLIBLE: writing to the process's own stdout; a broken pipe is the
-    // only failure mode, identical to `println!`'s behaviour, and irrelevant
-    // for a dev probe whose whole job is emitting these lines.
-    out.write_fmt(args).expect("writing report line to stdout");
+    writeln!(std::io::stdout(), "{args}")
 }
 
 /// Preformatted fatal diagnostic to stderr, then exit non-zero.
 fn report_error_and_exit(args: std::fmt::Arguments<'_>) -> ! {
     use std::io::Write;
-    let mut err = std::io::stderr();
-    // A failed stderr write (broken pipe) leaves no channel to report on;
-    // exiting non-zero regardless is the only sane fallback.
-    if writeln!(err, "error: {args}").is_err() {
-        // nothing more we can say
-    }
+    // The diagnostic may legitimately be lost (closed stderr, broken pipe);
+    // there is no channel left to report that through, so the non-zero exit
+    // code is the only remaining signal and is emitted regardless.
+    #[expect(clippy::let_underscore_must_use, reason = "deliberately discarding the stderr write result: no channel left to report a lost diagnostic")]
+    #[expect(let_underscore_drop, reason = "same: the discarded IoResult has a destructor but is intentionally unobserved")]
+    let _ = writeln!(std::io::stderr(), "error: {args}");
     std::process::exit(1);
 }
 
 fn mb(bytes: usize) -> f64 {
-    f64::from(u32::try_from(bytes).unwrap_or(u32::MAX)) / MIB
+    // Exact for sizes below 2^53 bytes (~9 PB), far beyond any heap this
+    // probe measures; the old u32 clamp silently capped values at 4 GiB.
+    #[expect(clippy::cast_precision_loss, reason = "exact below 2^53 bytes")]
+    let bytes_f64 = bytes as f64;
+    bytes_f64 / MIB
 }
 
 fn us_per_doc(elapsed: std::time::Duration) -> f64 {
-    elapsed.as_secs_f64() * 1e6 / f64::from(u32::try_from(BENCH_DOCS).unwrap_or(u32::MAX))
+    // BENCH_DOCS is a small constant; the cast is exact.
+    #[expect(clippy::cast_precision_loss, reason = "BENCH_DOCS is a small constant")]
+    let docs = BENCH_DOCS as f64;
+    elapsed.as_secs_f64() * 1e6 / docs
 }
 
 fn rss() -> String {
@@ -162,25 +168,24 @@ macro_rules! count_vec_field_strings {
     }};
 }
 
-fn report_load(base_live: usize) {
+fn report_load(base_live: usize) -> std::io::Result<()> {
     let live = LIVE.load(Relaxed) - base_live;
     report_line(format_args!(
         "LOAD live={:.1}MB peak={:.1}MB {}",
         mb(live),
         mb(PEAK.load(Relaxed)),
         rss()
-    ));
+    ))
 }
 
-fn report_after_trim() {
+fn report_after_trim() -> std::io::Result<()> {
     // SAFETY: glibc malloc_trim has no preconditions.
     unsafe { malloc_trim(0) };
-    report_line(format_args!("TRIM {}", rss()));
+    report_line(format_args!("TRIM {}", rss()))
 }
 
-/// NUL-terminated "w" mode string for `fdopen` (kept out of the call so the
-/// literal shape doesn't trip `clippy::manual_c_str_literals` on 2021 edition).
-static MODE_WRITE: &[u8] = b"w\0";
+/// NUL-terminated "w" mode string for `fdopen`.
+static MODE_WRITE: &std::ffi::CStr = c"w";
 
 /// Optional deep dive: `MI=1` dumps glibc malloc stats to stderr via `malloc_info`.
 fn report_malloc_info_if_requested() {
@@ -209,7 +214,7 @@ fn dump_malloc_info() {
 // The two counting macros expand to ~30 per-field scan loops; the reported
 // complexity is macro fan-out, not hand-written branching.
 #[expect(clippy::cognitive_complexity, reason = "per-field scan macros fan out")]
-fn report_string_arena(ix: &local_scryfall::index::Index) {
+fn report_string_arena(ix: &local_scryfall::index::Index) -> std::io::Result<()> {
     let mut seen = std::collections::HashSet::new();
     let mut rep: Vec<(&str, usize)> = Vec::new();
     count_card_field_strings!(
@@ -259,15 +264,16 @@ fn report_string_arena(ix: &local_scryfall::index::Index) {
         "STRINGS total {:.1} MB in {} strings",
         mb(total),
         ix.strings.len()
-    ));
+    ))?;
     for (name, bytes) in rep {
         if bytes > 512 * 1024 {
-            report_line(format_args!("   str {:>7.1} MB  {}", mb(bytes), name));
+            report_line(format_args!("   str {:>7.1} MB  {}", mb(bytes), name))?;
         }
     }
+    Ok(())
 }
 
-fn run_json_benchmarks(ix: &local_scryfall::index::Index) {
+fn run_json_benchmarks(ix: &local_scryfall::index::Index) -> std::io::Result<()> {
     let doc_count = ix.jsons.len();
     let started = std::time::Instant::now();
     let mut total_bytes = 0usize;
@@ -278,7 +284,7 @@ fn run_json_benchmarks(ix: &local_scryfall::index::Index) {
         "BENCH get(): {:.2} us/doc ({} bytes)",
         us_per_doc(started.elapsed()),
         total_bytes
-    ));
+    ))?;
     let started = std::time::Instant::now();
     let mut reader = ix.jsons.reader();
     let mut buffer = String::new();
@@ -289,10 +295,13 @@ fn run_json_benchmarks(ix: &local_scryfall::index::Index) {
     report_line(format_args!(
         "BENCH reader reuse: {:.2} us/doc",
         us_per_doc(started.elapsed())
-    ));
+    ))
 }
 
-fn report_field_footprint(mut ix: local_scryfall::index::Index, base_live: usize) {
+fn report_field_footprint(
+    mut ix: local_scryfall::index::Index,
+    base_live: usize,
+) -> std::io::Result<()> {
     let mut rows = take_fields!(
         &mut ix;
         jsons, strings, id_map, cards, name_lc, name_text, type_lc, oracle_lc, otext_lc, cost_all,
@@ -312,21 +321,21 @@ fn report_field_footprint(mut ix: local_scryfall::index::Index, base_live: usize
     rows.sort_by_key(|row| Reverse(row.1));
     for (name, bytes) in rows {
         if bytes > 256 * 1024 {
-            report_line(format_args!("{:>8.1} MB  {}", mb(bytes), name));
+            report_line(format_args!("{:>8.1} MB  {}", mb(bytes), name))?;
         }
     }
+    Ok(())
 }
 
-fn main() {
+fn main() -> std::io::Result<()> {
     let base_live = LIVE.load(Relaxed);
     let Some(ix) = boot::load_index(&BootOpts::from_env()) else {
         report_error_and_exit(format_args!("card data not found — set SCRYFALL_DATA_DIR"));
     };
-    // the lazy all-cards side index: force it like a first query would
-    report_load(base_live);
-    report_after_trim();
+    report_load(base_live)?;
+    report_after_trim()?;
     report_malloc_info_if_requested();
-    report_string_arena(&ix);
-    run_json_benchmarks(&ix);
-    report_field_footprint(ix, base_live);
+    report_string_arena(&ix)?;
+    run_json_benchmarks(&ix)?;
+    report_field_footprint(ix, base_live)
 }
