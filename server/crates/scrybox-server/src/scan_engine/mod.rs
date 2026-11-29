@@ -1,7 +1,7 @@
 //! TOTORO mono scan2 — the cardscan sidecar's five Scrybox-facing endpoints
 //! served in-process (`/api/health`, `/api/detect-cards`, `/api/scan-frame`,
 //! `/api/scan-scene`, `/api/scene-complete`), ported from cardscan
-//! `server.py` on the real OpenCV (opencv crate) + the `PP-OCRv6` recogniser
+//! `server.py` on the real `OpenCV` (opencv crate) + the `PP-OCRv6` recogniser
 //! already ported in `scan_ocr`.
 //!
 //! `cardscan.rs` calls [`handle`] instead of the HTTP sidecar unless
@@ -26,6 +26,10 @@ use serde_json::{json, Map, Value};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
+// The three resolver-facing indexes are the engine's public read surface;
+// the history/identity locks stay private and are reached only through the
+// scene entry points (`Engine::ctx`).
+#[expect(clippy::partial_pub_fields, reason = "oracle/printings/rec are read directly by route handlers; history/scan are lock-guarded internals")]
 pub struct Engine {
     pub oracle: Oracle,
     pub printings: Printings,
@@ -384,11 +388,11 @@ fn clean_header(headers: &[(String, String)], name: &str, keep: &str, max: usize
 /// (`Some`) or the proxy's 503 arm (`None`).
 ///
 /// cutfix BUG-2: the sidecar loaded its models before it listened, so
-/// its health probe never saw a half-loaded engine, and FastScanner
+/// its health probe never saw a half-loaded engine, and `FastScanner`
 /// reads one status probe on mount (`setService(r.ok)`). With the
 /// lazy load (default: ~230 MB stays unallocated until someone scans)
 /// the probe itself triggers the load and waits for it (~2-4 s
-/// measured; bounded by STATUS_LOAD_WAIT) instead of answering a 503
+/// measured; bounded by `STATUS_LOAD_WAIT`) instead of answering a 503
 /// placeholder that rendered "Fast scan service is offline".
 fn health_probe() -> Result<(), Option<(u16, Value)>> {
     if ENGINE.get().is_none() {

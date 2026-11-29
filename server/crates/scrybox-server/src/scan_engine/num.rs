@@ -97,7 +97,7 @@ pub fn py_round(x: f64, nd: usize) -> f64 {
     if !x.is_finite() {
         return x;
     }
-    format!("{:.*}", nd, x).parse().unwrap_or(x)
+    format!("{x:.*}", nd).parse().unwrap_or(x)
 }
 
 /// Python `round(x)` → int (half-even).
@@ -163,7 +163,7 @@ mod tests {
     fn rounding() {
         assert_eq!(py_round(4.449_999_9, 3), 4.45);
         assert_eq!(py_round_int(2.5), 2);
-        assert_eq!(np_round1_f32(123.4_4f32), f64::from(123.4f32));
+        assert_eq!(np_round1_f32(123.44f32), f64::from(123.4f32));
     }
 
     #[test]
