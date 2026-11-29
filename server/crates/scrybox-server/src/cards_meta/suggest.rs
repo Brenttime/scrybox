@@ -37,9 +37,8 @@ pub async fn handle_suggest(State(st): State<AppState>, req: Request) -> Respons
         return empty();
     }
     // if (!scryfallApi.LOCAL_SCRYFALL) return { suggestions: [] }
-    let base = match local_base(&st) {
-        Some(b) => b,
-        None => return empty(),
+    let Some(base) = local_base(&st) else {
+        return empty();
     };
     // q.slice(0, 80) — UTF-16 code units. A slice that splits a surrogate
     // pair leaves a lone surrogate in JS, where encodeURIComponent THROWS
@@ -57,16 +56,15 @@ pub async fn handle_suggest(State(st): State<AppState>, req: Request) -> Respons
     res_json(&obj(&[("suggestions", Value::Array(arr))]), &cond)
 }
 
-/// The sidecar `GET /api/suggest?q=…` leg: 2500 ms AbortController, any
+/// The sidecar `GET /api/suggest?q=…` leg: 2500 ms `AbortController`, any
 /// timeout/transport/non-2xx/parse failure lands on the same
 /// {suggestions: []} (None).
 async fn suggest_sidecar(st: &AppState, base: &str, clipped: &str) -> Option<Vec<Value>> {
     let uri = format!("{base}/api/suggest?q={}", encode_uri_component(clipped));
     let uri = uri.parse::<hyper::Uri>().ok()?;
     let hreq = hyper::Request::get(uri).body(Body::empty()).ok()?;
-    let res = match tokio::time::timeout(std::time::Duration::from_millis(2500), crate::lsf::send(&st.client, hreq)).await {
-        Ok(Ok(r)) => r,
-        _ => return None,
+    let Ok(Ok(res)) = tokio::time::timeout(std::time::Duration::from_millis(2500), crate::lsf::send(&st.client, hreq)).await else {
+        return None;
     };
     if !res.status().is_success() {
         return None;
@@ -76,8 +74,8 @@ async fn suggest_sidecar(st: &AppState, base: &str, clipped: &str) -> Option<Vec
     body_json.get("suggestions").and_then(|v| v.as_array()).cloned()
 }
 
-/// filter: s && s.name && !seen.has(lower) && seen.add(lower); slice 8;
-/// map: {name, set||'', type_line||'', image_small||'', id||''}.
+/// `filter`: s && s.name && !seen.has(lower) && seen.add(lower); slice 8;
+/// `map`: `{name, set||'', type_line||'', image_small||'', id||''}`.
 /// None = the JS catch fired (a truthy non-string name throws in
 /// `.toLowerCase()`), which the route answers as {suggestions: []}.
 fn suggestion_entries(sugg: Vec<Value>) -> Option<Vec<Value>> {

@@ -142,14 +142,12 @@ fn active_generation(conn: &rusqlite::Connection) -> Result<Option<i64>, String>
 /// whole stream, and clears `content-length` on the oversize parts.
 pub(crate) async fn read_body(req: Request, cap: usize) -> (axum::http::request::Parts, Vec<u8>, bool) {
     let (parts, body) = req.into_parts();
-    match axum::body::to_bytes(body, cap.saturating_add(1)).await {
-        Ok(b) => (parts, b.to_vec(), false),
-        Err(_) => {
-            let mut parts = parts;
-            parts.headers.remove(header::CONTENT_LENGTH);
-            (parts, Vec::new(), true)
-        }
+    if let Ok(b) = axum::body::to_bytes(body, cap.saturating_add(1)).await {
+        return (parts, b.to_vec(), false);
     }
+    let mut parts = parts;
+    parts.headers.remove(header::CONTENT_LENGTH);
+    (parts, Vec::new(), true)
 }
 
 // ---------------------------------------------------------------------------
@@ -345,8 +343,8 @@ struct InheritedEntry {
     via: Vec<String>,
 }
 
-/// Direct tags: ORDER BY t.slug; strip(tag_id) keeps {slug,label,description}.
-/// Also returns the set of directly-assigned tag_ids (the inherited leg
+/// Direct tags: ORDER BY `t.slug`; `strip(tag_id)` keeps {slug,label,description}.
+/// Also returns the set of directly-assigned `tag_ids` (the inherited leg
 /// subtracts these).
 fn direct_tag_entries(
     conn: &rusqlite::Connection,
@@ -388,7 +386,7 @@ fn direct_tag_entries(
 }
 
 /// Inherited: closure edges minus self rows, grouped by ancestor tag_id in
-/// row order (ORDER BY anc.slug, d.slug), `via` lists deduped per tag.
+/// row order (ORDER BY `anc.slug`, `d.slug`), `via` lists deduped per tag.
 fn inherited_tag_entries(
     conn: &rusqlite::Connection,
     gen: i64,
@@ -424,15 +422,14 @@ fn inherited_tag_entries(
         if direct.contains(&tag_id) {
             continue;
         }
-        let pos = match inherited.iter().position(|(id, _)| *id == tag_id) {
-            Some(p) => p,
-            None => {
-                inherited.push((
-                    tag_id,
-                    InheritedEntry { slug, label, description, via: Vec::new() },
-                ));
-                inherited.len() - 1
-            }
+        let pos = if let Some(p) = inherited.iter().position(|(id, _)| *id == tag_id) {
+            p
+        } else {
+            inherited.push((
+                tag_id,
+                InheritedEntry { slug, label, description, via: Vec::new() },
+            ));
+            inherited.len() - 1
         };
         if let Some(v) = via {
             if !inherited[pos].1.via.iter().any(|x| x == &v) {
@@ -646,7 +643,7 @@ pub async fn handle_role_tags(State(st): State<AppState>, req: Request) -> Respo
 // POST /api/cards/tag-stats — routes/stats.js:592
 // ---------------------------------------------------------------------------
 
-/// `routes/stats.js` TAG_NOISE: `^(cycle|synergy-|...|name-|has-|mentions-|
+/// `routes/stats.js` `TAG_NOISE`: `^(cycle|synergy-|...|name-|has-|mentions-|
 /// references-)` plus the `.*-art$` alternative (suffix match).
 const TAG_NOISE_PREFIXES: &[&str] = &[
     "cycle",
@@ -703,12 +700,17 @@ struct Bucket {
     cards: Vec<String>,
 }
 
-/// The (slug, label, card_id) scan rows over the requested card ids.
+/// The `(slug, label, card_id)` scan rows over the requested card ids.
+///
+/// `TagStatRow` is the raw triple: slug/label are NULL when the row's tag
+/// view carries no annotation, card_id is always present.
+type TagStatRow = (Option<String>, Option<String>, String);
+
 fn tag_stat_rows(
     conn: &rusqlite::Connection,
     gen: i64,
     ids: &[String],
-) -> Result<Vec<(Option<String>, Option<String>, String)>, String> {
+) -> Result<Vec<TagStatRow>, String> {
     let sql = format!(
         "
       SELECT anc.slug AS slug, anc.label AS label, cc.id AS card_id
