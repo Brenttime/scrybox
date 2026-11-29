@@ -253,11 +253,11 @@ pub fn inproc_host_header() -> String {
     env_nonempty("SCRYBOX_LSF_HOST").unwrap_or_else(|| "scryfall-local:8420".into())
 }
 
-static INPROC: OnceLock<Arc<InProcessEngine>> = OnceLock::new();
+static INPROC: OnceLock<Option<Arc<InProcessEngine>>> = OnceLock::new();
 
 /// The process-wide in-process engine, once [`init`] ran.
 pub fn inproc() -> Option<&'static Arc<InProcessEngine>> {
-    INPROC.get()
+    INPROC.get().and_then(Option::as_ref)
 }
 
 // ---------------------------------------------------------------------------
@@ -345,11 +345,17 @@ fn engine_runtime(threads: usize) -> Option<tokio::runtime::Runtime> {
 /// None (with the reason logged) when the runtime or its parking thread
 /// cannot be created — the process then runs engine-less and every in-proc
 /// request takes the `NotReady` arm, like a sidecar that never came up.
-/// Does NOT load anything — see [`start_from_env`].
+/// The build runs inside [`OnceLock::get_or_init`], so concurrent callers
+/// share exactly one runtime and a failed build is remembered (no retry,
+/// no leaked loser runtimes). Does NOT load anything — see [`start_from_env`].
 pub fn init(data_dir: PathBuf, static_dir: String, vendored_dir: Option<PathBuf>) -> Option<&'static Arc<InProcessEngine>> {
-    if let Some(eng) = INPROC.get() {
-        return Some(eng);
-    }
+    INPROC
+        .get_or_init(|| build_engine(data_dir, static_dir, vendored_dir))
+        .as_ref()
+}
+
+/// The one-shot engine construction behind [`init`] (runs at most once).
+fn build_engine(data_dir: PathBuf, static_dir: String, vendored_dir: Option<PathBuf>) -> Option<Arc<InProcessEngine>> {
     let threads = env_nonempty("SCRYBOX_LSF_THREADS").and_then(|v| v.parse().ok()).filter(|n: &usize| *n > 0).unwrap_or(4);
     let rt = engine_runtime(threads)?;
     let handle = rt.handle().clone();
@@ -361,22 +367,15 @@ pub fn init(data_dir: PathBuf, static_dir: String, vendored_dir: Option<PathBuf>
         tracing::error!(error = %e, "local scryfall: cannot park the engine runtime thread");
         return None;
     }
-    // Concurrent init races: the first setter wins, everyone observes it.
-    if INPROC
-        .set(Arc::new(InProcessEngine {
-            rt: handle,
-            live: RwLock::new(None),
-            data_dir,
-            static_dir,
-            vendored_dir,
-            boot_started: Instant::now(),
-            ready_ms: std::sync::atomic::AtomicU64::new(0),
-        }))
-        .is_err()
-    {
-        tracing::debug!("local scryfall: concurrent engine init — first winner kept");
-    }
-    INPROC.get()
+    Some(Arc::new(InProcessEngine {
+        rt: handle,
+        live: RwLock::new(None),
+        data_dir,
+        static_dir,
+        vendored_dir,
+        boot_started: Instant::now(),
+        ready_ms: std::sync::atomic::AtomicU64::new(0),
+    }))
 }
 
 /// Boot from env: create the engine, fetch any missing bulk data, build the
