@@ -100,7 +100,7 @@ pub struct SetFamilyOpts<'a> {
 ///
 /// `sets` is the already-memoised Scryfall /sets list; `opts.exclusions` the
 /// scan exclusions (Node re-queries `app_settings` per call; same answer).
-pub fn mtg_set_family_query(set: &str, lang: &str, sets: &[Value], opts: &SetFamilyOpts) -> String {
+pub fn mtg_set_family_query(set: &str, lang: &str, sets: &[Value], opts: &SetFamilyOpts<'_>) -> String {
     let code = norm_set(set);
     let mut codes: Vec<String> = vec![code.clone()];
     for s in sets {

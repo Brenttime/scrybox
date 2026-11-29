@@ -21,7 +21,7 @@ fn color_name(c: &str) -> String {
         .map_or_else(|| c.to_string(), |(_, v)| v.to_string())
 }
 
-/// `oracleIdForCard` (utils/oracleId.js): top-level oracle_id, else the
+/// `oracleIdForCard` (utils/oracleId.js): top-level `oracle_id`, else the
 /// shared face identity only when every populated face agrees.
 #[expect(clippy::unwrap_in_result, reason = "the only panicking call is INFALLIBLE (guarded pop above)")]
 pub fn oracle_id_for_card(card: &Value) -> Option<String> {
@@ -118,7 +118,7 @@ fn oracle_fields(raw: &Map<String, Value>) -> (Value, Value) {
         _ => None,
     };
     let text = match raw.get("oracle_text") {
-        Some(v) if !v.is_null() => v.as_str().map_or_else(|| v.to_string(), |s| s.to_string()),
+        Some(v) if !v.is_null() => v.as_str().map_or_else(|| v.to_string(), str::to_string),
         _ => match &faces {
             Some(fs) => fs
                 .iter()
@@ -167,20 +167,20 @@ fn str_array(raw: &Map<String, Value>, face: &Map<String, Value>, key: &str) -> 
 /// None here.
 fn money(v: Option<&Value>) -> Option<f64> {
     match v {
-        // Value::Null lands in the `Some(_) => None` arm below — same None.
-        None => None,
         Some(Value::Number(n)) => n.as_f64(),
         Some(Value::String(s)) => s.trim().parse::<f64>().ok(),
-        Some(_) => None,
+        // null, missing, booleans, arrays, objects → None (match_same_arms:
+        // a single catch-all arm instead of two identical bodies).
+        _ => None,
     }
 }
 
-/// DFCs carry art/type on card_faces[0]; fall back to the front face only
-/// when the top level has no image_uris.
+/// DFCs carry art/type on `card_faces[0]`; fall back to the front face only
+/// when the top level has no `image_uris`.
 fn front_face(raw_m: &Map<String, Value>, raw: &Value) -> Map<String, Value> {
     raw_m
         .get("image_uris")
-        .is_none_or(|v| v.is_null())
+        .is_none_or(Value::is_null)
         .then(|| raw_m.get("card_faces").and_then(Value::as_array).filter(|a| !a.is_empty()))
         .flatten()
         .and_then(|a| a.first())

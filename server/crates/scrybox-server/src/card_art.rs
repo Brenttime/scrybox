@@ -187,7 +187,7 @@ pub async fn handle_index(State(st): State<AppState>, req: Request) -> Response 
 /// The full express sendFile twin (unit 6d closure of the unit-2b gap the
 /// harness header dumps exposed): res.set(Cache-Control) runs BEFORE
 /// sendFile, so send's own stamps follow it — Accept-Ranges, Last-Modified,
-/// ETag `W/"{size:x}-{mtimeMs:x}"`, Content-Type, Content-Length — and
+/// `ETag` `W/"{size:x}-{mtimeMs:x}"`, Content-Type, Content-Length — and
 /// If-None-Match/If-Modified-Since freshen to a 304 carrying
 /// CC/AR/LM/ETag (all live-pinned against the Node container).
 /// Divergence: Range requests are not answered with 206 (browsers only
@@ -227,9 +227,9 @@ pub async fn handle_png(State(st): State<AppState>, req: Request) -> Response {
     serve_png_bytes(&file, &lm, &tag)
 }
 
-/// mtime-derived cache facts for a stat'd file, in send()'s order: the
+/// mtime-derived cache facts for a stat'd file, in `send()`'s order: the
 /// Last-Modified string, its epoch seconds (IMS compare), and the weak
-/// stat ETag `W/"{size:x}-{mtimeMs:x}"`.
+/// `ETag` `W/"{size:x}-{mtimeMs:x}"`.
 fn file_freshness(m: &std::fs::Metadata) -> (String, i64, String) {
     let mtime_ms = m
         .modified()
@@ -244,7 +244,7 @@ fn file_freshness(m: &std::fs::Metadata) -> (String, i64, String) {
     (lm, lm_secs, tag)
 }
 
-/// express send()'s conditional arm: If-None-Match / If-Modified-Since both
+/// express `send()`'s conditional arm: If-None-Match / If-Modified-Since both
 /// fresh → the 304 carrying just the four send headers. Absent validators or
 /// a stale one answer None (fall through to the 200).
 fn not_modified_response(headers_in: &HeaderMap, lm: &str, tag: &str, lm_secs: i64) -> Option<Response> {
@@ -556,7 +556,7 @@ fn upload_success(card_id: &str, len: usize, width: u32) -> Response {
     crate::collection_writes::json_response(StatusCode::OK, &Value::Object(m))
 }
 
-/// `DELETE /:cardId` (`routes/cardArt.js:64`). remove() returns false for an
+/// `DELETE /:cardId` (`routes/cardArt.js:64`). `remove()` returns false for an
 /// invalid id too — same 404 shape as a missing file.
 async fn handle_delete(State(st): State<AppState>, req: Request) -> Response {
     let Some(pool) = st.db.clone() else {
