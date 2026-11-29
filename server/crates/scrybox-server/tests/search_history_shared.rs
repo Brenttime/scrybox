@@ -106,7 +106,7 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().expect("static test value parses"),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(str::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().copied().map(str::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };

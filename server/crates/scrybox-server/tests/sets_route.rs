@@ -75,7 +75,7 @@ fn router_for(db_path: std::path::PathBuf, routes: &[&str], upstream: &str) -> R
         bind: "127.0.0.1:0".parse().expect("static test value parses"),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(str::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().copied().map(str::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -142,12 +142,13 @@ fn add_big_sets(conn: &Connection) {
 
 /// Whether the harness pre-stamps (empties) the `scryfall_sets` memo so
 /// the tree fold skips the cache and reads the mock list.
+#[derive(Clone, Copy)]
 enum SetsMemo {
     Absent,
     Stamped,
 }
 
-/// AppState pointed at the mock Scryfall for the tree fixtures.
+/// `AppState` pointed at the mock Scryfall for the tree fixtures.
 /// `SetsMemo::Stamped` pre-populates the sets memo (empty) so the fold
 /// skips the cache and reads the mock list.
 fn tree_app_state(db_path: std::path::PathBuf, addr: SocketAddr, node: SocketAddr, memo: SetsMemo) -> AppState {
@@ -183,7 +184,7 @@ async fn get_tree(router: &Router) -> Vec<Value> {
         .expect("test request builds");
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let res = router.clone().oneshot(req).await.expect("router answers");
-    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.status(), StatusCode::OK, "?tree=1 must answer 200 for a member");
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.expect("response body collects");
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).

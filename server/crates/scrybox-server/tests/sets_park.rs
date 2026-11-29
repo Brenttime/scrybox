@@ -8,7 +8,7 @@
 //! the request never completes. Each pin holds the pool's single live slot
 //! from a runtime task and asserts the request still completes within 10s.
 //! RED-BEFORE-GREEN: neuter `sets::handle` back to `authenticate`/inline
-//! `pool.get()` and every pin dies at recv_timeout with 'never completed'.
+//! `pool.get()` and every pin dies at `recv_timeout` with 'never completed'.
 
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -78,7 +78,7 @@ struct PinnedRun {
 }
 
 /// The current-thread-runtime leg: build the standalone app on a
-/// live_max=1 pool, hold the only live slot from a runtime task, fire the
+/// `live_max=1` pool, hold the only live slot from a runtime task, fire the
 /// request, and deliver (status, body) over `tx`.
 async fn run_pinned_request(run: PinnedRun) {
     let PinnedRun { db_path, pool, uri, token, tree, release_rx, tx } = run;
@@ -108,7 +108,7 @@ async fn run_pinned_request(run: PinnedRun) {
         tokio::spawn(async move {
             // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
             let held = pool_for_holder.get().expect("pool checkout succeeds");
-            let _holder_announced = held_tx.send(());
+            held_tx.send(()).ok();
             // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
             release_rx.await.expect("release signal delivered");
             drop(held);
@@ -127,13 +127,13 @@ async fn run_pinned_request(run: PinnedRun) {
     let status = resp.status().as_u16();
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("response body collects").to_vec();
-    let _delivered = tx.send((status, bytes));
+    tx.send((status, bytes)).ok();
 }
 
-/// Shared harness (cardscan_park parked_probe shape): current-thread
-/// runtime whose DbPool has live_max=1 with the ONLY live slot held by a
+/// Shared harness (`cardscan_park` `parked_probe` shape): current-thread
+/// runtime whose `DbPool` has `live_max=1` with the ONLY live slot held by a
 /// runtime task, released via oneshot (stored value wakes late
-/// registrations). STANDALONE (empty node_upstream). Pre-stamped
+/// registrations). STANDALONE (empty `node_upstream`). Pre-stamped
 /// `scryfall_sets` memo keeps `?tree=1` hermetic (no network, no mock).
 /// Returns (status, body, pool).
 fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected: u16) -> (u16, Vec<u8>, Arc<scrybox_server::db::DbPool>) {
@@ -175,15 +175,16 @@ fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected
     // Pre-fix this never helps: the worker parked on the Condvar cannot run
     // the releasing task either, so recv_timeout below expires.
     std::thread::sleep(std::time::Duration::from_millis(300));
-    let _released = release_tx.send(());
+    release_tx.send(()).ok();
 
-    let (status, bytes) = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or_else(|_| {
-        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-        panic!(
-            "GET {uri} never completed: the handler parked the runtime worker on the DbPool live cap \
-             (synchronous authenticate/pool.get() inline on the worker)"
-        )
-    });
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let received = rx.recv_timeout(std::time::Duration::from_secs(10));
+    let park_failure = format!(
+        "GET {uri} never completed: the handler parked the runtime worker on the DbPool live cap \
+         (synchronous authenticate/pool.get() inline on the worker)"
+    );
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let (status, bytes) = received.expect(&park_failure);
     assert_eq!(status, expected, "GET {uri} answered {status}, expected {expected}");
     (status, bytes, pool)
 }

@@ -148,7 +148,7 @@ fn search_body() -> Value {
 #[tokio::test]
 async fn malformed_and_oversize_answer_before_auth() {
     let fix = build().await;
-    let (s, _, b) = request(&fix.router, peer_n(21), "POST", PATH, &json_ct(), Some("notjson")).await;
+    let (s, _, b) = request(&fix.router, peer_n(21), "POST", PATH, &json_ct(), Some("notjson".to_string())).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(b, "{\"error\":\"Internal server error\"}");
     let huge = format!("{{\"x\":\"{}\"}}", "a".repeat(1024 * 1024));
@@ -162,7 +162,7 @@ async fn malformed_and_oversize_answer_before_auth() {
 #[tokio::test]
 async fn auth_and_admin_gates() {
     let fix = build().await;
-    let (s, _, b) = request(&fix.router, peer_n(31), "POST", PATH, &json_ct(), Some("{}")).await;
+    let (s, _, b) = request(&fix.router, peer_n(31), "POST", PATH, &json_ct(), Some("{}".to_string())).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(b, "{\"error\":\"Access denied. No token provided.\"}");
     // Member session: requireAdmin twin.
@@ -191,8 +191,8 @@ async fn non_post_rides_the_proxy() {
 // ---------------------------------------------------------------------------
 
 /// One `collection JOIN card_cache` row pulled by the shape assertions:
-/// quantity, condition, printing, language, purchase_price, set_id,
-/// card_id — named fields so the predicate helper reads declaratively
+/// quantity, condition, printing, language, `purchase_price`, `set_id`,
+/// `card_id` — named fields so the predicate helper reads declaratively
 /// instead of destructuring a 7-tuple.
 struct SeededRow {
     quantity: i64,
@@ -426,7 +426,7 @@ async fn body_is_ignored_but_must_parse() {
         "POST",
         PATH,
         &merge(&admin(), &[("content-type", "text/plain".into())]),
-        Some("nonsense"),
+        Some("nonsense".to_string()),
     )
     .await;
     assert_eq!(s, StatusCode::OK);

@@ -151,8 +151,8 @@ fn idx(name: &str, code: &str, type_: &str, file_name: &str) -> Value {
 }
 
 /// The SL rows every test uses: a base drop, its MTGJSON FoilEdition twin
-/// (fileName carries the contiguous "FoilEdition", name carries the spaced
-/// "Foil Edition" that baseName strips), a same-name duplicate pair (slot
+/// (`fileName` carries the contiguous "FoilEdition", name carries the spaced
+/// "Foil Edition" that `baseName` strips), a same-name duplicate pair (slot
 /// fold / first-wins), and a NON-Secret-Lair control row.
 fn sl_deck_list() -> Value {
     json!({
@@ -209,7 +209,7 @@ async fn fixture(routes: &[&str]) -> Fix {
 }
 
 /// Whether the harness gets a fake Node upstream or boots with
-/// SCRYBOX_NODE_UPSTREAM empty (production: no Node at all).
+/// `SCRYBOX_NODE_UPSTREAM` empty (production: no Node at all).
 enum NodeUpstream {
     Proxy,
     Absent,
@@ -231,7 +231,7 @@ async fn fixture_mode(routes: &[&str], node: NodeUpstream) -> Fix {
             NodeUpstream::Absent => String::new(),
         },
         static_dir: None,
-        rust_routes: routes.iter().map(str::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().copied().map(str::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db.clone()),
         sidecar_url: None,
     };
@@ -239,7 +239,7 @@ async fn fixture_mode(routes: &[&str], node: NodeUpstream) -> Fix {
     st.scry = Arc::new(mock_scryfall::scry_for(scry_addr, 0.0));
     st.mtgjson_base = format!("http://{mtg_addr}/api/v5");
     let index_path = sandbox.path().join("precons.json");
-    st.precons_index_path = index_path.clone();
+    st.precons_index_path.clone_from(&index_path);
     Fix { router: app(st), mtg, scry, index_path, db_path: db, _tmp: sandbox }
 }
 
@@ -370,7 +370,7 @@ async fn search_filter_fold_and_shape() {
         vec!["key", "name", "fileName", "code", "setName", "releaseDate", "hasFoil", "foilOnly", "foil"]
     );
     // Dup slot: no foil twin → foil is JSON null (key PRESENT, Node pushes it).
-    assert_eq!(arr[0]["foil"], serde_json::Value::Null);
+    assert_eq!(arr[0]["foil"], Value::Null);
     assert_eq!(arr[0]["hasFoil"], false);
     assert_eq!(arr[0]["foilOnly"], false);
     assert_eq!(arr[0]["code"], "dp1");
@@ -420,7 +420,14 @@ async fn search_ranking_strip_and_limit_clamp() {
     let arr = body["results"].as_array().expect("response JSON has the asserted shape");
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["fileName"], "dup_drop_DP1.json");
-    assert_eq!(arr[0]["foil"], serde_json::Value::Null, "no foil slot was ever filled");
+    assert_eq!(arr[0]["foil"], Value::Null, "no foil slot was ever filled");
+}
+
+/// Number of `results` entries the search endpoint returns for `q`.
+async fn count(f: &Fix, q: &str) -> usize {
+    let (_, _, b) = request(&f.router, "GET", &format!("/api/secret-lair?{q}"), &ADMIN, None).await;
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    json_body(&b)["results"].as_array().expect("response JSON has the asserted shape").len()
 }
 
 #[tokio::test]
@@ -429,11 +436,6 @@ async fn search_limit_clamps() {
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     *f.mtg.deck_list.lock().expect("test mutex never poisoned") = sl_deck_list();
     *f.mtg.set_list.lock().expect("test mutex never poisoned") = json!({"data": []});
-    async fn count(f: &Fix, q: &str) -> usize {
-        let (_, _, b) = request(&f.router, "GET", &format!("/api/secret-lair?{q}"), &ADMIN, None).await;
-        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-        json_body(&b)["results"].as_array().expect("response JSON has the asserted shape").len()
-    }
     assert_eq!(count(&f, "q=").await, 2, "empty needle matches all merged slots; default 25");
     assert_eq!(count(&f, "q=&limit=2").await, 2);
     assert_eq!(count(&f, "q=&limit=0").await, 2, "0 is falsy → 25");
@@ -891,36 +893,36 @@ async fn add_foil_flag_is_strict_and_twin_422() {
 
 #[tokio::test]
 async fn add_scard_client_error_forwards() {
-    let f = fixture(&["secret_lair"]).await;
-    warm(&f).await;
+    let fx = fixture(&["secret_lair"]).await;
+    warm(&fx).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
-    f.scry
+    *fx.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    fx.scry
         .statuses
         .lock()
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-        .expect("test fixture step succeeds")
+        .expect("statuses map lockable")
         .insert("POST /cards/collection".to_string(), vec![500]);
-    let (s, h, b) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+    let (status, headers, bytes) = request(
+        &fx.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json"}"#),
     )
     .await;
-    assert_eq!(s, 200);
+    assert_eq!(status, 200);
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    assert_eq!(h.get("x-node").expect("header present"), "1");
-    let body = json_body(&b);
-    assert_eq!(body["method"], "POST");
-    assert_eq!(body["pq"], "/api/secret-lair/add");
+    assert_eq!(headers.get("x-node").expect("header present"), "1");
+    let forwarded = json_body(&bytes);
+    assert_eq!(forwarded["method"], "POST");
+    assert_eq!(forwarded["pq"], "/api/secret-lair/add");
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    assert!(body["body"].as_str().expect("response JSON has the asserted shape").contains("test_drop_SL1.json"));
+    assert!(forwarded["body"].as_str().expect("response JSON has the asserted shape").contains("test_drop_SL1.json"));
     // Nothing was written locally — Node owns the whole thing.
-    let conn = Connection::open(&f.db_path).expect("test db opens");
-    let n: i64 = conn
-        .query_row("SELECT COUNT(*) FROM collection WHERE user_id=2", [], |r| r.get(0))
+    let conn = Connection::open(&fx.db_path).expect("test db opens");
+    let copied_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM collection WHERE user_id=2", [], |row| row.get(0))
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         .expect("test query runs");
-    assert_eq!(n, 0);
+    assert_eq!(copied_rows, 0);
 }
 
 #[tokio::test]
