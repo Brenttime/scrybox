@@ -48,7 +48,7 @@ pub(crate) fn alloc_lock() -> &'static tokio::sync::Mutex<()> {
 // application/json; charset=utf-8 + the Express default weak body ETag)
 // ---------------------------------------------------------------------------
 
-/// Re-stamp an error Response produced elsewhere (auth.rs builds axum::Json
+/// Re-stamp an error Response produced elsewhere (`auth.rs` builds `axum::Json`
 /// bodies without the Express charset/ETag) into Node's exact res.json form,
 /// keeping the JSON body byte-identical.
 pub(crate) async fn node_exact(res: Response) -> Response {
@@ -189,9 +189,9 @@ pub(crate) fn js_parse_float(s: &str) -> f64 {
     sign * rest[..pos].parse::<f64>().unwrap_or(f64::NAN)
 }
 
-/// `(total).toFixed(2)` for the purchase_split message. total >= 0 (or -0) is
+/// `(total).toFixed(2)` for the `purchase_split` message. total >= 0 (or -0) is
 /// validated before this runs; per the spec ladder it reduces to the closest
-/// cent with ties toward +Infinity, i.e. Math.round(total*100) (brief +
+/// cent with ties toward +Infinity, i.e. `Math.round(total*100)` (brief +
 /// ECMA-262 agree here).
 pub(crate) fn js_fixed2(total: f64) -> String {
     if total.is_nan() {
@@ -219,7 +219,7 @@ pub(crate) fn js_fixed2(total: f64) -> String {
 pub(crate) fn json_to_sql(v: Option<&Value>) -> Result<SqlValue, WriteError> {
     Ok(match v {
         None | Some(Value::Null) => SqlValue::Null,
-        Some(Value::Bool(b)) => SqlValue::Integer(if *b { 1 } else { 0 }),
+        Some(Value::Bool(b)) => SqlValue::Integer(i64::from(*b)),
         Some(Value::Number(n)) => match n.as_i64() {
             Some(i) => SqlValue::Integer(i),
             None => SqlValue::Real(n.as_f64().unwrap_or(f64::NAN)),
@@ -241,9 +241,9 @@ pub(crate) fn dv(m: &Map<String, Value>, k: &str) -> Value {
     m.get(k).cloned().unwrap_or(Value::Null)
 }
 
-/// JS truthiness over `Option<&Value>` (collection::truthy takes &Value).
+/// JS truthiness over `Option<&Value>` (`collection::truthy` takes &Value).
 pub(crate) fn tr(v: Option<&Value>) -> bool {
-    v.is_some_and(|x| truthy(x))
+    v.is_some_and(truthy)
 }
 
 // ---------------------------------------------------------------------------
@@ -254,7 +254,7 @@ pub(crate) fn sql_card_key(alias: &str) -> String {
     format!("LOWER(TRIM(COALESCE({alias}.name, '')))")
 }
 
-/// cardIdentity.sqlIsBasicLand — exposed for decks_reads (deckOwnership).
+/// `cardIdentity.sqlIsBasicLand` — exposed for `decks_reads` (`deckOwnership`).
 pub(crate) fn sql_is_basic_land_expr(alias: &str) -> String {
     sql_is_basic_land(alias)
 }
@@ -297,7 +297,7 @@ impl std::fmt::Debug for WriteError {
 
 pub(crate) fn get_row_map(conn: &Connection, sql: &str, params: &[SqlValue]) -> Result<Option<Map<String, Value>>, WriteError> {
     let mut stmt = conn.prepare_cached(sql)?;
-    let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let cols: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
     let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
     match rows.next()? {
         None => Ok(None),
@@ -313,7 +313,7 @@ pub(crate) fn get_row_map(conn: &Connection, sql: &str, params: &[SqlValue]) -> 
 
 pub(crate) fn get_rows_map(conn: &Connection, sql: &str, params: &[SqlValue]) -> Result<Vec<Map<String, Value>>, WriteError> {
     let mut stmt = conn.prepare_cached(sql)?;
-    let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let cols: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
     let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
@@ -436,11 +436,10 @@ pub(crate) fn is_json_ct(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|ct| {
+        .is_some_and(|ct| {
             let main = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
             main == "application/json"
         })
-        .unwrap_or(false)
 }
 
 pub(crate) fn parse_body(headers: &HeaderMap, bytes: &[u8]) -> BodyOutcome {
@@ -463,6 +462,13 @@ pub(crate) fn parse_body(headers: &HeaderMap, bytes: &[u8]) -> BodyOutcome {
         Ok(v) if v.is_array() => BodyOutcome::Parsed(Value::Object(Map::new())),
         _ => BodyOutcome::Invalid,
     }
+}
+
+/// Size budget for [`json_parse_probe`]: a normal parse cap, or a stream
+/// already abandoned over the cap (body-parser's entity.too.large).
+enum Probe {
+    Within(usize),
+    Oversized,
 }
 
 /// THE standalone (no Node upstream) answer for any request no native
@@ -490,68 +496,88 @@ pub(crate) async fn standalone_unmatched(st: &AppState, req: Request) -> Respons
     let method = req
         .extensions()
         .get::<crate::OrigMethod>()
-        .map(|m| m.0.clone())
-        .unwrap_or_else(|| req.method().clone());
+        .map_or_else(|| req.method().clone(), |m| m.0.clone());
     let path = req
         .extensions()
         .get::<axum::extract::OriginalUri>()
-        .map(|u| u.0.path().to_string())
-        .unwrap_or_else(|| req.uri().path().to_string());
+        .map_or_else(|| req.uri().path().to_string(), |u| u.0.path().to_string());
     let lower = path.to_ascii_lowercase();
-    let under = |base: &str, p: &str| p == base || p.starts_with(&format!("{base}/"));
     // server.js largeJsonPaths middleware: exact-case req.path test.
-    let skip_normal = LARGE.iter().any(|(p, _)| under(p, &path));
+    let skip_normal = LARGE.iter().any(|(p, _)| path_under(p, &path));
     // app.use('/api/import', bigJson) etc.: case-insensitive mounts.
-    let big = LARGE.iter().find(|(p, _)| under(p, &lower)).map(|(_, cap)| *cap);
+    let big = LARGE.iter().find(|(p, _)| path_under(p, &lower)).map(|(_, cap)| *cap);
     let read_cap = if skip_normal { big.unwrap_or(BODY_NORMAL) } else { BODY_NORMAL };
     let (parts, bytes, oversize) = read_parts(req, read_cap).await;
-    let parse = |cap: usize| -> Option<Response> {
-        if !is_json_ct(&parts.headers) {
-            return None;
-        }
-        if oversize || bytes.len() > cap {
-            return Some(too_large());
-        }
-        if bytes.is_empty() {
-            return None;
-        }
-        match serde_json::from_slice::<Value>(&bytes) {
-            Ok(v) if v.is_object() || v.is_array() => None,
-            _ => Some(internal_error()),
-        }
-    };
+    let probe = |cap: usize| if oversize { Probe::Oversized } else { Probe::Within(cap) };
     if !skip_normal {
-        if let Some(r) = parse(BODY_NORMAL) {
+        if let Some(r) = json_parse_probe(&parts.headers, &bytes, probe(BODY_NORMAL)) {
             return r;
         }
     }
-    if under("/api", &lower) {
-        if let Some(pool) = st.db.as_ref() {
-            let is_get = method == Method::GET;
-            if under("/api/admin", &lower) {
-                let user = match authenticate_async(pool, bearer_token(&parts.headers).map(ToString::to_string).as_deref(), is_get).await {
-                    Ok(u) => u,
-                    Err(r) => return r,
-                };
-                if let Some(r) = crate::settings::admin_gate(&user) {
-                    return r;
-                }
-            } else {
-                let token = bearer_token(&parts.headers).map(ToString::to_string);
-                if let Err(r) = authenticate_async(pool, token.as_deref(), is_get).await {
-                    return r;
-                }
-            }
+    if path_under("/api", &lower) {
+        if let Some(Err(r)) = api_gate(st, &method, &lower, &parts.headers).await {
+            return r;
         }
+        // Post-auth bigJson probe: runs even when there is no DB (api_gate
+        // skipped), matching the original shape where this block sat OUTSIDE
+        // `if let Some(pool)`.
         if skip_normal {
             if let Some(cap) = big {
-                if let Some(r) = parse(cap) {
+                if let Some(r) = json_parse_probe(&parts.headers, &bytes, probe(cap)) {
                     return r;
                 }
             }
         }
     }
     crate::static_assets::express_default_404(&method, &path)
+}
+
+/// Express mount-prefix test: `p` sits at `base` or below it.
+fn path_under(base: &str, p: &str) -> bool {
+    p == base || p.starts_with(&format!("{base}/"))
+}
+
+/// Try the JSON body parser on the buffered request: None = pass (non-JSON
+/// content-type, empty body, or a legal object/array); Some = the parser's
+/// failure response (413 over-cap / 500 malformed), matching the old
+/// normalJson/bigJson probes.
+#[expect(clippy::needless_pass_by_value, reason = "small by-value budget marker (Copy-shaped enum); taking &Probe only adds deref noise at the match")]
+fn json_parse_probe(headers: &HeaderMap, bytes: &[u8], probe: Probe) -> Option<Response> {
+    if !is_json_ct(headers) {
+        return None;
+    }
+    match probe {
+        Probe::Oversized => return Some(too_large()),
+        Probe::Within(cap) if bytes.len() > cap => return Some(too_large()),
+        Probe::Within(_) => {}
+    }
+    if bytes.is_empty() {
+        return None;
+    }
+    match serde_json::from_slice::<Value>(bytes) {
+        Ok(v) if v.is_object() || v.is_array() => None,
+        _ => Some(internal_error()),
+    }
+}
+
+/// The `/api` auth gate for fallback requests: `Some(Ok(()))` passed (admin
+/// paths also cleared `requireAdmin`), `Some(Err)` is the rejection response,
+/// `None` means no DB — the auth gate itself is skipped (the original
+/// `if let Some(pool)` shape), but the caller still runs the post-auth
+/// big-body probe afterwards, as it did outside the pool block.
+async fn api_gate(st: &AppState, method: &Method, lower: &str, headers: &HeaderMap) -> Option<Result<(), Response>> {
+    let pool = st.db.as_ref()?;
+    let is_get = method == Method::GET;
+    if path_under("/api/admin", lower) {
+        let user = match authenticate_async(pool, bearer_token(headers).map(ToString::to_string).as_deref(), is_get).await {
+            Ok(u) => u,
+            Err(r) => return Some(Err(r)),
+        };
+        Some(crate::settings::admin_gate(&user).map_or(Ok(()), Err))
+    } else {
+        let token = bearer_token(headers).map(ToString::to_string);
+        Some(authenticate_async(pool, token.as_deref(), is_get).await.map(|_| ()))
+    }
 }
 
 /// Unowned method on a native route: hybrid forwards to Node; standalone
@@ -578,11 +604,11 @@ pub(crate) fn internal_error() -> Response {
 // Router entries
 // ---------------------------------------------------------------------------
 
-/// Node's body-parser ceilings (backend/src/server.js:204-205,460-464,
-/// routes/cardscan.js:148). read_parts/read_body stream AT MOST cap+1 bytes:
+/// Node's body-parser ceilings (`backend/src/server.js:204-205,460-464`,
+/// `routes/cardscan.js:148`). `read_parts`/`read_body` stream AT MOST cap+1 bytes:
 /// a hostile (or broken) client can never grow the front's RSS by streaming
 /// an unbounded body — the old `to_bytes(.., usize::MAX)` reads buffered
-/// everything before the size-check arms ran (REVIEW-auth.md H1).
+/// everything before the size-check arms ran (`REVIEW-auth.md` H1).
 pub(crate) const BODY_NORMAL: usize = 1024 * 1024; // express.json 1mb (pre-auth global)
 pub(crate) const BODY_BIG: usize = 15 * 1024 * 1024; // bigJson 15mb (post-auth)
 pub(crate) const BODY_MANABOX: usize = 40 * 1024 * 1024; // manabox-sync 40mb
@@ -597,13 +623,12 @@ pub(crate) const BODY_TELEMETRY: usize = 512 * 1024; // cardscan telemetry
 /// its parser skips — sees an equivalent body-less request).
 pub(crate) async fn read_parts(req: Request, cap: usize) -> (axum::http::request::Parts, Vec<u8>, bool) {
     let (parts, body) = req.into_parts();
-    match axum::body::to_bytes(body, cap.saturating_add(1)).await {
-        Ok(b) => (parts, b.to_vec(), false),
-        Err(_) => {
-            let mut parts = parts;
-            parts.headers.remove(header::CONTENT_LENGTH);
-            (parts, Vec::new(), true)
-        }
+    if let Ok(b) = axum::body::to_bytes(body, cap.saturating_add(1)).await {
+        (parts, b.to_vec(), false)
+    } else {
+        let mut parts = parts;
+        parts.headers.remove(header::CONTENT_LENGTH);
+        (parts, Vec::new(), true)
     }
 }
 
@@ -622,10 +647,10 @@ pub(crate) fn defined<'a>(body: &'a Value, key: &str) -> Option<&'a Value> {
 mod tx_tests {
     //! LANE-B review H1/H2-writes: `Tx` must leave the connection in a
     //! clean autocommit state when COMMIT itself fails — Node's
-    //! withTransaction rolls back on the COMMIT failure too. Red before the
-    //! fix: commit() set `done` before executing COMMIT, so the guard's
+    //! `withTransaction` rolls back on the COMMIT failure too. Red before the
+    //! fix: `commit()` set `done` before executing COMMIT, so the guard's
     //! rollback/Drop skipped it and the connection stayed inside an open
-    //! transaction (pool lock-leak class, cf. the admin_users DELETE note).
+    //! transaction (pool lock-leak class, cf. the `admin_users` DELETE note).
 
     use super::*;
 
@@ -641,8 +666,8 @@ mod tx_tests {
     }
 
     /// Begin a guard and park a deferred FK violation inside it, then fail
-    /// the COMMIT (defer_foreign_keys defers the check to COMMIT time —
-    /// SQLITE_CONSTRAINT surfaces from the COMMIT statement itself, leaving
+    /// the COMMIT (`defer_foreign_keys` defers the check to COMMIT time —
+    /// `SQLITE_CONSTRAINT` surfaces from the COMMIT statement itself, leaving
     /// the transaction OPEN exactly like a BUSY/IO commit failure).
     fn begin_failing_commit(conn: &Connection) -> Tx<'_> {
         let mut tx = Tx::begin(conn).unwrap();

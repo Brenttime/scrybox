@@ -17,15 +17,15 @@ pub struct RawRgb {
     pub px: Vec<u8>,
 }
 
-/// sharp(buffer).removeAlpha().raw(): content-sniffed decode, alpha dropped
+/// `sharp(buffer).removeAlpha().raw()`: content-sniffed decode, alpha dropped
 /// (not composited) exactly like removeAlpha.
 ///
 /// JPEG legs go through the pinned mozjpeg 4.1.5 companion shim
 /// (data/lib/libscryjpeg.so, raw libjpeg API configured exactly like libvips
 /// jpeg2vips.c) — the container decodes JPEGs with mozjpeg 4.1.5 and the
 /// pure-Rust zune-jpeg decoder drifts several LSBs, which is enough to flip
-/// near-tie candidates. Same dylib-pin pattern as ORT_DYLIB_PATH:
-/// SCRYBOX_JPEG_LIB overrides; missing lib falls back to the image crate
+/// near-tie candidates. Same dylib-pin pattern as `ORT_DYLIB_PATH`:
+/// `SCRYBOX_JPEG_LIB` overrides; missing lib falls back to the image crate
 /// (documented lane drift, never a failure).
 pub fn decode_rgb(bytes: &[u8]) -> Result<RawRgb, String> {
     if bytes.starts_with(&[0xFF, 0xD8]) {
@@ -155,12 +155,12 @@ fn lanczos3_filter(x: f64) -> f64 {
     }
 }
 
-/// vips_reduce_get_points(VIPS_KERNEL_LANCZOS3, shrink).
+/// `vips_reduce_get_points(VIPS_KERNEL_LANCZOS3, shrink)`.
 fn reduce_points(shrink: f64) -> usize {
     (2.0 * vips_rint(3.0 * shrink) + 1.0) as usize
 }
 
-/// One axis of vips_reduce (uchar path): pre-quantised tap tables, one per
+/// One axis of `vips_reduce` (uchar path): pre-quantised tap tables, one per
 /// `TRANSFORM_SCALE+1` sub-pixel positions.
 struct ReduceAxis {
     out: usize,
@@ -351,8 +351,8 @@ mod tests {
         // integers inside the support, 1 at 0, 0 outside.
         assert_eq!(lanczos3_filter(0.0), 1.0);
         for k in 1..=3 {
-            assert!(lanczos3_filter(k as f64).abs() < 1e-12);
-            assert!(lanczos3_filter(-(k as f64)).abs() < 1e-12);
+            assert!(lanczos3_filter(f64::from(k)).abs() < 1e-12);
+            assert!(lanczos3_filter(-f64::from(k)).abs() < 1e-12);
         }
         assert_eq!(lanczos3_filter(3.5), 0.0);
     }
@@ -367,7 +367,7 @@ mod tests {
         for tx in 0..=TRANSFORM_SCALE {
             let sum: i32 = ax.matrixs[tx as usize * ax.n..(tx as usize + 1) * ax.n]
                 .iter()
-                .map(|v| *v as i32)
+                .map(|&v| i32::from(v))
                 .sum();
             assert!((sum - 4096).abs() <= ax.n as i32, "tx {tx} sum {sum}");
         }
