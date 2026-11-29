@@ -2,11 +2,12 @@
 //! the exact error bodies must stay byte-identical to Node: the parity
 //! harness asserts them.
 
-use axum::{
-    http::{header, HeaderMap, StatusCode},
-    response::Response,
-};
+use axum::http::header;
+use axum::http::HeaderMap;
+use axum::http::StatusCode;
+use axum::response::Response;
 use rusqlite::OptionalExtension;
+use std::sync::Arc;
 
 use crate::db::DbPool;
 
@@ -58,25 +59,56 @@ tokio::task_local! {
     pub static HEAD_AS_GET: bool;
 }
 
+/// Whether the request is a read (GET) in the sense Node's auth middleware
+/// uses: API keys are honoured only on GET and rejected with 403 otherwise.
+///
+/// Strategy: the request class decides the API-key policy; the `From<bool>`
+/// shim keeps the historical `is_get` call sites compiling while #194
+/// migrates them to pass the enum directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiKeyAccess {
+    /// Request is a GET: API-key authentication is allowed.
+    ReadOnlyAllowed,
+    /// Request is a mutation: an API-key identity is rejected with 403.
+    ReadOnlyRejected,
+}
+
+impl From<bool> for ApiKeyAccess {
+    fn from(is_get: bool) -> Self {
+        if is_get {
+            Self::ReadOnlyAllowed
+        } else {
+            Self::ReadOnlyRejected
+        }
+    }
+}
+
 /// Run the two Node lookups (session, then API key) on a pooled connection.
-/// `is_get` mirrors the `req.method !== 'GET'` API-key rejection; ported
+/// `access` mirrors the `req.method !== 'GET'` API-key rejection; ported
 /// routes are GET-only so it never fires there, kept for exactness.
 ///
-/// Takes the extracted bearer token (not the HeaderMap) so the hot path can
+/// Takes the extracted bearer token (not the `HeaderMap`) so the hot path can
 /// run this synchronously on a runtime worker: the whole lookup measured
-/// ~5 us on the seeded fixture, cheaper than a spawn_blocking hop.
+/// ~5 µs on the seeded fixture, cheaper than a `spawn_blocking` hop.
 ///
 /// NOTE (REVIEW M5): `pool.get()` can open a connection / wait on the live
 /// cap, both of which block the calling thread. Callers on async-runtime
 /// workers on the hot request path should prefer [`authenticate_async`];
 /// this sync form stays for code already on a blocking thread.
 ///
-/// NOTE (SB011, deferred — TODO(#194)): `is_get` is a bool flag on a
-/// multi-parameter function. The standard's fix is a two-variant enum
-/// (`enum ApiKeyPolicy { GetOnly, Any }`), but this pub signature is shared
-/// by many call sites outside this crate lane, so the enum conversion is
-/// tracked in Brenttime/scrybox#194 for a dedicated all-call-sites diff.
-pub fn authenticate(pool: &DbPool, token: Option<&str>, is_get: bool) -> Result<AuthUser, Response> {
+/// NOTE (#194): `access` accepts `bool` via `From<bool>` so external call
+/// sites keep compiling; they should pass [`ApiKeyAccess`] directly once
+/// Brenttime/scrybox#194 migrates them.
+#[expect(
+    clippy::result_large_err,
+    reason = "Err(Response) is the established route-edge error type; boxing it would break the many call sites that return it straight into a handler response"
+)]
+pub fn authenticate(
+    pool: &DbPool,
+    token: Option<&str>,
+    access: impl Into<ApiKeyAccess>,
+) -> Result<AuthUser, Response> {
+    let access = access.into();
     let Some(token) = token else {
         return Err(json_error(StatusCode::UNAUTHORIZED, "Access denied. No token provided."));
     };
@@ -87,7 +119,7 @@ pub fn authenticate(pool: &DbPool, token: Option<&str>, is_get: bool) -> Result<
             return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Authentication error"));
         }
     };
-    authenticate_on(&conn, token, is_get)
+    authenticate_on(&conn, token, access)
 }
 
 /// M5 twin of [`authenticate`] for handlers running on runtime workers:
@@ -95,11 +127,19 @@ pub fn authenticate(pool: &DbPool, token: Option<&str>, is_get: bool) -> Result<
 /// blocking-pool hop when no connection is idle), so neither the auth
 /// lookup nor a pool stall can freeze the worker for up to `busy_timeout`.
 /// Same SQL, same bodies — parity is unaffected.
+///
+/// NOTE (#194): `access` accepts `bool` via `From<bool>` so external call
+/// sites keep compiling; see [`authenticate`].
+#[expect(
+    clippy::result_large_err,
+    reason = "Err(Response) is the established route-edge error type; see authenticate"
+)]
 pub async fn authenticate_async(
-    pool: &std::sync::Arc<DbPool>,
+    pool: &Arc<DbPool>,
     token: Option<&str>,
-    is_get: bool,
+    access: impl Into<ApiKeyAccess>,
 ) -> Result<AuthUser, Response> {
+    let access = access.into();
     let Some(token) = token else {
         return Err(json_error(StatusCode::UNAUTHORIZED, "Access denied. No token provided."));
     };
@@ -110,22 +150,28 @@ pub async fn authenticate_async(
             return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Authentication error"));
         }
     };
-    authenticate_on(&conn, token, is_get)
+    authenticate_on(&conn, token, access)
 }
 
 /// The shared lookup body: Node's exact two queries, in order, on an
 /// already-held connection.
-///
-/// NOTE (SB011, deferred — TODO(#194)): `is_get` bool flag kept for the same
-/// reason as [`authenticate`] — deferred enum conversion, see the note there.
-fn authenticate_on(conn: &rusqlite::Connection, token: &str, is_get: bool) -> Result<AuthUser, Response> {
+#[expect(
+    clippy::result_large_err,
+    reason = "Err(Response) is the established route-edge error type; see authenticate"
+)]
+fn authenticate_on(
+    conn: &rusqlite::Connection,
+    token: &str,
+    access: ApiKeyAccess,
+) -> Result<AuthUser, Response> {
     // Node's exact two queries, in order. All seven columns come back
     // (middleware/auth.js selects them for req.user); the tuple maps
     // (user_id, username, role, share_token, share_enabled, api_key, oidc_sub).
     type Row = (i64, Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>);
     // A HEAD re-dispatched as GET (standalone routing layer) is still
     // `req.method === 'HEAD'` to Node's API-key GET-only rule.
-    let is_get = is_get && !HEAD_AS_GET.try_with(|v| *v).unwrap_or(false);
+    let api_key_allowed = matches!(access, ApiKeyAccess::ReadOnlyAllowed)
+        && !HEAD_AS_GET.try_with(|v| *v).unwrap_or(false);
     let lookup = (|| -> rusqlite::Result<Option<(Row, bool)>> {
         let map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Row> {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
@@ -143,7 +189,7 @@ fn authenticate_on(conn: &rusqlite::Connection, token: &str, is_get: bool) -> Re
 
     match lookup {
         Ok(Some(((id, username, role, share_token, share_enabled, api_key, oidc_sub), via_api_key))) => {
-            if via_api_key && !is_get {
+            if via_api_key && !api_key_allowed {
                 return Err(json_error(
                     StatusCode::FORBIDDEN,
                     "API keys are read-only. Use a login session for this request.",
