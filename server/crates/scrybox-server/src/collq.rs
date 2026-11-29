@@ -151,9 +151,14 @@ impl CollectionQ {
 }
 
 /// The shared (limit, offset) derivation of both q-leg plans: the bounded
-/// window over an explicit page request, clamped at 0.
+/// window over an explicit page request, clamped at 0. `saturating_mul` is
+/// load-bearing: `page` is user-controlled with no upper bound (`search.rs`
+/// only floors it at 1) and `limit` reaches 250, so a huge `page` must
+/// saturate to `i64::MAX` (empty window), matching the pre-refactor
+/// `(page - 1).saturating_mul(limit)` — a plain `*` would overflow and
+/// panic in debug / wrap to a negative OFFSET in release.
 fn row_window(page: i64, limit: i64) -> (i64, i64) {
-    (limit, (page - 1).max(0) * limit)
+    (limit, (page - 1).max(0).saturating_mul(limit))
 }
 
 /// The hybrid-mode subsets refuse any query containing these characters
@@ -669,8 +674,7 @@ fn rows_and_total(conn: &Connection, cq: &CollectionQ, clean: &[String]) -> Resu
     let membership = serde_json::to_string(clean).map_err(|e| format!("membership: {e}"))?;
     let cards = owned_rows(conn, cq, &membership)?;
     let total_header = if cq.include_total {
-        let count_json = serde_json::to_string(clean).unwrap_or_else(|_| "[]".into());
-        Some(owned_count(conn, cq.user_id, &count_json, cq.owned_match())?.to_string())
+        Some(owned_count(conn, cq.user_id, &membership, cq.owned_match())?.to_string())
     } else {
         None
     };
@@ -831,7 +835,7 @@ fn shape_q_row(raw: &[Value]) -> Result<Map<String, Value>, String> {
 // Reviewer note: these flags mirror query-string options and the two leg
 // kinds; the field set is struct-literal-initialized by search.rs (outside
 // this lane's files), so the shape is pinned there.
-#[expect(clippy::struct_excessive_bools, reason = "field set is pinned by search.rs struct-literal call sites outside this lane; collapsing flags needs a coordinated cross-file redesign")]
+#[expect(clippy::struct_excessive_bools, reason = "field set is pinned by search.rs struct-literal call sites outside this lane; collapsing flags needs a coordinated cross-file redesign (tracked in scrybox#197)")]
 #[derive(Clone, Debug)]
 pub struct LocalQ {
     pub user_id: i64,
@@ -884,8 +888,8 @@ fn local_kind(n: &crate::scryq::Node) -> Option<LocalKind> {
 // Reviewer note: the signature is pinned by search.rs's call sites (outside
 // this lane's files), so the bool/arity lints are suppressed rather than
 // fixed here.
-#[expect(clippy::too_many_arguments, reason = "signature pinned by search.rs call sites outside this lane; redesign needs a coordinated cross-file parameter struct")]
-#[expect(clippy::fn_params_excessive_bools, reason = "has_window/tag_leg flags mirror the query string and search.rs's mode gate; the public signature is pinned outside this lane")]
+#[expect(clippy::too_many_arguments, reason = "signature pinned by search.rs call sites outside this lane; redesign needs a coordinated cross-file parameter struct (tracked in scrybox#197)")]
+#[expect(clippy::fn_params_excessive_bools, reason = "has_window/tag_leg flags mirror the query string and search.rs's mode gate; the public signature is pinned outside this lane (tracked in scrybox#197)")]
 pub fn local_plan(
     user_id: i64,
     qraw: &str,
@@ -1122,5 +1126,28 @@ fn local_total(
 impl LocalQ {
     fn row_window(&self) -> Option<(i64, i64)> {
         self.has_window.then(|| row_window(self.page, self.limit))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_window;
+
+    #[test]
+    fn row_window_normal_pages() {
+        assert_eq!(row_window(1, 50), (50, 0));
+        assert_eq!(row_window(3, 20), (20, 40));
+        assert_eq!(row_window(0, 50), (50, 0)); // clamped at 0
+        assert_eq!(row_window(-5, 50), (50, 0));
+    }
+
+    #[test]
+    fn row_window_huge_page_saturates_instead_of_overflowing() {
+        // `page` is user-controlled with no upper bound (search.rs floors
+        // at 1 only) and `limit` can be 250: the offset must saturate to
+        // i64::MAX (empty window), never overflow to a negative OFFSET.
+        assert_eq!(row_window(99_999_999_999_999_999, 250), (250, i64::MAX));
+        assert_eq!(row_window(i64::MAX, 250), (250, i64::MAX));
+        assert_eq!(row_window(i64::MAX, 1), (1, i64::MAX - 1));
     }
 }
