@@ -431,10 +431,6 @@
   "let_underscore_drop": 1,
   "trivial_casts": 1
  },
- "server/crates/scrybox-server/src/npz.rs": {
-  "clippy::redundant_clone": 1,
-  "trivial_casts": 2
- },
  "server/crates/scrybox-server/src/oracle_tags.rs": {
   "SB011": 1
  },
