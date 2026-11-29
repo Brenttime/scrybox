@@ -242,8 +242,9 @@ pub fn build_index_json(oracle: &Oracle, printings: &Printings, meta: &CardMeta)
                 o.push(',');
             }
             first = false;
-            // INFALLIBLE: writing formatted ints to a String never fails.
-            write!(&mut o, "\"{i}\":").expect("writing to a String cannot fail");
+            // INFALLIBLE: writing formatted ints to a String never fails
+            // (ok() consumes the must_use fmt::Result).
+            write!(&mut o, "\"{i}\":").ok();
             js(&mut o, &c);
         }
     }
@@ -298,8 +299,9 @@ impl RowTable {
         }
         r.push(',');
         js(&mut r, p.num.as_deref().unwrap_or(""));
-        // INFALLIBLE: writing formatted numbers to a String never fails.
-        write!(&mut r, ",{},{}]", released(&cols.released_at), variant_flags(&cols, p.id.as_deref(), meta)).expect("writing to a String cannot fail");
+        // INFALLIBLE: writing formatted numbers to a String never fails
+        // (ok() consumes the must_use fmt::Result).
+        write!(&mut r, ",{},{}]", released(&cols.released_at), variant_flags(&cols, p.id.as_deref(), meta)).ok();
         self.pid.insert(p.id.clone(), self.rows.len());
         self.rows.push(r);
         Ok(self.rows.len() - 1)
@@ -354,10 +356,10 @@ fn unique_alias_json(printings: &Printings, table: &mut RowTable, meta: &CardMet
     Ok(out)
 }
 
-/// CPython 3.12 `gzip.compress(raw, 9, mtime=0)` = `zlib.compress(raw, 9,
+/// `CPython` 3.12 `gzip.compress(raw, 9, mtime=0)` = `zlib.compress(raw, 9,
 /// wbits=31)` on stock zlib (header `1f8b 08 00 00000000 02 03`). `zlib-rs`
 /// (`flate2`'s backend) emits a different, valid deflate stream, so this goes
-/// through libz-sys' bundled stock zlib to stay byte-identical.
+/// through `libz-sys`' bundled stock zlib to stay byte-identical.
 pub fn gzip_py(raw: &[u8]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(raw.len() / 3 + 1024);
     zlib_deflate_gzip(raw, &mut out);
@@ -365,7 +367,7 @@ pub fn gzip_py(raw: &[u8]) -> Vec<u8> {
 }
 
 /// The stock-zlib deflate stream `gzip_py` puts behind its header, with the
-/// exact `zlib.compress(raw, 9, wbits=31)` parameters CPython's gzip module
+/// exact `zlib.compress(raw, 9, wbits=31)` parameters `CPython`'s gzip module
 /// uses. One small `unsafe` block per zlib call, each with its own SAFETY
 /// argument; the joint invariants are: `s` is a fresh field-by-field
 /// initialisation, `deflateInit2_` (asserted `Z_OK`) is the only owner of
@@ -390,9 +392,11 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
         reserved: 0,
     };
     let sp = addr_of_mut!(s);
+    // SAFETY: pure zlib accessor; returns a static version string.
+    let zver = unsafe { z::zlibVersion() };
     // SAFETY: fresh field-by-field z_stream (state null); the asserted Z_OK
     // from deflateInit2_ is what makes state valid for the calls below.
-    let rc = unsafe { z::deflateInit2_(sp, 9, z::Z_DEFLATED, 31, 8, z::Z_DEFAULT_STRATEGY, z::zlibVersion(), size_of::<z::z_stream>() as i32) };
+    let rc = unsafe { z::deflateInit2_(sp, 9, z::Z_DEFLATED, 31, 8, z::Z_DEFAULT_STRATEGY, zver, size_of::<z::z_stream>() as i32) };
     assert_eq!(rc, z::Z_OK, "deflateInit2");
     s.next_in = raw.as_ptr().cast_mut();
     s.avail_in = raw.len() as u32;
@@ -858,7 +862,7 @@ pub fn schedule() -> String {
 /// Lock the status slot. It only ever holds an `Option<Value>` that is
 /// atomically replaced (never mutated in place), so a panic elsewhere
 /// cannot have left it inconsistent — carrying on across a poison is safe
-/// (same reasoning as scan_engine's `LoadPoisoned`).
+/// (same reasoning as `scan_engine`'s `LoadPoisoned`).
 fn status_lock() -> MutexGuard<'static, Option<Value>> {
     match STATUS.lock() {
         Ok(g) => g,
@@ -941,17 +945,22 @@ fn install_live(oracle: Oracle, printings: Printings) -> Result<bool, String> {
 ///
 /// # Errors
 ///
+/// Clears `RUNNING` when the pass future completes (even on unwind), so a
+/// panic inside the pipeline can never wedge the "already running" guard.
+struct Clear;
+impl Drop for Clear {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
 /// `SCRYBOX_CARDSCAN_DATA` unset, or any `run_blocking` pipeline failure.
+#[expect(clippy::fn_params_excessive_bools, reason = "pub API for the admin route; `force` mirrors the refresh request body")]
+#[expect(clippy::cognitive_complexity, reason = "linear orchestration: RUNNING guard, one async pipeline, one status match; splitting would separate the guard from its Clear release")]
 pub async fn run_now(force: bool, trigger: &str) -> Result<Report, String> {
     let Some(data_dir) = crate::scan_ocr::data_dir() else { return Err("SCRYBOX_CARDSCAN_DATA unset".into()) };
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("a scan-index refresh is already running".into());
-    }
-    struct Clear;
-    impl Drop for Clear {
-        fn drop(&mut self) {
-            RUNNING.store(false, Ordering::SeqCst);
-        }
     }
     let _clear = Clear;
     let t0 = Instant::now();
