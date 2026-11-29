@@ -61,10 +61,28 @@ struct TokenIndexes {
 
 impl Index {
     /// Build the whole in-memory index from a default-cards JSONL.gz bulk.
-    /// `Err` carries the IO failure (open / gzip / stream read): the boot
-    /// callers abort startup with this error rather than serving a silently
-    /// empty or truncated index.
-    pub fn load(path: &Path) -> Result<Index, std::io::Error> {
+    ///
+    /// A bulk IO failure (open / gzip / stream read) aborts startup with a
+    /// logged message and exit status 1 — the same fail-fast behaviour the
+    /// boot path had before, kept here so the `boot::load_index` signature
+    /// (`Option<Index>`, None only for "no bulk file") stays untouched.
+    /// Fallible mechanics live in [`Index::try_load`].
+    pub fn load(path: &Path) -> Index {
+        match Index::try_load(path) {
+            Ok(ix) => ix,
+            Err(e) => {
+                log_line(format_args!(
+                    "cannot load cards jsonl.gz at {}: {e}",
+                    path.display()
+                ));
+                std::process::exit(1);
+            }
+        }
+    }
+
+    /// Streaming build proper; `Err` carries the open/gzip/stream IO failure
+    /// for the caller to decide how to fail (see [`Index::load`]).
+    fn try_load(path: &Path) -> Result<Index, std::io::Error> {
         let t0 = Instant::now();
         let file = File::open(path)?;
         let dec = GzDecoder::new(file);
