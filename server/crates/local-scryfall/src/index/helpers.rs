@@ -15,7 +15,7 @@ pub(crate) fn legality_code(s: &str) -> u32 {
 
 pub(crate) fn num_of(v: &Value) -> f32 {
     match v {
-        Value::Number(n) => n.as_f64().map(|f| f as f32).unwrap_or(f32::NAN),
+        Value::Number(n) => n.as_f64().map_or(f32::NAN, |f| f as f32),
         Value::String(s) => s.trim().parse::<f32>().unwrap_or(f32::NAN),
         _ => f32::NAN,
     }
@@ -31,7 +31,7 @@ pub(crate) fn parse_released(s: &str) -> u32 {
     if b.len() >= 10 && b[4] == b'-' && b[7] == b'-' {
         let digits: Option<u32> = [0, 1, 2, 3, 5, 6, 8, 9].iter().try_fold(0u32, |acc, &i| {
             b[i].is_ascii_digit()
-                .then_some(acc * 10 + (b[i] - b'0') as u32)
+                .then_some(acc * 10 + u32::from(b[i] - b'0'))
         });
         digits.unwrap_or(0)
     } else {
@@ -40,10 +40,11 @@ pub(crate) fn parse_released(s: &str) -> u32 {
 }
 
 pub fn parse_cn(s: &str) -> u32 {
-    let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = s.chars().take_while(char::is_ascii_digit).collect();
     digits.parse().unwrap_or(u32::MAX)
 }
 pub(crate) fn push_json_str(out: &mut String, s: &str) {
+    use std::fmt::Write as _;
     out.push('"');
     for c in s.chars() {
         match c {
@@ -52,7 +53,10 @@ pub(crate) fn push_json_str(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            // INFALLIBLE: writing to a String never fails (no IO behind it).
+            c if (u32::from(c) < 0x20) => {
+                let _ = write!(out, "\\u{c:04x}");
+            }
             c => out.push(c),
         }
     }
@@ -60,10 +64,17 @@ pub(crate) fn push_json_str(out: &mut String, s: &str) {
 }
 
 pub(crate) fn fmt_f32(v: f32) -> String {
+    // Exact comparison is intentional: an integral f32 has a zero fraction
+    // exactly, and an epsilon window would flip near-integral prices (e.g.
+    // 2.9999999) to integer rendering, changing JSON output.
+    #[expect(
+        clippy::float_cmp,
+        reason = "exact zero-fraction test; epsilon would change which values render as integers"
+    )]
     if v == v.floor() {
         format!("{}", v as i64)
     } else {
-        format!("{}", v)
+        format!("{v}")
     }
 }
 pub(crate) fn str_of_rarity(r: u8) -> &'static str {
@@ -79,7 +90,7 @@ pub(crate) fn str_of_rarity(r: u8) -> &'static str {
     }
 }
 
-/// Rarity rank for a Scryfall rarity string (unknown -> RARITY_OTHER).
+/// Rarity rank for a Scryfall rarity string (unknown -> `RARITY_OTHER`).
 pub fn rarity_rank(s: &str) -> u8 {
     match s {
         "common" => 0,
@@ -109,7 +120,7 @@ pub(crate) fn color_mask(v: &[String]) -> u8 {
     m
 }
 
-/// name and flavor_name joined with a space so a stem can never cross the
+/// `name` and `flavor_name` joined with a space so a stem can never cross the
 /// boundary. `pow*` then answers as a plain substring test.
 pub fn norm_name_text(name: &str, flavor_name: &str) -> String {
     let mut out = String::with_capacity(name.len() + flavor_name.len() + 1);

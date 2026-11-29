@@ -9,7 +9,7 @@ use rayon::iter::IndexedParallelIterator;
 use rayon::iter::IntoParallelRefIterator;
 use rayon::iter::ParallelIterator;
 use roaring::RoaringBitmap;
-pub(super) fn eval_filter_name(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_filter_name(v: &str, ix: &Index, _w: &mut [String]) -> RoaringBitmap {
     if !v.contains(' ') {
         let mut bm = RoaringBitmap::new();
         if let Some(b) = ix.name_tokens.get(v) {
@@ -23,12 +23,12 @@ pub(super) fn eval_filter_name(v: &str, ix: &Index, w: &mut Vec<String>) -> Roar
     scan(ix, |i| ix.name_lc(i).contains(&q))
 }
 
-pub(super) fn eval_filter_name_exact(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_filter_name_exact(v: &str, ix: &Index, _w: &mut [String]) -> RoaringBitmap {
     let q = v.to_string();
     scan(ix, |i| ix.name_lc(i) == q.as_str())
 }
 
-pub(super) fn eval_filter_name_text(q: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_filter_name_text(q: &str, ix: &Index, _w: &mut [String]) -> RoaringBitmap {
     // Parity w7 (borrow A2): bare pow*/tou* — substring over the
     // folded name ∪ flavor_name haystack; NO oracle text, NO type
     // line. Pool-gated by the api layer (replay ∩ vis = 94/85).
@@ -36,7 +36,7 @@ pub(super) fn eval_filter_name_text(q: &str, ix: &Index, w: &mut Vec<String>) ->
     scan(ix, |i| ix.s(ix.name_text[i as usize]).contains(q.as_str()))
 }
 
-pub(super) fn eval_filter_oracle(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_filter_oracle(v: &str, ix: &Index, _w: &mut [String]) -> RoaringBitmap {
     if v.contains(' ') {
         // phrases: contiguous substring on reminder-stripped oracle
         // text (whitespace-normalised). Golden: o:"forest walk" = 0
@@ -75,12 +75,12 @@ pub(super) fn eval_filter_oracle(v: &str, ix: &Index, w: &mut Vec<String>) -> Ro
     }
 }
 
-pub(super) fn eval_filter_full_oracle(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_filter_full_oracle(v: &str, ix: &Index, _w: &mut [String]) -> RoaringBitmap {
     let q = v.to_string();
     scan(ix, move |i| ix.oracle_lc(i).contains(q.as_str()))
 }
 
-pub(super) fn eval_filter_flavor_text(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_filter_flavor_text(v: &str, ix: &Index, _w: &mut [String]) -> RoaringBitmap {
     let q = v.to_string();
     scan(ix, move |i| {
         let c = &ix.cards[i as usize];
@@ -88,7 +88,7 @@ pub(super) fn eval_filter_flavor_text(v: &str, ix: &Index, w: &mut Vec<String>) 
     })
 }
 
-pub(super) fn eval_filter_type(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_filter_type(v: &str, ix: &Index, _w: &mut [String]) -> RoaringBitmap {
     if v.contains(' ') {
         let q = v.replace(' ', "");
         scan(ix, |i| ix.type_lc(i).replace(' ', "").contains(&q))
@@ -153,13 +153,13 @@ pub(super) fn eval_filter_keyword(v: &str, ix: &Index, w: &mut Vec<String>) -> R
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        let target = norm_kw(&v);
+        let target = norm_kw(v);
         if !target.is_empty() && target.contains(' ') {
             bm = scan(ix, |i| {
                 let c = &ix.cards[i as usize];
-                norm_kw(&ix.s(c.oracle_text)).contains(&target)
-                    || norm_kw(&ix.s(c.type_line)).contains(&target)
-                    || norm_kw(&ix.s(c.keywords)).contains(&target)
+                norm_kw(ix.s(c.oracle_text)).contains(&target)
+                    || norm_kw(ix.s(c.type_line)).contains(&target)
+                    || norm_kw(ix.s(c.keywords)).contains(&target)
             });
             if !bm.is_empty() {
                 return bm;
@@ -170,8 +170,7 @@ pub(super) fn eval_filter_keyword(v: &str, ix: &Index, w: &mut Vec<String>) -> R
             // reminder-text fallback — apostrophe/hyphen keywords
             // (Doctor's companion, Jump-start) arrive word-broken
             // from the tokenizer but ARE valid upstream enums.
-            let in_text =
-                ix.text_tokens.contains_key(v) || ix.type_tokens.contains_key(v);
+            let in_text = ix.text_tokens.contains_key(v) || ix.type_tokens.contains_key(v);
             if !in_text {
                 // upstream 400s unknown single-word keyword enums
                 // (k:destroy / keyword:angel) — mirror
@@ -191,18 +190,18 @@ pub(super) fn eval_filter_keyword(v: &str, ix: &Index, w: &mut Vec<String>) -> R
     bm
 }
 
-pub(super) fn eval_filter_mana(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_filter_mana(v: &str, ix: &Index, _w: &mut [String]) -> RoaringBitmap {
     let q = v.replace(['{', '}'], "").to_lowercase();
     scan(ix, |i| ix.mana_norm(i).contains(&q))
 }
 
-pub(super) fn eval_filter_artist(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_filter_artist(v: &str, ix: &Index, _w: &mut [String]) -> RoaringBitmap {
     // Parity w6a: artist: is ∃-over-printings AND accent-insensitive
     // (upstream artist:"volkan baga" = 255 incl. the 'Volkan Baǵa'
     // prints that only exist outside the default dump). Query is
     // folded, side strings are stored folded; the per-card mirror is
     // folded on the fly (µs-scale table map).
-    let q = crate::eval::fold_artist(&v.to_lowercase());
+    let q = fold_artist(&v.to_lowercase());
     let side = ix.side.loaded;
     scan(ix, |i| {
         fold_artist(ix.artist_lc(i)).contains(&q)
@@ -213,6 +212,13 @@ pub(super) fn eval_filter_artist(v: &str, ix: &Index, w: &mut Vec<String>) -> Ro
     })
 }
 
+// The dispatcher in `super::mod` destructures `Filter::Regex { field, .. }`
+// from `&Filter`, so `field` arrives as `&u8`; changing this signature would
+// require editing the dispatcher outside this module.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "uniform dispatcher signature; caller passes &u8 from Filter destructuring"
+)]
 pub(super) fn eval_filter_regex(
     field: &u8,
     pat: &str,
@@ -233,9 +239,10 @@ pub(super) fn eval_filter_regex(
     };
     let f = *field;
     scan(ix, |i| match f {
-        0 => re.is_match(&ix.name_lc(i)),
-        1 => re.is_match(&ix.oracle_lc(i)),
-        _ => re.is_match(&ix.type_lc(i)),
+        0 => re.is_match(ix.name_lc(i)),
+        1 => re.is_match(ix.oracle_lc(i)),
+        _ => re.is_match(ix.type_lc(i)),
     })
 }
+
 
