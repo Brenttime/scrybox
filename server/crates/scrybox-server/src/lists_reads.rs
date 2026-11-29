@@ -496,6 +496,7 @@ fn build_list_collection(conn: &Connection, user_id: i64) -> Result<Vec<u8>, rus
     let rows = rows_map(conn, LIST_SQL, &[SqlValue::Integer(user_id)])?;
     let ids: Vec<i64> = rows.iter().filter_map(|r| r.get("id").and_then(Value::as_i64)).collect();
     let values = get_list_minimum_values(conn, &ids)?;
+    let empty_mins = empty_deck_minimum_value();
     let out: Vec<Value> = rows
         .iter()
         .map(|r| {
@@ -503,7 +504,7 @@ fn build_list_collection(conn: &Connection, user_id: i64) -> Result<Vec<u8>, rus
             let mins = r.get("id").and_then(Value::as_i64).and_then(|i| values.get(&i));
             merge_fields(
                 &mut body,
-                Some(&mins.cloned().unwrap_or_else(empty_deck_minimum_value)),
+                Some(mins.unwrap_or(&empty_mins)),
                 ["minimum_value", "minimum_value_currency", "unpriced_cards", "unpriced_card_types"],
             );
             Value::Object(body)
