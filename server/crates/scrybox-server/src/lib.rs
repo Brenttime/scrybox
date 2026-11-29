@@ -22,7 +22,7 @@ use axum::{
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri},
     middleware,
     response::{IntoResponse, Response},
-    routing::{self, any, get, post},
+    routing::{any, get, post},
     routing::MethodRouter,
     Router,
 };
@@ -118,7 +118,7 @@ pub struct Config {
     pub db_path: Option<PathBuf>,
     /// scryfall-local sidecar base URL (`SCRYBOX_SIDECAR_URL`, e.g.
     /// `http://172.29.0.2:8420`). The `search_sidecar` leg pages it directly
-    /// (same base the Node container uses via LOCAL_SCRYFALL_URL); unset
+    /// (same base the Node container uses via `LOCAL_SCRYFALL_URL`); unset
     /// disables that leg — those requests keep proxying to Node.
     pub sidecar_url: Option<String>,
 }
@@ -163,7 +163,7 @@ impl Config {
 type HttpClient = Client<HttpConnector, Body>;
 
 /// Memoized deck bodies: deck row id -> (deck revision, cached res.json
-/// bytes); the revision is compared against the row's updated_at on read.
+/// bytes); the revision is compared against the row's `updated_at` on read.
 type DeckListCache = Mutex<HashMap<i64, (i64, Vec<u8>)>>;
 /// In-process EDHREC synergy map: deck slug -> fetched entry.
 type EdhrecMem = Mutex<HashMap<String, decks_combos::EdhrecEntry>>;
@@ -171,19 +171,22 @@ type EdhrecMem = Mutex<HashMap<String, decks_combos::EdhrecEntry>>;
 type MemJson = Mutex<Option<serde_json::Value>>;
 
 #[derive(Clone)]
+// Mixed field visibility is intentional: config/caches are public for
+// mount helpers and tests, the HTTP client and traffic gate are crate-only.
+#[expect(clippy::partial_pub_fields, reason = "cfg/caches public by design; client + traffic gate crate-internal")]
 pub struct AppState {
     pub cfg: Config,
     pub(crate) client: HttpClient,
-    /// Read pool over the shared DB copy; `None` when SCRYBOX_DB_PATH unset.
+    /// Read pool over the shared DB copy; `None` when `SCRYBOX_DB_PATH` unset.
     pub db: Option<Arc<db::DbPool>>,
     pub collection_cache: Arc<collection::CollectionCache>,
     /// Response cache for the ported search route, keyed by
-    /// (params, user, collection_read_revision).
+    /// (params, user, `collection_read_revision`).
     pub search_cache: Arc<search::SearchCache>,
     /// In-memory name index speeding the search route's LIKE filter
-    /// (name_index.rs). Process-wide so invalidation rebuilds once.
+    /// (`name_index.rs`). Process-wide so invalidation rebuilds once.
     pub name_index: Arc<name_index::NameIndex>,
-    /// Per-user owned-qty snapshots (name_index::OwnedCache) replacing the
+    /// Per-user owned-qty snapshots (`name_index::OwnedCache`) replacing the
     /// per-request owned CTE re-materialization in the search route.
     pub owned_index: Arc<name_index::OwnedCache>,
     /// Response cache for the native /stats route (stats.rs mirrors
@@ -206,66 +209,66 @@ pub struct AppState {
     pub stale_refresh: bool,
     /// `/api/health` response cache + prober (iter 17). Read from env.
     pub health_cache: Arc<health::HealthCache>,
-    /// TRUST_PROXY twin for the auth limiter's client-IP decision (iter 20).
+    /// `TRUST_PROXY` twin for the auth limiter's client-IP decision (iter 20).
     /// Tests set this directly; `new` parses the same env Node's server.js
     /// reads, with the same ladder.
     pub trust_proxy: ip_limit::Trust,
-    /// scryfallApi.js `LOCAL_SCRYFALL` — LOCAL_SCRYFALL_ENABLED === 'true',
+    /// scryfallApi.js `LOCAL_SCRYFALL` — `LOCAL_SCRYFALL_ENABLED` === 'true',
     /// read ONCE at boot like Node's module-load read. Drives the
     /// collection-q mode split: sidecar mode walks the engine for EVERY
-    /// query (card_cache SQL is outage-fallback only), upstream mode gets
+    /// query (`card_cache` SQL is outage-fallback only), upstream mode gets
     /// the SQLite answer legs (search.rs / collq.rs local legs).
     pub local_scrayfall: bool,
     /// Shared Scryfall client (Lane B): rate-limited queue + 404 breaker.
     /// One per process so the queue is global, like Node's module state.
     pub scry: Arc<scryfall::Scry>,
     /// Moxfield API client (Lane B unit 3): execs curl/curl-impersonate,
-    /// GET only. `from_env` at boot (MOXFIELD_API_BASE / MOXFIELD_CURL_BIN /
+    /// GET only. `from_env` at boot (`MOXFIELD_API_BASE` / `MOXFIELD_CURL_BIN` /
     /// curl-impersonate probe), like Node's require-time constants; tests
     /// point it at a mock by setting the field.
-    pub mfx: Arc<crate::moxfield_api::MfxApi>,
-    /// cardSets.js getScryfallSets memo (tree=1 folds, 6 h TTL).
+    pub mfx: Arc<moxfield_api::MfxApi>,
+    /// cardSets.js `getScryfallSets` memo (tree=1 folds, 6 h TTL).
     pub scryfall_sets: sets::ScryfallSetsMemo,
-    /// ManaPool order client (marketplace.rs httpGet twin). Trait-typed so
+    /// `ManaPool` order client (`marketplace.rs` `httpGet` twin). Trait-typed so
     /// route tests inject a stub, exactly like the Node unit tests inject
     /// `httpGet` into utils/marketplaceOrders.
     pub mp_http: Arc<dyn marketplace::MpHttp>,
     /// authLimiter twin (middleware/auth.js): one fixed window per client IP
     /// shared by login/register/bootstrap/api-key/settings.
     pub auth_limiter: Arc<ip_limit::FixedWindowLimiter>,
-    /// Repo `shared/` directory (SCRYBOX_SHARED_DIR): the layers
+    /// Repo `shared/` directory (`SCRYBOX_SHARED_DIR`): the layers
     /// `cardArt.BUNDLED_DIR` and `utils/languages.js` read. None makes the
-    /// catalog_art file-dependent handlers proxy instead of guessing.
+    /// `catalog_art` file-dependent handlers proxy instead of guessing.
     pub shared_dir: Option<PathBuf>,
-    /// CV_MODEL_DIR — catalog meta/model dir catalog.js/cvScan.js stat.
+    /// `CV_MODEL_DIR` — catalog meta/model dir catalog.js/cvScan.js stat.
     /// None => catalog-read handlers proxy (no silent empty answers).
     pub model_dir: Option<PathBuf>,
-    /// utils/deckListCache.js `store` twin (decks_reads): userId ->
-    /// (deck_list_revision, built body bytes). Per process like Node's
-    /// module-level Map; per AppState in tests keeps fixtures isolated.
+    /// `utils/deckListCache.js` `store` twin (`decks_reads`): `userId` ->
+    /// (`deck_list_revision`, built body bytes). Per process like Node's
+    /// module-level Map; per `AppState` in tests keeps fixtures isolated.
     pub deck_list_cache: Arc<DeckListCache>,
-    /// Spellbook/EDHREC client (decks_combos fetch twin). Trait-typed so
+    /// Spellbook/EDHREC client (`decks_combos` fetch twin). Trait-typed so
     /// route tests inject a stub, exactly like `mp_http` (provider-leg
     /// ruling: URLs are Node module constants, so the real legs are
     /// excluded from parity and stub-proven in unit tests instead).
     pub deck_http: Arc<dyn decks_combos::DecksProviders>,
     /// routes/decks.js `edhrecMem` Map twin: slug -> { t, cards } (bounded
-    /// twin, MEM_CACHE_CAP). Per process like Node's module-level Map; per
-    /// AppState in tests keeps fixtures isolated.
+    /// twin, `MEM_CACHE_CAP`). Per process like Node's module-level Map; per
+    /// `AppState` in tests keeps fixtures isolated.
     pub edhrec_mem: Arc<EdhrecMem>,
-    /// EDHREC_CACHE_DIR; default dirname(DB)/edhrec-cache — the same shared
-    /// bind-mounted database volume precons_index_path uses.
+    /// `EDHREC_CACHE_DIR`; default dirname(DB)/edhrec-cache — the same shared
+    /// bind-mounted database volume `precons_index_path` uses.
     pub edhrec_cache_dir: Option<PathBuf>,
     /// preconData.js `indexFile` — the shared MTGJSON mirror
     /// (dirname(DB)/precons.json), the SAME file the Node container reads
     /// through its /app/database bind mount. Tests point it at a temp dir.
     pub precons_index_path: PathBuf,
-    /// preconData.MTGJSON_BASE; SCRYBOX_MTGJSON_BASE overrides for tests
-    /// only (snapshot at boot, like SettingsEnv — an env read per request
+    /// `preconData.MTGJSON_BASE`; `SCRYBOX_MTGJSON_BASE` overrides for tests
+    /// only (snapshot at boot, like `SettingsEnv` — an env read per request
     /// would race across parallel integration tests).
     pub mtgjson_base: String,
     /// rules.js CACHE — the shared rules doc (dirname(DB)/mtg-rules.json,
-    /// same bind-mounted file the Node container reads). RULES_CACHE env
+    /// same bind-mounted file the Node container reads). `RULES_CACHE` env
     /// override like the Node twin.
     pub rules_cache_path: PathBuf,
     /// rules.js hard-coded upstream URLs (test hooks; production keeps the
@@ -274,13 +277,13 @@ pub struct AppState {
     pub rules_commander_url: String,
     pub rules_cr_base: String,
     /// rules.js module-level `mem` + `kwMem` (per-process), + the `inflight`
-    /// build-dedup twin. Per AppState so fixtures stay isolated.
+    /// build-dedup twin. Per `AppState` so fixtures stay isolated.
     pub rules_mem: Arc<MemJson>,
     pub kw_mem: Arc<MemJson>,
     pub rules_build: Arc<tokio::sync::Mutex<()>>,
     /// Memory queue item 6 (MEMORY.md #9): set once by the native-route
     /// traffic layer when the FIRST real (non-health) request arrives.
-    /// Shares state across AppState clones (Arc), so the layer's write is
+    /// Shares state across `AppState` clones (Arc), so the layer's write is
     /// visible to boot-time tasks awaiting the gate.
     pub(crate) traffic_seen: Arc<std::sync::atomic::AtomicBool>,
     /// Wakes everyone awaiting `traffic_seen` flipping to true.
@@ -297,7 +300,9 @@ impl AppState {
         let db = cfg.db_path.as_ref().and_then(|path| {
             // Gate D DB tuning: pool sized to cores, one GLOBAL page-cache
             // budget split across connections, right-sized mmap window.
-            let default_max = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 16);
+            let default_max = std::thread::available_parallelism()
+                .map_or(4, std::num::NonZeroUsize::get)
+                .clamp(2, 16);
             let pcfg = db::PoolConfig::from_env(default_max);
             match db::DbPool::open_with(path, pcfg) {
                 Ok(pool) => {
@@ -312,21 +317,20 @@ impl AppState {
                 }
             }
         });
-        let precons_index_path = crate::precons::default_index_path(cfg.db_path.as_ref());
+        let precons_index_path = precons::default_index_path(cfg.db_path.as_ref());
         let mtgjson_base = std::env::var("SCRYBOX_MTGJSON_BASE")
             .ok()
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| crate::precons::MTGJSON.to_string());
+            .unwrap_or_else(|| precons::MTGJSON.to_string());
         let rules_cache_path = std::env::var("RULES_CACHE")
             .ok()
             .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| crate::rules::default_cache_path(cfg.db_path.as_ref()));
+            .map_or_else(|| rules::default_cache_path(cfg.db_path.as_ref()), PathBuf::from);
         let edhrec_cache_dir = std::env::var_os("EDHREC_CACHE_DIR")
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
             .or_else(|| precons_index_path.parent().map(|d| d.join("edhrec-cache")));
-        Self { cfg, client, db, collection_cache: Arc::new(collection::CollectionCache::new()), search_cache: Arc::new(search::SearchCache::new()), name_index: Arc::new(name_index::NameIndex::new()), owned_index: Arc::new(name_index::OwnedCache::new()), stats_cache: Arc::new(stats::StatsCache::new()), collq_cache: Arc::new(collq::CollQCache::new()), prewarm_min_cost_ms: std::env::var("SCRYBOX_PREWARM_MIN_COST_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(collection::PREWARM_MIN_COST_MS_DEFAULT), stale_refresh: !std::env::var("SCRYBOX_DISABLE_STALE_REFRESH").is_ok_and(|v| v == "true" || v == "1"), health_cache: Arc::new(health::HealthCache::new_from_env()), trust_proxy: std::env::var("TRUST_PROXY").map_or(ip_limit::Trust::None, |v| ip_limit::Trust::from_env_value(&v)), local_scrayfall: std::env::var("LOCAL_SCRYFALL_ENABLED").is_ok_and(|v| v == "true"), auth_limiter: Arc::new(ip_limit::FixedWindowLimiter::new(20, 15 * 60 * 1000)), scry: Arc::new(scryfall::Scry::new(scryfall::ScryEnv::from_env())), mfx: Arc::new(crate::moxfield_api::MfxApi::from_env()), scryfall_sets: Arc::new(Mutex::new(None)), mp_http: Arc::new(crate::marketplace::RealHttp), shared_dir: std::env::var_os("SCRYBOX_SHARED_DIR").map(PathBuf::from), model_dir: std::env::var_os("CV_MODEL_DIR").map(PathBuf::from), deck_list_cache: Arc::new(Mutex::new(HashMap::new())), deck_http: Arc::new(crate::decks_combos::RealDecksProviders), edhrec_mem: Arc::new(Mutex::new(HashMap::new())), edhrec_cache_dir, precons_index_path, mtgjson_base, rules_cache_path, rules_index_url: crate::rules::DEFAULT_INDEX_URL.to_string(), rules_commander_url: crate::rules::DEFAULT_COMMANDER_URL.to_string(), rules_cr_base: crate::rules::DEFAULT_CR_BASE.to_string(), rules_mem: Arc::new(Mutex::new(None)), kw_mem: Arc::new(Mutex::new(None)), rules_build: Arc::new(tokio::sync::Mutex::new(())), traffic_seen: Arc::new(std::sync::atomic::AtomicBool::new(false)), traffic_notify: Arc::new(tokio::sync::Notify::new()) }
+        Self { cfg, client, db, collection_cache: Arc::new(collection::CollectionCache::new()), search_cache: Arc::new(search::SearchCache::new()), name_index: Arc::new(name_index::NameIndex::new()), owned_index: Arc::new(name_index::OwnedCache::new()), stats_cache: Arc::new(stats::StatsCache::new()), collq_cache: Arc::new(collq::CollQCache::new()), prewarm_min_cost_ms: std::env::var("SCRYBOX_PREWARM_MIN_COST_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(collection::PREWARM_MIN_COST_MS_DEFAULT), stale_refresh: !std::env::var("SCRYBOX_DISABLE_STALE_REFRESH").is_ok_and(|v| v == "true" || v == "1"), health_cache: Arc::new(health::HealthCache::new_from_env()), trust_proxy: std::env::var("TRUST_PROXY").map_or(ip_limit::Trust::None, |v| ip_limit::Trust::from_env_value(&v)), local_scrayfall: std::env::var("LOCAL_SCRYFALL_ENABLED").is_ok_and(|v| v == "true"), auth_limiter: Arc::new(ip_limit::FixedWindowLimiter::new(20, 15 * 60 * 1000)), scry: Arc::new(scryfall::Scry::new(scryfall::ScryEnv::from_env())), mfx: Arc::new(moxfield_api::MfxApi::from_env()), scryfall_sets: Arc::new(Mutex::new(None)), mp_http: Arc::new(marketplace::RealHttp), shared_dir: std::env::var_os("SCRYBOX_SHARED_DIR").map(PathBuf::from), model_dir: std::env::var_os("CV_MODEL_DIR").map(PathBuf::from), deck_list_cache: Arc::new(Mutex::new(HashMap::new())), deck_http: Arc::new(decks_combos::RealDecksProviders), edhrec_mem: Arc::new(Mutex::new(HashMap::new())), edhrec_cache_dir, precons_index_path, mtgjson_base, rules_cache_path, rules_index_url: rules::DEFAULT_INDEX_URL.to_string(), rules_commander_url: rules::DEFAULT_COMMANDER_URL.to_string(), rules_cr_base: rules::DEFAULT_CR_BASE.to_string(), rules_mem: Arc::new(Mutex::new(None)), kw_mem: Arc::new(Mutex::new(None)), rules_build: Arc::new(tokio::sync::Mutex::new(())), traffic_seen: Arc::new(std::sync::atomic::AtomicBool::new(false)), traffic_notify: Arc::new(tokio::sync::Notify::new()) }
     }
 
     /// Kill-switch decision for a route name (`collection`, `stats`, ...).
@@ -352,7 +356,7 @@ impl AppState {
     }
 
     /// Test/ops hook mirroring what the traffic layer does per real request
-    /// (used by tests/stats_boot_warm_gate.rs to open the gate directly).
+    /// (used by `tests/stats_boot_warm_gate.rs` to open the gate directly).
     pub fn open_traffic_gate_for_test(&self) {
         self.note_traffic();
     }
@@ -462,7 +466,7 @@ pub async fn proxy(State(st): State<AppState>, mut req: Request) -> Response {
     // bumps that user's stats generation so their cached /stats body is
     // dropped (best-effort; never delays or fails the proxied request).
     stats::on_proxied_write(&st, req.method(), req.uri().path(), req.headers());
-    let pq = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
+    let pq = req.uri().path_and_query().map_or("/", axum::http::uri::PathAndQuery::as_str);
     let uri: Uri = match format!("{}{}", st.cfg.node_upstream, pq).parse() {
         Ok(u) => u,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "Bad request URI"),
@@ -499,13 +503,16 @@ pub async fn proxy(State(st): State<AppState>, mut req: Request) -> Response {
 /// REVIEW-errors H2: twin of Node's generic error handler
 /// (`server.js:642` — `console.error(err)` then
 /// `res.status(500).json({error:'Internal server error'})`), used as the
-/// custom response of the CatchPanicLayer in `app()`. The body and its
+/// custom response of the `CatchPanicLayer` in `app()`. The body and its
 /// Content-Type/Content-Length/ETag stamp order come from the same
 /// `express_json` twin the static-asset miss path already live-pins; the
 /// COEP/helmet/cors headers arrive on the way back out through the
 /// secheaders guard (the catcher sits INNER of that layer). Node's
-/// `console.error(err)` twin is the tracing::error below — the panic text
+/// `console.error(err)` twin is the `tracing::error` below — the panic text
 /// goes to the log, never to the client.
+// CatchPanicLayer invokes this as `fn(Box<dyn Any + Send>) -> Response` and
+// tests mount it directly, so the by-value signature is pinned.
+#[expect(clippy::needless_pass_by_value, reason = "CatchPanicLayer custom-handler signature")]
 pub fn node_panic_500(err: Box<dyn std::any::Any + Send>) -> Response {
     let msg = if let Some(s) = err.downcast_ref::<&str>() {
         (*s).to_string()
@@ -515,7 +522,7 @@ pub fn node_panic_500(err: Box<dyn std::any::Any + Send>) -> Response {
         "panic (non-string payload)".to_string()
     };
     tracing::error!(panic = %msg, "handler panicked — answering Node's 500");
-    crate::static_assets::express_json(
+    static_assets::express_json(
         StatusCode::INTERNAL_SERVER_ERROR,
         "{\"error\":\"Internal server error\"}",
     )
@@ -701,12 +708,12 @@ fn base_router_with_housekeeping(state: &AppState) -> Router<AppState> {
     // warm so the handler answers from memory while fresh. SCRYBOX_HEALTH_CACHE=0
     // disables both the prober and the cache lookup (iter-16 live proxy).
     ROUTE_PATS.with(|v| v.borrow_mut().clear());
-    health::spawn_prober(&state);
+    health::spawn_prober(state);
     // Heap hygiene (memory queue item 2, MEMORY.md #4): in-code glibc
     // tuning (mmap threshold, arena cap) plus malloc_trim on an idle timer,
     // independent of route-group ownership so the kill switches can't
     // disable it. Idempotent with the collection/search paths.
-    collection::spawn_idle_trim_timer(&state);
+    collection::spawn_idle_trim_timer(state);
     Router::new().rroute("/api/health", get(health::handle))
 }
 
@@ -724,7 +731,7 @@ fn mount_core_routes(router: Router<AppState>, state: &AppState) -> Router<AppSt
         // Unset (Err) must prewarm, same as the original
         // `.map(|v| v != "0").unwrap_or(true)`.
         if std::env::var("SCRYBOX_COLLECTION_PREWARM").map_or(true, |v| v != "0") {
-            collection::spawn_refresher(&state);
+            collection::spawn_refresher(state);
         }
         router.rroute("/api/collection", any(collection::handle))
     } else {
@@ -734,7 +741,7 @@ fn mount_core_routes(router: Router<AppState>, state: &AppState) -> Router<AppSt
         // Gate D iter-24: deferred malloc_trim for the search cache's
         // churned bodies (rev-prune/eviction arm the flag; this timer pays
         // it back, never a serving thread).
-        search::spawn_trim_timer(&state);
+        search::spawn_trim_timer(state);
         router.rroute("/api/search", any(search::handle))
     } else {
         router
@@ -775,17 +782,16 @@ fn mount_core_routes(router: Router<AppState>, state: &AppState) -> Router<AppSt
     } else {
         router
     };
-    let router = if state.owns("stats") {
+    if state.owns("stats") {
         // Background refresher (iter 13): polls the revision counter and
         // pre-builds post-bump bodies for recently-active users. Lives with
         // the router (same runtime); tests that build a Router get it too,
         // which is the point — the bounded-staleness tests exercise it.
-        stats::spawn_refresher(&state);
+        stats::spawn_refresher(state);
         router.rroute("/api/stats", any(stats::handle))
     } else {
         router
-    };
-    router
+    }
 }
 
 /// Stats sub-endpoints, auth, sets, tags, search-history, shared.
@@ -845,12 +851,11 @@ fn mount_stats_auth_routes(router: Router<AppState>, state: &AppState) -> Router
     } else {
         router
     };
-    let router = if state.owns("shared") {
+    if state.owns("shared") {
         router.rroute("/api/shared/{token}", any(shared::handle))
     } else {
         router
-    };
-    router
+    }
 }
 
 /// Settings, precons, rules.
@@ -878,14 +883,13 @@ fn mount_settings_routes(router: Router<AppState>, state: &AppState) -> Router<A
     // Lane A iter-36: rules group (GET /api/rules, GET /api/rules/keywords)
     // under `rules`. Handlers self-check group+method and forward anything
     // else — never 405/404 locally.
-    let router = if state.owns("rules") {
+    if state.owns("rules") {
         router
             .rroute("/api/rules", any(rules::route_rules))
             .rroute("/api/rules/keywords", any(rules::route_keywords))
     } else {
         router
-    };
-    router
+    }
 }
 
 /// Catalog reads/builds, model assets, admin seeding.
@@ -928,12 +932,11 @@ fn mount_catalog_routes(router: Router<AppState>, state: &AppState) -> Router<Ap
     // the 22:25 adjudication, lane B's seed_cards failed parity on
     // ps_seed_oversize_no_token — global normalJson 413 above auth — so the
     // Lane-A twin is authoritative; see PROGRESS.)
-    let router = if state.owns("seed_cards") {
+    if state.owns("seed_cards") {
         router.rroute("/api/admin/seed-cards", any(seed_cards::route_seed_cards))
     } else {
         router
-    };
-    router
+    }
 }
 
 /// Decks (reads/writes/combos).
@@ -976,7 +979,7 @@ fn mount_decks_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
     } else {
         router
     };
-    let router = if state.owns("decks_writes") {
+    if state.owns("decks_writes") {
         router
             .rroute("/api/decks/{id}/cards/{card_id}", any(decks_writes::handle_card))
             .rroute("/api/decks/{id}/cards", any(decks_writes::handle_add_card))
@@ -985,8 +988,7 @@ fn mount_decks_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
             .rroute("/api/decks/{id}/return", any(decks_writes::handle_return))
     } else {
         router
-    };
-    router
+    }
 }
 
 /// Limited, secret lair, import/export, card meta, admin users.
@@ -1041,27 +1043,26 @@ fn mount_reads_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
     // admin.js (seed-cards, catalogs, models, backups) is Lane B's unit-4
     // surface; everything unmatched here rides the catch-all proxy —
     // never a local 404/405.
-    let router = if state.owns("admin_users") {
+    if state.owns("admin_users") {
         router
             .rroute("/api/admin/users", any(admin_users::route_users))
             .rroute("/api/admin/users/{id}", any(admin_users::route_user))
     } else {
         router
-    };
-    router
+    }
 }
 
 /// Marketplace (accounts/recent/preview/add). Registered before the lists
-/// group to preserve the historical ROUTE_PATS registration sequence
-/// (marketplace → lists → moxfield → manabox): express_canonical_path's
-/// max_by resolves equal route keys to the last-registered pattern.
+/// group to preserve the historical `ROUTE_PATS` registration sequence
+/// (marketplace → lists → moxfield → manabox): `express_canonical_path`'s
+/// `max_by` resolves equal route keys to the last-registered pattern.
 fn mount_marketplace_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane A iter-41: MARKETPLACE slice 1 (GET/PUT /api/marketplace/accounts,
     // GET /api/marketplace/recent/:source) under `marketplace`. POST
     // /preview and POST /add (orderFromRequest + parseOrderPayload + the
     // bulkAddToCollection core) are slice 2 and stay proxied; unmatched
     // methods ride the catch-all proxy, never a local 404/405.
-    let router = if state.owns("marketplace") {
+    if state.owns("marketplace") {
         router
             .rroute("/api/marketplace/accounts", any(marketplace::route_accounts))
             .rroute("/api/marketplace/recent/{source}", any(marketplace::route_recent))
@@ -1069,11 +1070,10 @@ fn mount_marketplace_routes(router: Router<AppState>, state: &AppState) -> Route
             .rroute("/api/marketplace/add", any(marketplace::route_add))
     } else {
         router
-    };
-    router
+    }
 }
 
-/// Moxfield sync, ManaBox sync + backup job.
+/// Moxfield sync, `ManaBox` sync + backup job.
 fn mount_moxfield_manabox_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane B unit 3a: Moxfield sync — status, author CRUD, forced syncs,
     // per-deck enable switch, all under RUST_ROUTES=moxfield. The 20-second
@@ -1092,7 +1092,7 @@ fn mount_moxfield_manabox_routes(router: Router<AppState>, state: &AppState) -> 
         if sched_off {
             tracing::info!("Moxfield scheduler disabled (SCRYBOX_DISABLE_MOXFIELD_SCHEDULER) — no tick runs on this instance");
         } else {
-            moxfield::spawn_scheduler(&state);
+            moxfield::spawn_scheduler(state);
         }
         router
             .rroute("/api/moxfield", any(moxfield::handle_status))
@@ -1117,7 +1117,7 @@ fn mount_moxfield_manabox_routes(router: Router<AppState>, state: &AppState) -> 
         if backup_off {
             tracing::info!("Auto-backup disabled (SCRYBOX_DISABLE_AUTO_BACKUP) — no timer runs on this instance");
         } else {
-            backup::spawn_auto_backup(&state);
+            backup::spawn_auto_backup(state);
         }
         router
             .rroute("/api/manabox-sync/preview", any(manabox::handle_preview))
@@ -1167,7 +1167,7 @@ fn mount_lists_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
     // remove-from-collection, cheapest-printings, change printing, remove
     // card) ride the same `lists_writes` kill switch. Handlers self-check the
     // group and the method, forwarding anything else to Node (never 405).
-    let router = if state.owns("lists_writes") {
+    if state.owns("lists_writes") {
         router
             .rroute("/api/lists/{id}/cards", any(lists_body_writes::handle_add_card))
             .rroute("/api/lists/{id}/cards/bulk", any(lists_body_writes::handle_bulk_add))
@@ -1178,8 +1178,7 @@ fn mount_lists_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
             .rroute("/api/lists/{id}/cards/{card_id}", any(lists_body_writes::handle_remove_card))
     } else {
         router
-    };
-    router
+    }
 }
 
 /// Static assets, the local portal, and the SPA wildcard.
@@ -1217,14 +1216,13 @@ fn mount_static_routes(router: Router<AppState>, state: &AppState) -> Router<App
     // so even '/apifoo' proxies (on Node it next()s to finalhandler). Kill-
     // switch group `static_spa`; without a build dir the group is inert
     // (Node serves the SPA, exactly like a dist-less Node install).
-    let router = if state.owns("static_spa") && state.cfg.static_dir.is_some() {
+    if state.owns("static_spa") && state.cfg.static_dir.is_some() {
         router
             .rroute("/", any(spa::handle))
             .rroute("/{*rest}", any(spa::handle))
     } else {
         router
-    };
-    router
+    }
 }
 
 /// Cardscan and scan-match sub-routers (compression-wrapped twins).
@@ -1253,27 +1251,26 @@ fn mount_scan_routes(router: Router<AppState>, state: &AppState) -> Router<AppSt
     // Lane B unit 6b: cvScan.js twin + POST /api/scan-match, behind
     // RUST_ROUTES=scan_match. Same compression() twin treatment as the
     // cardscan group (Node's global compression() gzips this JSON too).
-    let router = if state.owns("scan_match") {
+    if state.owns("scan_match") {
         let sm = Router::new()
             .rroute("/api/scan-match", any(cvscan::handle_scan_match))
             .layer(middleware::from_fn(cardscan::compress));
         router.merge(sm)
     } else {
         router
-    };
-    router
+    }
 }
 
 /// Node/static fallback. The native-route layers (traffic gate, panic->500,
-/// secheaders) are applied separately in apply_native_layers, BEFORE this
-/// fallback is registered: axum applies .layer() only to routes registered
+/// secheaders) are applied separately in `apply_native_layers`, BEFORE this
+/// fallback is registered: axum applies `.layer()` only to routes registered
 /// above it, so this ordering is load-bearing.
 fn mount_layers_and_fallback(router: Router<AppState>, state: &AppState) -> Router<AppState> {
-    let router = match state.cfg.static_dir.clone() {
+    match state.cfg.static_dir.clone() {
         Some(dir) => {
             // Static hits are served by Rust; misses (API, SPA deep links,
             // /scan-assets, portal) go to Node unchanged.
-            let fallback = routing::any(proxy).with_state(state.clone());
+            let fallback = any(proxy).with_state(state.clone());
             if state.cfg.node_upstream.is_empty() {
                 // Node-free: no Node stamps helmet/COEP/cors on the
                 // fallback's replies (unknown /api 401/404, static misses),
@@ -1285,13 +1282,12 @@ fn mount_layers_and_fallback(router: Router<AppState>, state: &AppState) -> Rout
             }
         }
         None if state.cfg.node_upstream.is_empty() => router.fallback_service(
-            routing::any(proxy)
+            any(proxy)
                 .with_state(state.clone())
                 .layer(middleware::from_fn(secheaders::guard)),
         ),
         None => router.fallback(proxy),
-    };
-    router
+    }
 }
 
 /// Panic-route test hook, first-traffic gate, panic->500 catcher, and the
@@ -1314,6 +1310,7 @@ fn apply_native_layers(router: Router<AppState>, state: AppState) -> Router<AppS
         // type: an inline `|| async { panic!(..) }` closure leaves the
         // future's Output = ! and trips the (deny-by-default)
         // never-type-fallback rust_2024_compat lint.
+        #[expect(clippy::panic, reason = "deliberate red-before-fix panic; route exists only under SCRYBOX_TEST_PANIC_ROUTE for tests/panic_500.rs")]
         async fn boom() -> StatusCode {
             // INFALLIBLE: deliberate panic; route mounted only when SCRYBOX_TEST_PANIC_ROUTE is set for the panic->500 test
             panic!("SCRYBOX_TEST_PANIC_ROUTE: intentional handler panic (REVIEW-errors H2 test)")
@@ -1331,7 +1328,7 @@ fn apply_native_layers(router: Router<AppState>, state: AppState) -> Router<AppS
     // Mounted with the routes above the fallback (like secheaders), so
     // proxied/static traffic never touches it.
     let router = router.layer(middleware::from_fn_with_state(
-        state.clone(),
+        state,
         |State(st): State<AppState>, req: Request, next: middleware::Next| async move {
             if req.uri().path() != "/api/health" {
                 st.note_traffic();
@@ -1354,8 +1351,7 @@ fn apply_native_layers(router: Router<AppState>, state: AppState) -> Router<AppS
     let router = router.layer(tower_http::catch_panic::CatchPanicLayer::custom(
         node_panic_500,
     ));
-    let router = router.layer(middleware::from_fn(secheaders::guard));
-    router
+    router.layer(middleware::from_fn(secheaders::guard))
 }
 
 /// Build the router. Ported routes are mounted explicitly; everything else
