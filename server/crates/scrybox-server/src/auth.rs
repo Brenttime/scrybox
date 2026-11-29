@@ -59,32 +59,8 @@ tokio::task_local! {
     pub static HEAD_AS_GET: bool;
 }
 
-/// Whether the request is a read (GET) in the sense Node's auth middleware
-/// uses: API keys are honoured only on GET and rejected with 403 otherwise.
-///
-/// Strategy: the request class decides the API-key policy; the `From<bool>`
-/// shim keeps the historical `is_get` call sites compiling while #194
-/// migrates them to pass the enum directly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApiKeyAccess {
-    /// Request is a GET: API-key authentication is allowed.
-    ReadOnlyAllowed,
-    /// Request is a mutation: an API-key identity is rejected with 403.
-    ReadOnlyRejected,
-}
-
-impl From<bool> for ApiKeyAccess {
-    fn from(is_get: bool) -> Self {
-        if is_get {
-            Self::ReadOnlyAllowed
-        } else {
-            Self::ReadOnlyRejected
-        }
-    }
-}
-
 /// Run the two Node lookups (session, then API key) on a pooled connection.
-/// `access` mirrors the `req.method !== 'GET'` API-key rejection; ported
+/// `is_get` mirrors the `req.method !== 'GET'` API-key rejection; ported
 /// routes are GET-only so it never fires there, kept for exactness.
 ///
 /// Takes the extracted bearer token (not the `HeaderMap`) so the hot path can
@@ -96,16 +72,18 @@ impl From<bool> for ApiKeyAccess {
 /// workers on the hot request path should prefer [`authenticate_async`];
 /// this sync form stays for code already on a blocking thread.
 ///
-/// NOTE (#194): `access` accepts `bool` via `From<bool>` so external call
-/// sites keep compiling; they should pass [`ApiKeyAccess`] directly once
-/// Brenttime/scrybox#194 migrates them.
+/// NOTE (SB011, deferred — TODO(#194)): `is_get` is a bool flag on a
+/// multi-parameter function. The standard's fix is a two-variant enum
+/// (`enum ApiKeyPolicy { GetOnly, Any }`), but this pub signature is shared
+/// by many call sites outside this crate lane, so the enum conversion is
+/// tracked in Brenttime/scrybox#194 for a dedicated all-call-sites diff.
 #[expect(clippy::result_large_err, reason = "route-edge error type")]
+#[expect(clippy::fn_params_excessive_bools, reason = "SB011 deferral — see TODO(#194) note")]
 pub fn authenticate(
     pool: &DbPool,
     token: Option<&str>,
-    access: impl Into<ApiKeyAccess>,
+    is_get: bool,
 ) -> Result<AuthUser, Response> {
-    let access = access.into();
     let Some(token) = token else {
         return Err(json_error(
             StatusCode::UNAUTHORIZED,
@@ -122,7 +100,7 @@ pub fn authenticate(
             ));
         }
     };
-    authenticate_on(&conn, token, access)
+    authenticate_on(&conn, token, is_get)
 }
 
 /// M5 twin of [`authenticate`] for handlers running on runtime workers:
@@ -131,15 +109,15 @@ pub fn authenticate(
 /// lookup nor a pool stall can freeze the worker for up to `busy_timeout`.
 /// Same SQL, same bodies — parity is unaffected.
 ///
-/// NOTE (#194): `access` accepts `bool` via `From<bool>` so external call
-/// sites keep compiling; see [`authenticate`].
+/// NOTE (SB011, deferred — TODO(#194)): `is_get` bool flag kept for the same
+/// reason as [`authenticate`] — deferred enum conversion, see the note there.
 #[expect(clippy::result_large_err, reason = "route-edge error type")]
+#[expect(clippy::fn_params_excessive_bools, reason = "SB011 deferral — see TODO(#194) note")]
 pub async fn authenticate_async(
     pool: &Arc<DbPool>,
     token: Option<&str>,
-    access: impl Into<ApiKeyAccess>,
+    is_get: bool,
 ) -> Result<AuthUser, Response> {
-    let access = access.into();
     let Some(token) = token else {
         return Err(json_error(
             StatusCode::UNAUTHORIZED,
@@ -156,12 +134,13 @@ pub async fn authenticate_async(
             ));
         }
     };
-    authenticate_on(&conn, token, access)
+    authenticate_on(&conn, token, is_get)
 }
 
-/// Node's exact seven selected columns (middleware/auth.js selects them for
-/// req.user); the tuple maps
-/// (user_id, username, role, share_token, share_enabled, api_key, oidc_sub).
+/// Node's exact seven selected columns (`middleware/auth.js` selects them
+/// for `req.user`); the tuple maps
+/// (`user_id`, `username`, `role`, `share_token`, `share_enabled`,
+/// `api_key`, `oidc_sub`).
 type AuthRow = (
     i64,
     Option<String>,
@@ -181,7 +160,7 @@ struct RowAccess {
 
 /// Row → `AuthUser`; `None` when the row arrived via API key and the route
 /// does not allow API-key writes (Node's 403 arm).
-fn user_from_row(row: AuthRow, access: RowAccess) -> Option<AuthUser> {
+fn user_from_row(row: AuthRow, access: &RowAccess) -> Option<AuthUser> {
     if access.via_api_key && !access.api_key_allowed {
         return None;
     }
@@ -200,16 +179,19 @@ fn user_from_row(row: AuthRow, access: RowAccess) -> Option<AuthUser> {
 
 /// The shared lookup body: Node's exact two queries, in order, on an
 /// already-held connection.
+///
+/// NOTE (SB011, deferred — TODO(#194)): `is_get` bool flag kept for the same
+/// reason as [`authenticate`] — deferred enum conversion, see the note there.
 #[expect(clippy::result_large_err, reason = "route-edge error type")]
+#[expect(clippy::fn_params_excessive_bools, reason = "SB011 deferral — see TODO(#194) note")]
 fn authenticate_on(
     conn: &rusqlite::Connection,
     token: &str,
-    access: ApiKeyAccess,
+    is_get: bool,
 ) -> Result<AuthUser, Response> {
     // A HEAD re-dispatched as GET (standalone routing layer) is still
     // `req.method === 'HEAD'` to Node's API-key GET-only rule.
-    let api_key_allowed = matches!(access, ApiKeyAccess::ReadOnlyAllowed)
-        && !HEAD_AS_GET.try_with(|v| *v).unwrap_or(false);
+    let api_key_allowed = is_get && !HEAD_AS_GET.try_with(|v| *v).unwrap_or(false);
     let lookup = (|| -> rusqlite::Result<Option<(AuthRow, bool)>> {
         let map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<AuthRow> {
             Ok((
@@ -237,7 +219,7 @@ fn authenticate_on(
         Ok(Some((row, via_api_key))) => {
             match user_from_row(
                 row,
-                RowAccess {
+                &RowAccess {
                     via_api_key,
                     api_key_allowed,
                 },

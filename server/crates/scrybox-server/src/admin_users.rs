@@ -234,7 +234,7 @@ fn user_list_rows(
             Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
             other => js_to_string(other).parse::<i64>().unwrap_or(0),
         };
-        let stats = match get_row_map(&conn, STATS_SQL, &[SqlValue::Integer(uid)]) {
+        let stats = match get_row_map(conn, STATS_SQL, &[SqlValue::Integer(uid)]) {
             Ok(Some(s)) => s,
             Ok(None) => Map::new(), // COUNT always returns a row; defensive like `stats.x || 0`
             Err(e) => {
