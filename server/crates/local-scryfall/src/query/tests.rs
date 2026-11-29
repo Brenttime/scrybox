@@ -4,8 +4,12 @@ use super::*;
 use crate::query::lexer::{tokenize_dialect, Tok};
 
 fn atom(q: &str) -> Atom {
-    match parse_syntax(q).unwrap() {
+    // INFALLIBLE: every call site passes a syntactically valid query; a parse
+    // error here is a test-authoring bug, not runtime input.
+    match parse_syntax(q).expect("test query must parse") {
         Node::Atom(a) => a,
+        // INFALLIBLE: every call site passes a single-atom query; a composite
+        // node here is a test-authoring bug, not runtime input.
         other => panic!("{other:?}"),
     }
 }
@@ -44,7 +48,10 @@ fn parse_syntax_structure_and_errors() {
 fn scryfall_dialect_tokens_unchanged() {
     // the search grammar keeps its lenient tokenizer: quotes toggle
     // anywhere, `\` is literal, `/` never opens a literal, no errors.
-    let (toks, spans) = tokenize_dialect("a\"b c\" /x y/ \"open", Dialect::Scryfall).unwrap();
+    // INFALLIBLE: the Scryfall dialect is non-strict, so tokenize_dialect's
+    // only Err paths (unterminated quote/regex, gated on strict) never fire.
+    let (toks, spans) = tokenize_dialect("a\"b c\" /x y/ \"open", Dialect::Scryfall)
+        .expect("scryfall dialect tokenizer never errors");
     let words: Vec<String> = toks
         .iter()
         .map(|t| match t {
