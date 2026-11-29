@@ -357,12 +357,10 @@ fn decode_utf32_fixed(body: &[u8], width: usize, n: usize) -> Vec<String> {
 fn decode_bytes_fixed(body: &[u8], width: usize, n: usize) -> Vec<String> {
     let mut arr = Vec::with_capacity(n);
     for i in 0..n {
-        let o = i * width;
-        let Some(s) = body.get(o..o + width) else {
-            arr.push(String::new());
-            continue;
-        };
-        let end = s.iter().position(|c| *c == 0).unwrap_or(width);
+        // A truncated body keeps whatever bytes of the row exist (rows past the end decode empty).
+        let o = (i * width).min(body.len());
+        let s = &body[o..(o + width).min(body.len())];
+        let end = s.iter().position(|c| *c == 0).unwrap_or(s.len());
         arr.push(String::from_utf8_lossy(&s[..end]).into_owned());
     }
     arr

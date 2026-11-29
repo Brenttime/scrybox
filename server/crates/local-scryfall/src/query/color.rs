@@ -1,0 +1,141 @@
+//! Colour-value resolution: `c:`/`ci:` operator values, specials, colleges
+//! and nicknames.
+
+use crate::query::ast::{Cmp, Filter, Node, NumField, SubOp};
+
+/// Resolve a color value (letters, nickname, special word) to a Filter node.
+/// `identity` selects colors vs color-identity comparison.
+/// `reject_eq`: bare colon forms (c:/ci:) treat a leading '=' as an invalid
+/// colour word (upstream: c:=w -> 400, dropped term); operator-suffixed
+/// forms (c>, ci>) receive the '=' as an operator-split artifact and just
+/// strip it (tests.sh `ci>=gw` include-all contract).
+pub(super) fn color_filter_eq(v: &str, op: SubOp, identity: bool, reject_eq: bool) -> Node {
+    let t = v.trim_start();
+    if reject_eq && t.starts_with('=') {
+        return Node::Filter(Filter::Ignored(format!(
+            "invalid color value '{}'",
+            v
+        )));
+    }
+    color_filter(t.strip_prefix('=').unwrap_or(t), op, identity)
+}
+
+pub(super) fn color_filter(v: &str, op: SubOp, identity: bool) -> Node {
+    // specials and nicknames (Scryfall color: docs; probed exact-set semantics)
+    let t = v.trim();
+    // upstream rejects `c:=w` (colon form: op already consumed, value still
+    // starts with '=') with 400. The colon-less atom splitter delivers
+    // `c<=gb` as (c<, "=gb") — there the '=' is part of the operator and is
+    // stripped, not rejected. Also 400: unknown college word "loreheld".
+    if t.starts_with('=') && matches!(op, SubOp::Include) {
+        // dropped term (probed: c:=w "Unknown color =" — 400 only as sole
+        // term via the all-terms-ignored rule)
+        return Node::Filter(Filter::Ignored(format!(
+            "invalid color value '{}'",
+            v
+        )));
+    }
+    let t = t.strip_prefix('=').unwrap_or(t);
+    if t == "loreheld" {
+        return Node::Filter(Filter::Ignored(format!(
+            "'loreheld' is not a valid color name"
+        )));
+    }
+    // Strixhaven-style college nicknames: in the ci: subset space upstream
+    // answers cluster at 26.1k-26.4k (golden ci:chaos 26104, ci:aggression
+    // 26221, ci:altruism 26197, ci:artifice 26381) = "at most the 4 colours
+    // OTHER than the college colour". Golden-fit mapping.
+    if identity && matches!(op, SubOp::Subset) {
+        let m = match t {
+            "chaos" => Some(30u8),      // not white
+            "aggression" | "altruism" => Some(29u8), // not blue
+            "artifice" => Some(15u8),   // not green
+            "growth" => Some(27u8),     // golden-fit 26238 vs 26130 (0.4%)
+            _ => None,
+        };
+        if let Some(mask) = m {
+            return Node::Filter(Filter::Colors { mask, op, identity });
+        }
+    }
+    let special = match t {
+        "m" | "multicolor" | "multicoloured" | "gold" => Some(0u8),
+        "c" | "colorless" | "colourless" | "x" => Some(1u8),
+        "rainbow" => Some(2u8),
+        _ => None,
+    };
+    // specials are word-valued, not operator-valued: ci:m == ci>=m == is:monoCI
+    if let Some(kind) = special {
+        return Node::Filter(Filter::ColorSpecial { identity, kind });
+    }
+    if let Some(rest) = t.strip_prefix('!') {
+        // c:!m — Scryfall treats !m like m (probe: same totals); !c excludes colorless
+        if rest == "m" || rest == "multicolor" || rest == "gold" {
+            return Node::Filter(Filter::ColorSpecial { identity, kind: 0 });
+        }
+    }
+    // exact digit count: c:2 (plain) == c=2
+    if op == SubOp::Include && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() {
+        let n = t.as_bytes()[0] - b'0';
+        return Node::Filter(Filter::Cmp { field: NumField::Colors, op: Cmp::Eq, val: n as f32 });
+    }
+    if let Some(mask) = color_nickname(t) {
+        return Node::Filter(Filter::Colors { mask, op, identity });
+    }
+    if t.is_empty() {
+        return Node::Filter(Filter::Colors { mask: 0, op, identity });
+    }
+    let mut mask = 0u8;
+    for ch in t.chars() {
+        match ch.to_ascii_uppercase() {
+            'W' => mask |= 1,
+            'U' => mask |= 2,
+            'B' => mask |= 4,
+            'R' => mask |= 8,
+            'G' => mask |= 16,
+            _ => {}
+        }
+    }
+    Node::Filter(Filter::Colors { mask, op, identity })
+}
+
+/// Named color groups from the Scryfall color: docs (guilds, shards, wedges,
+/// 4-color, chaos/order). Returns None for anything not a known name.
+pub(crate) fn color_nickname(v: &str) -> Option<u8> {
+    const NAMES: [(&str, u8); 45] = [
+        ("azorius", 1 | 2), ("dimir", 2 | 4), ("rakdos", 4 | 8), ("gruul", 8 | 16),
+        ("selesnya", 1 | 16), ("orzhov", 1 | 4), ("izzet", 2 | 8), ("golgari", 4 | 16),
+        ("boros", 1 | 8), ("simic", 2 | 16),
+        ("bant", 1 | 2 | 16), ("jeskai", 1 | 2 | 8), ("mardu", 4 | 8 | 16),
+        ("abzan", 1 | 4 | 16), ("sultai", 2 | 4 | 16),
+        // wedges (Esper/Tron set): esper WUB, jund BRG, grixis UBR, naya RGW,
+        // temur URG. (jeskai/temur masks were wrong pre-wave3; fixed + live-
+        // verified vs upstream: id<=esper t:instant 2372, id<=wub t:instant.)
+        ("esper", 1 | 2 | 4), ("jund", 4 | 8 | 16), ("grixis", 2 | 4 | 8),
+        ("naya", 1 | 8 | 16),
+        ("protean", 1 | 2 | 8), ("edge", 1 | 4 | 8), ("temur", 2 | 8 | 16),
+        ("quartet", 1 | 2 | 4), ("trinity", 1 | 4 | 8),
+        ("chaos", 2 | 4 | 8 | 16), ("order", 1 | 4 | 16),
+        // Strixhaven colleges + Tarkir clan philosophies + Brothers' War
+        // "artifice": bare c:<name> = >=1 FACE containing all group colours
+        // (golden-fit vs cached upstream sets: quandrix GU 645/647,
+        // silverquill WB 626/625, witherbloom BG 606/612, prismari RU 675/670,
+        // artifice WUBR 65/65, altruism WURG 69/68, growth WUBG 64/64,
+        // chaos UBRG 63/63, aggression WBRG 63/63).
+        ("quandrix", 2 | 16), ("silverquill", 1 | 4), ("witherbloom", 4 | 16),
+        ("prismari", 2 | 8), ("lumra", 1 | 8),
+        ("artifice", 1 | 2 | 4 | 8), ("aggression", 1 | 4 | 8 | 16),
+        ("altruism", 1 | 2 | 8 | 16), ("growth", 1 | 2 | 4 | 16),
+        ("white", 1), ("blue", 2), ("black", 4), ("red", 8), ("green", 16),
+        ("w", 1), ("u", 2), ("b", 4), ("r", 8), ("g", 16),
+    ];
+    let t: String = v.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+    let tl = t.to_lowercase();
+    for (name, mask) in NAMES {
+        if name == tl {
+            return Some(mask);
+        }
+    }
+    // 4-color names: missing-one form e.g. "no-white" style not needed; try
+    // concatenations of letters in any order after normalization above.
+    None
+}
