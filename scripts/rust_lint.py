@@ -73,7 +73,11 @@ class Violation:
 
 def strip_strings(line: str) -> str:
     """Blank out string/char literal contents so rules don't fire inside text."""
-    return re.sub(r'"(\\.|[^"\\])*"', '""', line)
+    line = re.sub(r'"(\\.|[^"\\])*"', '""', line)
+    # Char literals too: `'{'` / `'\u{7b}'` must not skew brace-depth counts.
+    # The trailing-delimiter lookahead keeps lifetimes (`&'a str`) untouched.
+    line = re.sub(r"'((?:\\.|[^'\\\n])+)'(?!\\w)", "''", line)
+    return line
 
 
 def code_part(line: str) -> str:
@@ -90,6 +94,30 @@ def production_lines(lines: list[str]) -> list[str]:
         if line.strip().startswith("#[cfg(test)]"):
             return lines[:i]
     return lines
+
+
+def gated_by_parent(path: Path) -> bool:
+    """True when the parent module mounts this file as `#[cfg(test)] mod <name>;`.
+
+    Such a file is entirely test code (e.g. query/tests.rs); the whole-file
+    skip mirrors cargo, so the production-only rules must not fire on it.
+    """
+    if path.stem in ("mod", "lib", "main"):
+        return False
+    for parent in (path.parent, path.parent.parent):
+        modrs = parent / "mod.rs"
+        if not modrs.is_file():
+            continue
+        decl = re.compile(
+            r"^\s*(pub(\([^)]*\))?\s+)?mod\s+%s\s*;" % re.escape(path.stem)
+        )
+        prior: list[str] = []
+        for line in modrs.read_text(encoding="utf-8", errors="replace").split("\n"):
+            if decl.match(line):
+                if any(p.strip() == "#[cfg(test)]" for p in prior[-3:]):
+                    return True
+            prior.append(line)
+    return False
 
 
 def signature_text(lines: list[str], start: int) -> tuple[str, int]:
@@ -138,6 +166,8 @@ def fn_body_length(lines: list[str], brace_line: int) -> int:
 
 def check_file(path: Path) -> list[Violation]:
     rel = str(path.relative_to(ROOT))
+    if gated_by_parent(path):
+        return []  # mounted as #[cfg(test)] mod <name>; — not production code
     all_lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
     lines = production_lines(all_lines)
     is_bin = "/src/bin/" in rel
