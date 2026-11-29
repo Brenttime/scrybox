@@ -29,6 +29,7 @@ use mock_scryfall::spawn_mock;
 async fn spawn_fake_node() -> SocketAddr {
     let echo = axum::routing::any(|req: Request| async move {
         let parts = req.into_parts().0;
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         let path_and_query = parts.uri.path_and_query().expect("test request has path_and_query");
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         (
@@ -178,6 +179,7 @@ async fn get_tree(router: &Router) -> Vec<Value> {
     let req = Request::get("/api/sets?tree=1")
         .header("authorization", "Bearer tok-session")
         .body(axum::body::Body::empty())
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         .expect("test request builds");
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let res = router.clone().oneshot(req).await.expect("router answers");

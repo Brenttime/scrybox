@@ -5,28 +5,26 @@
 //! Live byte-vs-Node equality is bench/parity.mjs (sl_* cases). These tests
 //! pin the contract locally against the REAL routes/secretLair.js +
 //! utils/secretLair.js: kill-switch proxying, the mount-level auth gate, the
-//! search fold (SL_TYPE filter, byKey slot merge + first-wins, limit clamp
-//! 1..100 default 25, `_score`/`_at` strip, {results,total,stale,mtgjsonDate}
+//! search fold (`SL_TYPE` filter, byKey slot merge + first-wins, limit clamp
+//! 1..100 default 25, `_score`/`_at` strip, `{results,total,stale,mtgjsonDate}`
 //! key order, 502 'Precon index unavailable'), the preview record shape
-//! (getPreconCardList's name/isFoil-blindness — display name comes from
+//! (`getPreconCardList`'s name/isFoil-blindness — display name comes from
 //! Scryfall, isFoil is ALWAYS false, count floors to >=1, response-order
 //! dedupe by card.id), the owned-count fold (case-insensitive Map,
-//! Number(qty)||0), resolveFoilFileName (fileName-then-name lookup,
-//! baseName twin match, 422 twin-missing, already-foil passthrough), and the
+//! `Number(qty)||0`), `resolveFoilFileName` (`fileName`-then-`name` lookup,
+//! `baseName` twin match, 422 twin-missing, already-foil passthrough), and the
 //! add route (early "No cards to add" 422 with message in THIRD key
 //! position, copies parseInt, strict-=== foil flag, {added,failed,name,
 //! totalCards,resolvedCount,unresolved,fileName,resolvedFoil,message} order,
-//! 200 vs 422 by anythingResolved, per-card {card_id,error,index} failures,
+//! 200 vs 422 by `anythingResolved`, per-card `{card_id,error,index}` failures,
 //! Normal-then-Holofoil group order with per-group index restart, and the
 //! whole-request forwards for Scryfall client errors).
-#![expect(
-    clippy::unwrap_used,
-    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
-)]
-
 mod mock_scryfall;
 
-use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::{
     body::Body,
@@ -94,9 +92,9 @@ impl MtgjsonState {
 }
 
 async fn spawn_mtgjson(st: Arc<MtgjsonState>) -> SocketAddr {
-    let s = st.clone();
+    let s = Arc::clone(&st);
     let deck_list = get(move || {
-        let s = s.clone();
+        let s = Arc::clone(&s);
         async move {
             // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
             s.hits.lock().expect("test mutex never poisoned").push("decklist".into());
@@ -107,9 +105,9 @@ async fn spawn_mtgjson(st: Arc<MtgjsonState>) -> SocketAddr {
             axum::Json(s.deck_list.lock().expect("test mutex never poisoned").clone()).into_response()
         }
     });
-    let s = st.clone();
+    let s = Arc::clone(&st);
     let set_list = get(move || {
-        let s = s.clone();
+        let s = Arc::clone(&s);
         async move {
             // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
             s.hits.lock().expect("test mutex never poisoned").push("setlist".into());
@@ -120,9 +118,9 @@ async fn spawn_mtgjson(st: Arc<MtgjsonState>) -> SocketAddr {
             axum::Json(s.set_list.lock().expect("test mutex never poisoned").clone()).into_response()
         }
     });
-    let s = st.clone();
+    let s = Arc::clone(&st);
     let deck = get(move || {
-        let s = s.clone();
+        let s = Arc::clone(&s);
         async move {
             // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
             s.hits.lock().expect("test mutex never poisoned").push("deck".into());
@@ -172,7 +170,7 @@ fn sl_deck_list() -> Value {
 /// number, count, identifiers.scryfallId and NOTHING else (name/isFoil are
 /// dropped by getPreconCardList itself, so the Secret Lair fold always sees
 /// the blind shape).
-fn deck_body(main: Vec<Value>) -> Value {
+fn deck_body(main: &[Value]) -> Value {
     json!({ "data": {
         "name": "Test Drop", "code": "sl1", "type": "Secret Lair Drop",
         "releaseDate": "2024-05-01", "mainBoard": main, "commander": []
@@ -207,33 +205,42 @@ struct Fix {
 }
 
 async fn fixture(routes: &[&str]) -> Fix {
-    fixture_mode(routes, false).await
+    fixture_mode(routes, NodeUpstream::Proxy).await
 }
 
-/// `node_free` = SCRYBOX_NODE_UPSTREAM empty (production: no Node at all).
-async fn fixture_mode(routes: &[&str], node_free: bool) -> Fix {
+/// Whether the harness gets a fake Node upstream or boots with
+/// SCRYBOX_NODE_UPSTREAM empty (production: no Node at all).
+enum NodeUpstream {
+    Proxy,
+    Absent,
+}
+
+async fn fixture_mode(routes: &[&str], node: NodeUpstream) -> Fix {
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    let tmp = tempfile::tempdir().expect("tempdir sandbox");
-    let db = seeded_db(tmp.path(), "secret_lair.db");
-    let node = spawn_fake_node().await;
+    let sandbox = tempfile::tempdir().expect("tempdir sandbox");
+    let db = seeded_db(sandbox.path(), "secret_lair.db");
+    let node_addr = spawn_fake_node().await;
     let mtg = Arc::new(MtgjsonState::new());
-    let mtg_addr = spawn_mtgjson(mtg.clone()).await;
+    let mtg_addr = spawn_mtgjson(Arc::clone(&mtg)).await;
     let (scry_addr, scry) = mock_scryfall::spawn_mock().await;
     let cfg = Config {
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         bind: "127.0.0.1:0".parse().expect("static test value parses"),
-        node_upstream: if node_free { String::new() } else { format!("http://{node}") },
+        node_upstream: match node {
+            NodeUpstream::Proxy => format!("http://{node_addr}"),
+            NodeUpstream::Absent => String::new(),
+        },
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(str::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db.clone()),
         sidecar_url: None,
     };
     let mut st = AppState::new(cfg);
     st.scry = Arc::new(mock_scryfall::scry_for(scry_addr, 0.0));
     st.mtgjson_base = format!("http://{mtg_addr}/api/v5");
-    let index_path = tmp.path().join("precons.json");
+    let index_path = sandbox.path().join("precons.json");
     st.precons_index_path = index_path.clone();
-    Fix { router: app(st), mtg, scry, index_path, db_path: db, _tmp: tmp }
+    Fix { router: app(st), mtg, scry, index_path, db_path: db, _tmp: sandbox }
 }
 
 async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
@@ -488,7 +495,7 @@ async fn preview_shape_records_and_owned() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     script_ok_scry(&f);
     // One owned copy of mtg-aaa for the member (user 2), plus a DECOY row
     // for another user and a case-variant key to pin the lowercase fold.
@@ -545,7 +552,7 @@ async fn preview_shape_records_and_owned() {
     assert_eq!(cards[0]["isFoil"], false);
     assert_eq!(cards[0]["owned"], 3, "case-insensitive key fold, own user only, SUM(quantity)");
     assert_eq!(cards[1]["count"], 1, "Number('x') → NaN → 1");
-    assert_eq!(cards[1]["owned"], 0, "SUM(quantity)=0 is falsy → Number(qty)||0 → 0");
+    assert_eq!(cards[1]["owned"], 0, "SUM(quantity)=0 is falsy → `Number(qty)||0` → 0");
     // The resolved printings were cached BEFORE answering.
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let conn = Connection::open(&f.db_path).expect("test db opens");
@@ -569,7 +576,7 @@ async fn preview_dedupe_unresolved_and_count_floors() {
     // is dropped by the seenId fold), a count:0 row (→1), and a row that
     // answers not_found.
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(vec![
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&[
         json!({"setCode":"10E","number":"1","count":4,"identifiers":{"scryfallId":"aaa"}}),
         json!({"setCode":"10e","number":"1","count":2,"identifiers":{"scryfallId":"AAA"}}),
         json!({"setCode":"M19","number":"9","count":0,"identifiers":{"scryfallId":"ccc"}}),
@@ -606,7 +613,7 @@ async fn preview_foil_twin_resolution_and_passthrough() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     script_ok_scry(&f);
     // foil=1 on the BASE fileName → twin's fileName, resolvedFoil true, and
     // the deck fetch is the twin's cleaned file name.
@@ -713,7 +720,7 @@ async fn preview_scryfall_client_error_forwards() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     f.scry
         .statuses
         .lock()
@@ -766,7 +773,7 @@ async fn add_early_422_nothing_resolved() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(vec![]);
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&[]);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json"}"#),
@@ -792,7 +799,7 @@ async fn add_happy_db_writes_and_shape() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -850,7 +857,7 @@ async fn add_foil_flag_is_strict_and_twin_422() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     script_ok_scry(&f);
     // body.foil === '1' (string) is NOT one of the three strict forms.
     let (s, _, b) = request(
@@ -887,7 +894,7 @@ async fn add_scard_client_error_forwards() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     f.scry
         .statuses
         .lock()
@@ -930,7 +937,7 @@ async fn add_per_card_failure_shape_from_db() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -977,7 +984,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, _) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -996,7 +1003,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     let f2 = fixture(&["secret_lair"]).await;
     warm(&f2).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f2.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f2.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     script_ok_scry(&f2);
     let (s, _, _) = request(
         &f2.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -1016,7 +1023,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
         let f3 = fixture(&["secret_lair"]).await;
         warm(&f3).await;
         // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-        *f3.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+        *f3.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
         script_ok_scry(&f3);
         let (s, _, _) = request(
             &f3.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -1037,7 +1044,7 @@ async fn add_printing_mode_and_condition_whitelists() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, _) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -1054,7 +1061,7 @@ async fn add_printing_mode_and_condition_whitelists() {
     let f2 = fixture(&["secret_lair"]).await;
     warm(&f2).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f2.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f2.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     script_ok_scry(&f2);
     let (s, _, _) = request(
         &f2.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -1069,7 +1076,7 @@ async fn add_printing_mode_and_condition_whitelists() {
     let f3 = fixture(&["secret_lair"]).await;
     warm(&f3).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f3.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f3.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     script_ok_scry(&f3);
     let (s, _, _) = request(
         &f3.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -1113,10 +1120,10 @@ async fn search_name_key_run_collapse() {
 
 #[tokio::test]
 async fn standalone_preview_scryfall_error_is_route_catch() {
-    let f = fixture_mode(&["secret_lair"], true).await;
+    let f = fixture_mode(&["secret_lair"], NodeUpstream::Absent).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     f.scry.statuses.lock().expect("header value is ASCII").insert("POST /cards/collection".to_string(), vec![500]);
     let (s, _h, b) = request(
         &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
@@ -1131,10 +1138,10 @@ async fn standalone_preview_scryfall_error_is_route_catch() {
 
 #[tokio::test]
 async fn standalone_add_scryfall_error_is_route_catch() {
-    let f = fixture_mode(&["secret_lair"], true).await;
+    let f = fixture_mode(&["secret_lair"], NodeUpstream::Absent).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     f.scry.statuses.lock().expect("header value is ASCII").insert("POST /cards/collection".to_string(), vec![500]);
     let (s, _h, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -1158,10 +1165,10 @@ async fn standalone_add_scryfall_error_is_route_catch() {
 /// with language Japanese — Node's own fallback).
 #[tokio::test]
 async fn standalone_add_localized_miss_hydrates_natively() {
-    let f = fixture_mode(&["secret_lair"], true).await;
+    let f = fixture_mode(&["secret_lair"], NodeUpstream::Absent).await;
     warm(&f).await;
     // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(ok_cards());
+    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
