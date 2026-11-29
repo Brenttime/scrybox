@@ -52,7 +52,7 @@ pub const SP_TIX: usize = 5;
 /// `PrintRec.flags` bits.
 pub const SR_PROMO: u8 = 1;
 /// `"variation":true` — variant sheets are excluded from upstream's default
-/// search pool (they do not feed cn:/quantifiers there).
+/// search pool (they do not feed `cn:` quantifiers there).
 pub const SR_VARIATION: u8 = 2;
 /// `layout == "token"`
 pub const SR_TOKEN: u8 = 4;
@@ -60,7 +60,7 @@ pub const SR_TOKEN: u8 = 4;
 pub const SR_NONEN: u8 = 8;
 /// Parity w7 (borrow A1): `preview:true` on this printing. Upstream hides
 /// printings whose release date is still in the future AND carry the preview
-/// flag from date:/year: quantification (and the pool gate is silent about
+/// flag from `date:`/`year:` quantification (and the pool gate is silent about
 /// them for everything else).
 pub const SR_PREV: u8 = 16;
 /// Parity w7 (borrow A5): printing's set code is in the default-pool hidden
@@ -93,7 +93,8 @@ pub fn side_prices_enabled() -> bool {
 }
 
 /// One compact record per printing from the `all_cards` bulk, including
-/// gated/hidden/variant/foreign prints. All offsets index `SideIdx` tables.
+/// gated/hidden/variant/foreign prints. All offsets index the `SideIdx`
+/// tables.
 #[derive(Clone, Copy, Default)]
 pub struct PrintRec {
     /// usd, `usd_foil`, `usd_etched`, eur, `eur_foil`, tix (NAN = absent).
@@ -117,7 +118,7 @@ pub struct PrintRec {
     /// SR_* flags (promo, variation, token, nonen, prev, hidset, hidst, mdfc).
     pub flags: u8,
     /// Parity w7 (borrow A1): `released_at` as YYYYMMDD, 0 = absent. Feeds the
-    /// ∃-over-prints date:/year: model (pool-gated, preview && future rows
+    /// ∃-over-prints `date:`/`year:` model (pool-gated, preview && future rows
     /// excluded — see eval's `NumField::Date`/`Year` arm).
     pub released: u32,
 }
@@ -405,37 +406,37 @@ impl<'a> Interner<'a> {
 /// Per-oracle OR-reductions accumulated while placing prints (see
 /// [`SideIdx`]'s `*_or` fields).
 struct OracleReductions {
-    fin_or: Vec<u8>,
-    rar_or: Vec<u8>,
-    promo_or: Vec<u8>,
-    art_or: Vec<u8>,
-    mdfc_or: Vec<u8>,
+    fin: Vec<u8>,
+    rar: Vec<u8>,
+    promo: Vec<u8>,
+    art: Vec<u8>,
+    mdfc: Vec<u8>,
 }
 
 impl OracleReductions {
     fn new(n_or: usize) -> Self {
         Self {
-            fin_or: vec![0u8; n_or],
-            rar_or: vec![0u8; n_or],
-            promo_or: vec![0u8; n_or],
-            art_or: vec![0u8; n_or],
-            mdfc_or: vec![0u8; n_or],
+            fin: vec![0u8; n_or],
+            rar: vec![0u8; n_or],
+            promo: vec![0u8; n_or],
+            art: vec![0u8; n_or],
+            mdfc: vec![0u8; n_or],
         }
     }
 
     fn accumulate(&mut self, r: &RawSide) {
-        self.fin_or[r.row as usize] |= r.finishes;
+        self.fin[r.row as usize] |= r.finishes;
         if r.rarity < 8 {
-            self.rar_or[r.row as usize] |= 1u8 << r.rarity;
+            self.rar[r.row as usize] |= 1u8 << r.rarity;
         }
         if r.flags & SR_PROMO != 0 {
-            self.promo_or[r.row as usize] = 1;
+            self.promo[r.row as usize] = 1;
         }
         if r.art_series {
-            self.art_or[r.row as usize] = 1;
+            self.art[r.row as usize] = 1;
         }
         if r.flags & SR_MDFC != 0 {
-            self.mdfc_or[r.row as usize] = 1;
+            self.mdfc[r.row as usize] = 1;
         }
     }
 }
@@ -545,11 +546,11 @@ fn assemble(raws: Vec<RawSide>, n_or: usize) -> SideIdx {
         start,
         strings,
         langs,
-        fin_or: reductions.fin_or,
-        rar_or: reductions.rar_or,
-        promo_or: reductions.promo_or,
-        art_or: reductions.art_or,
-        mdfc_or: reductions.mdfc_or,
+        fin_or: reductions.fin,
+        rar_or: reductions.rar,
+        promo_or: reductions.promo,
+        art_or: reductions.art,
+        mdfc_or: reductions.mdfc,
     }
 }
 
@@ -725,9 +726,8 @@ pub fn load_side_cache(ix: &mut Index, cache: &Path, src: &Path) -> bool {
     let Some((len, mtime)) = file_stamp(src) else {
         return false;
     };
-    let mut file = match File::open(cache) {
-        Ok(f) => f,
-        Err(_) => return false,
+    let Ok(mut file) = File::open(cache) else {
+        return false;
     };
     let mut bytes = Vec::new();
     if file.read_to_end(&mut bytes).is_err()
