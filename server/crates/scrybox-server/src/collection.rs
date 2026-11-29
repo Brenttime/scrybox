@@ -38,6 +38,16 @@ use crate::db::DbPool;
 use crate::poison::LockExt;
 use crate::AppState;
 
+/// Best-effort readable text for a `std::thread::JoinHandle::join` panic
+/// payload (`Box<dyn Any + Send>` has no `Display` impl).
+fn panic_reason(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic payload".to_string())
+}
+
 /// Process boot id, formatted the way Node's `Date.now().toString(36)`.
 fn boot_id() -> &'static str {
     static BOOT: OnceLock<String> = OnceLock::new();
@@ -528,7 +538,7 @@ fn query_build_inputs(pool: &Arc<DbPool>, p: &CollectionParams) -> Result<BuildI
             let raw = collect_raw_rows(&conn, p, &filter_sql, &params)?;
             let a = alloc_handle
                 .join()
-                .map_err(|e| format!("alloc thread panicked: {e}"))??;
+                .map_err(|e| format!("alloc thread panicked: {}", panic_reason(&e)))??;
             Ok::<_, String>((raw, Some(a)))
         })?
     } else {
@@ -592,7 +602,7 @@ fn serialize_groups(
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().map_err(|e| format!("shape thread panicked: {e}"))?)
+            .map(|h| h.join().map_err(|e| format!("shape thread panicked: {}", panic_reason(&e)))?)
             .collect::<Vec<Result<Vec<u8>, String>>>()
     });
     let mut groups: Vec<Vec<u8>> = Vec::with_capacity(results.len());
@@ -1456,7 +1466,7 @@ impl CollectionCache {
             (Some(Bytes::from(raw)), None)
         };
         let gz_cell = match gz {
-            Some(g) => OnceCell::with_value(g),
+            Some(g) => OnceCell::new_with(Some(g)),
             None => OnceCell::new(),
         };
         let entry = Arc::new(CacheEntry {
@@ -1487,7 +1497,7 @@ impl CollectionCache {
         let rp = rev.into();
         let StoreMeta { total, cost } = meta;
         let EncodedBody { gz, etag, raw_len } = body;
-        let gz_cell = OnceCell::with_value(Bytes::from(gz));
+        let gz_cell = OnceCell::new_with(Some(Bytes::from(gz)));
         let entry = Arc::new(CacheEntry {
             rev: rp.coll,
             deck_rev: rp.deck,
@@ -1566,7 +1576,7 @@ impl CollectionCache {
             // rebuild stampedes under varied-shape traffic). Evict by LRU
             // count AFTER the insert instead — same seen-clock as the byte
             // budget, so the newest shape is never self-evicted.
-            freed += evict_over_count(&mut e);
+            freed += Self::evict_over_count(&mut e);
             freed += self.evict_over_budget(&mut e);
         }
         if freed >= self.trim_dirty_bytes.load(Ordering::Relaxed) {
@@ -2010,7 +2020,7 @@ use crate::util::json_error;
 /// counter on the SAME connection — their checked_out_qty comes from
 /// decks/deck_cards, which bump deck_list_revision only (C1).
 /// REVIEW M5: async checkout so the probe never parks the worker.
-async fn probe_revisions(pool: &DbPool, p: &CollectionParams) -> (Option<i64>, Option<i64>) {
+async fn probe_revisions(pool: &Arc<DbPool>, p: &CollectionParams) -> (Option<i64>, Option<i64>) {
     match pool.get_async().await {
         Ok(c) => (
             crate::db::current_revision(&c).ok().flatten(),
@@ -2972,7 +2982,7 @@ mod single_encoding {
         // Pseudo-random bytes defeat gzip: gz must NOT be stored (no store growth).
         // (A multiplicative counter is NOT random: odd multipliers just permute
         // 0..255 with period 256 — compressible.)
-        let mut s: u64 = 0x2545F4914F6CDD1D;
+        let mut s: u64 = 0x2545_F491_4F6C_DD1D;
         let body: Vec<u8> = (0..4096)
             .map(|_| {
                 s ^= s << 13;
