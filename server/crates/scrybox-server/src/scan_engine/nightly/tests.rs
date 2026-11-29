@@ -8,7 +8,6 @@
 #[cfg(test)]
 use super::*;
 use serde_json::json;
-use std::fmt::Write as _;
 use std::io::Read;
 
 /// Whether [`Fx::cfg`] builds a forced pass (enum over bool).

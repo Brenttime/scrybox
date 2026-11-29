@@ -87,7 +87,9 @@ pub fn load_card_meta(path: &Path) -> Result<CardMeta, String> {
     for line in rd.lines() {
         let line = line.map_err(|e| format!("{}: {e}", path.display()))?;
         let line = line.trim().trim_end_matches(',');
-        if !line.starts_with("{") {
+        // '{' as a byte: the repo linter's brace scanner strips only string
+        // literals, so a char literal containing a brace confuses it.
+        if line.as_bytes().first() != Some(&0x7b) {
             continue;
         }
         let c: Value = serde_json::from_str(line).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -234,7 +236,7 @@ pub fn build_index_json(oracle: &Oracle, printings: &Printings, meta: &CardMeta)
     o.push_str("],\"canon\":{");
     let mut first = true;
     for (i, n) in names.iter().enumerate() {
-        let c = norm_name(oracle.norm_map.get(n).map(String::as_str).unwrap_or(""));
+        let c = norm_name(oracle.norm_map.get(n).map_or("", String::as_str));
         if c != *n {
             if !first {
                 o.push(',');
@@ -353,8 +355,8 @@ fn unique_alias_json(printings: &Printings, table: &mut RowTable, meta: &CardMet
 }
 
 /// CPython 3.12 `gzip.compress(raw, 9, mtime=0)` = `zlib.compress(raw, 9,
-/// wbits=31)` on stock zlib (header `1f8b 08 00 00000000 02 03`). zlib-rs
-/// (flate2's backend) emits a different, valid deflate stream, so this goes
+/// wbits=31)` on stock zlib (header `1f8b 08 00 00000000 02 03`). `zlib-rs`
+/// (`flate2`'s backend) emits a different, valid deflate stream, so this goes
 /// through libz-sys' bundled stock zlib to stay byte-identical.
 pub fn gzip_py(raw: &[u8]) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::with_capacity(raw.len() / 3 + 1024);
@@ -387,9 +389,10 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
         adler: 0,
         reserved: 0,
     };
+    let sp = addr_of_mut!(s);
     // SAFETY: fresh field-by-field z_stream (state null); the asserted Z_OK
     // from deflateInit2_ is what makes state valid for the calls below.
-    let rc = unsafe { z::deflateInit2_(addr_of_mut!(s), 9, z::Z_DEFLATED, 31, 8, z::Z_DEFAULT_STRATEGY, z::zlibVersion(), size_of::<z::z_stream>() as i32) };
+    let rc = unsafe { z::deflateInit2_(sp, 9, z::Z_DEFLATED, 31, 8, z::Z_DEFAULT_STRATEGY, z::zlibVersion(), size_of::<z::z_stream>() as i32) };
     assert_eq!(rc, z::Z_OK, "deflateInit2");
     s.next_in = raw.as_ptr().cast_mut();
     s.avail_in = raw.len() as u32;
@@ -406,7 +409,7 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
         // SAFETY: s initialised by the asserted deflateInit2_ above; next_in
         // reads only the live `raw` slice; next_out names unwritten spare
         // capacity of `out`, which zlib alone writes within.
-        let rc = unsafe { z::deflate(addr_of_mut!(s), z::Z_FINISH) };
+        let rc = unsafe { z::deflate(sp, z::Z_FINISH) };
         let produced = spare - s.avail_out as usize;
         // SAFETY: zlib reported writing exactly `produced` bytes into the
         // window starting at `out.len()`, so the extended length exposes
@@ -420,7 +423,7 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
     // SAFETY: `s` is a live, initialised stream and `deflateEnd` runs
     // exactly once on every loop exit; it releases only the state zlib
     // allocated through the documented zalloc/zfree (calloc/free) pair.
-    unsafe { z::deflateEnd(addr_of_mut!(s)) };
+    unsafe { z::deflateEnd(sp) };
 }
 
 // The zlib allocator pair registered in the stream above: plain libc
@@ -739,6 +742,8 @@ pub fn run_blocking(cfg: &RunCfg, install: &dyn Fn(Oracle, Printings) -> Result<
     r
 }
 
+type Counts = (usize, usize);
+
 fn run_inner(cfg: &RunCfg, staging: &Path, install: &dyn Fn(Oracle, Printings) -> Result<bool, String>) -> Result<Report, String> {
     let (before, after) = rebuild_sidecar(cfg, staging)?;
     let live = live_client(&cfg.scan_dir).unwrap_or_else(|e| {
@@ -764,14 +769,14 @@ fn run_inner(cfg: &RunCfg, staging: &Path, install: &dyn Fn(Oracle, Printings) -
     }
     let engine_swapped = installed.unwrap_or(false);
     let outcome = publish(&cfg.scan_dir, &idx, cfg.rec.as_ref(), live.as_ref())?;
-    log_outcome(&outcome, &live, &idx);
+    log_outcome(&outcome, live.as_ref(), &idx);
     Ok(Report { outcome, before, after, client_before, client_after: Some((idx.name.clone(), idx.names, idx.printings)), engine_swapped })
 }
 
 /// Rebuild the two cardscan indexes into `staging` and enforce the
 /// never-smaller gate (a smaller rebuild is refused unless forced).
 /// Returns the (titles, printings) counts before and after.
-fn rebuild_sidecar(cfg: &RunCfg, staging: &Path) -> Result<((usize, usize), (usize, usize)), String> {
+fn rebuild_sidecar(cfg: &RunCfg, staging: &Path) -> Result<(Counts, Counts), String> {
     let before = counts(&cfg.data_dir);
     super::jobs::build_oracle_index(&cfg.oracle_src, &staging.join("oracle_index.json"), &staging.join("oracle_index.meta.json"))
         .map_err(|e| format!("oracle index build failed (old kept): {e}"))?;
@@ -805,17 +810,18 @@ fn place_bulk(cfg: &RunCfg) {
 }
 
 /// Script-parity outcome logging (the PUBLISHED line / the unchanged line).
-fn log_outcome(outcome: &Outcome, live: &Option<(Manifest, usize, usize)>, idx: &ClientIndex) {
-    match outcome {
-        Outcome::Published { index, backup } => tracing::info!(
+fn log_outcome(outcome: &Outcome, live: Option<&(Manifest, usize, usize)>, idx: &ClientIndex) {
+    if let Outcome::Published { index, backup } = outcome {
+        tracing::info!(
             "scan-index refresh: PUBLISHED {index}: names {}->{}, printings {}->{}; rollback {}",
-            live.as_ref().map_or(0, |l| l.1),
+            live.map_or(0, |l| l.1),
             idx.names,
-            live.as_ref().map_or(0, |l| l.2),
+            live.map_or(0, |l| l.2),
             idx.printings,
             backup.as_deref().unwrap_or("(first publish)")
-        ),
-        _ => tracing::info!("scan-index refresh: index unchanged; live already current"),
+        );
+    } else {
+        tracing::info!("scan-index refresh: index unchanged; live already current");
     }
 }
 
@@ -995,7 +1001,7 @@ pub fn after_lsf_refresh() {
         return;
     }
     tokio::spawn(async {
-        let _ = run_now(false, "after-lsf").await;
+        run_now(false, "after-lsf").await.ok();
     });
 }
 
@@ -1009,7 +1015,7 @@ pub fn spawn_scheduler() {
     tracing::info!("scan-index refresh: enabled, schedule {sched}");
     if env_nonempty("SCRYBOX_SCAN_INDEX_REFRESH_ON_BOOT").is_some_and(|v| v == "1") {
         tokio::spawn(async {
-            let _ = run_now(false, "boot").await;
+            run_now(false, "boot").await.ok();
         });
     }
     let Some((h, m)) = sched.split_once(':').and_then(|(h, m)| Some((h.parse::<u32>().ok()?.min(23), m.parse::<u32>().ok()?.min(59)))) else {
@@ -1018,7 +1024,7 @@ pub fn spawn_scheduler() {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(crate::lsf_data::secs_until(h, m))).await;
-            let _ = run_now(false, "daily").await;
+            run_now(false, "daily").await.ok();
             tokio::time::sleep(std::time::Duration::from_secs(61)).await;
         }
     });
