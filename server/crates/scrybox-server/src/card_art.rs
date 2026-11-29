@@ -35,11 +35,13 @@ use std::path::{Path, PathBuf};
 use axum::{
     body::Body,
     extract::{Request, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
 };
 use serde_json::{Map, Value};
 
+use crate::collection_writes::{internal_error, parse_body, too_large, BodyOutcome};
+use crate::db::DbPool;
 use crate::AppState;
 
 fn json_response(status: StatusCode, v: &Value) -> Response {
@@ -128,7 +130,7 @@ fn dir_ids(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = match std::fs::read_dir(dir) {
         Ok(rd) => rd
             .flatten()
-            .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
             .filter(|n| n.to_lowercase().ends_with(".png"))
             .collect(),
         Err(_) => return Vec::new(), // absent dir = no art
@@ -160,8 +162,8 @@ pub fn list_ids(st: &AppState) -> Vec<String> {
 /// throws (both readdir legs are caught), so there is no error branch.
 pub async fn handle_index(State(st): State<AppState>, req: Request) -> Response {
     // express routes HEAD through router.get (Node-zero: no Node to do it).
-    let head_ok = req.method() == axum::http::Method::HEAD && st.cfg.node_upstream.is_empty();
-    if (req.method() != axum::http::Method::GET && !head_ok) || !st.owns("catalog_art") {
+    let head_ok = req.method() == Method::HEAD && st.cfg.node_upstream.is_empty();
+    if (req.method() != Method::GET && !head_ok) || !st.owns("catalog_art") {
         // Node-zero: `/index` is only special for GET; every other method
         // walks the router like any `/:cardId` (POST upload, DELETE remove,
         // anything else auth-gate → finalhandler 404).
@@ -185,99 +187,116 @@ pub async fn handle_index(State(st): State<AppState>, req: Request) -> Response 
 /// The full express sendFile twin (unit 6d closure of the unit-2b gap the
 /// harness header dumps exposed): res.set(Cache-Control) runs BEFORE
 /// sendFile, so send's own stamps follow it — Accept-Ranges, Last-Modified,
-/// ETag W/"{size:x}-{mtimeMs:x}", Content-Type, Content-Length — and
+/// ETag `W/"{size:x}-{mtimeMs:x}"`, Content-Type, Content-Length — and
 /// If-None-Match/If-Modified-Since freshen to a 304 carrying
 /// CC/AR/LM/ETag (all live-pinned against the Node container).
 /// Divergence: Range requests are not answered with 206 (browsers only
 /// range images on explicit seeks; nothing in this SPA does).
 pub async fn handle_png(State(st): State<AppState>, req: Request) -> Response {
-    let head_ok = req.method() == axum::http::Method::HEAD && st.cfg.node_upstream.is_empty();
-    if (req.method() != axum::http::Method::GET && !head_ok) || !st.owns("catalog_art") {
+    let head_ok = req.method() == Method::HEAD && st.cfg.node_upstream.is_empty();
+    if (req.method() != Method::GET && !head_ok) || !st.owns("catalog_art") {
         return crate::proxy(State(st), req).await;
     }
     let path = req.uri().path().to_string();
-    let raw_id = match path
+    // Not `/:cardId.png`: the router's authenticateToken then no GET
+    // route → finalhandler 404.
+    let Some(raw_id) = path
         .strip_prefix("/api/card-art/")
         .and_then(|p| p.strip_suffix(".png"))
-    {
-        Some(id) if !id.is_empty() => id.to_string(),
-        // Not `/:cardId.png`: the router's authenticateToken then no GET
-        // route → finalhandler 404.
-        _ => return auth_then_404(&st, req).await,
+        .filter(|id| !id.is_empty())
+    else {
+        return auth_then_404(&st, req).await;
     };
     // Express URIError on a malformed % escape surfaces through the global
     // error handler (same convention as cards_tags).
-    let card_id = match crate::cards_tags::decode_uri_component(&raw_id) {
-        Some(s) => s,
-        None => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
+    let Some(card_id) = crate::cards_tags::decode_uri_component(raw_id) else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
     };
-    let file = match resolve(&st, &card_id) {
-        Some(f) => f,
-        None => return json_error(StatusCode::NOT_FOUND, "No art for this card"),
+    let Some(file) = resolve(&st, &card_id) else {
+        return json_error(StatusCode::NOT_FOUND, "No art for this card");
     };
     let m = match std::fs::metadata(&file) {
         Ok(m) if m.is_file() => m,
         // Stat raced away — send passes the error to next(err) → 500 shape.
         _ => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
     };
+    let (lm, lm_secs, tag) = file_freshness(&m);
+    if let Some(not_modified) = not_modified_response(req.headers(), &lm, &tag, lm_secs) {
+        return not_modified;
+    }
+    serve_png_bytes(&file, &lm, &tag)
+}
+
+/// mtime-derived cache facts for a stat'd file, in send()'s order: the
+/// Last-Modified string, its epoch seconds (IMS compare), and the weak
+/// stat ETag `W/"{size:x}-{mtimeMs:x}"`.
+fn file_freshness(m: &std::fs::Metadata) -> (String, i64, String) {
     let mtime_ms = m
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_millis());
     let lm = chrono::DateTime::from_timestamp((mtime_ms / 1000) as i64, 0)
         .map(|d| d.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
         .unwrap_or_default();
     let lm_secs = crate::static_assets::parse_http_date(&lm).unwrap_or(0);
     let tag = crate::static_assets::file_etag(m.len(), mtime_ms);
-    let headers_in = req.headers().clone();
+    (lm, lm_secs, tag)
+}
+
+/// express send()'s conditional arm: If-None-Match / If-Modified-Since both
+/// fresh → the 304 carrying just the four send headers. Absent validators or
+/// a stale one answer None (fall through to the 200).
+fn not_modified_response(headers_in: &HeaderMap, lm: &str, tag: &str, lm_secs: i64) -> Option<Response> {
     let inm = headers_in
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok());
     let ims = headers_in
         .get(header::IF_MODIFIED_SINCE)
         .and_then(|v| v.to_str().ok());
-    if inm.is_some() || ims.is_some() {
-        let inm_fresh = inm
-            .map(|v| crate::collection::etag_matches(Some(v), &tag))
-            .unwrap_or(true);
-        let ims_fresh = ims
-            .and_then(crate::static_assets::parse_http_date)
-            .map(|t| t >= lm_secs)
-            .unwrap_or(true);
-        if inm_fresh && ims_fresh {
-            let mut parts = axum::http::response::Response::new(Body::empty())
-                .into_parts()
-                .0;
-            parts.status = StatusCode::NOT_MODIFIED;
-            parts.headers = send_headers(&lm, &tag);
-            return Response::from_parts(parts, Body::empty());
-        }
+    if inm.is_none() && ims.is_none() {
+        return None;
     }
-    match std::fs::read(&file) {
-        Ok(bytes) => {
-            let mut h = send_headers(&lm, &tag);
-            h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
-            h.insert(
-                header::CONTENT_LENGTH,
-                // INFALLIBLE: a decimal integer rendered by to_string() is always a valid header value
-                HeaderValue::from_str(&bytes.len().to_string()).expect("content-length header"),
-            );
-            let mut parts = axum::http::response::Response::new(Body::empty())
-                .into_parts()
-                .0;
-            parts.status = StatusCode::OK;
-            parts.headers = h;
-            Response::from_parts(parts, Body::from(bytes))
-        }
+    let inm_fresh = inm.is_none_or(|v| crate::collection::etag_matches(Some(v), tag));
+    let ims_fresh = ims
+        .and_then(crate::static_assets::parse_http_date)
+        .is_none_or(|t| t >= lm_secs);
+    if !(inm_fresh && ims_fresh) {
+        return None;
+    }
+    let mut parts = axum::http::response::Response::new(Body::empty())
+        .into_parts()
+        .0;
+    parts.status = StatusCode::NOT_MODIFIED;
+    parts.headers = send_headers(lm, tag);
+    Some(Response::from_parts(parts, Body::empty()))
+}
+
+/// The 200 arm: send's four headers plus Content-Type/-Length over the
+/// freshly-read bytes.
+fn serve_png_bytes(file: &Path, lm: &str, tag: &str) -> Response {
+    let bytes = match std::fs::read(file) {
+        Ok(bytes) => bytes,
         Err(e) => {
             // sendFile streams from disk; an unreadable file rides Express's
             // error middleware — same 500 shape as every other ported group.
             tracing::error!(error = %e, path = %file.display(), "card art read failed");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
         }
-    }
+    };
+    let mut h = send_headers(lm, tag);
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    h.insert(
+        header::CONTENT_LENGTH,
+        // INFALLIBLE: a decimal integer rendered by to_string() is always a valid header value
+        HeaderValue::from_str(&bytes.len().to_string()).expect("content-length header"),
+    );
+    let mut parts = axum::http::response::Response::new(Body::empty())
+        .into_parts()
+        .0;
+    parts.status = StatusCode::OK;
+    parts.headers = h;
+    Response::from_parts(parts, Body::from(bytes))
 }
 
 /// send's stamps for the card-art png (Cache-Control is set by the route
@@ -304,9 +323,9 @@ fn send_headers(lm: &str, tag: &str) -> HeaderMap {
 /// sharp/libvips refuses an unrecognised buffer with this exact message
 /// (pinned live against the Node container, unit 6d).
 const UNSUPPORTED_FORMAT: &str = "Input buffer contains unsupported image format";
-/// cardArt.js MAX_WIDTH.
+/// `cardArt.js` `MAX_WIDTH`.
 const MAX_WIDTH: usize = 745;
-/// cardArt.js MAX_UPLOAD_BYTES (decoded base64 payload).
+/// `cardArt.js` `MAX_UPLOAD_BYTES` (decoded base64 payload).
 const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 
 /// `/api/card-art/:cardId` dispatcher: GET keeps the unit-2b png leg, POST
@@ -317,10 +336,10 @@ pub async fn route_card(State(st): State<AppState>, req: Request) -> Response {
         return crate::proxy(State(st), req).await;
     }
     match *req.method() {
-        axum::http::Method::GET => handle_png(State(st), req).await,
-        axum::http::Method::HEAD if st.cfg.node_upstream.is_empty() => handle_png(State(st), req).await,
-        axum::http::Method::POST => handle_post(State(st), req).await,
-        axum::http::Method::DELETE => handle_delete(State(st), req).await,
+        Method::GET => handle_png(State(st), req).await,
+        Method::HEAD if st.cfg.node_upstream.is_empty() => handle_png(State(st), req).await,
+        Method::POST => handle_post(State(st), req).await,
+        Method::DELETE => handle_delete(State(st), req).await,
         _ => auth_then_404(&st, req).await,
     }
 }
@@ -336,15 +355,14 @@ async fn auth_then_404(st: &AppState, req: Request) -> Response {
     };
     let (parts, bytes, oversize) = crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
-    use crate::collection_writes::{internal_error, parse_body, too_large, BodyOutcome};
     match parse_body(&parts.headers, &bytes) {
         BodyOutcome::TooLarge => return too_large(),
         BodyOutcome::Invalid => return internal_error(),
         BodyOutcome::Parsed(_) => {}
     }
-    let is_get = parts.method == axum::http::Method::GET;
+    let is_get = parts.method == Method::GET;
     if let Err(res) = crate::settings::authenticate(&pool, &parts.headers, is_get) {
         return crate::collection_writes::node_exact(res).await;
     }
@@ -353,7 +371,7 @@ async fn auth_then_404(st: &AppState, req: Request) -> Response {
 
 /// `cardArt.save` — metadata, EXIF rotate (sharp's argument-less
 /// `.rotate()`), lanczos3 width cap (cvScan twin), PNG level-9 re-encode,
-/// write to USER_DIR. Err carries the message Node's `throw new Error(...)`
+/// write to `USER_DIR`. Err carries the message Node's `throw new Error(...)`
 /// would surface through the route catch as `{error, message}`.
 fn save_art(st: &AppState, card_id: &str, buf: &[u8]) -> Result<(usize, u32), String> {
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
@@ -367,13 +385,19 @@ fn save_art(st: &AppState, card_id: &str, buf: &[u8]) -> Result<(usize, u32), St
     }
     let reader = image::ImageReader::new(std::io::Cursor::new(buf))
         .with_guessed_format()
-        .map_err(|_| UNSUPPORTED_FORMAT.to_string())?;
+        .map_err(|e| {
+            tracing::debug!(error = %e, "card art format guess failed");
+            UNSUPPORTED_FORMAT.to_string()
+        })?;
     if reader.format().is_none() {
         return Err(UNSUPPORTED_FORMAT.to_string());
     }
     let mut dec = reader
         .into_decoder()
-        .map_err(|_| UNSUPPORTED_FORMAT.to_string())?;
+        .map_err(|e| {
+            tracing::debug!(error = %e, "card art decoder init failed");
+            UNSUPPORTED_FORMAT.to_string()
+        })?;
     // sharp metadata() reads the header BEFORE rotate() — the reported
     // width is the PRE-ORIENTATION one (pinned with an EXIF-6 fixture).
     let (raw_w, raw_h) = dec.dimensions();
@@ -428,16 +452,15 @@ fn raw_id_of(path: &str) -> Option<&str> {
 }
 
 /// `POST /:cardId` (routes/cardArt.js:38). Order: global normalJson
-/// (1 MiB) → authenticateToken → isValidId → card_cache probe → image legs.
+/// (1 MiB) → `authenticateToken` → `isValidId` → `card_cache` probe → image legs.
 async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
     let Some(pool) = st.db.clone() else {
         return crate::proxy(State(st), req).await;
     };
     let (parts, bytes, oversize) = crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
-    use crate::collection_writes::{internal_error, parse_body, too_large, BodyOutcome};
     let body = match parse_body(&parts.headers, &bytes) {
         BodyOutcome::TooLarge => return too_large(),
         BodyOutcome::Invalid => return internal_error(),
@@ -456,74 +479,84 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
     };
     // Express decodes the param when the POST layer dispatches (AFTER the
     // router-level auth); a malformed % escape is a URIError → global 500.
-    let card_id = match crate::cards_tags::decode_uri_component(&raw_id) {
-        Some(s) => s,
-        None => return internal_error(),
+    let Some(card_id) = crate::cards_tags::decode_uri_component(&raw_id) else {
+        return internal_error();
     };
     if !is_valid_id(&card_id) {
         return crate::collection_writes::json_error(StatusCode::BAD_REQUEST, "Invalid card id");
     }
-    // Known-card gate (cardArt.js:47) — DB failures ride the route catch.
+    if let Some(res) = unknown_card_response(&pool, &card_id) {
+        return res;
+    }
+    let b64 = image_b64_from_body(&body);
+    if b64.is_empty() {
+        return crate::collection_writes::json_error(StatusCode::BAD_REQUEST, "No image supplied");
+    }
+    let buf = crate::cvscan::node_base64_decode(&b64);
+    match save_art(&st, &card_id, &buf) {
+        Ok((len, width)) => upload_success(&card_id, len, width),
+        Err(msg) => upload_failed(&msg),
+    }
+}
+
+/// The known-card gate (cardArt.js:47): `None` = known, continue; `Some` =
+/// the response Node's 404 arm or route catch already produced.
+fn unknown_card_response(pool: &DbPool, card_id: &str) -> Option<Response> {
     let known = match pool.get() {
         Ok(conn) => crate::collection_writes::get_row_map(
             &conn,
             "SELECT id FROM card_cache WHERE id = ?",
-            &[rusqlite::types::Value::Text(card_id.clone())],
+            &[rusqlite::types::Value::Text(card_id.to_string())],
         ),
         // Pool exhaustion: Node's db.get would reject too — the route catch
         // answers the 400 shape with the driver message (never byte-equal,
         // this is an emergency arm).
-        Err(e) => return upload_failed(&e.to_string()),
+        Err(e) => return Some(upload_failed(&e.to_string())),
     };
     match known {
-        Ok(Some(_)) => {}
+        Ok(Some(_)) => None,
         Ok(None) => {
-            return crate::collection_writes::json_error(StatusCode::NOT_FOUND, "Unknown card")
+            Some(crate::collection_writes::json_error(StatusCode::NOT_FOUND, "Unknown card"))
         }
         // node-sqlite3 rejects with the driver message (Sql) — ride the catch.
-        Err(crate::collection_writes::WriteError::Sql(e)) => return upload_failed(&e.to_string()),
+        Err(crate::collection_writes::WriteError::Sql(e)) => Some(upload_failed(&e.to_string())),
         Err(crate::collection_writes::WriteError::Bind) => {
-            return upload_failed("only primitive values can be bound")
+            Some(upload_failed("only primitive values can be bound"))
         }
     }
-    // String(req.body?.image || '') — falsy folds to ''.
+}
+
+/// `String(req.body?.image || '')` — falsy folds to '' — then the
+/// data:-strip: slice(raw.indexOf(',')+1) — with NO comma, indexOf=-1
+/// and the WHOLE string is the b64 leg (pinned live).
+fn image_b64_from_body(body: &Value) -> String {
     let raw_s = match body.get("image") {
         Some(v) if !crate::collection_writes::js_falsy(Some(v)) => {
             crate::collection_writes::js_to_string(Some(v))
         }
         _ => String::new(),
     };
-    // data:-strip: slice(raw.indexOf(',')+1) — with NO comma, indexOf=-1
-    // and the WHOLE string is the b64 leg (pinned live).
-    let b64 = if raw_s.starts_with("data:") {
+    if raw_s.starts_with("data:") {
         match raw_s.find(',') {
-            Some(i) => &raw_s[i + 1..],
-            None => raw_s.as_str(),
+            Some(i) => raw_s[i + 1..].to_string(),
+            None => raw_s,
         }
     } else {
-        raw_s.as_str()
-    };
-    if b64.is_empty() {
-        return crate::collection_writes::json_error(StatusCode::BAD_REQUEST, "No image supplied");
-    }
-    let buf = crate::cvscan::node_base64_decode(b64);
-    match save_art(&st, &card_id, &buf) {
-        Ok((len, width)) => {
-            let mut m = Map::new();
-            m.insert("success".into(), Value::Bool(true));
-            m.insert(
-                "url".into(),
-                Value::String(format!("/api/card-art/{card_id}.png")),
-            );
-            m.insert("bytes".into(), Value::from(len as u64));
-            m.insert("width".into(), Value::from(width));
-            crate::collection_writes::json_response(StatusCode::OK, &Value::Object(m))
-        }
-        Err(msg) => upload_failed(&msg),
+        raw_s
     }
 }
 
-/// `DELETE /:cardId` (routes/cardArt.js:64). remove() returns false for an
+/// POST success body — key order pinned: success/url/bytes/width.
+fn upload_success(card_id: &str, len: usize, width: u32) -> Response {
+    let mut m = Map::new();
+    m.insert("success".into(), Value::Bool(true));
+    m.insert("url".into(), Value::String(format!("/api/card-art/{card_id}.png")));
+    m.insert("bytes".into(), Value::from(len as u64));
+    m.insert("width".into(), Value::from(width));
+    crate::collection_writes::json_response(StatusCode::OK, &Value::Object(m))
+}
+
+/// `DELETE /:cardId` (`routes/cardArt.js:64`). remove() returns false for an
 /// invalid id too — same 404 shape as a missing file.
 async fn handle_delete(State(st): State<AppState>, req: Request) -> Response {
     let Some(pool) = st.db.clone() else {
@@ -531,9 +564,8 @@ async fn handle_delete(State(st): State<AppState>, req: Request) -> Response {
     };
     let (parts, bytes, oversize) = crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
-    use crate::collection_writes::{internal_error, parse_body, too_large, BodyOutcome};
     match parse_body(&parts.headers, &bytes) {
         BodyOutcome::TooLarge => return too_large(),
         BodyOutcome::Invalid => return internal_error(),
@@ -549,9 +581,8 @@ async fn handle_delete(State(st): State<AppState>, req: Request) -> Response {
         // stated purpose (cardscan's auth legs do the identical wrap).
         Err(res) => return crate::collection_writes::node_exact(res).await,
     };
-    let card_id = match crate::cards_tags::decode_uri_component(&raw_id) {
-        Some(s) => s,
-        None => return internal_error(),
+    let Some(card_id) = crate::cards_tags::decode_uri_component(&raw_id) else {
+        return internal_error();
     };
     let mut removed = false;
     if is_valid_id(&card_id) {
