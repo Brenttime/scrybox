@@ -13,7 +13,14 @@ use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use serde_json::{Map, Value};
 
-use crate::auth_support::*;
+use crate::auth_support::b64url;
+use crate::auth_support::b64url_decode;
+use crate::auth_support::form_urlencode;
+use crate::auth_support::hmac_sha256;
+use crate::auth_support::random_bytes;
+use crate::auth_support::random_hex;
+use crate::auth_support::sha256;
+use crate::auth_support::timing_safe_equal;
 use crate::poison::LockExt;
 
 const STATE_TTL_MS: u64 = 10 * 60 * 1000;
@@ -122,17 +129,25 @@ pub fn url2(s: &str) -> Option<Url2> {
 
 type Http = Client<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, String>;
 
-fn http_client() -> &'static Http {
-    static CLIENT: OnceLock<Http> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        let connector = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()
-            .expect("no native root certificates found")
-            .https_or_http()
-            .enable_http1()
-            .build();
-        Client::builder(TokioExecutor::new()).build(connector)
-    })
+/// Shared client for all OIDC IdP calls. `with_native_roots` returns Err on
+/// hosts with no usable native root certificates (slim images, broken
+/// ca-certificates), so the OnceLock caches the whole `Result` — the pattern
+/// `marketplace::client` established — and every call surfaces the error
+/// instead of panicking the process at first use.
+fn http_client() -> Result<&'static Http, String> {
+    static CLIENT: OnceLock<Result<Http, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            hyper_rustls::HttpsConnectorBuilder::new()
+                .with_native_roots()
+                .map_err(|e| format!("oidc: native root certificates unavailable: {e}"))
+                .map(|b| {
+                    Client::builder(TokioExecutor::new())
+                        .build(b.https_or_http().enable_http1().build())
+                })
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 async fn send(
@@ -160,14 +175,14 @@ async fn send(
             .map_err(|e| e.to_string())?,
         None => b.body(String::new()).map_err(|e| e.to_string())?,
     };
-    let fut = http_client().request(req);
+    let fut = http_client()?.request(req);
     let res = match method {
         hyper::Method::GET => tokio::time::timeout(std::time::Duration::from_secs(10), fut)
             .await
-            .map_err(|_| "request timed out".to_string())?,
+            .map_err(|_elapsed| "request timed out".to_string())?,
         _ => tokio::time::timeout(std::time::Duration::from_secs(15), fut)
             .await
-            .map_err(|_| "request timed out".to_string())?,
+            .map_err(|_elapsed| "request timed out".to_string())?,
     }
     .map_err(|e| format!("request failed: {e}"))?;
     let status = res.status().as_u16();
@@ -200,14 +215,24 @@ fn disc_cache() -> &'static Mutex<Option<DiscCache>> {
     C.get_or_init(|| Mutex::new(None))
 }
 
-pub async fn get_discovery(force_refresh: bool) -> Result<Value, String> {
+/// Whether `get_discovery` may serve the unexpired cached document or must
+/// refetch it (enum over the old `force_refresh: bool`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CachePolicy {
+    /// Serve the cached document while it is unexpired, else refetch.
+    UseCache,
+    /// Ignore the cache and refetch.
+    ForceRefresh,
+}
+
+pub async fn get_discovery(cache: CachePolicy) -> Result<Value, String> {
     let issuer = get_issuer_url();
     if issuer.is_empty() {
         return Err("OIDC_ISSUER_URL is not configured".into());
     }
     assert_issuer_transport(&issuer)?;
     let now = now_ms();
-    if !force_refresh {
+    if cache == CachePolicy::UseCache {
         if let Some(c) = disc_cache().guard().as_ref() {
             if c.expires_ms > now {
                 return Ok(c.doc.clone());
@@ -218,14 +243,14 @@ pub async fn get_discovery(force_refresh: bool) -> Result<Value, String> {
     let doc = get_json(&discovery_url)
         .await
         .map_err(|e| format!("Failed to fetch OIDC discovery from {discovery_url} ({e})"))?;
-    let has = |k: &str| doc.get(k).and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false);
+    let has = |k: &str| doc.get(k).and_then(Value::as_str).is_some_and(|s| !s.is_empty());
     if !has("authorization_endpoint") || !has("token_endpoint") {
         return Err(format!(
             "Invalid OIDC discovery response from {discovery_url}: missing endpoints"
         ));
     }
     // OIDC Discovery 4.3: the document must name the issuer we configured.
-    let doc_issuer = doc.get("issuer").map(|v| v.as_str().unwrap_or_default()).unwrap_or("");
+    let doc_issuer = doc.get("issuer").and_then(Value::as_str).unwrap_or_default();
     if trim_slashes(doc_issuer) != issuer {
         return Err(format!(
             "OIDC discovery at {discovery_url} declares issuer \"{doc_issuer}\", which is not {issuer}."
@@ -248,21 +273,24 @@ fn state_secret() -> &'static str {
     static S: OnceLock<String> = OnceLock::new();
     S.get_or_init(|| {
         let s = env("OIDC_SESSION_SECRET");
-        let s = if !s.is_empty() { s } else { env("SESSION_SECRET") };
-        if !s.is_empty() { s } else { random_hex(32) }
+        let s = if s.is_empty() { env("SESSION_SECRET") } else { s };
+        if s.is_empty() { random_hex(32) } else { s }
     })
 }
 
-/// `{...data, t: Date.now(), r: randomBytes(8).hex}` — key order preserved
+/// `{...fields, t: Date.now(), r: randomBytes(8).hex}` — key order preserved
 /// (the HMAC covers the serialized bytes).
-pub fn create_state_token(data: [(&str, String); 3]) -> String {
+pub fn create_state_token(fields: [(&str, String); 3]) -> String {
     let mut payload = Map::new();
-    for (k, v) in data {
+    for (k, v) in fields {
         payload.insert(k.into(), Value::String(v));
     }
     payload.insert("t".into(), Value::from(now_ms()));
     payload.insert("r".into(), Value::String(random_hex(8)));
-    let json = serde_json::to_string(&Value::Object(payload)).unwrap();
+    // INFALLIBLE: the map holds only String keys with String/integer values,
+    // a shape serde_json cannot fail to serialize.
+    let json = serde_json::to_string(&Value::Object(payload))
+        .expect("string-keyed scalar state-token map always serializes");
     let payload_b64 = b64url(json.as_bytes());
     let sig = b64url(&hmac_sha256(state_secret().as_bytes(), payload_b64.as_bytes()));
     format!("{payload_b64}.{sig}")
@@ -307,14 +335,17 @@ pub fn validate_id_token_claims(
     client_id: &str,
     nonce: &str,
 ) -> Result<(), String> {
-    if !claims.is_object() || claims.as_object().map(|m| m.is_empty()).unwrap_or(true) {
+    if claims.as_object().is_none_or(|m| m.is_empty()) {
         return Err(
             "OIDC provider returned no ID token. The authorization code flow requires one."
                 .into(),
         );
     }
-    if !issuer.is_empty() && trim_slashes(claims.get("iss").map(|v| v.as_str().unwrap_or("")).unwrap_or("")) != trim_slashes(issuer) {
-        let iss = claims.get("iss").map(|v| v.as_str().unwrap_or("")).unwrap_or("");
+    if !issuer.is_empty()
+        && trim_slashes(claims.get("iss").and_then(Value::as_str).unwrap_or_default())
+            != trim_slashes(issuer)
+    {
+        let iss = claims.get("iss").and_then(Value::as_str).unwrap_or_default();
         return Err(format!(
             "OIDC ID token was issued by \"{iss}\", not by the configured issuer."
         ));
@@ -349,7 +380,7 @@ pub fn validate_id_token_claims(
         return Err("OIDC ID token has expired. Please try logging in again.".into());
     }
     if !nonce.is_empty() {
-        let cn = claims.get("nonce").map(|v| v.as_str().unwrap_or("")).unwrap_or("");
+        let cn = claims.get("nonce").and_then(Value::as_str).unwrap_or_default();
         if cn != nonce {
             return Err("OIDC ID token nonce does not match this login attempt.".into());
         }
@@ -389,12 +420,12 @@ fn token_endpoint_auth_method() -> Result<String, String> {
 }
 
 /// Build the IdP authorization URL. Params are appended in Node's literal
-/// order with URLSearchParams encoding (space → '+').
+/// order with `URLSearchParams` encoding (space → '+').
 pub async fn build_authorization_url(
     proto: Option<&str>,
     host: Option<&str>,
 ) -> Result<String, String> {
-    let discovery = get_discovery(false).await?;
+    let discovery = get_discovery(CachePolicy::UseCache).await?;
     let client_id = get_client_id();
     if client_id.is_empty() {
         return Err("OIDC_CLIENT_ID is not configured".into());
@@ -419,11 +450,7 @@ pub async fn build_authorization_url(
         ("code_challenge", code_challenge),
         ("code_challenge_method", "S256".to_string()),
     ];
-    let qs = params
-        .iter()
-        .map(|(k, v)| format!("{}={}", form_urlencode(k), form_urlencode(v)))
-        .collect::<Vec<_>>()
-        .join("&");
+    let qs = urlencode_pairs(params.iter().map(|(k, v)| (*k, v.as_str())));
     let sep = if endpoint.contains('?') { '&' } else { '?' };
     Ok(format!("{endpoint}{sep}{qs}"))
 }
@@ -434,6 +461,93 @@ pub struct ExchangeOk {
     pub sub: String,
 }
 
+/// Append the client credentials to the token request per RFC 6749 §2.3
+/// (`client_secret_basic` → HTTP Basic header, `client_secret_post` → form
+/// fields, anything else → form `client_id` only).
+fn apply_client_auth(
+    auth_method: &str,
+    client_id: &str,
+    client_secret: &str,
+    params: &mut Vec<(String, String)>,
+    headers: &mut Vec<(&str, String)>,
+) {
+    match auth_method {
+        "client_secret_basic" => {
+            let pair = format!("{client_id}:{client_secret}");
+            headers.push((
+                "Authorization",
+                format!(
+                    "Basic {}",
+                    base64::engine::general_purpose::STANDARD.encode(pair.as_bytes())
+                ),
+            ));
+        }
+        "client_secret_post" => {
+            params.push(("client_id".into(), client_id.to_string()));
+            params.push(("client_secret".into(), client_secret.to_string()));
+        }
+        _ => {
+            params.push(("client_id".into(), client_id.to_string()));
+        }
+    }
+}
+
+/// Form-encode pairs in insertion order (space → '+'), matching the
+/// `URLSearchParams` bytes Node put on the wire.
+fn urlencode_pairs<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", form_urlencode(k), form_urlencode(v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// POST the authorization-code grant and return the parsed token document,
+/// preserving Node's error strings for each failure mode.
+async fn fetch_tokens(
+    token_endpoint: &str,
+    params: &[(String, String)],
+    headers: Vec<(&str, String)>,
+) -> Result<Value, String> {
+    let body = urlencode_pairs(params.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    let (status, body_bytes) = send(hyper::Method::POST, token_endpoint, headers, Some(body))
+        .await
+        .map_err(|e| format!("OIDC token exchange failed at {token_endpoint}: {e}"))?;
+    if !(200..300).contains(&status) {
+        let text = String::from_utf8_lossy(&body_bytes);
+        return Err(format!("OIDC token exchange failed (HTTP {status}): {text}"));
+    }
+    serde_json::from_slice(&body_bytes)
+        .map_err(|e| format!("OIDC token exchange returned invalid JSON: {e}"))
+}
+
+/// Best-effort userinfo fetch (mirrors Node): on 2xx the fetched claims merge
+/// over (overwrite) the ID token claims; any failure keeps the ID token claims.
+async fn merge_userinfo_claims(claims: &mut Value, userinfo_endpoint: &str, access_token: &str) {
+    match send(
+        hyper::Method::GET,
+        userinfo_endpoint,
+        vec![("Authorization", format!("Bearer {access_token}"))],
+        None,
+    )
+    .await
+    {
+        Ok((200..=299, b)) => {
+            if let Ok(ui_claims) = serde_json::from_slice::<Value>(&b) {
+                if let (Some(base), Some(extra)) = (claims.as_object_mut(), ui_claims.as_object())
+                {
+                    for (k, v) in extra {
+                        base.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        _ => {
+            tracing::warn!("OIDC userinfo fetch failed, falling back to ID token claims");
+        }
+    }
+}
+
 pub async fn exchange_code(
     code: &str,
     state_token: &str,
@@ -442,15 +556,14 @@ pub async fn exchange_code(
 ) -> Result<ExchangeOk, String> {
     let state = verify_state_token(state_token)
         .ok_or("Invalid or expired OIDC state token. Please try logging in again.")?;
-    let discovery = get_discovery(false).await?;
+    let discovery = get_discovery(CachePolicy::UseCache).await?;
     let client_id = get_client_id();
     let client_secret = get_client_secret();
     let auth_method = token_endpoint_auth_method()?;
     let redirect_uri = state
         .get("ru")
         .and_then(Value::as_str)
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| resolve_redirect_uri(proto, host));
+        .map_or_else(|| resolve_redirect_uri(proto, host), str::to_string);
     if client_id.is_empty() {
         return Err("OIDC_CLIENT_ID is not configured".into());
     }
@@ -470,42 +583,10 @@ pub async fn exchange_code(
         ),
     ];
     let mut headers: Vec<(&str, String)> = vec![];
-    match auth_method.as_str() {
-        "client_secret_basic" => {
-            let pair = format!("{client_id}:{client_secret}");
-            headers.push((
-                "Authorization",
-                format!(
-                    "Basic {}",
-                    base64::engine::general_purpose::STANDARD.encode(pair.as_bytes())
-                ),
-            ));
-        }
-        "client_secret_post" => {
-            params.push(("client_id".into(), client_id.clone()));
-            params.push(("client_secret".into(), client_secret));
-        }
-        _ => {
-            params.push(("client_id".into(), client_id.clone()));
-        }
-    }
-    let body = params
-        .iter()
-        .map(|(k, v)| format!("{}={}", form_urlencode(k), form_urlencode(v)))
-        .collect::<Vec<_>>()
-        .join("&");
+    apply_client_auth(&auth_method, &client_id, &client_secret, &mut params, &mut headers);
 
     let token_endpoint = discovery.get("token_endpoint").and_then(Value::as_str).unwrap_or("");
-    let (status, body_bytes) =
-        send(hyper::Method::POST, token_endpoint, headers, Some(body)).await.map_err(|e| {
-            format!("OIDC token exchange failed at {token_endpoint}: {e}")
-        })?;
-    if !(200..300).contains(&status) {
-        let text = String::from_utf8_lossy(&body_bytes);
-        return Err(format!("OIDC token exchange failed (HTTP {status}): {text}"));
-    }
-    let tokens: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| format!("OIDC token exchange returned invalid JSON: {e}"))?;
+    let tokens = fetch_tokens(token_endpoint, &params, headers).await?;
 
     let id_token = tokens.get("id_token").and_then(Value::as_str).unwrap_or("");
     let mut claims = parse_jwt_payload(id_token);
@@ -522,22 +603,7 @@ pub async fn exchange_code(
         tokens.get("access_token").and_then(Value::as_str),
     ) {
         if !ui.is_empty() && !at.is_empty() {
-            match send(hyper::Method::GET, ui, vec![("Authorization", format!("Bearer {at}"))], None).await {
-                Ok((200..=299, b)) => {
-                    if let Ok(ui_claims) = serde_json::from_slice::<Value>(&b) {
-                        if let (Some(base), Some(extra)) =
-                            (claims.as_object_mut(), ui_claims.as_object())
-                        {
-                            for (k, v) in extra {
-                                base.insert(k.clone(), v.clone());
-                            }
-                        }
-                    }
-                }
-                _ => {
-                    tracing::warn!("OIDC userinfo fetch failed, falling back to ID token claims");
-                }
-            }
+            merge_userinfo_claims(&mut claims, ui, at).await;
         }
     }
 
@@ -553,7 +619,7 @@ pub fn extract_user_identity(claims: &Value) -> Result<(String, String), String>
         return Err("OIDC response is missing the required \"sub\" claim.".into());
     }
     let claim_name = get_user_claim_name();
-    let get = |k: &str| claims.get(k).and_then(Value::as_str).map(|s| s.to_string());
+    let get = |k: &str| claims.get(k).and_then(Value::as_str).map(str::to_string);
     let email_prefix = claims
         .get("email")
         .and_then(Value::as_str)
@@ -579,7 +645,7 @@ pub fn extract_user_identity(claims: &Value) -> Result<(String, String), String>
     let clean = clean.trim_matches('-').to_string();
     let clean = if clean.chars().count() < 3 {
         let suffix = random_hex(3);
-        let stem = if clean.is_empty() { "oidc".to_string() } else { clean.clone() };
+        let stem = if clean.is_empty() { "oidc" } else { clean.as_str() };
         format!("user-{stem}-{suffix}")
     } else {
         clean.chars().take(32).collect::<String>()
