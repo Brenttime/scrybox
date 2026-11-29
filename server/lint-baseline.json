@@ -1,23 +1,4 @@
 {
- "server/crates/local-scryfall/examples/memreport.rs": {
-  "clippy::cognitive_complexity": 1,
-  "clippy::doc_markdown": 1,
-  "clippy::items_after_statements": 1,
-  "clippy::manual_c_str_literals": 1,
-  "clippy::many_single_char_names": 1,
-  "clippy::multiple_unsafe_ops_per_block": 1,
-  "clippy::print_stdout": 7,
-  "clippy::ptr_as_ptr": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::renamed_function_params": 3,
-  "clippy::too_many_lines": 1,
-  "clippy::unnecessary_sort_by": 2,
-  "clippy::unreadable_literal": 1
- },
- "server/crates/local-scryfall/examples/swapprobe.rs": {
-  "clippy::doc_markdown": 1,
-  "clippy::print_stdout": 4
- },
  "server/crates/local-scryfall/src/eval/color.rs": {
   "SB008": 1,
   "clippy::cast_lossless": 1,
@@ -35,12 +16,6 @@
   "clippy::op_ref": 3,
   "clippy::single_match_else": 1,
   "clippy::too_many_lines": 1
- },
- "server/crates/local-scryfall/src/eval/logic.rs": {
-  "clippy::needless_pass_by_ref_mut": 3,
-  "clippy::ptr_arg": 3,
-  "clippy::trivially_copy_pass_by_ref": 1,
-  "unused_variables": 7
  },
  "server/crates/local-scryfall/src/eval/mana.rs": {
   "SB008": 1,
