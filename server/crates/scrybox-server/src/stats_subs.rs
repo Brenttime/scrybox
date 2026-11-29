@@ -6,11 +6,11 @@
 //! (Lane A ruling, iter 24).
 //!
 //! Parity contract (BRIEF rule 1): byte-identical body for the same DB state
-//! (Express default ETag + If-None-Match replay), identical X-Stats-Cache
+//! (Express default `ETag` + `If-None-Match` replay), identical `X-Stats-Cache`
 //! hit/miss, identical cache invalidation (same shared gen/rev key shape as
 //! the `/stats` port — one Map across all names, per utils/statsCache.js).
 //! Every JS numeric step is reproduced with JS semantics via the stats.rs
-//! helpers (toFixed→parseFloat, Math.round, Number() coercion, integral-float
+//! helpers (`toFixed`→`parseFloat`, `Math.round`, `Number()` coercion, integral-float
 //! serialization). Date labels: `toLocaleDateString()` runs in the Node
 //! container's UTC/en-US (TZ unset), so the label formatters here are fixed
 //! UTC + en-US short forms, independent of the Rust host's TZ — vectors in
@@ -27,7 +27,7 @@ use std::{
 use axum::{
     body::Body,
     extract::{Request, State},
-    http::{header, HeaderValue, Method, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
@@ -47,7 +47,7 @@ const MONTHS: [&str; 12] = [
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 // SQL copies must stay byte-identical to backend/src/routes/stats.js.
-const HISTORY_CARDS_SQL: &str = r#"
+const HISTORY_CARDS_SQL: &str = r"
     WITH cards AS MATERIALIZED (
       SELECT c.card_id,
              json_group_array(json_array(
@@ -70,17 +70,17 @@ const HISTORY_CARDS_SQL: &str = r#"
     SELECT c.card_id, c.additions, COALESCE(h.history, '[]') AS history
     FROM cards c
     LEFT JOIN histories h ON h.card_id = c.card_id
-  "#;
+  ";
 
-const NETWORTH_SQL: &str = r#"
+const NETWORTH_SQL: &str = r"
       SELECT c.quantity, c.purchase_price, c.printing, c.is_proxy, cc.price_currency,
              cc.price_trend, cc.price_normal, cc.price_holofoil
       FROM collection c
       JOIN card_cache cc ON c.card_id = cc.id
       WHERE c.user_id = ?
-    "#;
+    ";
 
-const TOP_MOVER_SQL: &str = r#"
+const TOP_MOVER_SQL: &str = r"
       WITH o AS (
         SELECT card_id, MIN(id) AS entry_id
         FROM collection
@@ -107,21 +107,40 @@ const TOP_MOVER_SQL: &str = r#"
       WHERE p.prev > 0 AND p.cur > p.prev
       ORDER BY gain DESC
       LIMIT 1
-    "#;
+    ";
 
 // ---------------------------------------------------------------------------
 // Cache flags (statsCache.disabled / STATS_CACHE === '0')
 // ---------------------------------------------------------------------------
 
-/// (response cache enabled, historyCards cache enabled). statsCache.js's
-/// `disabled()` disables the response cache on NODE_ENV=test OR
-/// STATS_CACHE=0; stats.js's historyCards only honours STATS_CACHE=0.
-fn cache_flags() -> (bool, bool) {
-    static FLAGS: OnceLock<(bool, bool)> = OnceLock::new();
+/// statsCache.js's `disabled()` disables the response cache on `NODE_ENV=test`
+/// OR `STATS_CACHE=0`; stats.js's `historyCards` only honours `STATS_CACHE=0`.
+/// Enum over bool per house rules (SB011): the history-cache mode is never
+/// passed around as a bare bool.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistCache {
+    Enabled,
+    Disabled,
+}
+
+/// The two env-derived switches Node's stats.js consults at require time.
+#[derive(Clone, Copy)]
+struct CacheFlags {
+    /// The cached() response wrapper is active (`X-Stats-Cache` is stamped).
+    response: bool,
+    /// The revision-keyed historyCards store is consulted.
+    history: HistCache,
+}
+
+fn cache_flags() -> CacheFlags {
+    static FLAGS: OnceLock<CacheFlags> = OnceLock::new();
     *FLAGS.get_or_init(|| {
         let zero = std::env::var("STATS_CACHE").ok().as_deref() == Some("0");
         let test = std::env::var("NODE_ENV").ok().as_deref() == Some("test");
-        (!test && !zero, !zero)
+        CacheFlags {
+            response: !test && !zero,
+            history: if zero { HistCache::Disabled } else { HistCache::Enabled },
+        }
     })
 }
 
@@ -225,12 +244,12 @@ fn resolve_period(query: Option<&str>) -> Period {
 // UTC date labels (toLocaleDateString, en-US, TZ=UTC like the Node container)
 // ---------------------------------------------------------------------------
 
-/// Howard Hinnant's civil_from_days: days since 1970-01-01 → (year, month, day).
+/// `civil_from_days`: days since 1970-01-01 → (year, month, day).
 fn civil_from_days(z0: i64) -> (i64, u32, u32) {
-    let z = z0 + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as u64; // [0, 146096]
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
+    let z = z0 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
     let y = yoe as i64 + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
     let mp = (5 * doy + 2) / 153; // [0, 11]
@@ -250,7 +269,7 @@ fn label(style: Style, target_ms: i64) -> String {
     }
 }
 
-/// (count, step_ms) per period branch — stats.js targets.
+/// (`count`, `step_ms`) per period branch — `stats.js` targets.
 fn plan(style: Style) -> (usize, i64) {
     match style {
         Style::Weekday => (7, DAY_MS),
@@ -276,11 +295,11 @@ struct HistCard {
     prices: Vec<f64>,
 }
 
-/// Flat SoA view of a user's decoded history cards (review/memory-evidence
-/// MEMORY.md #6). The per-card shape (Vec<Addition> + 3 heap Vecs per card)
+/// Flat `SoA` view of a user's decoded history cards (review/memory-evidence
+/// MEMORY.md #6). The per-card shape (`Vec<Addition>` + 3 heap Vecs per card)
 /// kept ~4 allocations per card alive for the life of the store; this packs
-/// every field into one Vec<f64> with per-card end offsets, so a user's
-/// whole history is 7 allocations regardless of card count. history_totals
+/// every field into one `Vec<f64>` with per-card end offsets, so a user's
+/// whole history is 7 allocations regardless of card count. `history_totals`
 /// walks these slices in exactly the iteration order the old per-card Vecs
 /// had — float accumulation order (and therefore the response bytes, Gate
 /// A) is unchanged.
@@ -340,16 +359,16 @@ impl HistCards {
 }
 
 /// Memory queue item 4 (MEMORY.md #6, ranked 6, Lane A): the store is now an
-/// LRU bounded to the last HIST_USERS_KEPT users touched instead of retaining
+/// LRU bounded to the last `HIST_USERS_KEPT` users touched instead of retaining
 /// one card-set per user forever. 2 = the owner's ruling ("current user/LRU
-/// 2"); pinned by hist_store_lru_tests (BRIEF: owner-set bounds need guards).
+/// 2"); pinned by `hist_store_lru_tests` (BRIEF: owner-set bounds need guards).
 const HIST_USERS_KEPT: usize = 2;
 
 struct HistEntry {
     revision: Option<String>,
     cards: Arc<HistCards>,
     /// Monotonic touch tick — the LRU recency key (the store holds at most
-    /// HIST_USERS_KEPT entries, so the linear victim scan is free).
+    /// `HIST_USERS_KEPT` entries, so the linear victim scan is free).
     last_use: u64,
 }
 
@@ -363,14 +382,14 @@ fn hist_store() -> &'static Mutex<HashMap<i64, HistEntry>> {
     STORE.get_or_init(Default::default)
 }
 
-/// Revision-matched hit (Node's `if (cached && cached.revision ===
-/// dataRevision)`): no revision yet ⇒ miss, exactly the old `Some(rev)`
+/// Revision-matched hit (Node's `if (cached && cached.revision === dataRevision)`):
+/// no revision yet ⇒ miss, exactly the old `Some(rev)`
 /// requirement; refreshes the entry's LRU recency on hit.
-fn hist_get(user_id: i64, revision: Option<&String>) -> Option<Arc<HistCards>> {
+fn hist_get(user_id: i64, revision: Option<&str>) -> Option<Arc<HistCards>> {
     let rev = revision?;
     let mut store = hist_store().guard();
     let e = store.get_mut(&user_id)?;
-    if e.revision.as_deref() != Some(rev.as_str()) {
+    if e.revision.as_deref() != Some(rev) {
         return None;
     }
     e.last_use = hist_tick();
@@ -439,13 +458,13 @@ fn decode_hist_card(additions: Option<&str>, history: Option<&str>) -> Result<Hi
     let mut hist: Vec<(String, f64, f64)> = Vec::with_capacity(parsed.len());
     for el in parsed {
         let arr = el.as_array().ok_or("history element is not an array")?;
-        let price = arr.get(0).cloned().unwrap_or(Value::Null);
+        let price = arr.first().cloned().unwrap_or(Value::Null);
         let ra = arr.get(1).cloned().unwrap_or(Value::Null);
         let ra_str = match &ra {
             Value::String(s) => s.clone(),
             other => other.to_string(), // JS comparator coerces; recorded_at is TEXT NOT NULL in practice
         };
-        let time = crate::stats::parse_sqlite_utc(&ra_str).unwrap_or(f64::NAN);
+        let time = parse_sqlite_utc(&ra_str).unwrap_or(f64::NAN);
         hist.push((ra_str, js_to_num(&price), time));
     }
     // .sort((a, b) => a.recordedAt < b.recordedAt ? -1 : ... > ... ? 1 : 0) —
@@ -461,18 +480,18 @@ fn decode_hist_card(additions: Option<&str>, history: Option<&str>) -> Result<Hi
 fn history_cards(
     pool: &DbPool,
     user_id: i64,
-    allow_cache: bool,
+    cache: HistCache,
 ) -> Result<Arc<HistCards>, String> {
     let rev = StatsCache::revision(pool);
-    if allow_cache {
-        if let Some(hit) = hist_get(user_id, rev.as_ref()) {
+    if cache == HistCache::Enabled {
+        if let Some(hit) = hist_get(user_id, rev.as_deref()) {
             return Ok(hit);
         }
     }
     let cards = Arc::new(HistCards::from_cards(&load_history_cards(pool, user_id)?));
     // Node only stores when nothing moved while loading (a racing write must
     // not pin pre-write rows under the post-write revision).
-    if allow_cache {
+    if cache == HistCache::Enabled {
         if let (Some(rev), Some(after)) = (rev.as_ref(), StatsCache::revision(pool)) {
             if after == *rev {
                 hist_put(user_id, Some(rev.clone()), Arc::clone(&cards));
@@ -527,7 +546,7 @@ fn history_totals(cards: &HistCards, now_ms: i64, style: Style) -> Vec<f64> {
     totals
 }
 
-fn build_history_body(pool: &DbPool, user_id: i64, period: &Period, hist_cache: bool) -> Result<Vec<u8>, String> {
+fn build_history_body(pool: &DbPool, user_id: i64, period: &Period, hist_cache: HistCache) -> Result<Vec<u8>, String> {
     // const now = Date.now() runs at HANDLER start (after the cache wrapper
     // decided to compute), before the historyCards await.
     let now = crate::stats::now_ms();
@@ -659,7 +678,7 @@ fn build_top_mover_body(pool: &DbPool, user_id: i64) -> Result<Vec<u8>, String> 
     serde_json::to_vec(&body).map_err(|e| format!("serialize: {e}"))
 }
 
-/// networth's cached() `onHit`: a fresh asOf per request, everything else the
+/// networth's `cached()` `onHit`: a fresh `asOf` per request, everything else the
 /// stored body (key order preserved by the insertion-ordered Map round-trip).
 fn refresh_asof(raw: &[u8], now_ms: i64) -> Result<Vec<u8>, String> {
     let mut v: Value = serde_json::from_slice(raw).map_err(|e| format!("reparse: {e}"))?;
@@ -695,7 +714,7 @@ impl Kind {
             Kind::TopMover => "Top mover unavailable",
         }
     }
-    fn build(&self, pool: &DbPool, user_id: i64, hist_cache: bool) -> Result<Vec<u8>, String> {
+    fn build(&self, pool: &DbPool, user_id: i64, hist_cache: HistCache) -> Result<Vec<u8>, String> {
         match self {
             Kind::History(p) => build_history_body(pool, user_id, p, hist_cache),
             Kind::Networth => build_networth_body(pool, user_id),
@@ -705,18 +724,18 @@ impl Kind {
 }
 
 pub async fn handle_history(method: Method, State(st): State<AppState>, req: Request) -> Response {
-    route("history", "GET /api/stats/history", method, st, req, |req| {
+    route("/api/stats/history", method, st, req, |req| {
         Kind::History(resolve_period(req.uri().query()))
     })
     .await
 }
 
 pub async fn handle_networth(method: Method, State(st): State<AppState>, req: Request) -> Response {
-    route("networth", "GET /api/stats/networth", method, st, req, |_| Kind::Networth).await
+    route("/api/stats/networth", method, st, req, |_| Kind::Networth).await
 }
 
 pub async fn handle_top_mover(method: Method, State(st): State<AppState>, req: Request) -> Response {
-    route("top-mover", "GET /api/stats/top-mover", method, st, req, |_| Kind::TopMover).await
+    route("/api/stats/top-mover", method, st, req, |_| Kind::TopMover).await
 }
 
 async fn proxy_fallback(st: &AppState, req: Request) -> Response {
@@ -725,152 +744,128 @@ async fn proxy_fallback(st: &AppState, req: Request) -> Response {
     crate::proxy(State(st.clone()), req).await
 }
 
-async fn route(
-    _tag: &str,
-    route_name: &str,
-    method: Method,
-    st: AppState,
-    req: Request,
-    kind_fn: impl FnOnce(&Request) -> Kind,
-) -> Response {
-    // route_name is the exact public path prefixed with "GET " (e.g.
-    // "GET /api/stats/history"); strip the verb to get the match target.
-    let expected = &route_name["GET ".len()..];
-    if method != Method::GET
-        || req.uri().path() != expected
-        || !st.owns("stats_subs")
-        || st.db.is_none()
-    {
-        return proxy_fallback(&st, req).await;
+/// authenticateToken (Bearer session; API keys GET-only) — same 401/403
+/// bodies as the /stats port. REVIEW M5: async checkout (worker-safe).
+async fn authorize(pool: &Arc<DbPool>, headers: &HeaderMap) -> Result<i64, Response> {
+    let token = crate::auth::bearer_token(headers).map(str::to_string);
+    match crate::auth::authenticate_async(pool, token.as_deref(), true).await {
+        Ok(user) => Ok(user.id),
+        Err(res) => Err(res),
     }
-    let kind = kind_fn(&req);
-    // INFALLIBLE: st.db.is_none() is checked (and proxied) just above
-    let pool = st.db.clone().expect("db checked above");
-    let headers = req.headers().clone();
+}
 
-    // authenticateToken (Bearer session; API keys GET-only) — same 401/403
-    // bodies as the /stats port. REVIEW M5: async checkout (worker-safe).
-    let token = crate::auth::bearer_token(&headers).map(str::to_string);
-    let user = match crate::auth::authenticate_async(&pool, token.as_deref(), true).await {
-        Ok(u) => u,
-        Err(res) => return res,
+/// How entry resolution failed. Preserved verbatim from the old inline
+/// branches: ordinary compute failures are reported with the wrapper's own
+/// stamp, but a panicked build task with the wrapper OFF still stamped
+/// `x-stats-cache: miss` on the way out (the Node port's shape).
+enum ResolveFailure {
+    Compute(String),
+    TaskPanicked(String),
+}
+
+/// The cached() wrapper path: key resolution + probe (phase 1) and the
+/// coalesced single-flight compute (phase 2). Err strings flow into the
+/// outer 500 with the wrapper's miss stamp — identical to the old inline
+/// code, which reached the same `server_error(..., miss = true, ...)` for
+/// the read-pool failure because this branch only runs with the wrapper on.
+async fn serve_cached(
+    cache: &Arc<StatsCache>,
+    pool: &Arc<DbPool>,
+    user_id: i64,
+    kind: &Kind,
+    hist_cache: HistCache,
+) -> Result<(bool, Arc<StatsEntry>), String> {
+    // Phase 1: resolve the shared-store key (gen, rev) and probe —
+    // statsCache.js reads dataRevision per request, even for hits.
+    // REVIEW M5: async checkout so the per-request rev read never
+    // parks the runtime worker.
+    let key = {
+        let conn = pool.get_async().await.map_err(|e| format!("read pool: {e}"))?;
+        let gen = cache.gen_of(user_id);
+        let rev = StatsCache::revision_of(&conn);
+        StatsCache::key_named(user_id, gen, rev.as_deref(), &kind.cache_name())
     };
-    let user_id = user.id;
-    let inm = headers.get("if-none-match").and_then(|v| v.to_str().ok()).map(str::to_string);
-    let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(str::to_string);
-
-    let cache = Arc::clone(&st.stats_cache);
-    let (resp_cache, hist_cache) = cache_flags();
-
-    let outcome: Result<(bool, Arc<StatsEntry>), String> = if resp_cache {
-        // Phase 1: resolve the shared-store key (gen, rev) and probe —
-        // statsCache.js reads dataRevision per request, even for hits.
-        // REVIEW M5: async checkout so the per-request rev read never
-        // parks the runtime worker.
-        let key = {
-            let conn = match pool.get_async().await {
-                Ok(c) => c,
-                Err(e) => return server_error(500, kind.err_msg(), true, Some(&format!("read pool: {e}"))),
-            };
-            let gen = cache.gen_of(user_id);
-            let rev = StatsCache::revision_of(&conn);
-            StatsCache::key_named(user_id, gen, rev.as_deref(), &kind.cache_name())
-        };
-        if let Some(entry) = cache.get_entry(&key) {
-            Ok((true, entry))
-        } else {
-            // Phase 2: coalesced regeneration (same single-flight shape as
-            // /stats; Node runs concurrent misses redundantly, the shared
-            // body is identical either way). No SWR: Node's cached() has no
-            // stale fallback for these names — a cold entry blocks and
-            // computes.
-            let (slot, guard) = crate::flight::slot_guarded(&cache, &key);
-            let init_cache = Arc::clone(&cache);
-            let init_pool = Arc::clone(&pool);
-            let init_key = key.clone();
-            let init_kind = kind.clone();
-            let init = move || async move {
-                let c = Arc::clone(&init_cache);
-                let p = Arc::clone(&init_pool);
-                let k = init_key.clone();
-                // Budget-gated compute (iter 25): shares the /stats build
-                // budget — same store, same working-set shape.
-                let _permit = c.build_permit().await;
-                let r = tokio::task::spawn_blocking(move || -> Result<Arc<StatsEntry>, String> {
-                    let raw = init_kind.build(&p, user_id, hist_cache)?;
-                    let entry = Arc::new(StatsEntry::new(Bytes::from(raw)));
-                    c.set_named(user_id, k, Arc::clone(&entry));
-                    Ok(entry)
-                })
-                .await
-                .map_err(|e| format!("stats task panicked: {e}"))?;
-                Ok(r)
-            };
-            let res: Result<&Result<Arc<StatsEntry>, String>, String> = slot.get_or_try_init(init).await;
-            drop(guard);
-            match res {
-                Ok(Ok(e)) => Ok((false, e.clone())),
-                Ok(Err(e)) => Err(e.clone()),
-                Err(e) => Err(e),
-            }
-        }
-    } else {
-        let build_pool = Arc::clone(&pool);
-        let build_kind = kind.clone();
-        // Cache off (NODE_ENV=test / STATS_CACHE=0): Node calls the handler
-        // directly per request. Still budget-gated (iter 25) — same
-        // compute, same working set.
-        let _permit = cache.build_permit().await;
-        match tokio::task::spawn_blocking(move || -> Result<(bool, Arc<StatsEntry>), String> {
-            let raw = build_kind.build(&build_pool, user_id, hist_cache)?;
-            Ok((false, Arc::new(StatsEntry::new(Bytes::from(raw)))))
+    if let Some(entry) = cache.get_entry(&key) {
+        return Ok((true, entry));
+    }
+    // Phase 2: coalesced regeneration (same single-flight shape as
+    // /stats; Node runs concurrent misses redundantly, the shared
+    // body is identical either way). No SWR: Node's cached() has no
+    // stale fallback for these names — a cold entry blocks and
+    // computes.
+    let (slot, guard) = crate::flight::slot_guarded(cache, &key);
+    let init_cache = Arc::clone(cache);
+    let init_pool = Arc::clone(pool);
+    let init_key = key.clone();
+    let init_kind = kind.clone();
+    let init = move || async move {
+        let c = Arc::clone(&init_cache);
+        let p = Arc::clone(&init_pool);
+        let k = init_key.clone();
+        // Budget-gated compute (iter 25): shares the /stats build
+        // budget — same store, same working-set shape.
+        let _permit = c.build_permit().await;
+        let r = tokio::task::spawn_blocking(move || -> Result<Arc<StatsEntry>, String> {
+            let raw = init_kind.build(&p, user_id, hist_cache)?;
+            let entry = Arc::new(StatsEntry::new(Bytes::from(raw)));
+            c.set_named(user_id, k, Arc::clone(&entry));
+            Ok(entry)
         })
         .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                return server_error(500, kind.err_msg(), true, Some(&format!("stats task panicked: {e}")))
-            }
-        }
+        .map_err(|e| format!("stats task panicked: {e}"))?;
+        Ok(r)
     };
-
-    let (hit, mut entry) = match outcome {
-        Ok(v) => v,
-        Err(e) => return server_error(500, kind.err_msg(), resp_cache, Some(&e)),
-    };
-
-    // networth's onHit: fresh asOf on cache hits only (the miss response and
-    // the stored body carry the compute-time asOf, like Node's wrapper).
-    if hit && matches!(kind, Kind::Networth) {
-        match refresh_asof(entry.raw(), crate::stats::now_ms()) {
-            Ok(fresh) => entry = Arc::new(StatsEntry::new(Bytes::from(fresh))),
-            Err(e) => return server_error(500, kind.err_msg(), resp_cache, Some(&e)),
-        }
+    let res: Result<&Result<Arc<StatsEntry>, String>, String> = slot.get_or_try_init(init).await;
+    drop(guard);
+    match res {
+        Ok(Ok(e)) => Ok((false, Arc::clone(e))),
+        Ok(Err(e)) => Err(e.clone()),
+        Err(e) => Err(e),
     }
+}
 
-    // When Node's wrapper is disabled (NODE_ENV=test / STATS_CACHE=0) it
-    // calls the handler directly — res.json is never wrapped, so the
-    // response carries NO X-Stats-Cache header at all. Match that.
-    let cache_header: Option<HeaderValue> =
-        resp_cache.then(|| HeaderValue::from_static(if hit { "hit" } else { "miss" }));
-
-    if let Some(tag) = inm.as_deref() {
-        if etag_matches(Some(tag), entry.etag()) {
-            let mut resp = Response::builder()
-                .status(StatusCode::NOT_MODIFIED)
-                .header(header::ETAG, entry.etag());
-            if let Some(h) = cache_header.clone() {
-                resp = resp.header("x-stats-cache", h);
-            }
-            // INFALLIBLE: constant status + visible-ASCII header values (ETag/static strings); Response::builder cannot fail
-            return resp.body(Body::empty()).expect("valid response parts");
-        }
+/// Cache off (NODE_ENV=test / STATS_CACHE=0): Node calls the handler
+/// directly per request. Still budget-gated (iter 25) — same compute, same
+/// working set.
+async fn serve_uncached(
+    cache: &Arc<StatsCache>,
+    pool: &Arc<DbPool>,
+    user_id: i64,
+    kind: &Kind,
+    hist_cache: HistCache,
+) -> Result<(bool, Arc<StatsEntry>), ResolveFailure> {
+    let _permit = cache.build_permit().await;
+    let build_pool = Arc::clone(pool);
+    let build_kind = kind.clone();
+    match tokio::task::spawn_blocking(move || -> Result<(bool, Arc<StatsEntry>), String> {
+        let raw = build_kind.build(&build_pool, user_id, hist_cache)?;
+        Ok((false, Arc::new(StatsEntry::new(Bytes::from(raw)))))
+    })
+    .await
+    {
+        Ok(r) => r.map_err(ResolveFailure::Compute),
+        Err(e) => Err(ResolveFailure::TaskPanicked(format!("stats task panicked: {e}"))),
     }
+}
 
+/// Express default ETag + If-None-Match replay.
+fn not_modified(etag: &str, cache_header: Option<HeaderValue>) -> Response {
+    let mut resp =
+        Response::builder().status(StatusCode::NOT_MODIFIED).header(header::ETAG, etag);
+    if let Some(h) = cache_header {
+        resp = resp.header("x-stats-cache", h);
+    }
+    // INFALLIBLE: constant status + visible-ASCII header values (ETag/static strings); Response::builder cannot fail
+    resp.body(Body::empty()).expect("valid response parts")
+}
+
+/// The 200 response: gzip negotiation plus the wrapper's cache stamp.
+fn ok_response(entry: &StatsEntry, cache_header: Option<HeaderValue>, ae: Option<&str>) -> Response {
     let raw_len = entry.raw().len();
-    let use_gzip = wants_encoding(ae.as_deref(), "gzip", raw_len) && entry.gz().is_some();
+    let use_gzip = wants_encoding(ae, "gzip", raw_len) && entry.gz().is_some();
     // INFALLIBLE: use_gzip already requires entry.gz().is_some()
-    let body_bytes: Bytes = if use_gzip { entry.gz().clone().expect("gz checked Some above") } else { entry.raw().clone() };
+    let body_bytes: Bytes =
+        if use_gzip { entry.gz().clone().expect("gz checked Some above") } else { entry.raw().clone() };
 
     let mut resp = Response::builder()
         .status(StatusCode::OK)
@@ -886,11 +881,87 @@ async fn route(
     resp.body(Body::from(body_bytes)).expect("valid response parts")
 }
 
+/// Shared handler for the three sub-routes. `path` is the exact public
+/// Express mount path (e.g. `/api/stats/history`) — the only thing the
+/// handlers differed in besides the Kind.
+async fn route(
+    path: &str,
+    method: Method,
+    st: AppState,
+    req: Request,
+    kind_fn: impl FnOnce(&Request) -> Kind,
+) -> Response {
+    if method != Method::GET || req.uri().path() != path || !st.owns("stats_subs") || st.db.is_none() {
+        return proxy_fallback(&st, req).await;
+    }
+    let kind = kind_fn(&req);
+    // INFALLIBLE: st.db.is_none() is checked (and proxied) just above
+    let pool = st.db.clone().expect("db checked above");
+
+    let user_id = match authorize(&pool, req.headers()).await {
+        Ok(id) => id,
+        Err(res) => return res,
+    };
+    let inm = req.headers().get("if-none-match").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let ae =
+        req.headers().get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(str::to_string);
+
+    let cache = Arc::clone(&st.stats_cache);
+    let flags = cache_flags();
+    let stamp = if flags.response { CacheStamp::Miss } else { CacheStamp::Silent };
+
+    let outcome = if flags.response {
+        serve_cached(&cache, &pool, user_id, &kind, flags.history)
+            .await
+            .map_err(ResolveFailure::Compute)
+    } else {
+        serve_uncached(&cache, &pool, user_id, &kind, flags.history).await
+    };
+    let (hit, mut entry) = match outcome {
+        Ok(v) => v,
+        Err(ResolveFailure::Compute(e)) => return server_error(kind.err_msg(), stamp, Some(&e)),
+        Err(ResolveFailure::TaskPanicked(e)) => {
+            return server_error(kind.err_msg(), CacheStamp::Miss, Some(&e))
+        }
+    };
+
+    // networth's onHit: fresh asOf on cache hits only (the miss response and
+    // the stored body carry the compute-time asOf, like Node's wrapper).
+    if hit && matches!(kind, Kind::Networth) {
+        match refresh_asof(entry.raw(), crate::stats::now_ms()) {
+            Ok(fresh) => entry = Arc::new(StatsEntry::new(Bytes::from(fresh))),
+            Err(e) => return server_error(kind.err_msg(), stamp, Some(&e)),
+        }
+    }
+
+    // Node's wrapper stamps x-stats-cache only when it was active —
+    // wrapper-off calls res.json directly, so the response carries NO
+    // X-Stats-Cache header at all.
+    let cache_header: Option<HeaderValue> = flags
+        .response
+        .then(|| HeaderValue::from_static(if hit { "hit" } else { "miss" }));
+    if let Some(tag) = inm.as_deref() {
+        if etag_matches(Some(tag), entry.etag()) {
+            return not_modified(entry.etag(), cache_header);
+        }
+    }
+    ok_response(&entry, cache_header, ae.as_deref())
+}
+
+/// Whether Node's cached() wrapper was on the way out. Enum over bool
+/// (SB011): the wrapper's error path still stamped `X-Stats-Cache: miss`
+/// before handing the error to the next middleware; wrapper-off never stamps.
+enum CacheStamp {
+    Miss,
+    Silent,
+}
+
 /// stats.js catch shape: console.error + res.status(500).json({error}). The
 /// cached() wrapper still stamped X-Stats-Cache: miss on the way out (its
 /// wrapped res.json runs, the >=400 guard only skips the STORE), so the 500
-/// carries the header too.
-fn server_error(_status: u16, msg: &str, miss: bool, detail: Option<&str>) -> Response {
+/// carries the header too. Always status 500 — the old `_status` parameter
+/// was dead and is gone.
+fn server_error(msg: &str, stamp: CacheStamp, detail: Option<&str>) -> Response {
     if let Some(d) = detail {
         tracing::error!(error = %d, "stats sub-route computation failed");
     }
@@ -900,7 +971,7 @@ fn server_error(_status: u16, msg: &str, miss: bool, detail: Option<&str>) -> Re
         axum::Json(serde_json::json!({ "error": msg })),
     )
         .into_response();
-    if miss {
+    if matches!(stamp, CacheStamp::Miss) {
         resp.headers_mut().insert("x-stats-cache", HeaderValue::from_static("miss"));
     }
     resp
@@ -936,17 +1007,17 @@ mod stats_subs_tests {
         // TZ must stay irrelevant: labels are computed in UTC here.
         // [ms, weekday, month-day, month-2digit, month-year]
         let vectors: &[(i64, &str, &str, &str, &str)] = &[
-            (1730000000000, "Sun", "Oct 27", "Oct 24", "Oct 2024"),
-            (1735689600000, "Wed", "Jan 1", "Jan 25", "Jan 2025"),
-            (1704067200000, "Mon", "Jan 1", "Jan 24", "Jan 2024"),
-            (1609459200000, "Fri", "Jan 1", "Jan 21", "Jan 2021"),
-            (946684800000, "Sat", "Jan 1", "Jan 00", "Jan 2000"),
-            (1767225600000, "Thu", "Jan 1", "Jan 26", "Jan 2026"),
-            (1729382400000, "Sun", "Oct 20", "Oct 24", "Oct 2024"),
-            (1719792000000, "Mon", "Jul 1", "Jul 24", "Jul 2024"),
-            (1751328000000, "Tue", "Jul 1", "Jul 25", "Jul 2025"),
-            (1262304000000, "Fri", "Jan 1", "Jan 10", "Jan 2010"),
-            (1730001600000, "Sun", "Oct 27", "Oct 24", "Oct 2024"),
+            (1_730_000_000_000, "Sun", "Oct 27", "Oct 24", "Oct 2024"),
+            (1_735_689_600_000, "Wed", "Jan 1", "Jan 25", "Jan 2025"),
+            (1_704_067_200_000, "Mon", "Jan 1", "Jan 24", "Jan 2024"),
+            (1_609_459_200_000, "Fri", "Jan 1", "Jan 21", "Jan 2021"),
+            (946_684_800_000, "Sat", "Jan 1", "Jan 00", "Jan 2000"),
+            (1_767_225_600_000, "Thu", "Jan 1", "Jan 26", "Jan 2026"),
+            (1_729_382_400_000, "Sun", "Oct 20", "Oct 24", "Oct 2024"),
+            (1_719_792_000_000, "Mon", "Jul 1", "Jul 24", "Jul 2024"),
+            (1_751_328_000_000, "Tue", "Jul 1", "Jul 25", "Jul 2025"),
+            (1_262_304_000_000, "Fri", "Jan 1", "Jan 10", "Jan 2010"),
+            (1_730_001_600_000, "Sun", "Oct 27", "Oct 24", "Oct 2024"),
         ];
         for (ms, wd, md, m2, my) in vectors {
             assert_eq!(label(Style::Weekday, *ms), *wd, "weekday {ms}");
@@ -988,14 +1059,14 @@ mod stats_subs_tests {
     fn sweep_matches_node_vectors() {
         // Expected totals produced by running the stats.js sweep loop in node
         // over the same card structures with a fixed `now`:
-        //   now=1730000000000, period default (30 targets, 1-day step).
+        //   now=1_730_000_000_000, period default (30 targets, 1-day step).
         // cards:
         //  A: additions [[t=now-10d qty=2 cv=4.0]]; history prices [1.5 @-5d, 2.0 @-2d]
         //  B: additions [[t=now-40d qty=1 cv=10.0], [t=now-1d qty=3 cv=1.5]]; no history
         //  C: additions [[t=now-3d qty=0 cv=0]]; history [0.7 @-6d]
         //  D: addition added AFTER all targets (now+1) — contributes 0 to all
         //  E: history only reachable via carry-back (all history after targets[0])
-        let now: i64 = 1730000000000;
+        let now: i64 = 1_730_000_000_000;
         let d = DAY_MS as f64;
         let cards = vec![
             hcard(
@@ -1027,7 +1098,7 @@ mod stats_subs_tests {
         // historyIndex stays -1 → prices[0] serves targets before the first
         // recorded point (the carry-back rule), and empty-history cards use
         // the addition currentValues instead.
-        let now: i64 = 1730000000000;
+        let now: i64 = 1_730_000_000_000;
         let cards = vec![hcard(
             &[(now as f64 - 40.0 * DAY_MS as f64, 2.0, 8.0)],
             &[(now as f64 - 1.0 * DAY_MS as f64, 3.0)],
@@ -1035,7 +1106,7 @@ mod stats_subs_tests {
         let totals = history_totals(&HistCards::from_cards(&cards), now, Style::MonthDay);
         // qty 2 added long ago; every target except possibly the last uses
         // prices[0]=3 → 6 per point. Target[29]=now > history time, still 3.
-        assert!(totals.iter().all(|t| *t == 6.0), "{totals:?}");
+        assert!(totals.iter().all(|t| (t - 6.0).abs() < f64::EPSILON), "{totals:?}");
     }
 
     #[test]
@@ -1049,7 +1120,7 @@ mod stats_subs_tests {
             vec![Value::from(1), Value::Null, Value::String("Holofoil".into()), Value::from(0), Value::Null, n(1.0), Value::Null, n(2.675)],
             vec![Value::from(0), Value::Null, Value::String("Normal".into()), Value::from(0), Value::String("usd".into()), n(9.0), n(2.005), Value::Null],
         ];
-        let v = networth_values(&rows, 1730000000000);
+        let v = networth_values(&rows, 1_730_000_000_000);
         let m = v.as_object().unwrap();
         let keys: Vec<&String> = m.keys().collect();
         assert_eq!(
@@ -1083,7 +1154,7 @@ mod stats_subs_tests {
             Value::from(1), Value::Null, Value::Null, Value::from(0), Value::Null,
             Value::from(1.234), Value::Null, Value::Null,
         ]];
-        let m = networth_values(&rows, 1730000000000).as_object().unwrap().clone();
+        let m = networth_values(&rows, 1_730_000_000_000).as_object().unwrap().clone();
         assert_eq!(m["gainPct"], Value::Null);
         assert_eq!(m["totalValue"], Value::from(1.23));
         assert_eq!(m["totalSpent"], Value::from(0));
@@ -1099,7 +1170,7 @@ mod stats_subs_tests {
         //   Math.round((0.1/3)*1000)/10 = 3.3
         let names: Vec<String> = ["cur", "prev", "gain", "entry_id", "price_trend", "name"]
             .iter()
-            .map(|s| s.to_string())
+            .map(ToString::to_string)
             .collect();
         let vals = vec![
             Value::from(2.675),
@@ -1191,7 +1262,7 @@ mod stats_subs_tests {
         hist_put(u(1), Some("r1".into()), cards(1.0));
         hist_put(u(2), Some("r2".into()), cards(2.0));
         // Touch u(1) ⇒ u(2) is the LRU victim when u(3) arrives.
-        assert!(hist_get(u(1), Some(&"r1".to_string())).is_some(), "revision match must hit");
+        assert!(hist_get(u(1), Some("r1")).is_some(), "revision match must hit");
         hist_put(u(3), Some("r3".into()), cards(3.0));
         {
             let store = hist_store().guard();
@@ -1201,7 +1272,7 @@ mod stats_subs_tests {
         }
         // Node's cached.revision === dataRevision: mismatch ⇒ miss, and no
         // revision yet ⇒ miss (old `Some(rev)` requirement).
-        assert!(hist_get(u(3), Some(&"other".to_string())).is_none());
+        assert!(hist_get(u(3), Some("other")).is_none());
         assert!(hist_get(u(3), None).is_none());
         // A failed hit must not refresh recency: u(4) is oldest, u(5) is a
         // fresh miss, u(6) is newest; a miss-lookup of u(4) that wrongly
@@ -1209,7 +1280,7 @@ mod stats_subs_tests {
         hist_store().guard().retain(|k, _| *k != u(4) && *k != u(5) && *k != u(6));
         hist_put(u(4), Some("r4".into()), cards(5.0));
         hist_put(u(5), Some("r5".into()), cards(6.0));
-        assert!(hist_get(u(4), Some(&"stale".to_string())).is_none());
+        assert!(hist_get(u(4), Some("stale")).is_none());
         hist_put(u(6), Some("r6".into()), cards(7.0));
         {
             let store = hist_store().guard();
@@ -1246,7 +1317,7 @@ mod stats_subs_tests {
     #[test]
     fn refresh_asof_replaces_in_place_key_order() {
         let raw = br#"{"totalValue":1,"totalSpent":0,"gain":1,"gainPct":null,"totalCards":1,"uniqueEntries":1,"currencies":["USD"],"asOf":"2020-01-01T00:00:00.000Z"}"#;
-        let out = refresh_asof(raw, 1730000000000).unwrap();
+        let out = refresh_asof(raw, 1_730_000_000_000).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
             r#"{"totalValue":1,"totalSpent":0,"gain":1,"gainPct":null,"totalCards":1,"uniqueEntries":1,"currencies":["USD"],"asOf":"2024-10-27T03:33:20.000Z"}"#
