@@ -122,25 +122,32 @@ static LAST: Mutex<Option<Value>> = Mutex::new(None);
 /// never leaves the download stuck as "already running".
 struct JobGuard;
 
+/// Wall-clock milliseconds since the epoch, saturating to 0 on the exotic
+/// pre-epoch system clock failure (same as the JS `Date.now() || 0` twin).
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A finished job's JSON: the job fields plus `finishedAt`.
+fn finished_job_value(j: &DlJob) -> Value {
+    let mut v = j.to_value();
+    if let Some(o) = v.as_object_mut() {
+        o.insert("finishedAt".into(), now_ms().into());
+    }
+    v
+}
+
 impl Drop for JobGuard {
     fn drop(&mut self) {
-        CURRENT.clear_poison();
-        LAST.clear_poison();
-        let mut cur = CURRENT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cur = CURRENT.guard();
         if let Some(mut j) = cur.take() {
             j.phase = "error".into();
             if j.message.is_empty() {
                 j.message = "job aborted".into();
             }
-            let mut v = j.to_value();
-            if let Some(o) = v.as_object_mut() {
-                let ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                o.insert("finishedAt".into(), ms.into());
-            }
-            *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+            *LAST.guard() = Some(finished_job_value(&j));
         }
     }
 }
@@ -161,7 +168,7 @@ fn with_current<F: FnOnce(&mut DlJob)>(f: F) {
 
 /// modelAssets `state()`.
 pub fn state() -> Value {
-    CURRENT.guard().as_ref().map(|j| j.to_value()).unwrap_or(Value::Null)
+    CURRENT.guard().as_ref().map_or(Value::Null, DlJob::to_value)
 }
 
 /// modelAssets `lastResult()`.
@@ -170,54 +177,50 @@ pub fn last_result() -> Value {
 }
 
 fn is_present(dir: &Path, a: &Asset) -> bool {
-    std::fs::metadata(dir.join(a.name)).map(|m| m.len() == a.bytes).unwrap_or(false)
+    std::fs::metadata(dir.join(a.name)).is_ok_and(|m| m.len() == a.bytes)
 }
 
-fn model_dir(st_model: Option<&PathBuf>) -> Option<PathBuf> {
-    st_model.cloned().or_else(cvscan::model_dir_pub)
+fn model_dir(st_model: Option<PathBuf>) -> Option<PathBuf> {
+    st_model.or_else(cvscan::model_dir_pub)
+}
+
+/// An asset entry for the status JSON. Catalog entries (a `game`) carry
+/// `game` and `snapshot` interleaved exactly like the Node twin; plain
+/// model entries omit both. `present` is the exact-size check under `dir`.
+fn asset_value(dir: Option<&Path>, a: &Asset) -> Value {
+    let present = dir.is_some_and(|d| is_present(d, a));
+    let catalog = a.game.is_some();
+    let mut e = Map::new();
+    e.insert("name".into(), a.name.into());
+    if catalog {
+        e.insert("game".into(), a.game.into());
+    }
+    e.insert("bytes".into(), a.bytes.into());
+    if catalog {
+        e.insert("snapshot".into(), a.snapshot.into());
+    }
+    e.insert("present".into(), present.into());
+    Value::Object(e)
 }
 
 /// modelAssets `status()` — key order dir, license, models, catalogs,
 /// progress, last.
 pub fn status(st_model: Option<&PathBuf>) -> Value {
-    let dir = model_dir(st_model);
+    let dir = model_dir(st_model.cloned());
     let dir_display = dir
         .as_ref()
         .map(|d| d.to_string_lossy().to_string())
         .unwrap_or_default();
-    let present = |a: &Asset| dir.as_ref().map(|d| is_present(d, a)).unwrap_or(false);
     let mut m = Map::new();
     m.insert("dir".into(), dir_display.into());
     m.insert("license".into(), license());
     m.insert(
         "models".into(),
-        MODELS
-            .iter()
-            .map(|a| {
-                let mut e = Map::new();
-                e.insert("name".into(), a.name.into());
-                e.insert("bytes".into(), a.bytes.into());
-                e.insert("present".into(), present(a).into());
-                Value::Object(e)
-            })
-            .collect::<Vec<_>>()
-            .into(),
+        MODELS.iter().map(|a| asset_value(dir.as_deref(), a)).collect::<Vec<_>>().into(),
     );
     m.insert(
         "catalogs".into(),
-        CATALOGS
-            .iter()
-            .map(|a| {
-                let mut e = Map::new();
-                e.insert("name".into(), a.name.into());
-                e.insert("game".into(), a.game.into());
-                e.insert("bytes".into(), a.bytes.into());
-                e.insert("snapshot".into(), a.snapshot.into());
-                e.insert("present".into(), present(a).into());
-                Value::Object(e)
-            })
-            .collect::<Vec<_>>()
-            .into(),
+        CATALOGS.iter().map(|a| asset_value(dir.as_deref(), a)).collect::<Vec<_>>().into(),
     );
     m.insert("progress".into(), state());
     m.insert("last".into(), last_result());
@@ -231,16 +234,12 @@ pub fn start(what: &str, st_model: Option<PathBuf>) -> Result<Value, String> {
     if cur.is_some() {
         return Err("a download is already running".into());
     }
-    let wanted: Vec<&'static Asset> = if what == "models" {
-        MODELS.iter().collect()
-    } else {
-        CATALOGS.iter().filter(|c| format!("catalog:{}", c.game.unwrap_or("")) == what).collect()
-    };
+    let wanted = wanted_assets(&what);
     if wanted.is_empty() {
         return Err(format!("nothing to download for \"{what}\""));
     }
     let job = DlJob {
-        what: what.to_string(),
+        what: what.clone(),
         name: wanted[0].name.to_string(),
         done: 0,
         total: wanted.iter().map(|a| a.bytes).sum(),
@@ -251,71 +250,81 @@ pub fn start(what: &str, st_model: Option<PathBuf>) -> Result<Value, String> {
     *cur = Some(job);
     drop(cur);
 
-    let dir = model_dir(st_model.as_ref());
-    let wanted_n = wanted.len();
-    spawn_guarded(async move {
-        let mut base = 0u64;
-        let mut fetched = 0usize;
-        let result: Result<(), String> = async {
-            let dir = dir.ok_or("no CV_MODEL_DIR")?;
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            for a in wanted.iter().copied() {
-                with_current(|j| j.name = a.name.to_string());
-                let r = fetch_asset(&dir, a, |got| with_current(|j| j.done = base + got)).await?;
-                if r == "fetched" {
-                    fetched += 1;
-                }
-                base += a.bytes;
-                with_current(|j| j.done = base);
-            }
-            Ok(())
-        }
-        .await;
-        match result {
-            Ok(()) => {
-                with_current(|j| {
-                    j.phase = "done".into();
-                    j.message =
-                        format!("{fetched} file(s) downloaded, {} already present", wanted_n - fetched);
-                });
-                // A newly installed catalog or model has to be picked up
-                // without a restart.
-                cvscan::reload("mtg", "");
-            }
-            Err(e) => {
-                tracing::error!("model download failed ({what}): {e}");
-                with_current(|j| {
-                    j.phase = "error".into();
-                    j.message = e;
-                });
-            }
-        }
-        let snap = {
-            let mut m = CURRENT.guard().as_ref().map(|j| j.to_value()).unwrap_or(Value::Null);
-            if let Some(o) = m.as_object_mut() {
-                let ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis() as u64)
-                    .unwrap_or(0);
-                o.insert("finishedAt".into(), ms.into());
-            }
-            m
-        };
-        *LAST.guard() = Some(snap);
-        *CURRENT.guard() = None;
-    });
+    let dir = model_dir(st_model);
+    spawn_guarded(run_download_job(wanted, dir, what));
     Ok(reply)
+}
+
+/// The assets behind a `what` selector: `"models"` or `catalog:<game>`.
+fn wanted_assets(what: &str) -> Vec<&'static Asset> {
+    if what == "models" {
+        MODELS.iter().collect()
+    } else {
+        CATALOGS
+            .iter()
+            .filter(|c| format!("catalog:{}", c.game.unwrap_or("")) == what)
+            .collect()
+    }
+}
+
+/// The spawned job body: fetch each asset, then record the terminal phase
+/// into `LAST` and release `CURRENT`.
+async fn run_download_job(wanted: Vec<&'static Asset>, dir: Option<PathBuf>, what: String) {
+    let mut base = 0u64;
+    let mut fetched = 0usize;
+    let wanted_n = wanted.len();
+    let result: Result<(), String> = async {
+        let dir = dir.ok_or("no CV_MODEL_DIR")?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        for a in wanted.iter().copied() {
+            with_current(|j| j.name = a.name.to_string());
+            let r = fetch_asset(&dir, a, |got| with_current(|j| j.done = base + got)).await?;
+            if r == "fetched" {
+                fetched += 1;
+            }
+            base += a.bytes;
+            with_current(|j| j.done = base);
+        }
+        Ok(())
+    }
+    .await;
+    match result {
+        Ok(()) => {
+            with_current(|j| {
+                j.phase = "done".into();
+                j.message = format!("{fetched} file(s) downloaded, {} already present", wanted_n - fetched);
+            });
+            // A newly installed catalog or model has to be picked up
+            // without a restart.
+            cvscan::reload("mtg", "");
+        }
+        Err(e) => {
+            tracing::error!("model download failed ({what}): {e}");
+            with_current(|j| {
+                j.phase = "error".into();
+                j.message = e;
+            });
+        }
+    }
+    finish_job();
+}
+
+/// Move the finished job from `CURRENT` into `LAST` (with `finishedAt`).
+fn finish_job() {
+    let snap = CURRENT.guard().as_ref().map_or(Value::Null, finished_job_value);
+    *LAST.guard() = Some(snap);
+    *CURRENT.guard() = None;
 }
 
 /// fetchAsset: stream to `.tmp`, assert exact size, rename. 'present' short
 /// circuits. On any failure the tmp file is removed.
 async fn fetch_asset(dir: &Path, a: &'static Asset, on_progress: impl FnMut(u64)) -> Result<&'static str, String> {
     let dest = dir.join(a.name);
-    if std::fs::metadata(&dest).map(|m| m.len() == a.bytes).unwrap_or(false) {
+    if std::fs::metadata(&dest).is_ok_and(|m| m.len() == a.bytes) {
         return Ok("present");
     }
     let url = format!("{HF}/{}/resolve/main/{}", a.repo, a.file);
-    let tmp = format!("{}.tmp", dest.to_string_lossy());
+    let partial = format!("{}.tmp", dest.to_string_lossy());
     let result: Result<(u64, Vec<u8>), String> = async {
         let mut url = url;
         let body = 'redirects: {
@@ -349,27 +358,42 @@ async fn fetch_asset(dir: &Path, a: &'static Asset, on_progress: impl FnMut(u64)
     let (got, buf) = match result {
         Ok(v) => v,
         Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
+            discard_partial(&partial);
             return Err(e);
         }
     };
-    {
-        // Progress like the streaming writer: chunk-fed ticks after the body
-        // is in hand (counters advance identically for the poll loop).
-        let mut on_progress = on_progress;
-        let mut got_tick = 0u64;
-        for chunk in buf.chunks(64 * 1024) {
-            got_tick += chunk.len() as u64;
-            on_progress(got_tick);
-        }
-    }
+    // Progress like the streaming writer: chunk-fed ticks after the body
+    // is in hand (counters advance identically for the poll loop).
+    tick_progress(&buf, on_progress);
     if got != a.bytes {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{} came back {got} bytes, expected {} — refusing to install it", a.name, a.bytes));
+        discard_partial(&partial);
+        return Err(format!(
+            "{} came back {got} bytes, expected {} — refusing to install it",
+            a.name, a.bytes
+        ));
     }
-    std::fs::write(&tmp, &buf).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+    std::fs::write(&partial, &buf).map_err(|e| e.to_string())?;
+    std::fs::rename(&partial, &dest).map_err(|e| e.to_string())?;
     Ok("fetched")
+}
+
+/// Best-effort cleanup of a half-written download.
+// IGNORED: a failed unlink of a `.tmp` file is invisible to the caller; the
+// next fetch overwrites it, so there is nothing actionable to report.
+fn discard_partial(partial: &str) {
+    if let Err(e) = std::fs::remove_file(partial) {
+        tracing::debug!("could not remove partial download {partial}: {e}");
+    }
+}
+
+/// Feed the caller's progress hook 64 KiB ticks over a freshly downloaded
+/// buffer, matching the streaming writer's tick cadence.
+fn tick_progress(buf: &[u8], mut on_progress: impl FnMut(u64)) {
+    let mut got_tick = 0u64;
+    for chunk in buf.chunks(64 * 1024) {
+        got_tick += chunk.len() as u64;
+        on_progress(got_tick);
+    }
 }
 
 type DlClient = hyper_util::client::legacy::Client<
@@ -381,8 +405,11 @@ fn dl_client() -> &'static DlClient {
     use std::sync::OnceLock;
     static C: OnceLock<DlClient> = OnceLock::new();
     C.get_or_init(|| {
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
-            .with_native_roots()
+        let roots = hyper_rustls::HttpsConnectorBuilder::new().with_native_roots();
+        let https = roots
+            // INFALLIBLE: the image ships ca-certificates, so native roots
+            // always load; their absence breaks every HTTPS leg equally
+            // (startup failure, not a per-request error).
             .expect("native roots")
             .https_or_http()
             .enable_http1()
@@ -414,58 +441,12 @@ pub async fn handle_models(State(st): State<AppState>, mut req: Request) -> Resp
     // normalJson ran before the auth gate (server.js chain); parse, Forward
     // on strict-parse failures so Node renders its own page.
     let body_val: Value = if req.method() == axum::http::Method::POST {
-        let (mut parts, body) = req.into_parts();
-        // Capped stream read at normalJson's 1mb ceiling (REVIEW-auth.md
-        // H1). A content-length above the cap (body-parser's immediate 413
-        // arm) answers here for JSON content-types — pre-auth, as Node's
-        // global normalJson runs before the auth gate. Non-JSON skips
-        // body-parser entirely: the abandoned (empty) body under a cleared
-        // content-length is the equivalent request. A chunked stream error
-        // past the cap forwards body-less, where Node renders its own
-        // verdict (its parser sees the real size and 413s JSON itself).
-        let cl_over_cap = parts
-            .headers
-            .get(axum::http::header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<usize>().ok())
-            .map(|n| n > crate::collection_writes::BODY_NORMAL)
-            .unwrap_or(false);
-        let bytes = match axum::body::to_bytes(body, crate::collection_writes::BODY_NORMAL + 1).await {
-            Ok(b) => b,
-            Err(_) if cl_over_cap && crate::collection_writes::is_json_ct(&parts.headers) => {
-                return crate::collection_writes::too_large();
-            }
-            Err(_) if cl_over_cap => {
-                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                axum::body::Bytes::new()
-            }
-            // Node-zero: a chunked stream past the cap is body-parser's
-            // 413 for JSON; non-JSON skips the parser (empty body).
-            Err(_) if st.cfg.node_upstream.is_empty() && crate::collection_writes::is_json_ct(&parts.headers) => {
-                return crate::collection_writes::too_large();
-            }
-            Err(_) if st.cfg.node_upstream.is_empty() => {
-                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                axum::body::Bytes::new()
-            }
-            Err(_) => {
-                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                return crate::proxy(State(st), Request::from_parts(parts, Body::empty())).await;
-            }
-        };
-        match crate::cardscan::parse_outer_json(&parts.headers, &bytes) {
-            Ok(v) => {
-                req = Request::from_parts(parts, Body::from(bytes.to_vec()));
+        match read_json_body(&st, req).await {
+            BodyRead::Proceed(rewound, v) => {
+                req = rewound;
                 v
             }
-            // Node-zero: normalJson SyntaxError → global handler 500.
-            Err(()) if st.cfg.node_upstream.is_empty() => {
-                return crate::collection_writes::internal_error();
-            }
-            Err(()) => {
-                let fwd = Request::from_parts(parts, Body::from(bytes.to_vec()));
-                return crate::proxy(State(st), fwd).await;
-            }
+            BodyRead::Respond(res) => return res,
         }
     } else {
         Value::Object(Map::new())
@@ -474,7 +455,7 @@ pub async fn handle_models(State(st): State<AppState>, mut req: Request) -> Resp
     // INFALLIBLE: st.db.is_some() is required by the proxy guard at the top of handle_models
     let pool = st.db.clone().expect("db checked above");
     let headers = req.headers().clone();
-    let token = bearer_token(&headers).map(|s| s.to_string());
+    let token = bearer_token(&headers).map(str::to_string);
     let user = match authenticate(&pool, token.as_deref(), is_get) {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -507,34 +488,10 @@ pub async fn handle_models(State(st): State<AppState>, mut req: Request) -> Resp
             json_response(StatusCode::OK, &crate::scan_engine::nightly::status_json())
         }
         (axum::http::Method::POST, "/api/admin/models/scan-index/refresh") => {
-            let force = body_val.get("force").and_then(|v| v.as_bool()).unwrap_or(false);
-            if crate::scan_ocr::data_dir().is_none() {
-                return json_error(StatusCode::CONFLICT, "SCRYBOX_CARDSCAN_DATA unset");
-            }
-            tokio::spawn(async move {
-                let _ = crate::scan_engine::nightly::run_now(force, "admin").await;
-            });
-            json_response(StatusCode::ACCEPTED, &crate::scan_engine::nightly::status_json())
+            let force = body_val.get("force").and_then(Value::as_bool).unwrap_or(false);
+            scan_index_refresh(if force { ForceRescan::Yes } else { ForceRescan::No })
         }
-        (axum::http::Method::POST, "/api/admin/models/download") => {
-            let what = body_val
-                .get("what")
-                .map(|v| crate::catalog_build::js_to_string_pub(Some(v)))
-                .unwrap_or_else(|| "models".to_string());
-            match start(&what, st.model_dir.clone()) {
-                Ok(progress) => {
-                    let mut m = Map::new();
-                    m.insert("progress".into(), progress);
-                    json_response(StatusCode::OK, &Value::Object(m))
-                }
-                Err(e) => {
-                    let mut m = Map::new();
-                    m.insert("error".into(), e.into());
-                    m.insert("progress".into(), state());
-                    json_response(StatusCode::CONFLICT, &Value::Object(m))
-                }
-            }
-        }
+        (axum::http::Method::POST, "/api/admin/models/download") => start_download_response(&st, &body_val),
         _ => {
             // Node-zero: auth + requireAdmin ran above; no admin route
             // matches → finalhandler 404.
@@ -547,13 +504,122 @@ pub async fn handle_models(State(st): State<AppState>, mut req: Request) -> Resp
     }
 }
 
+/// Outcome of the pre-auth `normalJson` body read.
+enum BodyRead {
+    /// Parsed JSON with the request rewound for the handler.
+    Proceed(Request, Value),
+    /// A terminal response (413/500 or the Node proxy) to return as-is.
+    Respond(Response),
+}
+
+/// normalJson twin: read + strict-parse the POST body under the 1 MiB
+/// ceiling (REVIEW-auth.md H1), answering/forwarding exactly as the Node
+/// chain did before the auth gate.
+async fn read_json_body(st: &AppState, req: Request) -> BodyRead {
+    // Capped stream read at normalJson's 1mb ceiling. A content-length
+    // above the cap (body-parser's immediate 413 arm) answers here for
+    // JSON content-types — pre-auth, as Node's global normalJson runs
+    // before the auth gate. Non-JSON skips body-parser entirely: the
+    // abandoned (empty) body under a cleared content-length is the
+    // equivalent request. A chunked stream error past the cap forwards
+    // body-less, where Node renders its own verdict (its parser sees the
+    // real size and 413s JSON itself).
+    let (mut parts, body) = req.into_parts();
+    let cl_over_cap = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .is_some_and(|n| n > crate::collection_writes::BODY_NORMAL);
+    let bytes = match axum::body::to_bytes(body, crate::collection_writes::BODY_NORMAL + 1).await {
+        Ok(b) => b,
+        Err(_) if cl_over_cap && crate::collection_writes::is_json_ct(&parts.headers) => {
+            return BodyRead::Respond(crate::collection_writes::too_large());
+        }
+        Err(_) if cl_over_cap => {
+            parts.headers.remove(header::CONTENT_LENGTH);
+            axum::body::Bytes::new()
+        }
+        // Node-zero: a chunked stream past the cap is body-parser's
+        // 413 for JSON; non-JSON skips the parser (empty body).
+        Err(_) if st.cfg.node_upstream.is_empty() && crate::collection_writes::is_json_ct(&parts.headers) => {
+            return BodyRead::Respond(crate::collection_writes::too_large());
+        }
+        Err(_) if st.cfg.node_upstream.is_empty() => {
+            parts.headers.remove(header::CONTENT_LENGTH);
+            axum::body::Bytes::new()
+        }
+        Err(_) => {
+            parts.headers.remove(header::CONTENT_LENGTH);
+            let fwd = Request::from_parts(parts, Body::empty());
+            return BodyRead::Respond(crate::proxy(State(st.clone()), fwd).await);
+        }
+    };
+    match crate::cardscan::parse_outer_json(&parts.headers, &bytes) {
+        Ok(v) => BodyRead::Proceed(Request::from_parts(parts, Body::from(bytes.to_vec())), v),
+        // Node-zero: normalJson SyntaxError → global handler 500.
+        Err(()) if st.cfg.node_upstream.is_empty() => BodyRead::Respond(crate::collection_writes::internal_error()),
+        Err(()) => {
+            let fwd = Request::from_parts(parts, Body::from(bytes.to_vec()));
+            BodyRead::Respond(crate::proxy(State(st.clone()), fwd).await)
+        }
+    }
+}
+
+/// Whether the manual nightly pass must redo entries it would otherwise
+/// skip as unchanged (the Node twin's `force` flag).
+#[derive(Clone, Copy)]
+enum ForceRescan {
+    Yes,
+    No,
+}
+
+/// POST /api/admin/models/scan-index/refresh: 409 without a cardscan data
+/// dir, otherwise kick off the nightly pass and answer 202 with its status.
+fn scan_index_refresh(force: ForceRescan) -> Response {
+    if crate::scan_ocr::data_dir().is_none() {
+        return json_error(StatusCode::CONFLICT, "SCRYBOX_CARDSCAN_DATA unset");
+    }
+    let force = matches!(force, ForceRescan::Yes);
+    tokio::spawn(async move {
+        // IGNORED: run_now records its own failures into the nightly status
+        // the admin polls; the spawn carries no caller to report to.
+        if let Err(e) = crate::scan_engine::nightly::run_now(force, "admin").await {
+            tracing::warn!("scan-index refresh failed: {e}");
+        }
+    });
+    json_response(StatusCode::ACCEPTED, &crate::scan_engine::nightly::status_json())
+}
+
+/// POST /api/admin/models/download: 200 with the fresh progress snapshot,
+/// or the 409 `{error, progress}` twin when the job could not start.
+fn start_download_response(st: &AppState, body_val: &Value) -> Response {
+    let what = body_val
+        .get("what")
+        .map_or_else(|| "models".to_string(), |v| crate::catalog_build::js_to_string_pub(Some(v)));
+    let mut m = Map::new();
+    match start(&what, st.model_dir.clone()) {
+        Ok(progress) => {
+            m.insert("progress".into(), progress);
+            json_response(StatusCode::OK, &Value::Object(m))
+        }
+        Err(e) => {
+            m.insert("error".into(), e.into());
+            m.insert("progress".into(), state());
+            json_response(StatusCode::CONFLICT, &Value::Object(m))
+        }
+    }
+}
+
 #[cfg(test)]
 mod m1_tests {
+    use futures_util::FutureExt;
+
     use super::*;
 
     #[tokio::test]
     async fn m1_panicking_download_clears_current() {
-        *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(DlJob {
+        *CURRENT.guard() = Some(DlJob {
             what: "models".into(),
             name: "x".into(),
             done: 0,
@@ -565,7 +631,6 @@ mod m1_tests {
         // JoinHandle completion can race the task future's drop glue under
         // the parallel harness; the guard drop must strictly precede the
         // asserts, and the unwind semantics are identical).
-        use futures_util::FutureExt;
         let res = async {
             let _guard = JobGuard;
             let _held = CURRENT.guard();
