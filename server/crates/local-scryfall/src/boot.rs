@@ -7,16 +7,16 @@
 //! switch off the dev-tree fallbacks (a container must never pick up a
 //! stray `../default-cards.jsonl.gz`).
 
-use crate::api::{card, collection, health, search, set_detail, sets, sets_list_scryfall, suggest, AppState, SharedState};
+use crate::api::{self, AppState, SharedState};
 use crate::index::Index;
 use crate::prints;
 use axum::routing::{get, get_service, post};
 use axum::Router;
+use tower_http::compression::CompressionLayer;
+use tower_http::services::{ServeDir, ServeFile};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
-use tower_http::compression::CompressionLayer;
-use tower_http::services::{ServeDir, ServeFile};
 
 /// Where the boot looks for its inputs.
 #[derive(Clone, Debug, Default)]
@@ -26,14 +26,15 @@ pub struct BootOpts {
     pub data_dir: Option<PathBuf>,
     /// Extra set-metadata dir searched after `SETS_META_DIR` and the data
     /// dir — the vendored `data/` copy (blocks.json, sets-meta.json,
-    /// land_cycles.json).
+    /// `land_cycles.json`).
     pub vendored_dir: Option<PathBuf>,
     /// Keep the sidecar's dev-tree candidates (`../default-cards.jsonl.gz`,
     /// `/home/brenttime/...`). The standalone bin keeps them; the embedded
     /// engine turns them off.
     pub dev_fallbacks: bool,
-    /// Honour the explicit-file envs (CARDS_JSONL_GZ, ORACLE_TAGS_JSONL_GZ,
-    /// LANG_MAP_JSON_GZ, SETS_META_DIR, SCRYFALL_ALL_CARDS_FILE).
+    /// Honour the explicit-file envs (`CARDS_JSONL_GZ`,
+    /// `ORACLE_TAGS_JSONL_GZ`, `LANG_MAP_JSON_GZ`, `SETS_META_DIR`,
+    /// `SCRYFALL_ALL_CARDS_FILE`).
     pub file_envs: bool,
 }
 
@@ -185,12 +186,12 @@ fn resolve_side_src(o: &BootOpts) -> Option<PathBuf> {
 }
 
 /// Build the full memory-resident index exactly as the sidecar's boot did
-/// (default-cards + oracle tags + lang map + set meta + all_cards side
+/// (default-cards + oracle tags + lang map + set meta + `all_cards` side
 /// index), logging the same lines. None = no default-cards file found.
 pub fn load_index(o: &BootOpts) -> Option<Index> {
     let path = resolve_cards_path(o)?;
     let t = Instant::now();
-    eprintln!("loading index from {}", path.display());
+    tracing::info!("loading index from {}", path.display());
     let mut ix = Index::load(&path);
     let tags_path = resolve_tags_path(o, &path);
     let tags_ok = ix.load_tags(&tags_path);
@@ -207,44 +208,78 @@ pub fn load_index(o: &BootOpts) -> Option<Index> {
     let mut side_ms = 0u128;
     if let Some(src) = &side_src {
         let t = Instant::now();
-        let stem = src
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "all-cards.jsonl".into());
+        let stem = side_index_stem(src);
         let cache = src.with_file_name(format!("{stem}.sideidx"));
         if !prints::load_side_cache(&mut ix, &cache, src) && prints::load_side_gz(&mut ix, src) {
             prints::write_side_cache(&ix, &cache, src);
         }
         side_ms = t.elapsed().as_millis();
     }
-    eprintln!(
+    log_side_index(&ix, side_ms);
+    let tags_status = if tags_ok {
+        format!("{} loaded", ix.otags.len())
+    } else {
+        "NOT LOADED — otag: will warn + 0 results".to_string()
+    };
+    let meta_status = if meta_ok { "loaded" } else { "MISSING — block/icon fields disabled" };
+    let langs_status =
+        if langs_ok { "loaded" } else { "NOT LOADED — lang:/in: fall back to the English-slimmed dump" };
+    let tags_report = SideTableReport { status: tags_status.as_str(), path: &tags_path };
+    let meta_report = SideTableReport { status: meta_status, path: &meta_path };
+    log_boot_readiness(&ix, t.elapsed().as_millis(), &tags_report, &meta_report);
+    log_lang_side_table(&ix, langs_status);
+    ix.strings.shrink_to_fit();
+    release_free_heap();
+    Some(ix)
+}
+
+/// Load outcome (status text + source path) for one optional side-table,
+/// shared by the boot log lines.
+struct SideTableReport<'a> {
+    status: &'a str,
+    path: &'a Path,
+}
+
+/// Cache-file stem for the side index: the bulk file's name, or the default
+/// bulk name when the path has none.
+fn side_index_stem(src: &Path) -> String {
+    src.file_name()
+        .map_or_else(|| "all-cards.jsonl".into(), |s| s.to_string_lossy().into_owned())
+}
+
+fn log_side_index(ix: &Index, side_ms: u128) {
+    tracing::info!(
         "all_cards side index: {} ({} printings, {} ms)",
         if ix.side.loaded { "loaded" } else { "ABSENT — price/cn/artist predicates default-cards-only" },
         ix.side.prints.len(),
         side_ms,
     );
-    eprintln!(
+}
+
+fn log_boot_readiness(
+    ix: &Index,
+    elapsed_ms: u128,
+    tags: &SideTableReport<'_>,
+    meta: &SideTableReport<'_>,
+) {
+    tracing::info!(
         "ready: {} cards in {} ms (oracle tags: {} from {}; set meta: {} from {})",
         ix.cards.len(),
-        t.elapsed().as_millis(),
-        if tags_ok {
-            format!("{} loaded", ix.otags.len())
-        } else {
-            "NOT LOADED — otag: will warn + 0 results".to_string()
-        },
-        tags_path.display(),
-        if meta_ok { "loaded" } else { "MISSING — block/icon fields disabled" },
-        meta_path.display(),
+        elapsed_ms,
+        tags.status,
+        tags.path.display(),
+        meta.status,
+        meta.path.display(),
     );
-    eprintln!(
+}
+
+fn log_lang_side_table(ix: &Index, langs_status: &str) {
+    tracing::info!(
         "lang side-table: {} ({} langs, {} oracles mapped)",
-        if langs_ok { "loaded" } else { "NOT LOADED — lang:/in: fall back to the English-slimmed dump" },
+        langs_status,
         ix.oracle_lang_idx.len(),
-        ix.oracle_lang_idx.values().map(|b| b.len()).max().unwrap_or(0),
+        ix.oracle_lang_idx.values().map(roaring::RoaringBitmap::len).max().unwrap_or(0),
     );
-    ix.strings.shrink_to_fit();
-    release_free_heap();
-    Some(ix)
 }
 
 /// Hand the build's transient heap (parse intermediates, intern maps) back
@@ -272,26 +307,26 @@ pub fn state(ix: Index) -> SharedState {
 /// the standalone binary serves.
 pub fn router(state: SharedState, static_dir: &str) -> Router {
     Router::new()
-        .route("/api/search", get(search))
-        .route("/api/cards/search", get(search))
+        .route("/api/search", get(api::search))
+        .route("/api/cards/search", get(api::search))
         // Scryfall-compatible API aliases: one baseURL swap in the backend
         // (https://api.scryfall.com → this server) has to make the two paths
         // Scrybox actually calls work verbatim.
-        .route("/cards/search", get(search))
+        .route("/cards/search", get(api::search))
         // ...and the card/collection lookups the backend's price refresh and
         // limited mode use. Static routes win over the {id} wildcard.
-        .route("/cards/collection", post(collection))
-        .route("/cards/{*id}", get(card))
-        .route("/api/suggest", get(suggest))
-        .route("/api/sets", get(sets))
-        .route("/api/set/{code}", get(set_detail))
-        .route("/api/card/{*id}", get(card))
-        .route("/api/health", get(health))
-        .route("/api/healthz", get(health))
+        .route("/cards/collection", post(api::collection))
+        .route("/cards/{*id}", get(api::card))
+        .route("/api/suggest", get(api::suggest))
+        .route("/api/sets", get(api::sets))
+        .route("/api/set/{code}", get(api::set_detail))
+        .route("/api/card/{*id}", get(api::card))
+        .route("/api/health", get(api::health))
+        .route("/api/healthz", get(api::health))
         // Scryfall-style paths: /sets is content-negotiated — JSON clients get
         // the Scryfall /sets envelope, browsers get the 301 to the SPA page;
         // /sets/{code} → detail SPA
-        .route("/sets", get(sets_list_scryfall))
+        .route("/sets", get(api::sets_list_scryfall))
         .route("/sets/{code}", get_service(ServeFile::new(format!("{static_dir}/set.html"))))
         .fallback_service(ServeDir::new(static_dir))
         .layer(CompressionLayer::new().gzip(true).br(true))

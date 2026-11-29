@@ -29,6 +29,8 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "s
 # Kept on 0.7 (the sidecar's version) so ServeDir/compression bytes are the
 # sidecar's own, not a re-implementation on the server's tower-http 0.6.
 tower-http = { version = "0.7.1", features = ["fs", "compression-gzip", "compression-br"] }
+# SB012: boot diagnostics go through tracing, like the rest of the server.
+tracing = { workspace = true }
 
 [lints]
 workspace = true
