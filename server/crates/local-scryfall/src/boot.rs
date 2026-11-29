@@ -198,12 +198,20 @@ fn resolve_side_src(o: &BootOpts) -> Option<PathBuf> {
 
 /// Build the full memory-resident index exactly as the sidecar's boot did
 /// (default-cards + oracle tags + lang map + set meta + `all_cards` side
-/// index), logging the same lines. None = no default-cards file found.
+/// index), logging the same lines. None = no default-cards file found, or it
+/// could not be read (missing, corrupt gzip, truncated): the error is logged
+/// and callers keep serving the previous index (in-process) or exit (sidecar).
 pub fn load_index(o: &BootOpts) -> Option<Index> {
     let path = resolve_cards_path(o)?;
     let t = Instant::now();
     log_line(format_args!("loading index from {}", path.display()));
-    let mut ix = Index::load(&path);
+    let mut ix = match Index::try_load(&path) {
+        Ok(ix) => ix,
+        Err(e) => {
+            log_line(format_args!("cannot load cards jsonl.gz at {}: {e}", path.display()));
+            return None;
+        }
+    };
     let tags_path = resolve_tags_path(o, &path);
     let tags_ok = ix.load_tags(&tags_path);
     let lang_map_path = resolve_lang_map_path(o, &path);
