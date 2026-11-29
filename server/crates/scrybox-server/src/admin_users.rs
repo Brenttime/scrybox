@@ -516,6 +516,38 @@ fn apply_role_update(
     Ok(())
 }
 
+/// PUT 404 gate (`backend` admin.js route try-block): confirm the target row
+/// exists. The row itself is otherwise unread by Node, so only existence
+/// matters; pool exhaustion and query failures answer the route catch arm
+/// (`Failed to update user`), a missing row answers 404.
+fn verify_target_user(pool: &DbPool, id: &str) -> Result<(), Response> {
+    let conn = match pool.get() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "admin_users PUT pool");
+            return Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to update user",
+            ));
+        }
+    };
+    match get_row_map(
+        &conn,
+        "SELECT id, username, role FROM users WHERE id = ?",
+        &[SqlValue::Text(id.to_string())],
+    ) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(json_error(StatusCode::NOT_FOUND, "User not found")),
+        Err(e) => {
+            tracing::error!(error = ?e, "admin_users PUT lookup");
+            Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to update user",
+            ))
+        }
+    }
+}
+
 async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Response {
     let Some(pool) = st.db.clone() else {
         return crate::proxy(State(st), req).await;
@@ -539,33 +571,10 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
                 Err(res) => return res,
             };
             // --- route try { } catch → 'Failed to update user' ---
-            {
-                let conn = match pool.get() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        tracing::error!(error = %e, "admin_users PUT pool");
-                        return json_error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "Failed to update user",
-                        );
-                    }
-                };
-                let target = match get_row_map(
-                    &conn,
-                    "SELECT id, username, role FROM users WHERE id = ?",
-                    &[SqlValue::Text(id.clone())],
-                ) {
-                    Ok(Some(t)) => t,
-                    Ok(None) => return json_error(StatusCode::NOT_FOUND, "User not found"),
-                    Err(e) => {
-                        tracing::error!(error = ?e, "admin_users PUT lookup");
-                        return json_error(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            "Failed to update user",
-                        );
-                    }
-                };
-                let _ = &target; // Node reads it only for the 404 gate
+            // The SELECT is Node's 404 gate: the row is read only to decide
+            // existence; pool/lookup failures mirror the route catch arm.
+            if let Err(res) = verify_target_user(&pool, &id) {
+                return res;
             }
             // password !== undefined gate: an explicit null RUNS the arm.
             if let Some(pw) = body.get("password") {
