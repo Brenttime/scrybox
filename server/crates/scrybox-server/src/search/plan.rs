@@ -4,6 +4,7 @@ use axum::http::{header, HeaderMap, HeaderValue};
 use serde_json::{Map, Value};
 
 use crate::collq;
+use crate::util::js_parse_int;
 
 #[expect(clippy::wildcard_imports, reason = "shared module-internal language helpers")]
 use super::lang::*;
@@ -246,8 +247,8 @@ pub(super) fn plan_collection_q_branch(
         return Plan::Proxy;
     }
     // maxLimit for the collection+q path is 2000 (route line 91).
-    let page = parse_page(first);
-    let limit = parse_limit(first, 2000);
+    let page = parse_page(&first);
+    let limit = parse_limit(&first, 2000);
     let has_window = pairs.iter().any(|(kk, _)| kk == "page" || kk == "limit");
     let include_total = first("count").as_deref() != Some("0");
     // Route line 140: `typeof query.snapshot === 'string' ?
@@ -285,12 +286,12 @@ pub(super) fn plan_collection_q_branch(
 /// still gets cvScan ranking in the ROUTE after the search
 /// (routes/collection.js), so that stays on Node.
 pub(super) fn plan_collection_owned(user_id: i64, first: impl Fn(&str) -> Option<String>) -> Plan {
-    if has_nonempty_param(first, "image") {
+    if has_nonempty_param(&first, "image") {
         return Plan::Proxy;
     }
     // Route-level parse; maxLimit stays 250 (2000 belongs to the q path).
-    let page = parse_page(first);
-    let limit = parse_limit(first, 250);
+    let page = parse_page(&first);
+    let limit = parse_limit(&first, 250);
     Plan::CollectionOwned(Box::new(CollectionOwned {
         user_id,
         name: first("name").unwrap_or_default().trim().to_string(),
@@ -748,8 +749,8 @@ pub(super) fn plan_collection_q(
     let walk_base = collq::walk_base(qraw)?;
     let (lang_code, scry_code) = lang_codes(first("lang").as_deref());
     // Route-level parsing, collection+q variant: maxLimit is 2000 here.
-    let page = parse_page(first);
-    let limit = parse_limit(first, 2000);
+    let page = parse_page(&first);
+    let limit = parse_limit(&first, 2000);
     let has_window = pairs.iter().any(|(k, _)| k == "page" || k == "limit");
     let include_total = first("count").as_deref() != Some("0");
     Some(collq::CollectionQ { user_id, walk_base, lang_code, scry_code, has_window, page, limit, include_total, expected_snapshot, by_printing: false, fallback_ast: None })
