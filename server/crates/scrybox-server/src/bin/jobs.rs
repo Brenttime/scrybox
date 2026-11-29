@@ -53,10 +53,11 @@ impl Job {
 }
 
 #[tokio::main]
+#[expect( clippy::print_stderr, clippy::print_stdout, reason = "one-shot CLI binary: stdout is the JSON summary line contract, stderr is the diagnostics channel (no subscriber); docs/RUST-STANDARDS.md exempts src/bin/*" )]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let prog = args.first().map(String::as_str).unwrap_or("scrybox-jobs");
-    let raw_job = args.get(1).map(String::as_str).unwrap_or("");
+    let prog = args.first().map_or("scrybox-jobs", String::as_str);
+    let raw_job = args.get(1).map_or("", String::as_str);
     let Some(job) = Job::parse(raw_job) else {
         usage_fail(
             prog,
@@ -70,7 +71,6 @@ async fn main() {
     let conn = Connection::open(&db).unwrap_or_else(|e| {
         usage_fail(prog, &format!("open {db}: {e}"));
     });
-    #[expect( clippy::print_stderr, reason = "one-shot CLI binary: stderr is the human diagnostics channel (no subscriber); docs/RUST-STANDARDS.md exempts src/bin/*" )]
     if let Err(e) = conn.busy_timeout(std::time::Duration::from_millis(10_000)) {
         eprintln!("{prog}: busy_timeout: {e}");
     }
@@ -85,7 +85,6 @@ async fn main() {
             Err(e) => fail(prog, &format!("price-sweep: {e}")),
         },
     };
-    #[expect( clippy::print_stdout, reason = "stdout is the machine-readable JSON summary line contract (parsed by the DB-diff harness)" )]
     println!("{}", outcome.report());
 }
 

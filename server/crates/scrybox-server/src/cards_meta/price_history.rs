@@ -130,7 +130,7 @@ fn fetch_price_rows(db: &DbPool, id: &str, days: &DaysSel) -> Result<Vec<(Value,
 }
 
 /// Collapse flat runs: drop i when prev && next && `prev.price === cur`
-/// && `next.price === cur` (JS ===: serde_json Number equality is
+/// && `next.price === cur` (JS ===: `serde_json` Number equality is
 /// numeric — 2 == 2.0 — and Null == Null, matching null === null).
 fn collapse_flat_runs(points: &[(Value, Option<f64>)]) -> Vec<(Value, Option<f64>)> {
     let mut collapsed: Vec<(Value, Option<f64>)> = Vec::new();

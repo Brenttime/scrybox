@@ -9,6 +9,7 @@
 
 use scrybox_server::cvscan::decode_rgb;
 use scrybox_server::scan_ocr;
+use scrybox_server::scan_ocr::names::Oracle;
 use scrybox_server::scan_ocr::pil::Rgb;
 use scrybox_server::scan_ocr::rec;
 use serde_json::{json, Value};
@@ -127,7 +128,7 @@ struct Harness<'a> {
     corpus: &'a Path,
     refdir: &'a Path,
     eng: &'a rec::RecEngine,
-    oracle: &'a scan_ocr::Oracle,
+    oracle: &'a Oracle,
 }
 
 /// Replays one manifest frame: crops, strips, batch vs single recognition,

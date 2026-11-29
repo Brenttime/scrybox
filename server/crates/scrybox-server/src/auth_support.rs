@@ -241,7 +241,7 @@ pub fn encode_uri_component(s: &str) -> String {
     out
 }
 
-/// WHATWG URLSearchParams `application/x-www-form-urlencoded` value encoding
+/// WHATWG `URLSearchParams` `application/x-www-form-urlencoded` value encoding
 /// (what `url.searchParams.set` and `new URLSearchParams().toString()`
 /// produce): unreserved `*-._` and alphanumerics pass, space becomes `+`,
 /// everything else percent-encoded uppercase.
