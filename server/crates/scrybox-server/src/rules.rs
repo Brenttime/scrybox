@@ -330,8 +330,8 @@ fn push_cr_header(out: &mut Vec<Value>, l: &str) {
     out.push(obj(&[
         ("src", Value::String("Comprehensive".into())),
         ("id", Value::String(head.to_string())),
-        ("section", Value::String(l.clone())),
-        ("text", Value::String(l.clone())),
+        ("section", Value::String(l.to_string())),
+        ("text", Value::String(l.to_string())),
         ("header", Value::Bool(true)),
     ]));
 }
