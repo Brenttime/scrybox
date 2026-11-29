@@ -963,25 +963,6 @@
   "let_underscore_drop": 1,
   "trivial_casts": 1
  },
- "server/crates/scrybox-server/src/moxfield_api.rs": {
-  "clippy::cast_lossless": 1,
-  "clippy::clone_on_ref_ptr": 1,
-  "clippy::default_trait_access": 1,
-  "clippy::disallowed_names": 3,
-  "clippy::doc_markdown": 7,
-  "clippy::excessive_nesting": 1,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::format_push_string": 2,
-  "clippy::if_not_else": 1,
-  "clippy::ignored_unit_patterns": 1,
-  "clippy::let_underscore_must_use": 6,
-  "clippy::map_err_ignore": 1,
-  "clippy::map_unwrap_or": 1,
-  "clippy::redundant_closure": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_lines": 1,
-  "let_underscore_drop": 6
- },
  "server/crates/scrybox-server/src/name_index.rs": {
   "clippy::clone_on_ref_ptr": 3,
   "clippy::doc_markdown": 4,
