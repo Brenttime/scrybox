@@ -397,14 +397,18 @@ fn parse_npy_header(b: &[u8]) -> Result<(String, bool, Vec<usize>, usize), Strin
 
 /// Map a parsed `descr` onto its `NpyData`; `n` is the product of the shape.
 fn parse_npy_data(descr: &str, body: &[u8], n: usize) -> Result<NpyData, String> {
+    // Exact per-member error strings are load-bearing (JS npz twin parity):
+    // they must NOT include the parse error's own message.
+    #[expect(clippy::map_err_ignore, reason = "error text must stay byte-identical to the Node twin")]
     if let Some(width) = descr.strip_prefix("<U") {
-        let w: usize =
-            width.parse().map_err(|e| format!("bad <U width: {e}"))?;
+        let w: usize = width.parse().map_err(|_| "bad <U width")?;
         return Ok(NpyData::Str(decode_utf32_fixed(body, w, n)));
     }
+    // Exact per-member error strings are load-bearing (JS npz twin parity):
+    // they must NOT include the parse error's own message.
+    #[expect(clippy::map_err_ignore, reason = "error text must stay byte-identical to the Node twin")]
     if let Some(width) = descr.strip_prefix("|S") {
-        let w: usize =
-            width.parse().map_err(|e| format!("bad |S width: {e}"))?;
+        let w: usize = width.parse().map_err(|_| "bad |S width")?;
         return Ok(NpyData::Str(decode_bytes_fixed(body, w, n)));
     }
     if descr == "|O" {
@@ -657,13 +661,125 @@ mod tests {
     }
 
     #[test]
-    // The idiomatic emptiness check for a Vec return; the nursery lint
-    // offers no better spelling.
-    #[expect(clippy::assert_is_empty, reason = "is_empty() is the clearest emptiness assertion for split_digits output")]
+    fn parse_npy_truncated_body_never_panics() {
+        // Numeric: shape says 4 f4 elements, body carries 3 complete ones =>
+        // decode stops at the last full chunk (old code sliced out of bounds).
+        let full = npy(
+            "<f4",
+            "(4,)",
+            &[
+                1.0f32.to_le_bytes(),
+                2.0f32.to_le_bytes(),
+                3.0f32.to_le_bytes(),
+            ]
+            .concat(),
+        );
+        match parse_npy(&full) {
+            Ok(Npy {
+                data: NpyData::F32(v),
+                shape,
+                ..
+            }) => {
+                assert_eq!(v, vec![1.0, 2.0, 3.0]);
+                assert_eq!(shape, vec![4]);
+            }
+            other => panic!("bad truncated f4: {other:?}"),
+        }
+        // A mid-element truncation drops the partial element.
+        let mut partial = full.clone();
+        partial.truncate(full.len() - 2);
+        drop(full);
+        match parse_npy(&partial) {
+            Ok(Npy {
+                data: NpyData::F32(v),
+                ..
+            }) => assert_eq!(v, vec![1.0, 2.0]),
+            other => panic!("bad partial f4: {other:?}"),
+        }
+        // <U2 x3 UTF-32LE rows, body holds row 0 fully, row 1 half, row 2 absent.
+        let mut raw = Vec::new();
+        for ch in ['a', 'b', 'c'] {
+            raw.extend_from_slice(&u32::from(ch).to_le_bytes());
+        }
+        let u = npy("<U2", "(3,)", &raw);
+        match parse_npy(&u) {
+            Ok(Npy {
+                data: NpyData::Str(v),
+                ..
+            }) => assert_eq!(v, vec!["ab".to_string(), "c".to_string(), String::new()]),
+            other => panic!("bad truncated <U: {other:?}"),
+        }
+        // |S3 x3 ascii rows, same truncation: last row decodes empty.
+        let s = npy("|S3", "(3,)", b"ab");
+        match parse_npy(&s) {
+            Ok(Npy {
+                data: NpyData::Str(v),
+                ..
+            }) => assert_eq!(v, vec!["ab".to_string(), String::new(), String::new()]),
+            other => panic!("bad truncated |S: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_npy_truncated_v2_header_returns_error() {
+        fn npy_v2(descr: &str, shape: &str, payload: &[u8], hlen_override: Option<u32>) -> Vec<u8> {
+            let mut h =
+                format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape}, }}");
+            while (12 + 4 + h.len() + 1) % 64 != 0 {
+                h.push(' ');
+            }
+            h.push('\n');
+            let mut b = vec![0x93, b'N', b'U', b'M', b'P', b'Y', 2, 0];
+            b.extend_from_slice(&hlen_override.unwrap_or(h.len() as u32).to_le_bytes());
+            b.extend_from_slice(h.as_bytes());
+            b.extend_from_slice(payload);
+            b
+        }
+        let good = npy_v2("<f4", "(1,)", &1.0f32.to_le_bytes(), None);
+        assert!(parse_npy(&good).is_ok(), "v2 fixture must parse");
+        // Header-length field itself cut off (< 12-byte v2 preamble).
+        let mut short_preamble = good.clone();
+        short_preamble.truncate(10);
+        assert_eq!(
+            parse_npy(&short_preamble).unwrap_err(),
+            "truncated npy header"
+        );
+        // Declared header length runs past end of file.
+        let over = npy_v2("<f4", "(1,)", &1.0f32.to_le_bytes(), Some(100_000));
+        assert_eq!(parse_npy(&over).unwrap_err(), "truncated npy header");
+        // Header bytes present but body missing entirely: header parses,
+        // decoders yield zero rows rather than panicking.
+        let no_body = npy_v2("<f4", "(4,)", &[], None);
+        match parse_npy(&no_body) {
+            Ok(Npy {
+                data: NpyData::F32(v),
+                ..
+            }) => assert_eq!(v, [] as [f32; 0]),
+            other => panic!("bad bodyless v2: {other:?}"),
+        }
+        // v1 preamble cut mid-length-field is still the not-npy/truncation guard.
+        let mut v1_short = npy("<f4", "(1,)", &1.0f32.to_le_bytes());
+        v1_short.truncate(6);
+        assert_eq!(parse_npy(&v1_short).unwrap_err(), "not npy");
+    }
+
+    #[test]
+    fn parse_npy_bad_fixed_width_descr_errors() {
+        assert_eq!(
+            parse_npy(&npy("<Uxx", "(1,)", &[])).unwrap_err(),
+            "bad <U width"
+        );
+        assert_eq!(
+            parse_npy(&npy("|Sxx", "(1,)", &[])).unwrap_err(),
+            "bad |S width"
+        );
+    }
+
+    #[test]
     fn split_digits_shapes() {
         assert_eq!(split_digits("109711, 128, "), vec![109_711usize, 128]);
         assert_eq!(split_digits("(4,)"), vec![4]);
-        assert!(split_digits("").is_empty());
+        assert_eq!(split_digits(""), [] as [usize; 0]);
     }
 
     #[test]
