@@ -1109,66 +1109,11 @@
  "server/crates/scrybox-server/src/scan_ocr/pil.rs": {
   "clippy::explicit_iter_loop": 1
  },
- "server/crates/scrybox-server/src/scan_ocr/rec.rs": {
-  "SB017": 2,
-  "clippy::cast_lossless": 3,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 5,
-  "clippy::implicit_clone": 1,
-  "clippy::many_single_char_names": 1,
-  "clippy::map_unwrap_or": 2,
-  "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 4,
-  "clippy::unreadable_literal": 2
- },
  "server/crates/scrybox-server/src/scry_jobs.rs": {
-  "SB002": 2,
-  "SB008": 2,
-  "SB011": 5,
-  "clippy::cognitive_complexity": 4,
-  "clippy::disallowed_names": 2,
-  "clippy::doc_markdown": 15,
-  "clippy::excessive_nesting": 3,
-  "clippy::fn_params_excessive_bools": 5,
-  "clippy::format_push_string": 1,
-  "clippy::inconsistent_struct_constructor": 1,
-  "clippy::let_underscore_must_use": 5,
-  "clippy::manual_let_else": 1,
-  "clippy::map_unwrap_or": 2,
-  "clippy::needless_raw_string_hashes": 2,
-  "clippy::redundant_closure_for_method_calls": 5,
-  "clippy::semicolon_if_nothing_returned": 1,
-  "clippy::single_match_else": 1,
-  "clippy::too_many_lines": 3,
-  "clippy::trivially_copy_pass_by_ref": 1,
-  "let_underscore_drop": 5
+  "clippy::cognitive_complexity": 2
  },
  "server/crates/scrybox-server/src/scryfall.rs": {
-  "SB002": 1,
-  "SB010": 1,
-  "clippy::doc_markdown": 5,
-  "clippy::map_err_ignore": 2,
-  "clippy::map_unwrap_or": 4,
-  "clippy::too_many_arguments": 1,
-  "clippy::unused_async": 1,
-  "clippy::unused_async_trait_impl": 1,
-  "clippy::unused_self": 2
- },
- "server/crates/scrybox-server/src/scryq.rs": {
-  "SB010": 1,
-  "SB011": 4,
-  "clippy::bool_to_int_with_if": 1,
-  "clippy::cast_lossless": 2,
-  "clippy::doc_markdown": 4,
-  "clippy::fn_params_excessive_bools": 4,
-  "clippy::if_not_else": 1,
-  "clippy::many_single_char_names": 2,
-  "clippy::map_unwrap_or": 1,
-  "clippy::nonminimal_bool": 1,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::too_many_arguments": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::unwrap_in_result": 1
+  "SB010": 1
  },
  "server/crates/scrybox-server/src/search.rs": {
   "SB009": 1,
