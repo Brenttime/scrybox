@@ -130,10 +130,7 @@ pub fn endpoint_gap(path: &str, gaps: (u64, u64, u64)) -> (&'static str, u64) {
 /// Pure wait computation (Node `waitFor`): the request's endpoint gap, the
 /// global floor, and any active 429 cooldown — whichever is longest.
 /// Exposed for tests with an injected clock.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pure pacing formula mirrored 1:1 by the positional fixtures in tests/scryfall_jobs.rs; signature is external test API"
-)]
+#[expect(clippy::too_many_arguments, reason = "pure pacing formula mirrored 1:1 by the positional fixtures in tests/scryfall_jobs.rs; signature is external test API")]
 pub fn wait_ms(
     now: i64,
     last_all: i64,
@@ -268,12 +265,11 @@ impl Scry {
     }
 
     pub fn new(env: ScryEnv) -> Self {
-        // INFALLIBLE: the deployment image (Dockerfile.rust) always installs
-        // ca-certificates, so hyper-rustls always finds a native trust store;
-        // with_native_roots only fails with zero system roots, which cannot
-        // happen in this image. Same idiom as the other clients in the tree.
         let https = HttpsConnectorBuilder::new()
             .with_native_roots()
+            // INFALLIBLE: the deployment image (Dockerfile.rust) always
+            // installs ca-certificates, so a native trust store is always
+            // found. Same idiom as the other clients in the tree.
             .expect("native roots")
             .https_or_http()
             .enable_http1()
@@ -554,10 +550,7 @@ impl Scry {
 
     /// True when the breaker currently holds a negative entry for a URL
     /// (effective form). Test hook.
-    #[expect(
-        clippy::unused_async,
-        reason = "public async surface awaited by tests/scryfall_jobs.rs; keeping async preserves the test-facing signature"
-    )]
+    #[expect(clippy::unused_async, reason = "public async surface awaited by tests/scryfall_jobs.rs; keeping async preserves the test-facing signature")]
     pub async fn breaker_hit(&self, url: &str, opts: &ScryOpts) -> bool {
         let (abs, _) = self.resolve(url, opts);
         self.inner
