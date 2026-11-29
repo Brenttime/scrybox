@@ -16,7 +16,7 @@ const CardInspectorModal = lazy(() => import('./CardInspectorModal'));
 // Cards come from the local Scryfall engine (`e:` includes reprints).
 
 const PAGE = 250;
-const MAX_PAGES = 12;
+const MAX_PAGES = 24;
 const SPIN_MS = 5200;
 const STORE = 'scrybox.commanderWheel.sets';
 const OWNED_STORE = 'scrybox.commanderWheel.ownedOnly';
@@ -25,17 +25,22 @@ function loadPicked() {
   try { const a = JSON.parse(localStorage.getItem(STORE) || '[]'); return Array.isArray(a) ? a.filter(x => typeof x === 'string') : []; } catch { return []; }
 }
 
+// Page 1 tells the total; the rest load four at a time (the all-sets pool
+// is ~3,800 commanders, 16 pages).
 async function fetchQuery(q, signal) {
-  const rows = [];
-  for (let page = 1; page <= MAX_PAGES; page++) {
+  const get = async (page) => {
     const params = new URLSearchParams({ q, scope: 'internet', lang: 'en', page: String(page), limit: String(PAGE) });
     const res = await fetch(`/api/search?${params}`, { signal });
     if (!res.ok) throw new Error(String(res.status));
     const body = await res.json();
-    const got = Array.isArray(body) ? body : [];
-    rows.push(...got);
-    const total = parseInt(res.headers.get('X-Total-Count'), 10);
-    if (got.length < PAGE || (Number.isFinite(total) && rows.length >= total)) break;
+    return { rows: Array.isArray(body) ? body : [], total: parseInt(res.headers.get('X-Total-Count'), 10) };
+  };
+  const first = await get(1);
+  const rows = [...first.rows];
+  const pages = Number.isFinite(first.total) ? Math.min(MAX_PAGES, Math.ceil(first.total / PAGE)) : 1;
+  for (let p = 2; p <= pages; p += 4) {
+    const batch = await Promise.all([p, p + 1, p + 2, p + 3].filter(n => n <= pages).map(get));
+    batch.forEach(b => rows.push(...b.rows));
   }
   return rows;
 }
@@ -44,6 +49,8 @@ async function fetchQuery(q, signal) {
 // same release date as the family's main set. The date comes from the cards
 // themselves (the set index can disagree with Scryfall's card dates).
 async function fetchPool(codes, rootCodes, fallbackDates, signal) {
+  // No set picked: every commander, one row per card.
+  if (!codes.length) return dedupeCommanders(await fetchQuery(ALL_QUERY, signal), []);
   const own = await fetchQuery(commanderQuery(codes), signal);
   const roots = new Set(rootCodes);
   const dates = new Set(own.filter(r => roots.has(String(r.set_id || '').toLowerCase())).map(r => r.released_at).filter(Boolean));
@@ -53,6 +60,7 @@ async function fetchPool(codes, rootCodes, fallbackDates, signal) {
   return dedupeCommanders([...own, ...list], [...codes, 'plst']);
 }
 
+const ALL_QUERY = 'is:commander -is:funny';
 const R = 160;
 function slicePath(i, n) {
   if (n === 1) return `M ${R} 0 A ${R} ${R} 0 1 1 ${R - 0.01} 0 Z`;
@@ -136,7 +144,6 @@ export default function CommanderWheel({ onNavigate, showToast }) {
 
   useEffect(() => {
     setWinner(null);
-    if (!codes.length) { setPool([]); setSlices([]); return undefined; }
     const ctl = new AbortController();
     setLoading(true);
     setError('');
@@ -271,7 +278,7 @@ export default function CommanderWheel({ onNavigate, showToast }) {
           <div className="cw-ticker" aria-live="off">{ticker || '\u00a0'}</div>
           <Wheel slices={slices} rotation={rotation} spinning={spinning} svgRef={svgRef} />
           <div className="cw-status">
-            {loading ? t('cw.loading') : error || (codes.length ? (ownedOnly ? t('cw.poolCountOwned', { n: pool.length, total: allPool.length }) : t('cw.poolCount', { n: pool.length })) : t('cw.pickFirst'))}
+            {loading ? t('cw.loading') : error || ((codes.length ? '' : `${t('cw.allSets')} · `) + (ownedOnly ? t('cw.poolCountOwned', { n: pool.length, total: allPool.length }) : t('cw.poolCount', { n: pool.length })))}
           </div>
           <label className="cw-owned">
             <input type="checkbox" checked={ownedOnly} onChange={e => setOwnedOnly(e.target.checked)} disabled={spinning} />
