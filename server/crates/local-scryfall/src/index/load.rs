@@ -72,10 +72,6 @@ impl Index {
     /// when a rebuild hits corrupt bulk data. New callers should use
     /// [`Index::try_load`] and decide how to fail; once boot.rs switches to
     /// `Index::try_load(&path)?` this shim can be deleted.
-    #[expect(
-        clippy::panic,
-        reason = "catchable fail-fast: the server wraps boot::load_index in catch_unwind and keeps the previous index on panic"
-    )]
     pub fn load(path: &Path) -> Index {
         match Index::try_load(path) {
             Ok(ix) => ix,
@@ -84,11 +80,10 @@ impl Index {
                     "cannot load cards jsonl.gz at {}: {e}",
                     path.display()
                 ));
-                // Recoverable-by-design: catch_unwind in the server's
-                // rebuild path (scrybox-server/src/lsf.rs) turns this into a
-                // failed build, not a crash — hence panic, never
-                // process::exit, on this path.
-                panic!("cannot load cards jsonl.gz at {}: {e}", path.display());
+                load_fail_fast(&format!(
+                    "cannot load cards jsonl.gz at {}: {e}",
+                    path.display()
+                ));
             }
         }
     }
@@ -227,6 +222,19 @@ pub(crate) fn log_line(args: std::fmt::Arguments<'_>) {
         .lock()
         .write_all(format!("{args}\n").as_bytes())
         .ok();
+}
+
+/// Diverging fail-fast for the deprecated [`Index::load`] shim only.
+///
+/// Must be a *panic*, never `std::process::exit`: the in-process server
+/// rebuild path (scrybox-server/src/lsf.rs) wraps `boot::load_index` in
+/// `catch_unwind` so corrupt bulk data fails that build while the previous
+/// index keeps serving; an exit would take the whole server down. Delete
+/// together with `Index::load` once boot.rs uses `Index::try_load(..)?`.
+// INFALLIBLE: only called after an io::Error is logged; diverges by design.
+#[expect(clippy::panic, reason = "catchable fail-fast shim for boot lane")]
+fn load_fail_fast(msg: &str) -> ! {
+    panic!("{msg}");
 }
 
 /// Read up to 2048 non-empty lines from the bulk stream. `Err` propagates a
@@ -781,10 +789,7 @@ impl Index {
 /// offsets and the pre-serialized compact JSON (served verbatim). The
 /// caller pushes the results; the &mut params are the interning side-tables
 /// the lowercased mirrors land in.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "disjoint Index-field targets keep the caller's field borrows valid; a param struct would only rename the same list"
-)]
+#[expect(clippy::too_many_arguments, reason = "disjoint borrow targets")]
 fn append_card(
     idx: u32,
     id_map: &mut crate::store::IdMap,
@@ -882,10 +887,7 @@ fn append_card(
 }
 
 /// Oracle-row "ever in:" membership indexes for one printing.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "five disjoint target maps; grouping them into a struct would only rename the same list"
-)]
+#[expect(clippy::too_many_arguments, reason = "five disjoint target maps")]
 fn index_oracle_membership(
     set: &str,
     set_type: &str,
