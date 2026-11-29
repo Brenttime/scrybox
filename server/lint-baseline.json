@@ -130,43 +130,79 @@
   "SB006": 1,
   "SB008": 4,
   "SB009": 1,
-  "SB012": 3,
-  "clippy::assigning_clones": 1,
-  "clippy::bool_to_int_with_if": 1,
-  "clippy::cast_lossless": 11,
-  "clippy::cognitive_complexity": 4,
-  "clippy::decimal_bitwise_operands": 1,
-  "clippy::default_trait_access": 12,
-  "clippy::doc_markdown": 85,
-  "clippy::excessive_nesting": 38,
-  "clippy::explicit_iter_loop": 3,
+  "SB012": 3
+ },
+ "server/crates/local-scryfall/src/index/flags.rs": {
+  "clippy::doc_markdown": 4,
+  "dead_code": 5
+ },
+ "server/crates/local-scryfall/src/index/fuzzy.rs": {
+  "clippy::cast_lossless": 2,
+  "clippy::doc_markdown": 1,
+  "clippy::unused_self": 1
+ },
+ "server/crates/local-scryfall/src/index/helpers.rs": {
+  "clippy::cast_lossless": 1,
+  "clippy::doc_markdown": 2,
   "clippy::float_cmp": 1,
-  "clippy::format_push_string": 6,
-  "clippy::if_not_else": 1,
-  "clippy::items_after_statements": 1,
-  "clippy::manual_contains": 1,
-  "clippy::manual_let_else": 3,
-  "clippy::manual_pattern_char_comparison": 1,
-  "clippy::many_single_char_names": 1,
-  "clippy::map_unwrap_or": 9,
-  "clippy::match_same_arms": 1,
-  "clippy::needless_borrow": 2,
-  "clippy::needless_range_loop": 2,
-  "clippy::panic": 1,
-  "clippy::print_stderr": 3,
-  "clippy::redundant_clone": 3,
-  "clippy::redundant_closure_for_method_calls": 23,
-  "clippy::semicolon_if_nothing_returned": 1,
+  "clippy::format_push_string": 1,
+  "clippy::map_unwrap_or": 1,
+  "clippy::redundant_closure_for_method_calls": 1,
+  "clippy::uninlined_format_args": 1
+ },
+ "server/crates/local-scryfall/src/index/load.rs": {
+  "SB008": 3,
+  "SB010": 2,
+  "clippy::decimal_bitwise_operands": 1,
+  "clippy::default_trait_access": 1,
+  "clippy::doc_lazy_continuation": 3,
+  "clippy::doc_markdown": 2,
+  "clippy::explicit_iter_loop": 1,
+  "clippy::map_unwrap_or": 1,
+  "clippy::needless_borrow": 1,
+  "clippy::redundant_closure_for_method_calls": 1,
   "clippy::single_char_add_str": 1,
-  "clippy::single_match_else": 3,
+  "clippy::single_match_else": 2,
+  "clippy::too_many_lines": 6
+ },
+ "server/crates/local-scryfall/src/index/mod.rs": {
+  "clippy::doc_markdown": 24
+ },
+ "server/crates/local-scryfall/src/index/parse.rs": {
+  "SB006": 4,
+  "SB008": 1,
+  "clippy::doc_markdown": 30,
+  "clippy::manual_contains": 1,
+  "clippy::map_unwrap_or": 2,
+  "clippy::redundant_closure_for_method_calls": 1,
+  "clippy::semicolon_if_nothing_returned": 3,
+  "clippy::too_many_lines": 1,
+  "clippy::wildcard_imports": 4
+ },
+ "server/crates/local-scryfall/src/index/setmeta.rs": {
+  "clippy::doc_markdown": 1,
+  "clippy::explicit_iter_loop": 1,
+  "clippy::format_push_string": 2,
+  "clippy::implicit_clone": 1,
+  "clippy::redundant_closure_for_method_calls": 1
+ },
+ "server/crates/local-scryfall/src/index/tags.rs": {
+  "clippy::doc_markdown": 7,
+  "clippy::explicit_iter_loop": 1
+ },
+ "server/crates/local-scryfall/src/index/text.rs": {
+  "clippy::doc_markdown": 1
+ },
+ "server/crates/local-scryfall/src/index/types.rs": {
+  "clippy::cast_lossless": 2,
+  "clippy::doc_markdown": 25,
   "clippy::struct_excessive_bools": 1,
-  "clippy::too_many_lines": 4,
-  "clippy::uninlined_format_args": 2,
-  "clippy::unnecessary_map_or": 1,
-  "clippy::unused_self": 1,
-  "dead_code": 1,
-  "unused_mut": 1,
-  "unused_qualifications": 20
+  "dead_code": 1
+ },
+ "server/crates/local-scryfall/src/index/vocab.rs": {
+  "clippy::doc_markdown": 20,
+  "clippy::manual_pattern_char_comparison": 1,
+  "clippy::too_many_lines": 1
  },
  "server/crates/local-scryfall/src/query.rs": {
   "SB008": 5,
