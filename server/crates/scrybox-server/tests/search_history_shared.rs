@@ -33,7 +33,8 @@ use tower::ServiceExt;
 async fn spawn_fake_node() -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
-        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        let body = axum::body::to_bytes(body, usize::MAX).await.expect("response body collects");
         let mut out = HeaderMap::new();
         out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
         (
@@ -41,7 +42,8 @@ async fn spawn_fake_node() -> SocketAddr {
             out,
             axum::Json(json!({
                 "method": parts.method.as_str(),
-                "pq": parts.uri.path_and_query().unwrap().as_str(),
+                // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+                "pq": parts.uri.path_and_query().expect("response JSON has the asserted shape").as_str(),
                 "body": String::from_utf8_lossy(&body),
             })),
         )
@@ -49,16 +51,18 @@ async fn spawn_fake_node() -> SocketAddr {
     });
     let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("ephemeral loopback bind");
+    let addr = l.local_addr().expect("listener has a local addr");
+    tokio::spawn(async move { axum::serve(l, r).await.expect("mock server serves") });
     addr
 }
 
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
-    let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let conn = Connection::open(&path).expect("test db opens");
+    conn.execute_batch(include_str!("schema_fixture.sql")).expect("test SQL runs");
     conn.execute_batch(
         "CREATE TABLE search_history (
             user_id INTEGER PRIMARY KEY,
@@ -84,13 +88,15 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
          INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);
          INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0);",
     )
-    .unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    .expect("test SQL runs");
     path
 }
 
 fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        bind: "127.0.0.1:0".parse().expect("static test value parses"),
         node_upstream: upstream.to_string(),
         static_dir: None,
         rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
@@ -105,16 +111,19 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)],
     for &(k, v) in headers {
         rb = rb.header(k, v);
     }
-    let req = rb.body(Body::from(body.unwrap_or("").to_string())).unwrap();
-    let resp = r.clone().oneshot(req).await.unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let req = rb.body(Body::from(body.unwrap_or("").to_string())).expect("test request builds");
+    let resp = r.clone().oneshot(req).await.expect("router answers");
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("response body collects").to_vec();
     (status, headers, bytes)
 }
 
 fn json_body(b: &[u8]) -> Value {
-    serde_json::from_slice(b).unwrap()
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    serde_json::from_slice(b).expect("body is valid JSON")
 }
 
 const AUTH: [(&str, &str); 1] = [("authorization", "Bearer sess-1")];
@@ -129,7 +138,8 @@ fn raw_inflate(blob: &[u8]) -> String {
     let mut pos = 0usize;
     loop {
         let (in0, out0) = (d.total_in() as usize, d.total_out() as usize);
-        let status = d.decompress(&blob[pos..], &mut buf, FlushDecompress::Finish).unwrap();
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        let status = d.decompress(&blob[pos..], &mut buf, FlushDecompress::Finish).expect("test fixture step succeeds");
         let (in1, out1) = (d.total_in() as usize, d.total_out() as usize);
         out.extend_from_slice(&buf[..out1 - out0]);
         pos += in1 - in0;
@@ -138,26 +148,31 @@ fn raw_inflate(blob: &[u8]) -> String {
         }
         assert!(!(in1 == in0 && out1 == out0), "stalled");
     }
-    String::from_utf8(out).unwrap()
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    String::from_utf8(out).expect("body is UTF-8")
 }
 
 #[tokio::test]
 async fn kill_switch_proxies_everything_untouched() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let dir = tempfile::tempdir().expect("tempdir sandbox");
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_db(dir.path(), "ks.db"), &[], &format!("http://{upstream}"));
     let (s, h, b) = request(&r, "GET", "/api/search-history", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    assert_eq!(h.get("x-node").expect("header present"), "1");
     assert_eq!(json_body(&b)["pq"], "/api/search-history");
     let (s, h, _) = request(&r, "GET", "/api/shared/tok-public", &[], None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    assert_eq!(h.get("x-node").expect("header present"), "1");
 }
 
 #[tokio::test]
 async fn auth_gate_and_parse_order() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let dir = tempfile::tempdir().expect("tempdir sandbox");
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_db(dir.path(), "auth.db"), &["search_history"], &format!("http://{upstream}"));
 
@@ -187,16 +202,19 @@ async fn auth_gate_and_parse_order() {
     // Trailing slash is NOT owned -> proxied (Express loose-match policy).
     let (s, h, _) = request(&r, "GET", "/api/search-history/", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    assert_eq!(h.get("x-node").expect("header present"), "1");
 
     // PUT is not routed -> proxied.
     let (_s, h, _) = request(&r, "PUT", "/api/search-history", &AUTH, None).await;
-    assert_eq!(h.get("x-node").unwrap(), "1");
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    assert_eq!(h.get("x-node").expect("header present"), "1");
 }
 
 #[tokio::test]
 async fn post_merge_persists_and_replays_via_get() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let dir = tempfile::tempdir().expect("tempdir sandbox");
     let upstream = spawn_fake_node().await;
     let db = seeded_db(dir.path(), "post.db");
     let r = router_for(db.clone(), &["search_history"], &format!("http://{upstream}"));
@@ -222,14 +240,17 @@ async fn post_merge_persists_and_replays_via_get() {
         r#"[{"q":"emoji 🧪","at":1760000002000},{"q":"spaced","at":1760000001000},{"q":"delta force","at":1760000000000}]"#
     );
     // Express default body ETag on the write response.
-    assert_eq!(h.get(header::ETAG).unwrap().to_str().unwrap(), body_etag(&b));
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    assert_eq!(h.get(header::ETAG).expect("header value is ASCII").to_str().expect("header value is ASCII"), body_etag(&b));
 
     // The persisted blob must be raw deflate (no zlib header) holding the
     // [[q, at]] JSON, decodable independently — Node's inflateRaw twin.
-    let conn = Connection::open(&db).unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let conn = Connection::open(&db).expect("test db opens");
     let blob: Vec<u8> = conn
         .query_row("SELECT data FROM search_history WHERE user_id = 1", [], |r| r.get(0))
-        .unwrap();
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        .expect("test query runs");
     assert_ne!(blob[0], 0x78, "zlib header on a deflateRaw blob");
     assert_eq!(
         raw_inflate(&blob),
@@ -243,8 +264,9 @@ async fn post_merge_persists_and_replays_via_get() {
         String::from_utf8_lossy(&b),
         r#"[{"q":"emoji 🧪","at":1760000002000},{"q":"spaced","at":1760000001000},{"q":"delta force","at":1760000000000}]"#
     );
-    let tag = h.get(header::ETAG).unwrap().clone();
-    let (s, _, b) = request(&r, "GET", "/api/search-history", &[("authorization", "Bearer sess-1"), ("if-none-match", tag.to_str().unwrap())], None).await;
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let tag = h.get(header::ETAG).expect("header present").clone();
+    let (s, _, b) = request(&r, "GET", "/api/search-history", &[("authorization", "Bearer sess-1"), ("if-none-match", tag.to_str().expect("header value is ASCII"))], None).await;
     assert_eq!(s, StatusCode::NOT_MODIFIED);
     assert!(b.is_empty());
     // npm-fresh: request Cache-Control 'no-cache' disables the 304
@@ -255,7 +277,8 @@ async fn post_merge_persists_and_replays_via_get() {
         "/api/search-history",
         &[
             ("authorization", "Bearer sess-1"),
-            ("if-none-match", tag.to_str().unwrap()),
+            // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+            ("if-none-match", tag.to_str().expect("header value is ASCII")),
             ("cache-control", "no-cache, must-revalidate"),
         ],
         None,
@@ -268,14 +291,16 @@ async fn post_merge_persists_and_replays_via_get() {
     // newer at; sort stays descending).
     let (s, _, b) = request(&r, "POST", "/api/search-history", &JSON_CT, Some("{\"q\":\" delta force \"}")).await;
     assert_eq!(s, StatusCode::OK);
-    let v: Vec<Value> = serde_json::from_slice(&b).unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let v: Vec<Value> = serde_json::from_slice(&b).expect("body is valid JSON");
     assert_eq!(v[0]["q"], "delta force"); // moved to top (at = now)
     assert_eq!(v.len(), 3);
 
     // DELETE one, then clear.
     let (s, _, b) = request(&r, "DELETE", "/api/search-history", &JSON_CT, Some("{\"q\":\"spaced\"}")).await;
     assert_eq!(s, StatusCode::OK);
-    let v: Vec<Value> = serde_json::from_slice(&b).unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let v: Vec<Value> = serde_json::from_slice(&b).expect("body is valid JSON");
     assert_eq!(v.iter().filter(|e| e["q"] == "spaced").count(), 0);
     assert_eq!(v.len(), 2);
     let (s, _, b) = request(&r, "DELETE", "/api/search-history", &JSON_CT, Some("{}")).await;
@@ -288,7 +313,8 @@ async fn post_merge_persists_and_replays_via_get() {
 
 #[tokio::test]
 async fn shared_public_read() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let dir = tempfile::tempdir().expect("tempdir sandbox");
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_db(dir.path(), "sh.db"), &["shared"], &format!("http://{upstream}"));
 
@@ -301,13 +327,15 @@ async fn shared_public_read() {
 
     let (s, h, b) = request(&r, "GET", "/api/shared/tok-public", &[], None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get(header::ETAG).unwrap().to_str().unwrap(), body_etag(&b));
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    assert_eq!(h.get(header::ETAG).expect("header value is ASCII").to_str().expect("header value is ASCII"), body_etag(&b));
     let v = json_body(&b);
     assert_eq!(v["owner"], "u1");
 
     // Key order on a formatted row: SELECT order, base_rarity appended at
     // apply time, color_identity last; price_trend overwritten in place.
-    let keys: Vec<&String> = v["collection"][0].as_object().unwrap().keys().collect();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let keys: Vec<&String> = v["collection"][0].as_object().expect("test query runs").keys().collect();
     assert_eq!(
         keys,
         vec![
@@ -351,13 +379,15 @@ async fn shared_public_read() {
     let (s, _, b) = request(&r, "GET", "/api/shared/tok-public?list=trade", &[], None).await;
     assert_eq!(s, StatusCode::OK);
     let v = json_body(&b);
-    assert_eq!(v["collection"].as_array().unwrap().len(), 1);
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    assert_eq!(v["collection"].as_array().expect("response JSON has the asserted shape").len(), 1);
     assert_eq!(v["collection"][0]["card_id"], "c-norm");
     assert_eq!(v["stats"]["summary"]["totalCards"], 1);
 
     // Repeated list= is an ARRAY in qs -> collection branch.
     let (_s, _, b) = request(&r, "GET", "/api/shared/tok-public?list=trade&list=trade", &[], None).await;
-    assert_eq!(json_body(&b)["collection"].as_array().unwrap().len(), 4);
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    assert_eq!(json_body(&b)["collection"].as_array().expect("response JSON has the asserted shape").len(), 4);
 
     // Percent-decoded token miss -> 404; invalid escape -> routing throw 500.
     let (s, _, _) = request(&r, "GET", "/api/shared/abc%2Fdef", &[], None).await;
@@ -373,14 +403,16 @@ async fn shared_public_read() {
 
     // HEAD and other methods are not owned -> proxied untouched.
     let (s, h, _) = request(&r, "HEAD", "/api/shared/tok-public", &[], None).await;
-    assert_eq!(h.get("x-node").unwrap(), "1");
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    assert_eq!(h.get("x-node").expect("header present"), "1");
     assert_eq!(s, StatusCode::OK);
 
     // 304 replay of the route's own body ETag.
     let (s, h, _) = request(&r, "GET", "/api/shared/tok-empty", &[], None).await;
     assert_eq!(s, StatusCode::OK);
-    let tag = h.get(header::ETAG).unwrap().clone();
-    let (s, _, b) = request(&r, "GET", "/api/shared/tok-empty", &[("if-none-match", tag.to_str().unwrap())], None).await;
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let tag = h.get(header::ETAG).expect("header present").clone();
+    let (s, _, b) = request(&r, "GET", "/api/shared/tok-empty", &[("if-none-match", tag.to_str().expect("header value is ASCII"))], None).await;
     assert_eq!(s, StatusCode::NOT_MODIFIED);
     assert!(b.is_empty());
     // no-cache on the request kills the 304 (npm-fresh parity, live-pinned).
@@ -388,7 +420,8 @@ async fn shared_public_read() {
         &r,
         "GET",
         "/api/shared/tok-empty",
-        &[("if-none-match", tag.to_str().unwrap()), ("cache-control", "NO-CACHE")],
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        &[("if-none-match", tag.to_str().expect("header value is ASCII")), ("cache-control", "NO-CACHE")],
         None,
     )
     .await;
@@ -399,7 +432,8 @@ async fn shared_public_read() {
         &r,
         "GET",
         "/api/shared/tok-empty",
-        &[("if-none-match", tag.to_str().unwrap()), ("cache-control", "no-store")],
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        &[("if-none-match", tag.to_str().expect("header value is ASCII")), ("cache-control", "no-store")],
         None,
     )
     .await;
@@ -408,7 +442,8 @@ async fn shared_public_read() {
         &r,
         "GET",
         "/api/shared/tok-empty",
-        &[("if-none-match", tag.to_str().unwrap()), ("cache-control", "no-cache")],
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        &[("if-none-match", tag.to_str().expect("header value is ASCII")), ("cache-control", "no-cache")],
         None,
     )
     .await;
@@ -417,12 +452,14 @@ async fn shared_public_read() {
 
 #[tokio::test]
 async fn shared_bad_array_column_is_500_with_route_body() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let dir = tempfile::tempdir().expect("tempdir sandbox");
     let upstream = spawn_fake_node().await;
     let db = seeded_db(dir.path(), "sh500.db");
     {
-        let conn = Connection::open(&db).unwrap();
-        conn.execute("UPDATE card_cache SET types = 'oops' WHERE id = 'c-null'", []).unwrap();
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        let conn = Connection::open(&db).expect("test db opens");
+        conn.execute("UPDATE card_cache SET types = 'oops' WHERE id = 'c-null'", []).expect("test SQL runs");
     }
     let r = router_for(db, &["shared"], &format!("http://{upstream}"));
     let (s, _, b) = request(&r, "GET", "/api/shared/tok-public", &[], None).await;
@@ -432,7 +469,8 @@ async fn shared_bad_array_column_is_500_with_route_body() {
 
 #[tokio::test]
 async fn oversized_body_answers_the_413_shape() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let dir = tempfile::tempdir().expect("tempdir sandbox");
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_db(dir.path(), "big.db"), &["search_history"], &format!("http://{upstream}"));
     let big = format!("{{\"q\":\"{}\"}}", "x".repeat(1024 * 1024 + 16));
@@ -465,14 +503,16 @@ async fn oversized_body_answers_the_413_shape() {
 fn post_search_history_does_not_park_the_runtime_worker_at_the_live_cap() {
     use std::sync::{Arc, mpsc};
 
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let dir = tempfile::tempdir().expect("tempdir sandbox");
     let db_path = seeded_db(dir.path(), "park.db");
     let pool = Arc::new(
         scrybox_server::db::DbPool::open_with(
             &db_path,
             scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
         )
-        .unwrap(),
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        .expect("test fixture step succeeds"),
     );
 
     let (tx, rx) = mpsc::channel::<(u16, Vec<u8>)>();
@@ -484,10 +524,12 @@ fn post_search_history_does_not_park_the_runtime_worker_at_the_live_cap() {
     let db_for_rt = db_path.clone();
 
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime builds");
         rt.block_on(async move {
             let cfg = Config {
-                bind: "127.0.0.1:0".parse().unwrap(),
+                // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+                bind: "127.0.0.1:0".parse().expect("static test value parses"),
                 node_upstream: "http://127.0.0.1:9".to_string(),
                 static_dir: None,
                 rust_routes: ["search_history".to_string()].into_iter().collect(),
@@ -504,13 +546,15 @@ fn post_search_history_does_not_park_the_runtime_worker_at_the_live_cap() {
             {
                 let pool2 = pool_for_rt.clone();
                 tokio::spawn(async move {
-                    let held = pool2.get().unwrap();
+                    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+                    let held = pool2.get().expect("pool checkout succeeds");
                     let _ = held_tx.send(());
                     let _ = release_rx.await;
                     drop(held);
                 });
             }
-            held_rx.await.unwrap();
+            // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+            held_rx.await.expect("test thread delivers");
 
             let req = Request::builder()
                 .method("POST")
@@ -518,10 +562,12 @@ fn post_search_history_does_not_park_the_runtime_worker_at_the_live_cap() {
                 .header("authorization", "Bearer sess-1")
                 .header("content-type", "application/json")
                 .body(Body::from(r#"{"q":"park probe"}"#))
-                .unwrap();
-            let resp = r.oneshot(req).await.unwrap();
+                // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+                .expect("test request builds");
+            let resp = r.oneshot(req).await.expect("router answers");
             let status = resp.status().as_u16();
-            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+            // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("response body collects").to_vec();
             let _ = tx.send((status, bytes));
         });
     });
@@ -534,6 +580,7 @@ fn post_search_history_does_not_park_the_runtime_worker_at_the_live_cap() {
 
     let (status, body) = rx
         .recv_timeout(std::time::Duration::from_secs(10))
+        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         .expect("POST /api/search-history never completed: the handler parked the runtime worker on the DbPool live cap (synchronous pool.get()/authenticate inline on the worker)");
     assert_eq!(status, 200);
     let v = json_body(&body);
