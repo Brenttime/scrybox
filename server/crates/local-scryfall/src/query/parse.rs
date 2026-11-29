@@ -7,7 +7,7 @@ use crate::query::ast::{
     HAS_FULLART, HAS_HIRES, HAS_INDICATOR, HAS_NONFOIL, HAS_PROMO, HAS_REPRINT, HAS_SPOTLIGHT,
     HAS_TEXT, HAS_TEXTLESS, HAS_UNIQUE, HAS_VIDEO, HAS_WATERMARK,
 };
-use crate::query::color::{color_filter, color_filter_eq, color_nickname, ColorSpace, EqPrefix};
+use crate::query::color::{color_filter, color_filter_eq, color_nickname};
 use crate::query::fields::{
     bare_field_atom, cn_atom, cmp_filter, cross_cmp_atom, format_index, mana_brace_spec,
     mana_spec, parse_devotion, parse_mana_req, parse_produces, price_cmp_or_exists, rarity_letter,
@@ -383,24 +383,20 @@ impl Parser {
             // `c:=w` -> "Unknown color ="); operator-suffixed keys (c>, ci>=
             // atom form) receive '=' as a split artifact of the operator and
             // must strip it — tests.sh `ci>=gw` contract (include semantics).
-            "c" | "color" => color_filter_eq(&v, SubOp::Include, ColorSpace::Colors, EqPrefix::Reject),
-            "c>" | "color>" => color_filter_eq(&v, SubOp::Include, ColorSpace::Colors, EqPrefix::Strip),
-            "c<" | "color<" => color_filter(&v, SubOp::Subset, ColorSpace::Colors),
-            "c=" | "color=" => color_filter(&v, SubOp::Exact, ColorSpace::Colors),
-            "c!" | "color!" => color_filter(&v, SubOp::Exclude, ColorSpace::Colors),
+            "c" | "color" => color_filter_eq(&v, SubOp::Include, false, true),
+            "c>" | "color>" => color_filter_eq(&v, SubOp::Include, false, false),
+            "c<" | "color<" => color_filter(&v, SubOp::Subset, false),
+            "c=" | "color=" => color_filter(&v, SubOp::Exact, false),
+            "c!" | "color!" => color_filter(&v, SubOp::Exclude, false),
             // Upstream bare ci: = "AT MOST these colours" (subset); proven
             // against golden: ci:w 8059==ci<=w, ci:gu 13276==ci<=gu,
             // ci:bant 19419==ci<=bant (all within 0.4%). ci> stays the
             // contains-all operator (tests.sh ci>=gw contract).
-            "ci" | "identity" | "coloridentity" => {
-                color_filter_eq(&v, SubOp::Subset, ColorSpace::Identity, EqPrefix::Reject)
-            }
-            "ci>" | "identity>" => {
-                color_filter_eq(&v, SubOp::Include, ColorSpace::Identity, EqPrefix::Strip)
-            }
-            "ci<" | "identity<" => color_filter(&v, SubOp::Subset, ColorSpace::Identity),
-            "ci=" | "identity=" => color_filter(&v, SubOp::Exact, ColorSpace::Identity),
-            "ci!" | "identity!" => color_filter(&v, SubOp::Exclude, ColorSpace::Identity),
+            "ci" | "identity" | "coloridentity" => color_filter_eq(&v, SubOp::Subset, true, true),
+            "ci>" | "identity>" => color_filter_eq(&v, SubOp::Include, true, false),
+            "ci<" | "identity<" => color_filter(&v, SubOp::Subset, true),
+            "ci=" | "identity=" => color_filter(&v, SubOp::Exact, true),
+            "ci!" | "identity!" => color_filter(&v, SubOp::Exclude, true),
             "t" | "type" | "typekind" | "ot" | "oracletype" => {
                 if let Some(pat) = regex_value(&v) {
                     Node::Filter(Filter::Regex { field: 2, pat })
