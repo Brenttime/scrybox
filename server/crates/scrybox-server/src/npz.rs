@@ -733,7 +733,7 @@ mod tests {
         let good = npy_v2("<f4", "(1,)", &1.0f32.to_le_bytes(), None);
         assert!(parse_npy(&good).is_ok(), "v2 fixture must parse");
         // Header-length field itself cut off (< 12-byte v2 preamble).
-        let mut short_preamble = good.clone();
+        let mut short_preamble = good;
         short_preamble.truncate(10);
         assert_eq!(
             parse_npy(&short_preamble).unwrap_err(),
@@ -749,7 +749,7 @@ mod tests {
             Ok(Npy {
                 data: NpyData::F32(v),
                 ..
-            }) => assert_eq!(v, [] as [f32; 0]),
+            }) => assert_eq!(v, Vec::<f32>::new()),
             other => panic!("bad bodyless v2: {other:?}"),
         }
         // v1 preamble cut mid-length-field is still the not-npy/truncation guard.
@@ -774,7 +774,7 @@ mod tests {
     fn split_digits_shapes() {
         assert_eq!(split_digits("109711, 128, "), vec![109_711usize, 128]);
         assert_eq!(split_digits("(4,)"), vec![4]);
-        assert_eq!(split_digits(""), [] as [usize; 0]);
+        assert_eq!(split_digits(""), Vec::<usize>::new());
     }
 
     #[test]
