@@ -1,8 +1,5 @@
 //! Parser parity tests (moved verbatim from the pre-split `query.rs`).
-//! The whole file is test-only: `query/mod.rs` mounts it as
-//! `#[cfg(test)] mod tests;` (the attribute below is the same gate,
-//! restated so tooling can see nothing below it is production code).
-#[cfg(test)]
+//! Test-only: `query/mod.rs` mounts this file as `#[cfg(test)] mod tests;`.
 use super::*;
 use crate::query::lexer::{tokenize_dialect, Tok};
 

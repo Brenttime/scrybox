@@ -11,7 +11,7 @@ use crate::query::color::{color_filter, color_filter_eq, color_nickname};
 use crate::query::fields::{
     bare_field_atom, cmp_filter, cn_atom, cross_cmp_atom, format_index, mana_brace_spec, mana_spec,
     parse_devotion, parse_mana_req, parse_produces, price_cmp_or_exists, rarity_letter,
-    regex_value, split_op, tilde_pattern,
+    rarity_order_node, regex_value, split_op, tilde_pattern,
 };
 use crate::query::lexer::{
     split_color_op_atom, split_key_val, split_num_op_atom, strip_quotes, tokenize, Tok,
@@ -336,7 +336,7 @@ impl Parser {
                 && !i.contains('(')
                 && !i.contains('"')
                 && !i.contains('|')
-                && !i.starts_with('\u{7b}')
+                && !i.starts_with('{')
                 && !i.contains(['>', '<', '!', '~'])
                 && i != "c";
             if quoted_exact {
@@ -730,9 +730,7 @@ fn text_key_filter(k: &str, value: &str) -> Option<Node> {
             }
         }
         "m" | "mana" | "mana_cost" | "cost" => {
-            // '\u{7b}' == the mana-symbol opening brace (the escaped char
-            // form keeps scripts/rust_lint.py's brace-depth counter balanced).
-            if v.contains('\u{7b}') {
+            if v.contains('{') {
                 // brace specs ride the literal-symbol model (wave-4)
                 if let Some(f) = mana_brace_spec(&v) {
                     return Some(Node::Filter(f));
@@ -843,26 +841,7 @@ fn cheap_price_kind(v: &str) -> u8 {
 fn rarity_key_filter(v: &str) -> Node {
     let (op, rest) = split_op(v);
     match rarity_letter(rest) {
-        Some(r) => {
-            let ranks: Vec<u8> = match op {
-                Cmp::Gt => (r + 1..=6).collect(),
-                Cmp::Ge => (r..=6).collect(),
-                Cmp::Lt => (0..r).collect(),
-                Cmp::Le => (0..=r).collect(),
-                Cmp::Ne => (0..=6).filter(|&x| x != r).collect(),
-                Cmp::Eq => vec![r],
-            };
-            if ranks.len() == 1 {
-                Node::Filter(Filter::Rarity(ranks[0]))
-            } else {
-                Node::Or(
-                    ranks
-                        .into_iter()
-                        .map(|x| Node::Filter(Filter::Rarity(x)))
-                        .collect(),
-                )
-            }
-        }
+        Some(r) => rarity_order_node(op, r),
         None => {
             // upstream drops the term with a warning; 400 only
             // when EVERY term is dropped (probed live 2026-10-26)

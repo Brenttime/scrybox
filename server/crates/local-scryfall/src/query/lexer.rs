@@ -207,8 +207,6 @@ impl<'a> Lexer<'a> {
     fn flush_at(&mut self, end: usize) {
         if self.started {
             self.spans.push((self.start, end));
-        }
-        if self.started {
             self.toks.push(Tok::Word(WordTok {
                 text: std::mem::take(&mut self.cur),
                 first_quoted: std::mem::take(&mut self.first_quoted),
