@@ -2617,7 +2617,12 @@ mod stream_build {
         raw.push(b']');
         let gz = one_shot_gzip(&raw);
         let etag = body_etag(&raw);
-        let e = cache.put_encoded("k1".to_string(), 5i64, gz.clone(), etag.clone(), raw.len(), Some(9), Duration::from_millis(10));
+        let e = cache.put_encoded(
+            "k1".to_string(),
+            5i64,
+            EncodedBody { gz: gz.clone(), etag: etag.clone(), raw_len: raw.len() },
+            StoreMeta { total: Some(9), cost: Duration::from_millis(10) },
+        );
         assert!(e.raw.is_none(), "streamed large entry must not keep raw");
         assert_eq!(e.raw_len, raw.len());
         assert_eq!(e.etag, etag);
@@ -2629,7 +2634,12 @@ mod stream_build {
         // LRU budget accounting sees the gz bytes: budget for exactly one
         // entry ⇒ the second evicts the first.
         cache.max_bytes.store(gz.len() as u64 + 64, Ordering::Relaxed);
-        let _e2 = cache.put_encoded("k2".to_string(), 5i64, gz.clone(), etag.clone(), raw.len(), None, Duration::from_millis(10));
+        let _e2 = cache.put_encoded(
+            "k2".to_string(),
+            5i64,
+            EncodedBody { gz: gz.clone(), etag: etag.clone(), raw_len: raw.len() },
+            StoreMeta { total: None, cost: Duration::from_millis(10) },
+        );
         let inner = cache.inner.guard();
         assert!(!inner.entries.contains_key("k1"), "gz bytes must count toward eviction");
         assert!(inner.entries.contains_key("k2"));
