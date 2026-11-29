@@ -9,26 +9,28 @@ use crate::query::ast::{
 };
 use crate::query::color::{color_filter, color_filter_eq, color_nickname};
 use crate::query::fields::{
-    bare_field_atom, cn_atom, cmp_filter, cross_cmp_atom, format_index, mana_brace_spec,
-    mana_spec, parse_devotion, parse_mana_req, parse_produces, price_cmp_or_exists, rarity_letter,
-    regex_value, split_op, tilde_pattern,
+    bare_field_atom, cn_atom, cmp_filter, cross_cmp_atom, format_index, mana_brace_spec, mana_spec,
+    parse_devotion, parse_mana_req, parse_produces, price_cmp_or_exists, rarity_letter,
+    rarity_order_node, regex_value, split_op, tilde_pattern,
 };
 use crate::query::lexer::{
-    split_color_op_atom, split_key_val, split_num_op_atom, strip_quotes, tokenize, Tok, WordTok,
+    split_color_op_atom, split_key_val, split_num_op_atom, strip_quotes, tokenize, Tok,
 };
 use crate::query::strict::split_atom;
+use std::collections::HashSet;
+use std::hash::BuildHasher;
 
 pub(super) struct Parser {
     toks: Vec<Tok>,
     pos: usize,
     warnings: Vec<String>,
-    /// true right after a keyword:/kw: atom was DROPPED as unknown; the next
+    /// true right after a `keyword:`/`kw:` atom was DROPPED as unknown; the next
     /// bare-word atom is the split residual and takes the strict path.
     kw_residual: bool,
     /// closed keyword-enum set (full lowercased phrases) from the live index.
-    /// None = offline/test parse(): keyword values fall through to the legacy
+    /// None = offline/test `parse()`: keyword values fall through to the legacy
     /// eval-side heuristics instead of parse-time drop semantics.
-    kwenum: Option<std::collections::HashSet<String>>,
+    kwenum: Option<HashSet<String>>,
     /// Scrybox dialect: strict grammar, atoms instead of filters.
     strict: bool,
     /// token byte spans (adjacency of `-` and `(` in the strict dialect)
@@ -37,13 +39,58 @@ pub(super) struct Parser {
     error: Option<SyntaxError>,
 }
 
+/// Whether a token fragment arrived wrapped in double quotes (atom start or
+/// filter value — the two sites keep their own meaning, the flag is shared).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quoted {
+    Yes,
+    No,
+}
+
+impl From<bool> for Quoted {
+    fn from(quoted: bool) -> Self {
+        if quoted {
+            Self::Yes
+        } else {
+            Self::No
+        }
+    }
+}
+
+/// Whether the atom being built is the residual word of a dropped `kw:` term
+/// (it then takes the strict TextKw path instead of the generic text path).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KwResidual {
+    Previous,
+    Fresh,
+}
+
+impl From<bool> for KwResidual {
+    fn from(residual: bool) -> Self {
+        if residual {
+            Self::Previous
+        } else {
+            Self::Fresh
+        }
+    }
+}
+
 impl Parser {
-    /// Fresh parser over a token stream (empty spans/warnings, no error).
-    pub(super) fn new(
+    /// Lenient-dialect parser over a token stream (no spans, no keyword enum).
+    pub(super) fn new(toks: Vec<Tok>) -> Self {
+        Self::with_state(toks, Vec::new(), false, None)
+    }
+
+    /// Strict (Scrybox dialect) parser over tokens plus their byte spans.
+    pub(super) fn new_strict(toks: Vec<Tok>, spans: Vec<(usize, usize)>) -> Self {
+        Self::with_state(toks, spans, true, None)
+    }
+
+    fn with_state(
         toks: Vec<Tok>,
         spans: Vec<(usize, usize)>,
         strict: bool,
-        kwenum: Option<std::collections::HashSet<String>>,
+        kwenum: Option<HashSet<String>>,
     ) -> Self {
         Self {
             toks,
@@ -59,8 +106,11 @@ impl Parser {
 
     /// Strict-dialect entry: run the boolean grammar over the whole stream
     /// and surface the first syntax error (unbalanced parens included).
-    pub(super) fn run_strict(toks: Vec<Tok>, spans: Vec<(usize, usize)>) -> Result<Node, SyntaxError> {
-        let mut p = Parser::new(toks, spans, true, None);
+    pub(super) fn run_strict(
+        toks: Vec<Tok>,
+        spans: Vec<(usize, usize)>,
+    ) -> Result<Node, SyntaxError> {
+        let mut p = Parser::new_strict(toks, spans);
         let ast = p.parse_or();
         if p.error.is_none() && p.pos < p.toks.len() {
             p.fail("Unbalanced parenthesis");
@@ -135,15 +185,8 @@ impl Parser {
                     }
                     if w.text.eq_ignore_ascii_case("and") {
                         self.next();
-                        if self.strict {
-                            let dangling = match self.peek() {
-                                None | Some(Tok::RParen) => true,
-                                Some(Tok::Word(n)) => !n.first_quoted && n.text.eq_ignore_ascii_case("or"),
-                                _ => false,
-                            };
-                            if parts.is_empty() || dangling {
-                                return self.fail("\"and\" needs a term on both sides");
-                            }
+                        if self.and_is_dangling(parts.is_empty()) {
+                            return self.fail("\"and\" needs a term on both sides");
                         }
                         continue;
                     }
@@ -169,6 +212,24 @@ impl Parser {
         }
     }
 
+    /// Strict dialect: an `and` with nothing (or a bare `or`) after it is a
+    /// syntax error; `parts_empty` covers the leading-`and` case.
+    fn and_is_dangling(&self, parts_empty: bool) -> bool {
+        if !self.strict {
+            return false;
+        }
+        parts_empty || self.and_tail_is_missing()
+    }
+
+    /// True when the token after a consumed `and` cannot start a term.
+    fn and_tail_is_missing(&self) -> bool {
+        match self.peek() {
+            None | Some(Tok::RParen) => true,
+            Some(Tok::Word(n)) => !n.first_quoted && n.text.eq_ignore_ascii_case("or"),
+            _ => false,
+        }
+    }
+
     fn peek_word_at(&self, pos: usize) -> Option<(String, bool)> {
         match self.toks.get(pos) {
             Some(Tok::Word(w)) => Some((w.text.clone(), w.first_quoted)),
@@ -179,85 +240,14 @@ impl Parser {
     fn parse_unary(&mut self) -> Node {
         // consume any pending keyword-residual flag; only a bare word at the
         // END of this atom (the tail below) inherits the strict path.
-        let kw_res = std::mem::take(&mut self.kw_residual);
+        let kw_res = KwResidual::from(std::mem::take(&mut self.kw_residual));
         if let Some((text, false)) = self.peek_word() {
             let lower = text.to_lowercase();
             if lower == "not" || lower == "!" || lower == "-" {
-                // Scryfall rejects negating include:; drop it with a warning
-                // instead of evaluating Not(All) => empty universe.
-                if let Some((next, false)) = self.peek_word_at(self.pos + 1) {
-                    if next.to_lowercase().starts_with("include:") {
-                        self.warnings
-                            .push("include: cannot be negated (ignored)".to_string());
-                        self.next();
-                        self.next();
-                        return Node::All;
-                    }
-                }
-                self.next();
-                // A lone `!` immediately before a group: upstream has no
-                // `!(` syntax — hard parse error 400 even with valid
-                // neighbours (golden row `!(t:creature) c:m`; the tokenizer
-                // splits `!(` into Word("!") + LParen, so the lone-'!'
-                // branch below is where the pattern actually shows up).
-                if lower == "!" && matches!(self.peek(), Some(Tok::LParen)) {
-                    return Node::Filter(Filter::Fatal400(
-                        "search syntax error: unexpected '!' before '('".into(),
-                    ));
-                }
-                return Node::Not(Box::new(self.parse_unary()));
+                return self.negation_atom(&lower);
             }
-            if (lower.starts_with('!') || lower.starts_with('-'))
-                && lower.len() > 1
-                && !lower[1..].starts_with(|c: char| c.is_ascii_digit())
-            {
-                let inner = lower[1..].to_string();
-                if inner.to_lowercase().starts_with("include:") {
-                    self.warnings
-                        .push("include: cannot be negated (ignored)".to_string());
-                    self.next();
-                    return Node::All;
-                }
-                self.next();
-                if lower.starts_with('!') {
-                    // Scryfall: `!word` and `!"a phrase"` are EXACT-NAME
-                    // searches, not negation. Filter negation keeps its shape
-                    // (`!t:creature`, `!c:mono`, `!{W}`, `!(a or b)`) and stays
-                    // on the Not() path below.
-                    let i = inner.trim();
-                    let quoted_exact = i.len() >= 2 && i.starts_with('"') && i.ends_with('"');
-                    let bare_exact = !i.is_empty()
-                        && !quoted_exact
-                        && !i.contains(':')
-                        && !i.contains('(')
-                        && !i.contains('"')
-                        && !i.contains('|')
-                        && !i.starts_with('{')
-                        && !i.contains(|c| matches!(c, '>' | '<' | '!' | '~'))
-                        && i != "c";
-                    if quoted_exact {
-                        return Node::Filter(Filter::NameExact(
-                            i.trim_matches('"').trim().to_string(),
-                        ));
-                    }
-                    if bare_exact {
-                        return Node::Filter(Filter::NameExact(i.to_string()));
-                    }
-                }
-                // upstream has no `!(` group-negation syntax — hard parse
-                // error 400 even when other terms are valid (golden row
-                // `!(t:creature) c:m` -> 400). The tokenizer splits `!(`
-                // into Word("!") + LParen, so the pattern is an empty
-                // inner followed by an LParen token; the whole-text form
-                // (inner itself starting with '(') is covered too.
-                if inner.trim().starts_with('(')
-                    || (inner.trim().is_empty() && matches!(self.peek(), Some(Tok::LParen)))
-                {
-                    return Node::Filter(Filter::Fatal400(
-                        "search syntax error: unexpected '!' before '('".into(),
-                    ));
-                }
-                return Node::Not(Box::new(self.atom_to_node(inner, false, kw_res)));
+            if let Some(node) = self.prefixed_atom(&lower, kw_res) {
+                return node;
             }
         }
         match self.next() {
@@ -269,9 +259,100 @@ impl Parser {
                 n
             }
             Some(Tok::RParen) => Node::All,
-            Some(Tok::Word(w)) => self.atom_to_node(w.text, w.first_quoted, kw_res),
+            Some(Tok::Word(w)) => self.atom_to_node(&w.text, Quoted::from(w.first_quoted), kw_res),
             None => Node::All,
         }
+    }
+
+    /// `not` / `!` / `-` prefix: handles the negated-`include:` drop, the
+    /// `!(` fatal and the recursive `Not(...)` tail.
+    fn negation_atom(&mut self, lower: &str) -> Node {
+        // Scryfall rejects negating include:; drop it with a warning
+        // instead of evaluating Not(All) => empty universe.
+        if let Some((next, false)) = self.peek_word_at(self.pos + 1) {
+            if next.to_lowercase().starts_with("include:") {
+                self.warnings
+                    .push("include: cannot be negated (ignored)".to_string());
+                self.next();
+                self.next();
+                return Node::All;
+            }
+        }
+        self.next();
+        // A lone `!` immediately before a group: upstream has no
+        // `!(` syntax — hard parse error 400 even with valid
+        // neighbours (golden row `!(t:creature) c:m`; the tokenizer
+        // splits `!(` into Word("!") + LParen, so the lone-'!'
+        // branch below is where the pattern actually shows up).
+        if lower == "!" && matches!(self.peek(), Some(Tok::LParen)) {
+            return Node::Filter(Filter::Fatal400(
+                "search syntax error: unexpected '!' before '('".into(),
+            ));
+        }
+        Node::Not(Box::new(self.parse_unary()))
+    }
+
+    /// `!word` / `-word` glued atoms: negated include:, exact-name `!`
+    /// searches, and the `!(` fatal. None when the atom is not `!`/`-`
+    /// prefixed (so the caller falls through to the generic paths).
+    fn prefixed_atom(&mut self, lower: &str, kw_res: KwResidual) -> Option<Node> {
+        let glued_negation = (lower.starts_with('!') || lower.starts_with('-'))
+            && lower.len() > 1
+            && !lower[1..].starts_with(|c: char| c.is_ascii_digit());
+        if !glued_negation {
+            return None;
+        }
+        let inner = lower[1..].to_string();
+        if inner.to_lowercase().starts_with("include:") {
+            self.warnings
+                .push("include: cannot be negated (ignored)".to_string());
+            self.next();
+            return Some(Node::All);
+        }
+        self.next();
+        if lower.starts_with('!') {
+            // Scryfall: `!word` and `!"a phrase"` are EXACT-NAME
+            // searches, not negation. Filter negation keeps its shape
+            // (`!t:creature`, `!c:mono`, `!{W}`, `!(a or b)`) and stays
+            // on the Not() path below.
+            let i = inner.trim();
+            let quoted_exact = i.len() >= 2 && i.starts_with('"') && i.ends_with('"');
+            let bare_exact = !i.is_empty()
+                && !quoted_exact
+                && !i.contains(':')
+                && !i.contains('(')
+                && !i.contains('"')
+                && !i.contains('|')
+                && !i.starts_with('{')
+                && !i.contains(['>', '<', '!', '~'])
+                && i != "c";
+            if quoted_exact {
+                return Some(Node::Filter(Filter::NameExact(
+                    i.trim_matches('"').trim().to_string(),
+                )));
+            }
+            if bare_exact {
+                return Some(Node::Filter(Filter::NameExact(i.to_string())));
+            }
+        }
+        // upstream has no `!(` group-negation syntax — hard parse
+        // error 400 even when other terms are valid (golden row
+        // `!(t:creature) c:m` -> 400). The tokenizer splits `!(`
+        // into Word("!") + LParen, so the pattern is an empty
+        // inner followed by an LParen token; the whole-text form
+        // (inner itself starting with '(') is covered too.
+        if inner.trim().starts_with('(')
+            || (inner.trim().is_empty() && matches!(self.peek(), Some(Tok::LParen)))
+        {
+            return Some(Node::Filter(Filter::Fatal400(
+                "search syntax error: unexpected '!' before '('".into(),
+            )));
+        }
+        Some(Node::Not(Box::new(self.atom_to_node(
+            &inner,
+            Quoted::No,
+            kw_res,
+        ))))
     }
 
     /// Scrybox-dialect unary: `( … )`, glued `-( … )`, or a surface atom.
@@ -308,9 +389,9 @@ impl Parser {
         }
     }
 
-    fn atom_to_node(&mut self, text: String, first_quoted: bool, kw_res: bool) -> Node {
-        if first_quoted {
-            return Node::Phrase(strip_quotes(&text).to_lowercase());
+    fn atom_to_node(&mut self, text: &str, first_quoted: Quoted, kw_res: KwResidual) -> Node {
+        if first_quoted == Quoted::Yes {
+            return Node::Phrase(strip_quotes(text).to_lowercase());
         }
         // `*` is Scryfall's match-everything term (pool = gated universe)
         if text == "*" {
@@ -322,8 +403,8 @@ impl Parser {
                 "search syntax error: unexpected '!' before '('".into(),
             ));
         }
-        if let Some((key, value, vq)) = split_key_val(&text) {
-            return self.build_filter(&key, &value, vq);
+        if let Some((key, value, vq)) = split_key_val(text) {
+            return self.build_filter(&key, &value, Quoted::from(vq));
         }
         // 'defense=N' (no colon): upstream has no defense operator (probed
         // 400 "Unknown keyword defense"); equality form is a dropped term.
@@ -338,13 +419,13 @@ impl Parser {
                 }
             }
         }
-        if let Some((field, v)) = split_num_op_atom(&text) {
+        if let Some((field, v)) = split_num_op_atom(text) {
             return cmp_filter(field, &v);
         }
-        if let Some((key, value)) = split_color_op_atom(&text) {
-            return self.build_filter(&key, &value, false);
+        if let Some((key, value)) = split_color_op_atom(text) {
+            return self.build_filter(&key, &value, Quoted::No);
         }
-        if let Some(node) = bare_field_atom(&text) {
+        if let Some(node) = bare_field_atom(text) {
             return node;
         }
         // Parity w7 (borrow A2): bare P/T wildcards are NAME-text searches
@@ -363,40 +444,251 @@ impl Parser {
             }
         }
         // no colon: single free word (or fuzzy token)
-        if kw_res {
+        if kw_res == KwResidual::Previous {
             return Node::TextKw(text.to_lowercase());
         }
         Node::Text(text.to_lowercase())
     }
 
-    fn build_filter(&mut self, key: &str, value: &str, quoted: bool) -> Node {
+    fn build_filter(&mut self, key: &str, value: &str, quoted: Quoted) -> Node {
         let k = key.to_lowercase();
-        let v = value.to_lowercase();
         // display-only keys Scryfall accepts and ignores for search purposes
-        match k.as_str() {
-            "order" | "sort" | "dir" | "direction" | "display" | "view" | "prefer"
-            | "formatdisplay" | "framefx" | "doublefaced" => return Node::All,
-            _ => {}
+        if is_display_only_key(&k) {
+            return Node::All;
+        }
+        // pure key families first (module-level helpers), then the arms that
+        // mutate parser state (warnings / keyword enum / kw-residual flag).
+        if let Some(node) = color_key_filter(&k, value) {
+            return node;
+        }
+        if let Some(node) = text_key_filter(&k, value) {
+            return node;
+        }
+        if let Some(node) = numeric_key_filter(&k, value) {
+            return node;
+        }
+        if let Some(node) = meta_key_filter(&k, value) {
+            return node;
         }
         match k.as_str() {
-            // Only the BARE colon ops reject an '='-prefixed value (upstream
-            // `c:=w` -> "Unknown color ="); operator-suffixed keys (c>, ci>=
-            // atom form) receive '=' as a split artifact of the operator and
-            // must strip it — tests.sh `ci>=gw` contract (include semantics).
-            "c" | "color" => color_filter_eq(&v, SubOp::Include, false, true),
-            "c>" | "color>" => color_filter_eq(&v, SubOp::Include, false, false),
-            "c<" | "color<" => color_filter(&v, SubOp::Subset, false),
-            "c=" | "color=" => color_filter(&v, SubOp::Exact, false),
-            "c!" | "color!" => color_filter(&v, SubOp::Exclude, false),
-            // Upstream bare ci: = "AT MOST these colours" (subset); proven
-            // against golden: ci:w 8059==ci<=w, ci:gu 13276==ci<=gu,
-            // ci:bant 19419==ci<=bant (all within 0.4%). ci> stays the
-            // contains-all operator (tests.sh ci>=gw contract).
-            "ci" | "identity" | "coloridentity" => color_filter_eq(&v, SubOp::Subset, true, true),
-            "ci>" | "identity>" => color_filter_eq(&v, SubOp::Include, true, false),
-            "ci<" | "identity<" => color_filter(&v, SubOp::Subset, true),
-            "ci=" | "identity=" => color_filter(&v, SubOp::Exact, true),
-            "ci!" | "identity!" => color_filter(&v, SubOp::Exclude, true),
+            "f" | "format" | "legal" => self.format_filter(value),
+            // upstream has no 'k' operator (probed: k:flying 400 "Unknown
+            // keyword k"); kw: and keyword: are the real keyword ops and
+            // share the same value space (kw:flying == keyword:flying 3291).
+            "k" => Node::Filter(Filter::Ignored("unknown keyword \"k\"".into())),
+            "keyword" | "kw" => self.keyword_filter(value),
+            // include: — Scryfall's visibility broadener (include:extras pulls
+            // tokens/art sheets/funny variants into results). Our search path
+            // applies no visibility gate to printings, so the faithful
+            // equivalent is a NEUTRAL term: no filtering, no bogus warning.
+            // Queries WITHOUT include: are untouched (the battery depends on
+            // byte-identical behavior); previously `include:` fell through to
+            // "unknown filter key" + text search => 0 results.
+            "include" => {
+                const KNOWN: [&str; 10] = [
+                    "extras",
+                    "all",
+                    "legacy",
+                    "shadow",
+                    "spotlight",
+                    "future",
+                    "spoiled",
+                    "nonlegal",
+                    "hasboostercrypto",
+                    "hascontentwarnings",
+                ];
+                let v = value.to_lowercase();
+                if !KNOWN.contains(&v.as_str()) {
+                    self.warnings
+                        .push(format!("unknown include: value '{value}' (ignored)"));
+                }
+                Node::Filter(Filter::IncludeVal(v))
+            }
+            "banned" | "ban" => {
+                let v = value.to_lowercase();
+                match format_index(&v) {
+                    Some(i) => Node::Filter(Filter::Banned(i)),
+                    // banned:<block code> form (banned:vk) — treat as
+                    // block-banned: Scryfall has no such thing; warn+0
+                    None => {
+                        self.warnings.push(format!("unknown format: {v}"));
+                        Node::Filter(Filter::Warn0(format!("unknown banned format '{v}'")))
+                    }
+                }
+            }
+            "restricted" | "limit" | "limits" => {
+                let v = value.to_lowercase();
+                match format_index(&v) {
+                    Some(i) => Node::Filter(Filter::Restricted(i)),
+                    None => {
+                        self.warnings.push(format!("unknown format: {v}"));
+                        Node::Filter(Filter::Warn0(format!(
+                            "unknown restricted format '{v}'"
+                        )))
+                    }
+                }
+            }
+            "cube" | "cubed" | "cubedby" => {
+                self.warnings
+                    .push(format!("unknown filter key '{key}:' (cube data offline)"));
+                Node::Filter(Filter::Warn0(
+                    "cube: filters unsupported offline".to_string(),
+                ))
+            }
+            "new" => self.new_kind_filter(value),
+            _ => {
+                self.warnings
+                    .push(format!("unknown filter key '{key}:' (searched as text)"));
+                let v = value.to_lowercase();
+                if quoted == Quoted::Yes || v.contains(' ') {
+                    Node::Phrase(v)
+                } else {
+                    Node::Text(v)
+                }
+            }
+        }
+    }
+
+    /// `f:`/`format:`/`legal:` — formats upstream knows but we carry no
+    /// legality bits for must stay 200-with-warning; genuinely unknown
+    /// values are dropped terms (probed: legal:competit 400 came with the
+    /// "invalid expression ignored" warning = all-terms rule).
+    fn format_filter(&mut self, value: &str) -> Node {
+        let v = value.to_lowercase();
+        match format_index(&v) {
+            Some(i) => Node::Filter(Filter::Format(i)),
+            None if matches!(v.as_str(), "custom" | "historicbrawl" | "duelcommander") => {
+                self.warnings
+                    .push(format!("unsupported format '{v}' (0 results)"));
+                Node::Filter(Filter::Warn0(format!("unsupported format '{v}'")))
+            }
+            None => Node::Filter(Filter::Ignored(format!("unknown format: {v}"))),
+        }
+    }
+
+    /// `kw:`/`keyword:` — closed value space (probed live 2026-10-26):
+    /// non-keyword words are dropped as invalid expressions ("Unknown
+    /// keyword draw"), NOT a whole-query reject; single-term junk 400s
+    /// only via the all-terms-ignored rule. Mirrors every
+    /// theirs_json _status=400 keyword row in the gambit cache.
+    fn keyword_filter(&mut self, value: &str) -> Node {
+        let v = value.to_lowercase();
+        const KW_JUNK: &[&str] = &[
+            "draw",
+            "counter",
+            "tap",
+            "each",
+            "target",
+            "forest",
+            "cannot",
+            "end",
+            "exile",
+            "destroy",
+            "sacrifice",
+            "angel",
+            "demon",
+            "dragon",
+            "upkeep",
+            "checkland",
+            "bounceland",
+        ];
+        if KW_JUNK.contains(&v.as_str()) {
+            self.kw_residual = true;
+            return Node::Filter(Filter::Ignored(format!("unknown keyword \"{v}\"")));
+        }
+        if let Some(en) = &self.kwenum {
+            if en.contains(v.as_str()) {
+                return Node::Filter(Filter::Keyword(v));
+            }
+            // NOTE parity w5: word-prefix matching against multi-word
+            // enum phrases (keyword:Tempting→"Tempting offer") was
+            // tried and REVERTED: the bulk keywords[] blob contains
+            // ~600 acorn/junk phrases ("death gigas", "job select")
+            // beyond upstream's real enum, so prefix hits poison the
+            // OR (keyword family 21→38 DRIFT). Left as drop-with-
+            // warning exactly as before; multi-word rows stay on the
+            // trailing bare-word path which lands on theirs totals.
+            // unknown value: upstream drops the keyword term (the
+            // all-terms-ignored rule turns the empty case into 400).
+            // Quoted multi-word values ("level up") that miss the
+            // enum are junk too; unquoted multi-word values never
+            // reach here (the tokenizer splits them, so the residual
+            // words arrive as independent text atoms).
+            self.kw_residual = true;
+            return Node::Filter(Filter::Ignored(format!("unknown keyword \"{v}\"")));
+        }
+        Node::Filter(Filter::Keyword(v))
+    }
+
+    /// `new:` sub-kind bitmask; unknown values warn and fold to 0.
+    fn new_kind_filter(&mut self, value: &str) -> Node {
+        let v = value.to_lowercase();
+        let m = match v.as_str() {
+            "art" => crate::index::NEW_ART,
+            "artist" => crate::index::NEW_ARTIST,
+            "flavor" | "flavortext" => crate::index::NEW_FLAVOR,
+            "frame" => crate::index::NEW_FRAME,
+            "rarity" => crate::index::NEW_RARITY,
+            "language" | "lang" => crate::index::NEW_LANGUAGE,
+            "preview" => crate::index::NEW_PREVIEW,
+            _ => {
+                self.warnings.push(format!("unknown new: value '{v}'"));
+                0
+            }
+        };
+        Node::Filter(Filter::NewKind(m))
+    }
+}
+
+/// Keys Scryfall accepts for presentation only; they never filter.
+fn is_display_only_key(k: &str) -> bool {
+    matches!(
+        k,
+        "order"
+            | "sort"
+            | "dir"
+            | "direction"
+            | "display"
+            | "view"
+            | "prefer"
+            | "formatdisplay"
+            | "framefx"
+            | "doublefaced"
+    )
+}
+
+/// Colour and colour-identity keys.
+///
+/// Only the BARE colon ops reject an '='-prefixed value (upstream `c:=w` ->
+/// "Unknown color ="); operator-suffixed keys (c>, ci>= atom form) receive
+/// '=' as a split artifact of the operator and must strip it — tests.sh
+/// `ci>=gw` contract (include semantics).
+fn color_key_filter(k: &str, value: &str) -> Option<Node> {
+    let v = value.to_lowercase();
+    let node = match k {
+        "c" | "color" => color_filter_eq(&v, SubOp::Include, false, true),
+        "c>" | "color>" => color_filter_eq(&v, SubOp::Include, false, false),
+        "c<" | "color<" => color_filter(&v, SubOp::Subset, false),
+        "c=" | "color=" => color_filter(&v, SubOp::Exact, false),
+        "c!" | "color!" => color_filter(&v, SubOp::Exclude, false),
+        // Upstream bare ci: = "AT MOST these colours" (subset); proven
+        // against golden: ci:w 8059==ci<=w, ci:gu 13276==ci<=gu,
+        // ci:bant 19419==ci<=bant (all within 0.4%). ci> stays the
+        // contains-all operator (tests.sh ci>=gw contract).
+        "ci" | "identity" | "coloridentity" => color_filter_eq(&v, SubOp::Subset, true, true),
+        "ci>" | "identity>" => color_filter_eq(&v, SubOp::Include, true, false),
+        "ci<" | "identity<" => color_filter(&v, SubOp::Subset, true),
+        "ci=" | "identity=" => color_filter(&v, SubOp::Exact, true),
+        "ci!" | "identity!" => color_filter(&v, SubOp::Exclude, true),
+        _ => return None,
+    };
+    Some(node)
+}
+
+/// Type / name / text-search keys.
+fn text_key_filter(k: &str, value: &str) -> Option<Node> {
+    let v = value.to_lowercase();
+    match k {
             "t" | "type" | "typekind" | "ot" | "oracletype" => {
                 if let Some(pat) = regex_value(&v) {
                     Node::Filter(Filter::Regex { field: 2, pat })
@@ -426,7 +718,7 @@ impl Parser {
                 if v.contains('{') {
                     // brace specs ride the literal-symbol model (wave-4)
                     if let Some(f) = mana_brace_spec(&v) {
-                        return Node::Filter(f);
+                        return Some(Node::Filter(f));
                     }
                 }
                 match mana_spec(&v) {
@@ -446,6 +738,14 @@ impl Parser {
             "art" | "atag" | "arttag" => Node::Filter(Filter::ArtTag(v)),
             "artists" | "illustrators" => cmp_filter(NumField::Artists, &v),
             "illustrations" => cmp_filter(NumField::Illustrations, &v),
+            _ => return None,
+    }
+}
+
+/// Numeric, price, count and collector-number keys.
+fn numeric_key_filter(k: &str, value: &str) -> Option<Node> {
+    let v = value.to_lowercase();
+    match k {
             "cmc" | "mv" | "convertedmana" | "converted" | "convertedmana>" | "cmc>"
             | "manavalue" | "manavalues" => {
                 match v.as_str() {
@@ -547,91 +847,23 @@ impl Parser {
                     }
                 }
             }
+            _ => return None,
+    }
+}
+
+/// Set, layout, identity, tag, enum and flag keys (no parser state needed).
+fn meta_key_filter(k: &str, value: &str) -> Option<Node> {
+    let v = value.to_lowercase();
+    match k {
             "s" | "set" | "e" | "expansion" | "setcode" => Node::Filter(Filter::Set(v)),
-            "f" | "format" | "legal" => match format_index(&v) {
-                Some(i) => Node::Filter(Filter::Format(i)),
-                None => {
-                    // formats upstream knows but we carry no legality bits for
-                    // must stay 200-with-warning; genuinely unknown values are
-                    // dropped terms (probed: legal:competit 400 came with the
-                    // "invalid expression ignored" warning = all-terms rule).
-                    if matches!(v.as_str(), "custom" | "historicbrawl" | "duelcommander") {
-                        self.warnings
-                            .push(format!("unsupported format '{v}' (0 results)"));
-                        Node::Filter(Filter::Warn0(format!("unsupported format '{v}'")))
-                    } else {
-                        Node::Filter(Filter::Ignored(format!("unknown format: {v}")))
-                    }
-                }
-            },
-            // upstream has no 'k' operator (probed: k:flying 400 "Unknown
-            // keyword k"); kw: and keyword: are the real keyword ops and
-            // share the same value space (kw:flying == keyword:flying 3291).
-            "k" => Node::Filter(Filter::Ignored("unknown keyword \"k\"".into())),
-            "keyword" | "kw" => {
-                // closed value space (probed live 2026-10-26): non-keyword
-                // words are dropped as invalid expressions ("Unknown keyword
-                // draw"), NOT a whole-query reject; single-term junk 400s
-                // only via the all-terms-ignored rule. Mirrors every
-                // theirs_json _status=400 keyword row in the gambit cache.
-                const KW_JUNK: &[&str] = &[
-                    "draw",
-                    "counter",
-                    "tap",
-                    "each",
-                    "target",
-                    "forest",
-                    "cannot",
-                    "end",
-                    "exile",
-                    "destroy",
-                    "sacrifice",
-                    "angel",
-                    "demon",
-                    "dragon",
-                    "upkeep",
-                    "checkland",
-                    "bounceland",
-                ];
-                if KW_JUNK.contains(&v.as_str()) {
-                    self.kw_residual = true;
-                    return Node::Filter(Filter::Ignored(format!(
-                        "unknown keyword \"{v}\""
-                    )));
-                }
-                if let Some(en) = &self.kwenum {
-                    if en.contains(v.as_str()) {
-                        return Node::Filter(Filter::Keyword(v));
-                    }
-                    // NOTE parity w5: word-prefix matching against multi-word
-                    // enum phrases (keyword:Tempting→"Tempting offer") was
-                    // tried and REVERTED: the bulk keywords[] blob contains
-                    // ~600 acorn/junk phrases ("death gigas", "job select")
-                    // beyond upstream's real enum, so prefix hits poison the
-                    // OR (keyword family 21→38 DRIFT). Left as drop-with-
-                    // warning exactly as before; multi-word rows stay on the
-                    // trailing bare-word path which lands on theirs totals.
-                    // unknown value: upstream drops the keyword term (the
-                    // all-terms-ignored rule turns the empty case into 400).
-                    // Quoted multi-word values ("level up") that miss the
-                    // enum are junk too; unquoted multi-word values never
-                    // reach here (the tokenizer splits them, so the residual
-                    // words arrive as independent text atoms).
-                    self.kw_residual = true;
-                    return Node::Filter(Filter::Ignored(format!(
-                        "unknown keyword \"{v}\""
-                    )));
-                }
-                Node::Filter(Filter::Keyword(v))
-            }
             "is" => {
                 // upstream supports neither is:legendary nor is:basic: the
                 // term is ignored with a warning and the query answers with
                 // the remaining terms (probed live 2026-10-26).
                 if v == "legendary" || v == "basic" {
-                    return Node::Filter(Filter::Ignored(format!(
+                    return Some(Node::Filter(Filter::Ignored(format!(
                         "checking if cards are \"{v}\" is not supported"
-                    )));
+                    ))));
                 }
                 Node::Filter(Filter::Is(v))
             }
@@ -675,41 +907,15 @@ impl Parser {
                         && norm.chars().all(|c| matches!(c, 'w' | 'u' | 'b' | 'r' | 'g')))
                     || color_nickname(&norm).is_some();
                 if !valid {
-                    return Node::Filter(Filter::Ignored(format!(
+                    return Some(Node::Filter(Filter::Ignored(format!(
                         "\"{norm}\" is not a valid id value"
-                    )));
+                    ))));
                 }
                 Node::Filter(Filter::Id(iv))
             }
             "cardid" => Node::Filter(Filter::Id(format!("\u{0}cardid:{value}"))),
             // card-level tags need the live tagger API -> helpful warning, 0 results
             "tag" | "card-tag" | "card_tag" => Node::Filter(Filter::CardTag(value.to_lowercase())),
-            // include: — Scryfall's visibility broadener (include:extras pulls
-            // tokens/art sheets/funny variants into results). Our search path
-            // applies no visibility gate to printings, so the faithful
-            // equivalent is a NEUTRAL term: no filtering, no bogus warning.
-            // Queries WITHOUT include: are untouched (the battery depends on
-            // byte-identical behavior); previously `include:` fell through to
-            // "unknown filter key" + text search => 0 results.
-            "include" => {
-                const KNOWN: [&str; 10] = [
-                    "extras",
-                    "all",
-                    "legacy",
-                    "shadow",
-                    "spotlight",
-                    "future",
-                    "spoiled",
-                    "nonlegal",
-                    "hasboostercrypto",
-                    "hascontentwarnings",
-                ];
-                if !KNOWN.contains(&v.as_str()) {
-                    self.warnings
-                        .push(format!("unknown include: value '{value}' (ignored)"));
-                }
-                Node::Filter(Filter::IncludeVal(v))
-            }
             // ---- parity keys (Oct 2026) ----
             "unique" | "uniqueness" => match v.as_str() {
                 "prints" | "printings" => Node::Filter(Filter::Unique(1)),
@@ -733,24 +939,6 @@ impl Parser {
             }
             "b" | "block" | "blocking" => Node::Filter(Filter::Block(v)),
             "g" | "group" | "grouping" | "groups" => Node::Filter(Filter::Group(v)),
-            "banned" | "ban" => match format_index(&v) {
-                Some(i) => Node::Filter(Filter::Banned(i)),
-                // banned:<block code> form (banned:vk) — treat as block-banned:
-                // Scryfall has no such thing; warn+0
-                None => {
-                    self.warnings.push(format!("unknown format: {v}"));
-                    Node::Filter(Filter::Warn0(format!("unknown banned format '{v}'")))
-                }
-            },
-            "restricted" | "limit" | "limits" => match format_index(&v) {
-                Some(i) => Node::Filter(Filter::Restricted(i)),
-                None => {
-                    self.warnings.push(format!("unknown format: {v}"));
-                    Node::Filter(Filter::Warn0(format!(
-                        "unknown restricted format '{v}'"
-                    )))
-                }
-            },
             "wm" | "watermark" => Node::Filter(Filter::Watermark(v)),
             "has" => match v.as_str() {
                 "watermark" => Node::Filter(Filter::HasField(HAS_WATERMARK)),
@@ -803,11 +991,6 @@ impl Parser {
             "produces" | "produce" | "producing" => {
                 Node::Filter(Filter::Produces(parse_produces(&v)))
             }
-            "cube" | "cubed" | "cubedby" => {
-                self.warnings
-                    .push(format!("unknown filter key '{key}:' (cube data offline)"));
-                Node::Filter(Filter::Warn0(format!("cube: filters unsupported offline")))
-            }
             "not" => {
                 // not:legal:<fmt> — upstream's parser rejects `not:legal`
                 // wholesale ("Invalid expression ... is not supported",
@@ -818,27 +1001,10 @@ impl Parser {
                 // row UNSUPPORTED.
                 if let Some(rest) = v.strip_prefix("legal:") {
                     if !rest.is_empty() {
-                        return Node::TextKw(rest.to_string());
+                        return Some(Node::TextKw(rest.to_string()));
                     }
                 }
                 Node::Filter(Filter::NotVal(v))
-            }
-            "new" => {
-                let m = match v.as_str() {
-                    "art" => crate::index::NEW_ART,
-                    "artist" => crate::index::NEW_ARTIST,
-                    "flavor" | "flavortext" => crate::index::NEW_FLAVOR,
-                    "frame" => crate::index::NEW_FRAME,
-                    "rarity" => crate::index::NEW_RARITY,
-                    "language" | "lang" => crate::index::NEW_LANGUAGE,
-                    "preview" => crate::index::NEW_PREVIEW,
-                    _ => {
-                        self.warnings
-                            .push(format!("unknown new: value '{v}'"));
-                        0
-                    }
-                };
-                Node::Filter(Filter::NewKind(m))
             }
             // upstream has NO 'released' operator (probed 2026-10-26: 400
             // "Unknown keyword released"; in combos the term is DROPPED:
@@ -852,7 +1018,7 @@ impl Parser {
             "fo" | "fulloracle" | "full_oracle" => Node::Filter(Filter::FullOracle(v)),
             "border" => Node::Filter(Filter::InField {
                 kind: 0,
-                value: v.replace('_', "").replace(' ', ""),
+                value: v.chars().filter(|c| *c != '_' && *c != ' ').collect(),
             }),
             "frame" => {
                 // upstream 400s unknown frame enums (frame:acorn, frame:dreamlit…)
@@ -885,36 +1051,28 @@ impl Parser {
                 Node::Filter(Filter::NameExact(v)),
                 Node::Filter(Filter::Is("commander".to_string())),
             ]),
-            _ => {
-                self.warnings.push(format!("unknown filter key '{key}:' (searched as text)"));
-                if quoted || v.contains(' ') {
-                    Node::Phrase(v)
-                } else {
-                    Node::Text(v)
-                }
-            }
-        }
+            _ => return None,
     }
 }
 
 /// Parse a query string into an AST (top-level AND of or-expressions).
 pub fn parse(q: &str) -> (Vec<Node>, Vec<String>) {
-    parse_with(q, None)
+    parse_with::<std::collections::hash_map::RandomState>(q, None)
 }
 
-/// `kw_enum` = Index::kw_enum (closed keyword phrase space). When present,
-/// kw:/keyword: values are validated at PARSE time the way Scryfall drops
+/// `kw_enum` = `Index::kw_enum` (closed keyword phrase space). When present,
+/// `kw:`/`keyword:` values are validated at PARSE time the way Scryfall drops
 /// invalid-expression terms: unknown value -> Filter::Ignored (pruned from
 /// AND/OR, 400 only via the all-terms-ignored rule). Proven against the
 /// golden keyword family: `keyword:Level Up` (unquoted tokenizer split) drops
 /// keyword:Level and answers the leftover word as text-search (333 = names
 /// containing "up"), and `keyword:Double` = 138 is the exact "Double"
 /// keyword, not the word-prefix union (288).
-pub fn parse_with(
+pub fn parse_with<S: BuildHasher>(
     q: &str,
-    kw_enum: Option<&std::collections::HashSet<String>>,
+    kw_enum: Option<&HashSet<String, S>>,
 ) -> (Vec<Node>, Vec<String>) {
-    let mut p = Parser::new(tokenize(q), Vec::new(), false, kw_enum.cloned());
+    let mut p = Parser::with_state(tokenize(q), Vec::new(), false, kw_enum.cloned());
     let mut nodes = Vec::new();
     while p.peek().is_some() {
         let before = p.pos;
@@ -955,10 +1113,7 @@ pub fn parse_with(
 /// whose every leaf was dropped collapses to "fully ignored" (None).
 fn prune_ignored(n: Node) -> Option<Node> {
     match n {
-        Node::Filter(Filter::Ignored(msg)) => {
-            let _ = msg;
-            None
-        }
+        Node::Filter(Filter::Ignored(_)) => None,
         Node::And(parts) => {
             let kept: Vec<Node> = parts.into_iter().filter_map(prune_ignored).collect();
             match kept.len() {
