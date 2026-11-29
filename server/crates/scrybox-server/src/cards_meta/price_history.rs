@@ -18,14 +18,14 @@ use super::{err_json, gate_core, obj, qs_or, res_json, sqlv_json};
 
 #[derive(Clone)]
 enum DaysSel {
-    /// '30d' → windowed query; windowDays: 30.
+    /// '30d' → windowed query; `windowDays`: 30.
     D(i64),
     /// Truthy non-string `PRICE_HISTORY_RANGES` hit (lowercase Object.prototype
     /// own names): the windowed query runs with a garbage `-… days` modifier
-    /// → datetime() NULL → zero rows. windowDays is DROPPED (function value)
+    /// → `datetime()` NULL → zero rows. `windowDays` is DROPPED (function value)
     /// for 'constructor', or {} (Object.prototype) for '__proto__'.
     Garbage { desc: &'static str, window_days: Value, drop: bool },
-    /// undefined ⇒ 'all': unwindowed query, windowDays: null.
+    /// undefined ⇒ 'all': unwindowed query, `windowDays`: null.
     All,
 }
 
@@ -48,7 +48,7 @@ pub async fn handle_price_history(State(st): State<AppState>, Path(id): Path<Str
         _ => DaysSel::All,
     };
     let days_for_fetch = days.clone();
-    let Ok(Ok(rows)) = tokio::task::spawn_blocking(move || fetch_price_rows(pool, id, &days_for_fetch)).await else {
+    let Ok(Ok(rows)) = tokio::task::spawn_blocking(move || fetch_price_rows(&pool, &id, &days_for_fetch)).await else {
         return err_json(StatusCode::INTERNAL_SERVER_ERROR, "Failed to retrieve price history");
     };
 
@@ -77,8 +77,8 @@ pub async fn handle_price_history(State(st): State<AppState>, Path(id): Path<Str
     res_json(&price_history_payload(&days, &points, &collapsed, recorded_count), &cond)
 }
 
-/// The windowed/unwindowed SELECT + its `-{n} days` datetime() param
-/// (None ⇒ no datetime() predicate at all).
+/// The `windowed/unwindowed` SELECT + its `-{n} days` `datetime()` param
+/// (None ⇒ no `datetime()` predicate at all).
 fn price_query(days: &DaysSel) -> (&'static str, Option<String>) {
     match days {
         DaysSel::D(n) => (
@@ -112,7 +112,7 @@ fn price_query(days: &DaysSel) -> (&'static str, Option<String>) {
 }
 
 /// The recorded-leg query on the blocking pool.
-fn fetch_price_rows(db: std::sync::Arc<DbPool>, id: String, days: &DaysSel) -> Result<Vec<(Value, Option<String>)>, String> {
+fn fetch_price_rows(db: &DbPool, id: &str, days: &DaysSel) -> Result<Vec<(Value, Option<String>)>, String> {
     let conn = db.get().map_err(|e| e.to_string())?;
     let (sql, param) = price_query(days);
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
@@ -129,8 +129,8 @@ fn fetch_price_rows(db: std::sync::Arc<DbPool>, id: String, days: &DaysSel) -> R
     Ok(rows)
 }
 
-/// Collapse flat runs: drop i when prev && next && prev.price === cur
-/// && next.price === cur (JS ===: serde_json Number equality is
+/// Collapse flat runs: drop i when prev && next && `prev.price === cur`
+/// && `next.price === cur` (JS ===: serde_json Number equality is
 /// numeric — 2 == 2.0 — and Null == Null, matching null === null).
 fn collapse_flat_runs(points: &[(Value, Option<f64>)]) -> Vec<(Value, Option<f64>)> {
     let mut collapsed: Vec<(Value, Option<f64>)> = Vec::new();

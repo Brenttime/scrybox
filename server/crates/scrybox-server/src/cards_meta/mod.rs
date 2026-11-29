@@ -28,15 +28,15 @@
 //! free-text-only port): a query that survives the bare-word gate below
 //! provably cannot make analyze throw (no punctuation, no /or|and/i
 //! keywords — tokenize.js can only produce bare name leaves), so those
-//! queries answer natively; everything else replays to Node (Node-free →
-//! 400 from the engine's own parser via collq::syntax_reject).
+//! queries answer natively; everything else replays to Node (`Node-free` →
+//! 400 from the engine's own parser via `collq::syntax_reject`).
 //!
 //! Shared twins reused from sibling ports: `auth::{authenticate,
 //! bearer_token}`, `collection_writes::{read_parts, too_large,
 //! sql_is_basic_land_expr, BODY_NORMAL, parse_body}`,
-//! `parse_sqlite_utc` + `stats::iso_utc_ms` (new Date(...).getTime() /
-//! toISOString), collection's `json_num`/`body_etag`/`etag_matches`/
-//! `wants_encoding`/`gzip_bytes` (Express default ETag + compression
+//! `parse_sqlite_utc` + `stats::iso_utc_ms` (new `Date(...).getTime()` /
+//! `toISOString`), collection's `json_num`/`body_etag`/`etag_matches`/
+//! `wants_encoding`/`gzip_bytes` (Express default `ETag` + compression
 //! middleware), `lists_reads::qs_get` (req.query), `mfx_payload::js_truthy`,
 //! `decks_reads::js_trim`, `sidecar::encode_uri_component`.
 
@@ -199,7 +199,7 @@ async fn scry_page_upstream(st: &AppState, uri: &str) -> Result<(Vec<Value>, boo
     }
 }
 
-/// Object page body → (data, has_more, total_cards). A truthy non-number
+/// Object page body → `(data, has_more, total_cards)`. A truthy `non-number`
 /// total passes `!= null` and later %s into NaN; unreachable from
 /// scryfall-local, treated as no update.
 fn page_from_json(json: &Value) -> (Vec<Value>, bool, Option<f64>) {
@@ -327,7 +327,7 @@ enum Encoding {
     Gzip,
 }
 
-/// 200 JSON response with the Express ETag; `Encoding::Gzip` adds the
+/// 200 JSON response with the Express `ETag`; `Encoding::Gzip` adds the
 /// compression headers Express' compression middleware stamps.
 fn ok_json_response(body: Body, etag: &str, encoding: Encoding) -> Response {
     let mut builder = Response::builder()
@@ -365,7 +365,7 @@ fn res_json(v: &Value, cond: &Cond) -> Response {
     }
 }
 
-/// `res.status(n).json(payload)` — Express stamps the ETag there too.
+/// `res.status(n).json(payload)` — Express stamps the `ETag` there too.
 fn json_status(status: StatusCode, v: &Value) -> Response {
     let raw = json_bytes_of(v);
     let etag = body_etag(&raw);
