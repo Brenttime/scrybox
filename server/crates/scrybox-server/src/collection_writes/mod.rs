@@ -29,7 +29,7 @@ pub use cardlist::handle_cardlist;
 pub use entry::handle_entry;
 
 pub(crate) use adds::{
-    js_falsy, plan_add, plan_add_standalone, record_price, AddPlan, StandalonePlan,
+    execute_add, js_falsy, plan_add, plan_add_standalone, record_price, AddPlan, StandalonePlan,
 };
 pub(crate) use bulk::{is_basic_land, validate_deck_addition};
 pub(crate) use helpers::{
