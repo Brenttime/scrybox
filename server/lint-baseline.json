@@ -949,73 +949,15 @@
   "let_underscore_drop": 1,
   "trivial_casts": 1
  },
- "server/crates/scrybox-server/src/name_index.rs": {
-  "clippy::clone_on_ref_ptr": 3,
-  "clippy::doc_markdown": 4,
-  "clippy::implicit_hasher": 1,
-  "clippy::let_underscore_must_use": 1,
-  "clippy::map_unwrap_or": 1,
-  "clippy::unused_self": 2,
-  "clippy::while_let_on_iterator": 1,
-  "let_underscore_drop": 1
- },
  "server/crates/scrybox-server/src/npz.rs": {
-  "SB008": 1,
-  "clippy::assert_is_empty": 1,
-  "clippy::cast_lossless": 8,
-  "clippy::chunks_exact_to_as_chunks": 5,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 7,
-  "clippy::items_after_statements": 1,
-  "clippy::manual_strip": 2,
-  "clippy::many_single_char_names": 1,
-  "clippy::map_err_ignore": 2,
-  "clippy::map_unwrap_or": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::unnecessary_cast": 1,
-  "clippy::unreadable_literal": 3,
-  "clippy::unwrap_in_result": 4,
-  "trivial_numeric_casts": 1,
-  "unused_qualifications": 12
- },
- "server/crates/scrybox-server/src/oidc.rs": {
-  "SB002": 1,
-  "SB006": 1,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 2,
-  "clippy::excessive_nesting": 1,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::if_not_else": 2,
-  "clippy::map_err_ignore": 2,
-  "clippy::map_unwrap_or": 7,
   "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 3,
-  "clippy::too_many_lines": 1,
-  "clippy::unwrap_used": 1,
-  "clippy::wildcard_imports": 1
+  "trivial_casts": 2
  },
  "server/crates/scrybox-server/src/oracle_tags.rs": {
-  "SB002": 1,
-  "SB008": 1,
-  "SB011": 2,
-  "clippy::cognitive_complexity": 2,
-  "clippy::disallowed_names": 2,
-  "clippy::doc_markdown": 4,
-  "clippy::excessive_nesting": 2,
-  "clippy::fn_params_excessive_bools": 2,
-  "clippy::items_after_statements": 1,
-  "clippy::let_underscore_must_use": 3,
-  "clippy::map_err_ignore": 2,
-  "clippy::map_unwrap_or": 7,
-  "clippy::match_same_arms": 1,
-  "clippy::too_many_lines": 3,
-  "let_underscore_drop": 3
+  "SB011": 1
  },
  "server/crates/scrybox-server/src/poison.rs": {
-  "SB017": 3,
-  "clippy::doc_markdown": 4,
-  "clippy::elidable_lifetime_names": 1,
-  "clippy::manual_assert": 1
+  "SB017": 3
  },
  "server/crates/scrybox-server/src/precons.rs": {
   "SB001": 1,
