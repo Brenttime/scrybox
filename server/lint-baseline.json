@@ -84,50 +84,6 @@
   "noop_method_call": 1,
   "unused_variables": 4
  },
- "server/crates/local-scryfall/src/eval/text.rs": {
-  "clippy::needless_borrow": 7,
-  "clippy::needless_pass_by_ref_mut": 9,
-  "clippy::ptr_arg": 9,
-  "clippy::trivially_copy_pass_by_ref": 1,
-  "unused_qualifications": 1,
-  "unused_variables": 9
- },
- "server/crates/local-scryfall/src/index/flags.rs": {
-  "clippy::doc_markdown": 4,
-  "dead_code": 5
- },
- "server/crates/local-scryfall/src/index/fuzzy.rs": {
-  "clippy::cast_lossless": 2,
-  "clippy::doc_markdown": 1,
-  "clippy::unused_self": 1
- },
- "server/crates/local-scryfall/src/index/helpers.rs": {
-  "clippy::cast_lossless": 1,
-  "clippy::doc_markdown": 2,
-  "clippy::float_cmp": 1,
-  "clippy::format_push_string": 1,
-  "clippy::map_unwrap_or": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::uninlined_format_args": 1
- },
- "server/crates/local-scryfall/src/index/load.rs": {
-  "SB008": 3,
-  "SB010": 2,
-  "clippy::decimal_bitwise_operands": 1,
-  "clippy::default_trait_access": 1,
-  "clippy::doc_lazy_continuation": 3,
-  "clippy::doc_markdown": 2,
-  "clippy::explicit_iter_loop": 1,
-  "clippy::map_unwrap_or": 1,
-  "clippy::needless_borrow": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::single_char_add_str": 1,
-  "clippy::single_match_else": 2,
-  "clippy::too_many_lines": 6
- },
- "server/crates/local-scryfall/src/index/mod.rs": {
-  "clippy::doc_markdown": 24
- },
  "server/crates/local-scryfall/src/query/fields.rs": {
   "SB008": 1,
   "clippy::doc_markdown": 1,
