@@ -3,19 +3,35 @@
 
 use crate::query::ast::{Cmp, Filter, Node, NumField, SubOp};
 
+/// Which colour space a `c:`/`ci:` filter compares against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ColorSpace {
+    /// Face colours (`c:` family).
+    Colors,
+    /// Colour identity (`ci:` family).
+    Identity,
+}
+
+/// How a leading `'='` in the filter value is treated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum EqPrefix {
+    /// Bare colon forms (`c:/ci:`): `'='` makes the value an invalid colour
+    /// word (upstream: `c:=w` -> 400, dropped term).
+    Reject,
+    /// Operator-suffixed forms (`c>`, `ci>`): the `'='` is an operator-split
+    /// artifact and is just stripped (tests.sh `ci>=gw` include-all contract).
+    Strip,
+}
+
 /// Resolve a color value (letters, nickname, special word) to a Filter node.
-/// `identity` selects colors vs color-identity comparison.
-/// `reject_eq`: bare colon forms (`c:/ci:`) treat a leading '=' as an invalid
-/// colour word (upstream: c:=w -> 400, dropped term); operator-suffixed
-/// forms (c>, ci>) receive the '=' as an operator-split artifact and just
-/// strip it (tests.sh `ci>=gw` include-all contract).
-#[expect(clippy::fn_params_excessive_bools, reason = "parse.rs call surface")]
-pub(super) fn color_filter_eq(v: &str, op: SubOp, identity: bool, reject_eq: bool) -> Node {
+/// `space` selects colors vs color-identity comparison; `prefix` decides
+/// whether a leading `'='` rejects the value or is stripped (see [`EqPrefix`]).
+pub(super) fn color_filter_eq(v: &str, op: SubOp, space: ColorSpace, prefix: EqPrefix) -> Node {
     let t = v.trim_start();
-    if reject_eq && t.starts_with('=') {
+    if prefix == EqPrefix::Reject && t.starts_with('=') {
         return Node::Filter(Filter::Ignored(format!("invalid color value '{v}'")));
     }
-    color_filter(t.strip_prefix('=').unwrap_or(t), op, identity)
+    color_filter(t.strip_prefix('=').unwrap_or(t), op, space)
 }
 
 /// Strixhaven college nicknames in the `ci:` subset space: the mask keeps
@@ -57,9 +73,9 @@ fn letter_mask(t: &str) -> u8 {
     mask
 }
 
-#[expect(clippy::fn_params_excessive_bools, reason = "parse.rs call surface")]
-pub(super) fn color_filter(v: &str, op: SubOp, identity: bool) -> Node {
+pub(super) fn color_filter(v: &str, op: SubOp, space: ColorSpace) -> Node {
     // specials and nicknames (Scryfall color: docs; probed exact-set semantics)
+    let identity = space == ColorSpace::Identity;
     let t = v.trim();
     // upstream rejects `c:=w` (colon form: op already consumed, value still
     // starts with '=') with 400. The colon-less atom splitter delivers
