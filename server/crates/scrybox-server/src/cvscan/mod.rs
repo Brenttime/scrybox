@@ -1,8 +1,8 @@
-//! Lane B unit 6b: cvScan.js twin — the CollectorVision scan pipeline
+//! Lane B unit 6b: `cvScan.js` twin — the CollectorVision scan pipeline
 //! (cornelius corners → dewarp → milo embed → cosine sweep) plus
-//! POST /api/scan-match (routes/collection.js:279), behind RUST_ROUTES=scan_match.
+//! POST /api/scan-match (`routes/collection.js:279`), behind RUST_ROUTES=scan_match.
 //!
-//! Faithful port of backend/src/cvScan.js as verified against disk this
+//! Faithful port of `backend/src/cvScan.js` as verified against disk this
 //! iteration (terminal cat — the file's internals are pinned by the harness
 //! bench/scan-match-ab.mjs against the live Node lane):
 //!
@@ -11,16 +11,16 @@
 //!     outputs `corners` + `presence` + `sharpness`, presence is unread);
 //!   * `searchTopK` keeps Float32Array-rounded sims, insert-sorted;
 //!   * `verified` is pinned false, the real gates are the winner-vs-neighbourhood
-//!     `gap` (GAP_FLOOR, per-catalog ranks 2..11) → `notInCatalog`;
+//!     `gap` (`GAP_FLOOR`, per-catalog ranks 2..11) → `notInCatalog`;
 //!   * candidates are `{cardId, score, catalogLang}` deduped by the `_back`-
 //!     stripped catalog id, topK 8, with the route then hydrating
-//!     `{name, set, number, card}` from card_cache (Forward-to-Node on any
+//!     `{name, set, number, card}` from `card_cache` (Forward-to-Node on any
 //!     would-fetch, the unit-6a hydration policy).
 //!
 //! ORT parity: run through the SAME libonnxruntime the container's
-//! onnxruntime-node loads (ORT_DYLIB_PATH, restart-rust-b.sh) with
+//! onnxruntime-node loads (`ORT_DYLIB_PATH`, `restart-rust-b.sh`) with
 //! intra=inter=1, sequential — embeddings are BIT-IDENTICAL to Node
-//! (sha256-pinned). Without ORT_DYLIB_PATH the whole route forwards: Node
+//! (sha256-pinned). Without `ORT_DYLIB_PATH` the whole route forwards: Node
 //! answers with its own bundled runtime and the lane stays inert.
 //!
 //! Image twin: sharp/libvips (mozjpeg/spng + lanczos3 resize) on the Node leg
@@ -71,12 +71,14 @@ mod route;
 
 pub use catalog::{built_langs, is_built, model_dir_pub, reload, suffix_lang, CatBuf, Catalog, IdStore, MmapF32};
 pub(crate) use catalog::ort_env;
-pub use engine::{node_base64_decode, order_quad, perspective_transform, search_top_k, warp_rgb, Pt};
+pub use engine::{
+    node_base64_decode, order_quad, perspective_transform, search_top_k, warp_rgb, CatRows, Pt,
+};
 pub(crate) use engine::{build_milo_session, embed_raw};
 pub use image_twin::{decode_rgb, resize_fill, resize_lanczos3, resize_width, RawRgb};
-pub use match_pipeline::{match_scan, score_cards, MatchError, MatchReq};
+pub use match_pipeline::{match_scan, score_cards, CropMode, MatchError, MatchReq};
 pub use route::{handle_scan_match, spawn_warm, warm_requested};
-pub(crate) use route::{fetch_card_by_id, now_ms, prefetch_missing, search_limiter};
+pub(crate) use route::{fetch_card_by_id, now_ms, search_limiter};
 
 #[cfg(test)]
 mod tests {

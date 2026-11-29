@@ -29,8 +29,8 @@ pub fn order_quad(p: [Pt; 4]) -> [Pt; 4] {
     });
     let mut tl_idx = 0usize;
     let mut min = f64::INFINITY;
-    for i in 0..4 {
-        let score = sorted[i].x + sorted[i].y;
+    for (i, p) in sorted.iter().enumerate() {
+        let score = p.x + p.y;
         if score < min {
             min = score;
             tl_idx = i;
@@ -72,13 +72,16 @@ pub fn perspective_transform(src: &[Pt; 4], dst: &[Pt; 4]) -> Option<[f64; 8]> {
         if p == 0.0 {
             return None;
         }
+        // Copy of the pivot row so the elimination sweep below can walk the
+        // target row with iterators (partial pivot row is read-only here).
+        let pivot_row = a[col];
         for r in 0..8 {
             if r == col {
                 continue;
             }
             let factor = a[r][col] / p;
-            for k in col..8 {
-                a[r][k] -= factor * a[col][k];
+            for (dst, &src) in a[r][col..].iter_mut().zip(&pivot_row[col..]) {
+                *dst -= factor * src;
             }
             b[r] -= factor * b[col];
         }
@@ -90,8 +93,13 @@ pub fn perspective_transform(src: &[Pt; 4], dst: &[Pt; 4]) -> Option<[f64; 8]> {
     Some(h)
 }
 
-/// warpRgb: inverse-map the EMBED_SIZE square through the homography with
+/// `warpRgb`: inverse-map the EMBED_SIZE square through the homography with
 /// bilinear sampling (JS `sx|0` floor, edge clamps, out-of-quad stays black).
+///
+/// The eight homography coefficients keep the cvScan.js DLT names a..i
+/// (row-major 3x3, translation last): the adjugate/determinant formulas below
+/// are a direct transcription of the JS, where they carry the same names.
+#[expect(clippy::many_single_char_names, reason = "homography coefficients a..i are transcribed from cvScan.js's DLT naming")]
 pub fn warp_rgb(src: &[u8], sw: usize, sh: usize, m: &[f64; 8], size: usize) -> Vec<u8> {
     let [a, b, c, d, e, f, g, i] = *m;
     let det = a * (e - f * i) - b * (d - f * g) + c * (d * i - e * g);
@@ -123,10 +131,10 @@ pub fn warp_rgb(src: &[u8], sw: usize, sh: usize, m: &[f64; 8], size: usize) -> 
             let fx = sx - x0 as f64;
             let fy = sy - y0 as f64;
             for ch in 0..3 {
-                let p00 = src[(y0 * sw + x0) * 3 + ch] as f64;
-                let p01 = src[(y0 * sw + x1) * 3 + ch] as f64;
-                let p10 = src[(y1 * sw + x0) * 3 + ch] as f64;
-                let p11 = src[(y1 * sw + x1) * 3 + ch] as f64;
+                let p00 = f64::from(src[(y0 * sw + x0) * 3 + ch]);
+                let p01 = f64::from(src[(y0 * sw + x1) * 3 + ch]);
+                let p10 = f64::from(src[(y1 * sw + x0) * 3 + ch]);
+                let p11 = f64::from(src[(y1 * sw + x1) * 3 + ch]);
                 out[o + ch] = ((p00 * (1.0 - fx) + p01 * fx) * (1.0 - fy)
                     + (p10 * (1.0 - fx) + p11 * fx) * fy) as u8;
             }
@@ -135,26 +143,26 @@ pub fn warp_rgb(src: &[u8], sw: usize, sh: usize, m: &[f64; 8], size: usize) -> 
     out
 }
 
-/// toTensor: ImageNet-normalised planar NCHW float32 [1,3,size,size]. JS
+/// `toTensor`: ImageNet-normalised planar NCHW float32 [1,3,size,size]. JS
 /// computes in double and rounds ONCE into the Float32Array — mirror that.
 pub(super) fn to_tensor(rgb: &[u8], size: usize) -> Vec<f32> {
     let plane = size * size;
     let mut x = vec![0f32; 3 * plane];
     for p in 0..plane {
-        x[p] = ((rgb[p * 3] as f64 / 255.0 - MEAN[0]) / STD[0]) as f32;
-        x[plane + p] = ((rgb[p * 3 + 1] as f64 / 255.0 - MEAN[1]) / STD[1]) as f32;
-        x[2 * plane + p] = ((rgb[p * 3 + 2] as f64 / 255.0 - MEAN[2]) / STD[2]) as f32;
+        x[p] = ((f64::from(rgb[p * 3]) / 255.0 - MEAN[0]) / STD[0]) as f32;
+        x[plane + p] = ((f64::from(rgb[p * 3 + 1]) / 255.0 - MEAN[1]) / STD[1]) as f32;
+        x[2 * plane + p] = ((f64::from(rgb[p * 3 + 2]) / 255.0 - MEAN[2]) / STD[2]) as f32;
     }
     x
 }
 
 pub(super) fn run_session(
     session: &std::sync::Mutex<ort::session::Session>,
-    data: Vec<f32>,
+    input: Vec<f32>,
     size: usize,
     outputs: &[&str],
 ) -> Result<Vec<Vec<f32>>, String> {
-    let t = ort::value::Value::from_array((vec![1usize, 3, size, size], data))
+    let t = ort::value::Value::from_array((vec![1usize, 3, size, size], input))
         .map_err(|e| e.to_string())?;
     let mut guard = session.lock().map_err(|e| e.to_string())?;
     let outs = guard
@@ -183,7 +191,7 @@ pub(super) sharpness: f32,
 }
 
 /// catalog.js `runEmbeddings`: a FRESH milo session per build, same
-/// intra=1/inter=1/sequential config as load_models (verified bit-identical
+/// `intra=1/inter=1/sequential` config as `load_models` (verified
 /// embeddings, iter-4 pin). Wrapped in a Mutex so `run_session` serves both.
 pub(crate) fn build_milo_session() -> Result<std::sync::Mutex<ort::session::Session>, String> {
     let dir = model_dir().ok_or("no CV_MODEL_DIR")?;
@@ -196,7 +204,7 @@ pub(crate) fn build_milo_session() -> Result<std::sync::Mutex<ort::session::Sess
     Ok(std::sync::Mutex::new(s))
 }
 
-/// sharp(448-fill).raw() → toTensor → session.run({image}) → embedding.
+/// `sharp(448-fill).raw()` → `toTensor` → `session.run({image})` → embedding.
 pub(crate) fn embed_raw(
     session: &std::sync::Mutex<ort::session::Session>,
     rgb: &[u8],
@@ -215,32 +223,41 @@ pub(super) fn use_client_crop(decoded: &RawRgb) -> Det {
 /// 384-fill, sharpness gate, orderQuad, homography, bilinear dewarp to 448.
 /// Undetected (or a degenerate quad) falls back to the plain 448-fill of the
 /// ORIGINAL frame — matching the pre-detector behaviour on purpose.
-pub(super) fn detect_and_dewarp(corn: &std::sync::Mutex<ort::session::Session>, decoded: &RawRgb) -> Result<Det, String> {
+#[expect(clippy::float_cmp, reason = "exact pixel-coordinate equality mirrors cvScan.js's degenerate-quad check")]
+pub(super) fn detect_and_dewarp(
+    corn: &std::sync::Mutex<ort::session::Session>,
+    decoded: &RawRgb,
+) -> Result<Det, String> {
     let small = resize_fill(decoded, CORN_SIZE, CORN_SIZE);
-    let out = run_session(corn, to_tensor(&small.px, CORN_SIZE), CORN_SIZE, &["corners", "sharpness"])?;
+    let out = run_session(
+        corn,
+        to_tensor(&small.px, CORN_SIZE),
+        CORN_SIZE,
+        &["corners", "sharpness"],
+    )?;
     // Invariant: run_session yields exactly ONE tensor per requested name,
     // in order — out.len() == 2 by construction here.
     let corners = &out[0];
     // out.sharpness ? out.sharpness.data[0] : 1
     let sharpness = if out[1].is_empty() { 1.0 } else { out[1][0] };
-    if !(sharpness > SHARPNESS_GATE) || corners.len() < 8 {
-        let r = resize_fill(decoded, EMBED_SIZE, EMBED_SIZE);
-        return Ok(Det { rgb: r.px, detected: false, sharpness });
+    // JS `!(sharpness > gate)` — NaN sharpness also falls back, hence the
+    // explicit is_nan arm (plain `<=` would let NaN through).
+    if sharpness <= SHARPNESS_GATE || sharpness.is_nan() || corners.len() < 8 {
+        return Ok(fallback_fill(decoded, sharpness));
     }
     let rgb1200 = resize_width(decoded, MAX_SIDE);
     let iw = rgb1200.w;
     let ih = rgb1200.h;
     let pts: Vec<Pt> = (0..4)
-        .map(|k| Pt { x: (corners[k * 2] as f64) * iw as f64, y: (corners[k * 2 + 1] as f64) * ih as f64 })
+        .map(|k| Pt { x: (f64::from(corners[k * 2])) * iw as f64, y: (f64::from(corners[k * 2 + 1])) * ih as f64 })
         .collect();
     let quad = [pts[0], pts[1], pts[2], pts[3]];
     let ordered = order_quad(quad);
     if std::env::var("SCAN_DEBUG").is_ok() {
-        eprintln!("[dewarp] iw={iw} ih={ih} raw={:?} ordered={:?}", corners, ordered);
+        tracing::debug!("[dewarp] iw={iw} ih={ih} raw={corners:?} ordered={ordered:?}");
     }
     if ordered[0].x == ordered[1].x && ordered[0].y == ordered[1].y {
-        let r = resize_fill(decoded, EMBED_SIZE, EMBED_SIZE);
-        return Ok(Det { rgb: r.px, detected: false, sharpness });
+        return Ok(fallback_fill(decoded, sharpness));
     }
     // cvScan.js: dst = 0..EMBED_SIZE-1 (NOT 448) — the homography maps the
     // ordered quad onto the 447-pixel span, pixel-centre to pixel-centre.
@@ -250,34 +267,46 @@ pub(super) fn detect_and_dewarp(corn: &std::sync::Mutex<ort::session::Session>, 
         Pt { x: (EMBED_SIZE - 1) as f64, y: (EMBED_SIZE - 1) as f64 },
         Pt { x: 0.0, y: (EMBED_SIZE - 1) as f64 },
     ];
-    match perspective_transform(&ordered, &dst) {
-        Some(m) => Ok(Det { rgb: warp_rgb(&rgb1200.px, iw, ih, &m, EMBED_SIZE), detected: true, sharpness }),
-        None => {
-            let r = resize_fill(decoded, EMBED_SIZE, EMBED_SIZE);
-            Ok(Det { rgb: r.px, detected: false, sharpness })
-        }
-    }
+    let Some(m) = perspective_transform(&ordered, &dst) else {
+        return Ok(fallback_fill(decoded, sharpness));
+    };
+    Ok(Det { rgb: warp_rgb(&rgb1200.px, iw, ih, &m, EMBED_SIZE), detected: true, sharpness })
 }
 
-/// searchTopK: Float32Array sims (-inf for filtered rows), insert-sorted top-k.
+/// The plain 448-fill of the ORIGINAL frame (undetected / degenerate quad).
+fn fallback_fill(decoded: &RawRgb, sharpness: f32) -> Det {
+    let r = resize_fill(decoded, EMBED_SIZE, EMBED_SIZE);
+    Det { rgb: r.px, detected: false, sharpness }
+}
+
+/// The `n × dim` embedding rows swept by [`search_top_k`] — normally a borrow
+/// of a [`Catalog`](super::catalog::Catalog)'s `cat` buffer plus its shape.
 ///
-/// Invariants (all callers uphold them): `k >= 1` (they pass
-/// `top_k.max(GAP_K)`), and `cat` is exactly `n * dim` long — `load_catalog`
-/// validates both on-disk formats, which is what keeps the `cat[off + d]`
-/// indexing below panic-free.
+/// Invariant (upheld by every caller): `cat` is exactly `n * dim` long —
+/// `load_catalog` validates both on-disk formats, which is what keeps the
+/// `cat[off + d]` indexing in the sweep below panic-free.
+pub struct CatRows<'a> {
+    pub cat: &'a [f32],
+    pub n: usize,
+    pub dim: usize,
+}
+
+/// `searchTopK`: Float32Array sims (-inf for filtered rows), insert-sorted top-k.
+///
+/// Invariant (upheld by every caller): `k >= 1` — they pass
+/// `top_k.max(GAP_K)`.
 pub fn search_top_k(
     emb: &[f32],
-    cat: &[f32],
-    n: usize,
-    dim: usize,
+    rows: CatRows<'_>,
     k: usize,
     allow: Option<&dyn Fn(usize) -> bool>,
 ) -> Vec<(usize, f32)> {
+    let CatRows { cat, n, dim } = rows;
     let mut sims = vec![0f32; n];
-    for i in 0..n {
+    for (i, sim) in sims.iter_mut().enumerate() {
         if let Some(a) = allow {
             if !a(i) {
-                sims[i] = f32::NEG_INFINITY;
+                *sim = f32::NEG_INFINITY;
                 continue;
             }
         }
@@ -287,9 +316,9 @@ pub fn search_top_k(
             // .get() mirrors score_cards' dot loop: identical results for a
             // model-shaped query (len == dim), NaN instead of a panic for a
             // corrupt one.
-            s += emb.get(d).copied().unwrap_or(f32::NAN) as f64 * cat[off + d] as f64;
+            s += f64::from(emb.get(d).copied().unwrap_or(f32::NAN)) * f64::from(cat[off + d]);
         }
-        sims[i] = s as f32;
+        *sim = s as f32;
     }
     let mut top: Vec<usize> = Vec::with_capacity(k);
     for i in 0..n {
@@ -323,42 +352,42 @@ pub fn search_top_k(
 /// decoding stops at the first `=`, and the surviving stream decodes 4→3 /
 /// 2→1 / 3→2 bytes (a lone 1 is dropped).
 pub fn node_base64_decode(s: &str) -> Vec<u8> {
-    const TBL: fn(u8) -> Option<u8> = |c| match c {
-        b'A'..=b'Z' => Some(c - b'A'),
-        b'a'..=b'z' => Some(c - b'a' + 26),
-        b'0'..=b'9' => Some(c - b'0' + 52),
+    const TBL: fn(u8) -> Option<u8> = |byte| match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
         b'+' => Some(62),
         b'/' => Some(63),
         _ => None,
     };
     let mut vals: Vec<u8> = Vec::with_capacity(s.len() / 4 * 3 + 4);
-    for &b in s.as_bytes() {
-        if b == b'=' {
+    for &byte in s.as_bytes() {
+        if byte == b'=' {
             break;
         }
-        if let Some(v) = TBL(b) {
+        if let Some(v) = TBL(byte) {
             vals.push(v);
         }
     }
     let mut out = Vec::with_capacity(vals.len() / 4 * 3 + 3);
-    let mut i = 0;
-    while i + 1 < vals.len() {
-        let a = vals[i] as u32;
-        let b = vals[i + 1] as u32;
-        if i + 3 < vals.len() {
-            let c = vals[i + 2] as u32;
-            let d = vals[i + 3] as u32;
-            out.push(((a << 2) | (b >> 4)) as u8);
-            out.push((((b & 0xf) << 4) | (c >> 2)) as u8);
-            out.push((((c & 3) << 6) | d) as u8);
-        } else if i + 2 < vals.len() {
-            let c = vals[i + 2] as u32;
-            out.push(((a << 2) | (b >> 4)) as u8);
-            out.push((((b & 0xf) << 4) | (c >> 2)) as u8);
+    let mut pos = 0;
+    while pos + 1 < vals.len() {
+        let c0 = u32::from(vals[pos]);
+        let c1 = u32::from(vals[pos + 1]);
+        if pos + 3 < vals.len() {
+            let c2 = u32::from(vals[pos + 2]);
+            let c3 = u32::from(vals[pos + 3]);
+            out.push(((c0 << 2) | (c1 >> 4)) as u8);
+            out.push((((c1 & 0xf) << 4) | (c2 >> 2)) as u8);
+            out.push((((c2 & 3) << 6) | c3) as u8);
+        } else if pos + 2 < vals.len() {
+            let c2 = u32::from(vals[pos + 2]);
+            out.push(((c0 << 2) | (c1 >> 4)) as u8);
+            out.push((((c1 & 0xf) << 4) | (c2 >> 2)) as u8);
         } else {
-            out.push(((a << 2) | (b >> 4)) as u8);
+            out.push(((c0 << 2) | (c1 >> 4)) as u8);
         }
-        i += 4;
+        pos += 4;
     }
     out
 }
@@ -431,12 +460,12 @@ mod tests {
             0.0, 1.0, // 0.0
             0.95, 0.0, // 0.95
         ];
-        let top = search_top_k(&emb, &cat, 4, 2, 2, None);
+        let top = search_top_k(&emb, CatRows { cat: &cat, n: 4, dim: 2 }, 2, None);
         assert_eq!(top[0].0, 1);
         assert_eq!(top[1].0, 3);
         // allow-filter rows get -inf and never enter.
         let allow = |i: usize| i != 1;
-        let top2 = search_top_k(&emb, &cat, 4, 2, 2, Some(&allow));
+        let top2 = search_top_k(&emb, CatRows { cat: &cat, n: 4, dim: 2 }, 2, Some(&allow));
         assert_eq!(top2[0].0, 3);
         assert_eq!(top2[1].0, 0);
     }

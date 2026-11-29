@@ -3,7 +3,8 @@
 
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::npz::{self, NpyData};
@@ -20,7 +21,7 @@ pub(super) fn model_dir() -> Option<PathBuf> {
     }
 }
 
-/// catalog.js / modelAssets MODEL_DIR twin for the build routes.
+/// `catalog.js` / `modelAssets` MODEL_DIR twin for the build routes.
 pub fn model_dir_pub() -> Option<PathBuf> {
     model_dir()
 }
@@ -38,17 +39,17 @@ fn suffix(lang: Option<&str>) -> String {
     }
 }
 
-fn local_bin(dir: &PathBuf, game: &str, lang: Option<&str>) -> PathBuf {
+fn local_bin(dir: &Path, game: &str, lang: Option<&str>) -> PathBuf {
     dir.join(format!("milo-{game}{}-local.bin", suffix(lang)))
 }
-fn local_meta(dir: &PathBuf, game: &str, lang: Option<&str>) -> PathBuf {
+fn local_meta(dir: &Path, game: &str, lang: Option<&str>) -> PathBuf {
     dir.join(format!("milo-{game}{}-local.json", suffix(lang)))
 }
-fn catalog_path(dir: &PathBuf, game: &str) -> PathBuf {
+fn catalog_path(dir: &Path, game: &str) -> PathBuf {
     dir.join(format!("milo-{game}.npz"))
 }
 
-fn has_local(dir: &PathBuf, game: &str, lang: Option<&str>) -> bool {
+fn has_local(dir: &Path, game: &str, lang: Option<&str>) -> bool {
     local_bin(dir, game, lang).exists() && local_meta(dir, game, lang).exists()
 }
 
@@ -75,7 +76,7 @@ pub fn built_langs(game: &str) -> Vec<String> {
         .expect("shared/languages.json");
     let mut out: Vec<String> = v
         .iter()
-        .filter_map(|l| l.get("name").and_then(Value::as_str).map(|s| s.to_string()))
+        .filter_map(|l| l.get("name").and_then(Value::as_str).map(str::to_string))
         .filter(|l| has_local(&dir, game, Some(l)))
         .collect();
     if !out.iter().any(|l| l == "English") && catalog_path(&dir, game).exists() {
@@ -91,8 +92,8 @@ pub fn built_langs(game: &str) -> Vec<String> {
 pub(super) struct Models {
     // Session::run needs &mut; one Mutex each serialises concurrent scans
     // the way the intra=1 runtime serialises them internally anyway.
-    pub(super) corn: std::sync::Mutex<ort::session::Session>,
-    pub(super) milo: std::sync::Mutex<ort::session::Session>,
+    pub(super) corn: Mutex<ort::session::Session>,
+    pub(super) milo: Mutex<ort::session::Session>,
 }
 
 static ENV: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
@@ -109,7 +110,7 @@ pub(crate) fn ort_env() -> Result<&'static ort::environment::Environment, String
         _ => Err("ORT_DYLIB_PATH unset: cvScan forwards to Node".into()),
     })
     .as_ref()
-    .map_err(|e| e.clone())
+    .map_err(Clone::clone)
 }
 
 pub(super) fn load_models() -> Result<Arc<Models>, String> {
@@ -139,7 +140,7 @@ pub(super) fn load_models() -> Result<Arc<Models>, String> {
         };
         let corn = build(dir.join("cornelius.onnx"))?;
         let milo = build(dir.join("milo.onnx"))?;
-        Ok(Arc::new(Models { corn: std::sync::Mutex::new(corn), milo: std::sync::Mutex::new(milo) }))
+        Ok(Arc::new(Models { corn: Mutex::new(corn), milo: Mutex::new(milo) }))
     })();
     if built.is_err() {
         // Node: .catch(err => { models = null; throw err }) — retry on next call.
@@ -157,7 +158,7 @@ pub(super) fn load_models() -> Result<Arc<Models>, String> {
 
 /// A file-backed f32 slice: the local `<lang>.bin` embedding table is raw
 /// little-endian f32 on disk, so mmap it and let the page cache be the copy
-/// (RssFile, reclaimable under pressure) instead of heap-doubling on load
+/// (`RssFile`, reclaimable under pressure) instead of heap-doubling on load
 /// (iter-42 memory queue item 1, owner ruling 2026-11-13 20:25).
 pub struct MmapF32 {
     base: *mut libc::c_void,
@@ -170,12 +171,14 @@ pub struct MmapF32 {
 // SAFETY: the mapping is read-only, page-aligned, and independent of any
 // thread; two readers observe the same immutable bytes for the File's life.
 unsafe impl Send for MmapF32 {}
+// SAFETY: same as the Send impl — the mapped bytes are immutable and shared
+// readers only ever take &self through Deref to &[f32].
 unsafe impl Sync for MmapF32 {}
 
 impl MmapF32 {
     fn map(file: std::fs::File, bytes: usize) -> Result<Self, String> {
         use std::os::unix::io::AsRawFd;
-        if bytes == 0 || bytes % std::mem::size_of::<f32>() != 0 {
+        if bytes == 0 || !bytes.is_multiple_of(size_of::<f32>()) {
             return Err(format!("mmap length {bytes} not f32-aligned"));
         }
         // SAFETY: fd is a live read-only file we keep alive in _file;
@@ -196,7 +199,7 @@ impl MmapF32 {
         }
         // mmap hands out page-aligned addresses — always f32-aligned; the
         // check is paranoia against a platform surprise, mapped-or-not.
-        if (base as usize) % std::mem::size_of::<f32>() != 0 {
+        if !(base as usize).is_multiple_of(size_of::<f32>()) {
             // SAFETY: base/bytes are the exact successful mmap result above, not yet wrapped in MmapF32, so unmapped exactly once.
             unsafe { libc::munmap(base, bytes) };
             return Err("mmap base not f32-aligned".into());
@@ -225,7 +228,7 @@ impl std::ops::Deref for MmapF32 {
 /// &[f32] everywhere Catalog.cat is consumed.
 pub enum CatBuf {
     Owned(Vec<f32>),
-    Mapped(std::sync::Arc<MmapF32>),
+    Mapped(Arc<MmapF32>),
 }
 
 impl std::ops::Deref for CatBuf {
@@ -242,20 +245,15 @@ impl CatBuf {
     /// Local .bin twin of the Node load: exact same byte-length contract and
     /// little-endian f32 values; mmap first, heap fallback if mmap fails.
     fn from_bin_file(file: std::fs::File, len: usize) -> Result<CatBuf, String> {
-        match MmapF32::map(file.try_clone().map_err(|e| e.to_string())?, len) {
-            Ok(m) => Ok(CatBuf::Mapped(std::sync::Arc::new(m))),
-            Err(_) => {
-                let mut buf = Vec::with_capacity(len);
-                use std::io::Read;
-                let mut f = file;
-                f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-                Ok(CatBuf::Owned(
-                    buf.chunks_exact(4)
-                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-                        .collect(),
-                ))
-            }
+        if let Ok(m) = MmapF32::map(file.try_clone().map_err(|e| e.to_string())?, len) {
+            return Ok(CatBuf::Mapped(Arc::new(m)));
         }
+        let mut buf = Vec::with_capacity(len);
+        let mut f = file;
+        f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        Ok(CatBuf::Owned(
+            buf.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect(),
+        ))
     }
 }
 
@@ -265,13 +263,13 @@ impl CatBuf {
 #[derive(Default)]
 pub struct IdStore {
     buf: String,
-    /// Byte offsets into buf, len == n + 1 (final entry = buf.len()).
+    /// Byte offsets into `buf`, len == n + 1 (final entry = buf.len()).
     offs: Vec<u32>,
 }
 
 impl IdStore {
     pub fn from_vec(v: &[String]) -> IdStore {
-        let mut s = String::with_capacity(v.iter().map(|x| x.len()).sum());
+        let mut s = String::with_capacity(v.iter().map(String::len).sum());
         let mut offs = Vec::with_capacity(v.len() + 1);
         for id in v {
             offs.push(s.len() as u32);
@@ -283,6 +281,10 @@ impl IdStore {
 
     pub fn len(&self) -> usize {
         self.offs.len().saturating_sub(1)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     pub fn get(&self, i: usize) -> Option<&str> {
@@ -299,7 +301,10 @@ impl IdStore {
 
 /// One embedding catalog: `n` × `dim` row-major f32 rows (L2-normalised at
 /// build time) paired index-wise with `ids`, plus the lazily built per-row
-/// set_id column used for set-scoped search.
+/// `set_id` column used for set-scoped search.
+// The pub fields are the read API of the whole cvscan sweep; `set_of` is the
+// module-internal lazy memo (rowSets), so mixed visibility is deliberate.
+#[expect(clippy::partial_pub_fields, reason = "set_of is a module-internal lazy memo; every consumer-facing field is pub by design")]
 pub struct Catalog {
     /// Catalog language name as on disk (`English` for the npz build).
     pub lang: String,
@@ -314,8 +319,8 @@ pub struct Catalog {
     pub cat: CatBuf,
     /// Row → card id store (single string arena + offsets).
     pub ids: IdStore,
-    /// rowSets(): per-row lowercased card_cache.set_id, built lazily.
-pub(super) set_of: Mutex<Option<Arc<Vec<Option<String>>>>>,
+    /// `rowSets()`: per-row lowercased `card_cache.set_id`, built lazily.
+    pub(super) set_of: Mutex<Option<Arc<Vec<Option<String>>>>>,
 }
 
 static CATALOGS: Mutex<Option<HashMap<String, Arc<Catalog>>>> = Mutex::new(None);
@@ -412,80 +417,85 @@ fn load_catalog(game: &str, lang: Option<&str>) -> Result<Arc<Catalog>, String> 
     {
         let map = CATALOGS.guard();
         if let Some(c) = map.as_ref().and_then(|m| m.get(&key)) {
-            return Ok(c.clone());
+            return Ok(Arc::clone(c));
         }
     }
     let _models = load_models()?;
-    let cat: Catalog = if use_lang.is_some() && has_local(&dir, game, use_lang.as_deref()) {
-        let meta_raw = std::fs::read_to_string(local_meta(&dir, game, use_lang.as_deref()))
-            .map_err(|e| e.to_string())?;
-        let meta: Value = serde_json::from_str(&meta_raw).map_err(|e| e.to_string())?;
-        let dim = meta.get("dim").and_then(Value::as_u64).ok_or("meta.dim")? as usize;
-        let ids: Vec<String> = meta
-            .get("ids")
-            .and_then(Value::as_array)
-            .ok_or("meta.ids")?
-            .iter()
-            .map(|v| v.as_str().unwrap_or_default().to_string())
-            .collect();
-        let n = ids.len();
-        let bin = local_bin(&dir, game, use_lang.as_deref());
-        let file = std::fs::File::open(&bin).map_err(|e| e.to_string())?;
-        let len = file.metadata().map_err(|e| e.to_string())?.len() as usize;
-        if len != n * dim * 4 {
-            return Err(format!(
-                "local {game} catalog is {len} bytes, expected {}",
-                n * dim * 4
-            ));
-        }
-        // mmap-backed zero-copy f32 (iter-42); heap parse only if mmap fails.
-        let cat = CatBuf::from_bin_file(file, len)?;
-        let ids = IdStore::from_vec(&ids);
-        Catalog { lang: use_lang.clone().unwrap_or_else(|| "English".into()), local: true, n, dim, cat, ids, set_of: Mutex::new(None) }
-    } else {
-        // Streaming member extraction (iter-42): only the two arrays this
-        // branch reads are decoded, straight off disk — no whole-56-MB-file
-        // buffer, no oracle_ids/source/spec parses, and the members are MOVED
-        // out of the map (the old v.clone() of the 56 MB f32 table plus the
-        // retained map was the measured VmHWM hotspot).
-        let mut members = npz::load_npz_members(&catalog_path(&dir, game).to_string_lossy(), &["embeddings", "card_ids"])?;
-        let emb = members
-            .remove("embeddings")
-            .ok_or("npz: no embeddings")?
-            .map_err(|e| e.clone())?;
-        let f32s = match emb.data {
-            NpyData::F32(v) => CatBuf::Owned(v),
-            _ => return Err("npz embeddings not f4".into()),
-        };
-        if emb.shape.len() != 2 {
-            return Err("npz embeddings shape".into());
-        }
-        let n = emb.shape[0];
-        let dim = emb.shape[1];
-        // Mirror the local branch's byte-length contract: a truncated member
-        // would otherwise panic later while indexing `cat` (off = i*dim,
-        // i < n) in search_top_k / score_cards.
-        if f32s.len() != n.checked_mul(dim).ok_or("npz embeddings shape overflow")? {
-            return Err(format!("npz embeddings len {} != {n}*{dim}", f32s.len()));
-        }
-        let ids_member = members
-            .remove("card_ids")
-            .ok_or("npz: no card_ids")?
-            .map_err(|e| e.clone())?;
-        let ids = match ids_member.data {
-            NpyData::Str(v) => IdStore::from_vec(&v),
-            _ => return Err("npz card_ids not <U".into()),
-        };
-        drop(members);
-        Catalog { lang: "English".into(), local: false, n, dim, cat: f32s, ids, set_of: Mutex::new(None) }
+    let cat: Catalog = match use_lang.as_deref() {
+        Some(l) if has_local(&dir, game, Some(l)) => load_local_catalog(&dir, game, l)?,
+        _ => load_npz_catalog(&dir, game)?,
     };
     let arc = Arc::new(cat);
     {
         let mut map = CATALOGS.guard();
         let m = map.get_or_insert_with(HashMap::new);
-        m.insert(key, arc.clone());
+        m.insert(key, Arc::clone(&arc));
     }
     Ok(arc)
+}
+
+/// The per-language `.bin` + `.json` local build (mmap-backed zero-copy f32,
+/// iter-42; heap parse only if mmap fails).
+fn load_local_catalog(dir: &Path, game: &str, lang: &str) -> Result<Catalog, String> {
+    let meta_raw = std::fs::read_to_string(local_meta(dir, game, Some(lang)))
+        .map_err(|e| e.to_string())?;
+    let meta: Value = serde_json::from_str(&meta_raw).map_err(|e| e.to_string())?;
+    let dim = meta.get("dim").and_then(Value::as_u64).ok_or("meta.dim")? as usize;
+    let ids: Vec<String> = meta
+        .get("ids")
+        .and_then(Value::as_array)
+        .ok_or("meta.ids")?
+        .iter()
+        .map(|v| v.as_str().unwrap_or_default().to_string())
+        .collect();
+    let n = ids.len();
+    let bin = local_bin(dir, game, Some(lang));
+    let file = std::fs::File::open(&bin).map_err(|e| e.to_string())?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len() as usize;
+    if len != n * dim * 4 {
+        return Err(format!(
+            "local {game} catalog is {len} bytes, expected {}",
+            n * dim * 4
+        ));
+    }
+    // mmap-backed zero-copy f32 (iter-42); heap parse only if mmap fails.
+    let cat = CatBuf::from_bin_file(file, len)?;
+    let ids = IdStore::from_vec(&ids);
+    Ok(Catalog { lang: lang.to_string(), local: true, n, dim, cat, ids, set_of: Mutex::new(None) })
+}
+
+/// The shared English `.npz` build.
+fn load_npz_catalog(dir: &Path, game: &str) -> Result<Catalog, String> {
+    // Streaming member extraction (iter-42): only the two arrays this
+    // branch reads are decoded, straight off disk — no whole-56-MB-file
+    // buffer, no oracle_ids/source/spec parses, and the members are MOVED
+    // out of the map (the old v.clone() of the 56 MB f32 table plus the
+    // retained map was the measured VmHWM hotspot).
+    let mut members =
+        npz::load_npz_members(&catalog_path(dir, game).to_string_lossy(), &["embeddings", "card_ids"])?;
+    let emb = members.remove("embeddings").ok_or("npz: no embeddings")??;
+    let f32s = match emb.data {
+        NpyData::F32(v) => CatBuf::Owned(v),
+        _ => return Err("npz embeddings not f4".into()),
+    };
+    if emb.shape.len() != 2 {
+        return Err("npz embeddings shape".into());
+    }
+    let n = emb.shape[0];
+    let dim = emb.shape[1];
+    // Mirror the local branch's byte-length contract: a truncated member
+    // would otherwise panic later while indexing `cat` (off = i*dim,
+    // i < n) in search_top_k / score_cards.
+    if f32s.len() != n.checked_mul(dim).ok_or("npz embeddings shape overflow")? {
+        return Err(format!("npz embeddings len {} != {n}*{dim}", f32s.len()));
+    }
+    let ids_member = members.remove("card_ids").ok_or("npz: no card_ids")??;
+    let ids = match ids_member.data {
+        NpyData::Str(v) => IdStore::from_vec(&v),
+        _ => return Err("npz card_ids not <U".into()),
+    };
+    drop(members);
+    Ok(Catalog { lang: "English".into(), local: false, n, dim, cat: f32s, ids, set_of: Mutex::new(None) })
 }
 
 /// loadAll(game, lang): native catalog first, English appended when the
@@ -501,13 +511,13 @@ pub(super) fn load_all(game: &str, lang: Option<&str>) -> Result<Vec<Arc<Catalog
     }
 }
 
-/// rowSets(): one pass over card_cache mapping catalog rows to lowercased
+/// `rowSets()`: one pass over `card_cache` mapping catalog rows to lowercased
 /// set ids; unknown rows → None ("not in your sets").
 pub(super) fn row_sets(c: &Arc<Catalog>, game: &str, pool: &crate::db::DbPool) -> Result<Arc<Vec<Option<String>>>, String> {
     {
         let g = c.set_of.guard();
         if let Some(v) = g.as_ref() {
-            return Ok(v.clone());
+            return Ok(Arc::clone(v));
         }
     }
     let conn = pool.get().map_err(|e| e.to_string())?;
@@ -538,17 +548,14 @@ pub(super) fn row_sets(c: &Arc<Catalog>, game: &str, pool: &crate::db::DbPool) -
         })
         .collect();
     let arc = Arc::new(set_of);
-    *c.set_of.guard() = Some(arc.clone());
+    *c.set_of.guard() = Some(Arc::clone(&arc));
     Ok(arc)
 }
 
 /// cvScan.reload(game, lang) — drop the key the catalog would have been
 /// cached under AND the bare game key (a build can create one from nothing).
 pub fn reload(game: &str, lang: &str) {
-    let dir = match model_dir() {
-        Some(d) => d,
-        None => return,
-    };
+    let Some(dir) = model_dir() else { return };
     let lang_opt = if lang.is_empty() { None } else { Some(lang) };
     let use_lang = if has_local(&dir, game, lang_opt) { lang_opt } else { None };
     let mut map = CATALOGS.guard();
@@ -565,7 +572,8 @@ mod tests {
     fn id_store_packed_roundtrip_matches_string_vec() {
         let src: Vec<String> = ["mtg-1234", "mtg-9_back", "", "ünïcödé-é"]
             .iter()
-            .map(|s| s.to_string())
+            .copied()
+            .map(str::to_string)
             .collect();
         let store = IdStore::from_vec(&src);
         assert_eq!(store.len(), 4);
@@ -589,7 +597,7 @@ mod tests {
 
     #[test]
     fn cat_buf_mmap_equals_heap_parse() {
-        let vals: Vec<f32> = vec![1.5, -2.25, 0.0, f32::MIN, 3.4028235e38, 0.1];
+        let vals: Vec<f32> = vec![1.5, -2.25, 0.0, f32::MIN, 3.402_823_5e38, 0.1];
         let mut raw = Vec::new();
         for v in &vals {
             raw.extend_from_slice(&v.to_le_bytes());
