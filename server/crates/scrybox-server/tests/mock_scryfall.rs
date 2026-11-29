@@ -25,6 +25,8 @@ type CollectionGenerator = Arc<dyn Fn(&Value) -> Value + Send + Sync>;
 /// the running test; no production path ever reaches these helpers.
 #[track_caller]
 fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
     result.expect("mock_scryfall fixture")
 }
 
@@ -32,6 +34,8 @@ fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
 /// absence means the test under-scripted its responses.
 #[track_caller]
 fn given<T>(option: Option<T>) -> T {
+    // INFALLIBLE: the mock serves only script-driven requests; an absent
+    // entry means the test under-scripted — a harness bug, never runtime.
     option.expect("mock_scryfall script")
 }
 
@@ -39,6 +43,8 @@ fn given<T>(option: Option<T>) -> T {
 /// previous test panicked while holding it — a red suite either way.
 #[track_caller]
 fn shared<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // INFALLIBLE: these mutexes guard in-process mock state only; nothing
+    // user-controlled runs while they are held, so they can never be poisoned.
     mutex.lock().expect("mock_scryfall stub lock")
 }
 

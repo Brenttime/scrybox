@@ -50,6 +50,8 @@ type StackRow = (i64, Option<String>, Option<String>, Option<f64>);
 /// test; no production path ever reaches these helpers.
 #[track_caller]
 fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
     result.expect("migrations fixture")
 }
 
@@ -167,6 +169,9 @@ fn golden(name: &str) -> String {
     // Deleted/corrupted golden: a test-suite failure by design — regenerate
     // with bench/mig-node-baseline.cjs.
     std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        // INFALLIBLE: goldens are checked into tests/migrations_golden and
+        // regenerated deterministically by the bench script; a read failure
+        // is a broken suite, not a runtime condition.
         panic!("golden {name} missing ({e}) — regenerate with bench/mig-node-baseline.cjs")
     })
 }

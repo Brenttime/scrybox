@@ -53,6 +53,8 @@ fn stub_base_once() {
 /// test; no production path ever reaches these helpers.
 #[track_caller]
 fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
     result.expect("marketplace fixture")
 }
 
@@ -60,6 +62,8 @@ fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
 /// just asked the server to produce — the same programmer error `unwrap()`.
 #[track_caller]
 fn given<T>(option: Option<T>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness asserting against a shape it just asked the server to produce.
     option.expect("marketplace expectation")
 }
 
@@ -67,6 +71,8 @@ fn given<T>(option: Option<T>) -> T {
 /// previous test panicked while holding it — a red suite either way.
 #[track_caller]
 fn shared<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // INFALLIBLE: these mutexes guard in-process stub state only; nothing
+    // user-controlled runs while they are held, so they can never be poisoned.
     mutex.lock().expect("marketplace stub lock")
 }
 
@@ -108,8 +114,9 @@ impl MpHttp for StubHttp {
         Box::pin(async move {
             match next {
                 Some((status, body)) => Ok(MpResponse { status, body }),
-                // Tests script every provider call they make; running dry
-                // is a harness bug surfaced as a red test.
+                // INFALLIBLE: tests script every provider call they make;
+                // running dry is a harness bug surfaced as a red test —
+                // unreachable in production (this stub is test-only).
                 None => panic!("stub ManaPool ran out of scripted responses for {url}"),
             }
         })
@@ -1234,10 +1241,9 @@ fn parked_probe_scoped(
 
     let (status, bytes) = rx
         .recv_timeout(std::time::Duration::from_secs(10))
-        // A timeout here IS the regression assertion: the guard is
-        // red-before-green by design — a parked worker is an unrecoverable
-        // livelock, no production path may take it, and the panic below is
-        // the test's red signal.
+        // INFALLIBLE: a timeout here IS the regression assertion — the guard
+        // is red-before-green by design, a parked worker is an unrecoverable
+        // livelock no production path may take, and the panic is the red signal.
         .unwrap_or_else(|_| panic!("{method} {uri} never completed: the handler parked the runtime worker on the DbPool live cap (synchronous pool.get()/authenticate inline on the worker)"));
     assert_eq!(status, expected, "{method} {uri} answered {status}, expected {expected}");
     (status, bytes, pool)
