@@ -20,7 +20,7 @@
 //!
 //! `SCRYFALL_BASE_URL` overrides the upstream base. It exists so tests and
 //! the DB-diff harness can face a fixture server with the limiter ACTIVE
-//! (LOCAL_SCRYFALL mode skips pacing and would test nothing); production
+//! (`LOCAL_SCRYFALL` mode skips pacing and would test nothing); production
 //! never sets it.
 
 use std::{
@@ -42,7 +42,7 @@ use crate::poison::LockExt;
 pub const UPSTREAM_BASE: &str = "https://api.scryfall.com";
 /// axios client timeout in the Node client (scryfallApi.js).
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(6000);
-/// Node's SCRYFALL_DEFAULT_COOLDOWN_MS — what a 429 without Retry-After costs.
+/// Node's `SCRYFALL_DEFAULT_COOLDOWN_MS` — what a 429 without Retry-After costs.
 pub const DEFAULT_COOLDOWN_MS: i64 = 60_000;
 /// Bucket keys mirror Node's (the limiter keys a bucket by the regex source
 /// string that owns it).
@@ -80,7 +80,7 @@ impl ScryEnv {
     }
 
     /// (2/s-bucket gap, manifest gap, global floor) in ms, scaled by
-    /// SCRYFALL_GAP_SCALE — the same scale Node's e2e suite uses.
+    /// `SCRYFALL_GAP_SCALE` — the same scale Node's e2e suite uses.
     pub fn gaps_ms(&self) -> (u64, u64, u64) {
         let s = self.gap_scale;
         ((500.0 * s) as u64, (10_000.0 * s) as u64, (100.0 * s) as u64)
@@ -130,6 +130,10 @@ pub fn endpoint_gap(path: &str, gaps: (u64, u64, u64)) -> (&'static str, u64) {
 /// Pure wait computation (Node `waitFor`): the request's endpoint gap, the
 /// global floor, and any active 429 cooldown — whichever is longest.
 /// Exposed for tests with an injected clock.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure pacing formula mirrored 1:1 by the positional fixtures in tests/scryfall_jobs.rs; signature is external test API"
+)]
 pub fn wait_ms(
     now: i64,
     last_all: i64,
@@ -209,7 +213,7 @@ impl std::fmt::Display for ScryError {
 /// limiter path.
 #[derive(Clone, Debug, Default)]
 pub struct ScryOpts {
-    /// Pin to api.scryfall.com even with the sidecar on (TCGplayer prices).
+    /// Pin to `api.scryfall.com` even with the sidecar on (TCGplayer prices).
     pub upstream: bool,
     /// Apply the 404 breaker to this call (404 is an answer: cache it
     /// negatively so repeats don't re-pay upstream).
@@ -230,7 +234,7 @@ struct LimiterState {
 /// Node `noteRateLimit`: a 429 pauses EVERY request for Retry-After
 /// (seconds, else 60 s), extending the window, never shortening it.
 fn note_rate_limit(state: &mut LimiterState, retry_after_secs: Option<i64>) {
-    let wait = retry_after_secs.map(|s| s.max(0) * 1000).unwrap_or(DEFAULT_COOLDOWN_MS);
+    let wait = retry_after_secs.map_or(DEFAULT_COOLDOWN_MS, |s| s.max(0) * 1000);
     let until = now_ms() + wait;
     if until > state.cooldown_until {
         state.cooldown_until = until;
@@ -264,6 +268,10 @@ impl Scry {
     }
 
     pub fn new(env: ScryEnv) -> Self {
+        // INFALLIBLE: the deployment image (Dockerfile.rust) always installs
+        // ca-certificates, so hyper-rustls always finds a native trust store;
+        // with_native_roots only fails with zero system roots, which cannot
+        // happen in this image. Same idiom as the other clients in the tree.
         let https = HttpsConnectorBuilder::new()
             .with_native_roots()
             .expect("native roots")
@@ -293,7 +301,7 @@ impl Scry {
     }
 
     /// Node `scryUrl`: rewrite an absolute api.scryfall.com URL onto the
-    /// sidecar when LOCAL_SCRYFALL is on.
+    /// sidecar when `LOCAL_SCRYFALL` is on.
     pub fn scry_url(&self, u: &str) -> String {
         if self.env.local {
             u.replacen(UPSTREAM_BASE, &self.env.local_url, 1)
@@ -354,8 +362,7 @@ impl Scry {
                 .breaker
                 .guard()
                 .get(&abs)
-                .map(|expiry| *expiry > now_ms())
-                .unwrap_or(false);
+                .is_some_and(|&expiry| expiry > now_ms());
             if hit {
                 return Ok(None);
             }
@@ -503,12 +510,12 @@ impl Scry {
             let eng = crate::lsf::inproc().ok_or_else(|| ScryError::transport(format!("{abs}: local scryfall engine not ready")))?;
             tokio::time::timeout(REQUEST_TIMEOUT, crate::lsf::ScryfallEngine::call(eng.as_ref(), req))
                 .await
-                .map_err(|_| ScryError::transport(format!("{abs}: timeout")))?
+                .map_err(|_elapsed| ScryError::transport(format!("{abs}: timeout")))?
                 .map_err(|e| ScryError::transport(format!("{abs}: {e}")))?
         } else {
             tokio::time::timeout(REQUEST_TIMEOUT, self.inner.client.request(req))
                 .await
-                .map_err(|_| ScryError::transport(format!("{abs}: timeout")))?
+                .map_err(|_elapsed| ScryError::transport(format!("{abs}: timeout")))?
                 .map_err(|e| ScryError::transport(format!("{abs}: {e}")))?
                 .map(axum::body::Body::new)
         };
@@ -547,14 +554,17 @@ impl Scry {
 
     /// True when the breaker currently holds a negative entry for a URL
     /// (effective form). Test hook.
+    #[expect(
+        clippy::unused_async,
+        reason = "public async surface awaited by tests/scryfall_jobs.rs; keeping async preserves the test-facing signature"
+    )]
     pub async fn breaker_hit(&self, url: &str, opts: &ScryOpts) -> bool {
         let (abs, _) = self.resolve(url, opts);
         self.inner
             .breaker
             .guard()
             .get(&abs)
-            .map(|expiry| *expiry > now_ms())
-            .unwrap_or(false)
+            .is_some_and(|&expiry| expiry > now_ms())
     }
 
     /// priceEstimates.js `askedOracle` (module-scope `const askedOracle =
@@ -562,10 +572,12 @@ impl Scry {
     /// never-priced card is not re-asked every sweep. Deliberately a process
     /// static, not per-`Scry`: the sweep timers build a fresh `Scry` each
     /// tick (`sweep_once`), and a per-client set would reset between ticks.
-    pub fn asked_oracle_taken(&self, oid: &str) -> bool {
+    /// Associated functions (no `self`): the state is process-wide, not
+    /// client-owned.
+    pub fn asked_oracle_taken(oid: &str) -> bool {
         asked_oracle_set().guard().contains(oid)
     }
-    pub fn mark_asked_oracle(&self, oid: &str) {
+    pub fn mark_asked_oracle(oid: &str) {
         asked_oracle_set().guard().insert(oid.to_string());
     }
 }
@@ -578,7 +590,7 @@ fn asked_oracle_set() -> &'static Mutex<HashSet<String>> {
 fn host_is_local(abs: &str) -> bool {
     let Some((_, rest)) = abs.split_once("://") else { return false };
     let authority = rest.split('/').next().unwrap_or("");
-    let host = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();
     host != "api.scryfall.com"
 }
