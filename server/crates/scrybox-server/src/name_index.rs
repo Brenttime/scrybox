@@ -365,7 +365,9 @@ fn truthy_card(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0 && !f.is_nan()),
+        // A number that can't be read as f64 stays truthy (old
+        // `map(..).unwrap_or(true)`), matching the JS truthiness emulation.
+        Value::Number(n) => n.as_f64().is_none_or(|f| f != 0.0 && !f.is_nan()),
         Value::String(s) => !s.is_empty(),
         _ => true,
     }
