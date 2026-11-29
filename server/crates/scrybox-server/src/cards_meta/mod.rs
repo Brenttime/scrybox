@@ -23,7 +23,7 @@
 //!
 //! highlight and the `analyze` gate. The Node twin runs the user query
 //! through shared/`scryfallQuery`.analyze purely to VALIDATE it (400 with
-//! the QuerySyntaxError message on bad grammar). Modelling the whole
+//! the `QuerySyntaxError` message on bad grammar). Modelling the whole
 //! Scryfall grammar in Rust is out of scope (same ruling as collq's
 //! free-text-only port): a query that survives the bare-word gate below
 //! provably cannot make analyze throw (no punctuation, no /or|and/i
@@ -31,14 +31,14 @@
 //! queries answer natively; everything else replays to Node (Node-free →
 //! 400 from the engine's own parser via collq::syntax_reject).
 //!
-//! Shared twins reused from sibling ports: auth::{authenticate,
-//! bearer_token}, collection_writes::{read_parts, too_large,
-//! sql_is_basic_land_expr, BODY_NORMAL, parse_body},
-//! parse_sqlite_utc + stats::iso_utc_ms (new Date(...).getTime() /
-//! toISOString), collection's json_num/body_etag/etag_matches/
-//! wants_encoding/gzip_bytes (Express default ETag + compression
-//! middleware), lists_reads::qs_get (req.query), mfx_payload::js_truthy,
-//! decks_reads::js_trim, sidecar::encode_uri_component.
+//! Shared twins reused from sibling ports: `auth::{authenticate,
+//! bearer_token}`, `collection_writes::{read_parts, too_large,
+//! sql_is_basic_land_expr, BODY_NORMAL, parse_body}`,
+//! `parse_sqlite_utc` + `stats::iso_utc_ms` (new Date(...).getTime() /
+//! toISOString), collection's `json_num`/`body_etag`/`etag_matches`/
+//! `wants_encoding`/`gzip_bytes` (Express default ETag + compression
+//! middleware), `lists_reads::qs_get` (req.query), `mfx_payload::js_truthy`,
+//! `decks_reads::js_trim`, `sidecar::encode_uri_component`.
 
 mod cotd;
 mod decks;
@@ -71,7 +71,7 @@ use crate::mfx_payload::js_truthy;
 use crate::sidecar::encode_uri_component;
 use crate::AppState;
 
-/// `scryfallApi.js` SCRY_PAGE_SIZE.
+/// `scryfallApi.js` `SCRY_PAGE_SIZE`.
 const SCRY_PAGE_SIZE: i64 = 175;
 /// Transport budget for the sidecar pages: every failure shape maps to a
 /// Node-observable answer that never surfaces the reason, so the exact ms
@@ -112,6 +112,7 @@ fn js_str(v: &Value) -> String {
 /// JS truthiness for numbers: only NaN, 0 and -0 are falsy (`-0.0 == 0.0`
 /// in Rust mirrors JS `-0` falsiness, and infinities stay truthy).
 #[expect(clippy::float_cmp, reason = "exact compare with 0.0 is the point: mirrors JS `x || 0` falsiness for ±0/NaN; no arithmetic is involved")]
+#[expect(clippy::eq_op, reason = "`f == f` is the NaN check itself; both operands are intentionally the same value")]
 fn js_number_truthy(f: f64) -> bool {
     f == f && f != 0.0
 }
@@ -164,7 +165,7 @@ struct Win {
 /// the sidecar base. 429 retries up to 4 attempts, every other error
 /// throws immediately. A non-JSON (or JSON-scalar/array) 200 body leaves
 /// axios with `resp.data` as a string: `resp.data.data` is undefined → the
-/// page reads as empty, has_more false, total null.
+/// page reads as empty, `has_more` false, `total` null.
 async fn scry_page(
     st: &AppState,
     base: &str,
@@ -180,19 +181,36 @@ async fn scry_page(
     if base.is_empty() {
         // Upstream leg (Node-free, no sidecar): scryGetRetried through the
         // shared paced client.
-        return match st.scry.get_retried(&uri, &crate::scryfall::ScryOpts::default(), 4).await {
-            Ok(Some(json @ Value::Object(_))) => {
-                let page_cards = json.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-                let has_more = json.get("has_more").is_some_and(|v| js_truthy(Some(v)));
-                Ok((page_cards, has_more, json.get("total_cards").and_then(Value::as_f64)))
-            }
-            Ok(_) => Ok((Vec::new(), false, None)),
-            Err(e) => match e.status {
-                Some(s) => Err(WinErr::Status(s)),
-                None => Err(WinErr::Transport),
-            },
-        };
+        return scry_page_upstream(st, &uri).await;
     }
+    scry_page_sidecar(st, &uri).await
+}
+
+/// Upstream leg: scryGetRetried through the paced client; a non-object 200
+/// body leaves `resp.data.data` undefined → empty page.
+async fn scry_page_upstream(st: &AppState, uri: &str) -> Result<(Vec<Value>, bool, Option<f64>), WinErr> {
+    match st.scry.get_retried(uri, &crate::scryfall::ScryOpts::default(), 4).await {
+        Ok(Some(json @ Value::Object(_))) => Ok(page_from_json(&json)),
+        Ok(_) => Ok((Vec::new(), false, None)),
+        Err(e) => match e.status {
+            Some(s) => Err(WinErr::Status(s)),
+            None => Err(WinErr::Transport),
+        },
+    }
+}
+
+/// Object page body → (data, has_more, total_cards). A truthy non-number
+/// total passes `!= null` and later %s into NaN; unreachable from
+/// scryfall-local, treated as no update.
+fn page_from_json(json: &Value) -> (Vec<Value>, bool, Option<f64>) {
+    let page_cards = json.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let has_more = json.get("has_more").is_some_and(|v| js_truthy(Some(v)));
+    let total = json.get("total_cards").and_then(Value::as_f64);
+    (page_cards, has_more, total)
+}
+
+/// Sidecar leg: bounded GET loop with the scryGetRetried 429 retries.
+async fn scry_page_sidecar(st: &AppState, uri: &str) -> Result<(Vec<Value>, bool, Option<f64>), WinErr> {
     let uri = uri
         .parse::<hyper::Uri>()
         .map_err(|e| {
@@ -209,14 +227,11 @@ async fn scry_page(
                 tracing::debug!(error = %e, "cards_meta: sidecar page request build failed");
                 WinErr::Transport
             })?;
-        let res = match tokio::time::timeout(PAGE_TIMEOUT, crate::lsf::send(&st.client, req)).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(_)) | Err(_) => {
-                // Transport/timeout: Node does NOT retry these, but a
-                // bounded extra attempt cannot change the observable 502.
-                last = -1;
-                continue;
-            }
+        let Ok(Ok(res)) = tokio::time::timeout(PAGE_TIMEOUT, crate::lsf::send(&st.client, req)).await else {
+            // Transport/timeout: Node does NOT retry these, but a
+            // bounded extra attempt cannot change the observable 502.
+            last = -1;
+            continue;
         };
         let status = res.status().as_u16();
         if status == 429 {
@@ -237,12 +252,7 @@ async fn scry_page(
             // Non-object body: resp.data.data undefined → empty page.
             return Ok((Vec::new(), false, None));
         };
-        let page_cards = json.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        let has_more = json.get("has_more").is_some_and(|v| js_truthy(Some(v)));
-        // Truthy non-number total passes `!= null` and later %s into NaN;
-        // unreachable from scryfall-local, treated as no update.
-        let total = json.get("total_cards").and_then(Value::as_f64);
-        return Ok((page_cards, has_more, total));
+        return Ok(page_from_json(&json));
     }
     if last < 0 {
         Err(WinErr::Transport)
@@ -381,17 +391,16 @@ fn obj(pairs: &[(&str, Value)]) -> Value {
 }
 
 /// rusqlite row value → JSON, the way Node's sqlite driver surfaces it to
-/// the route: INTEGER → int Number, REAL → json_num (drops a trailing .0
-/// exactly like V8's JSON.stringify), TEXT → String, BLOB (never produced
+/// the route: `INTEGER` → int Number, `REAL` → `json_num` (drops a trailing .0
+/// exactly like V8's JSON.stringify), `TEXT` → String, `BLOB` (never produced
 /// by these queries) → null.
 fn sqlv_json(v: rusqlite::types::Value) -> Value {
     use rusqlite::types::Value as Sv;
     match v {
-        Sv::Null => Value::Null,
+        Sv::Null | Sv::Blob(_) => Value::Null,
         Sv::Integer(i) => Value::from(i),
         Sv::Real(f) => json_num(f),
         Sv::Text(s) => Value::String(s),
-        Sv::Blob(_) => Value::Null,
     }
 }
 

@@ -20,7 +20,7 @@ use crate::AppState;
 
 use super::{
     err_json, fetch_window, gate_core, js_number_truthy, js_str, local_base, obj, replay_get,
-    res_json, WinErr, WindowRequest,
+    res_json, WindowRequest,
 };
 
 const COTD_QUERY: &str = "is:commander legal:commander game:paper -is:digital";
@@ -77,7 +77,7 @@ fn nth_weekday(year: i64, month: i64, weekday: i64, n: i64) -> i64 {
     first + ((weekday - w1 + 7) % 7) + (n - 1) * 7
 }
 
-/// Intl.DateTimeFormat('en-CA', {timeZone:'America/New_York', 2-digit}).
+/// `Intl.DateTimeFormat('en-CA', {timeZone:'America/New_York', 2-digit})`.
 /// US Eastern DST since 2007: 2nd Sunday of March 02:00 local (07:00Z)
 /// → 1st Sunday of November 02:00 local (06:00Z).
 pub fn eastern_day(now_ms: i64) -> String {
@@ -95,15 +95,15 @@ pub fn eastern_day(now_ms: i64) -> String {
 
 /// edhrecSlug (stats.js:771): first face, lowercase, NFD, strip
 /// \p{Diacritic}, drop ['’,.], collapse non-alphanumerics to '-', trim '-'.
-/// JS order is toLowerCase() *before* normalize('NFD') (edhrecSynergy.js:10-12
-/// semantics via stats.js edhrecSlug) — mirrored here: to_lowercase first,
+/// JS order is `toLowerCase()` *before* `normalize('NFD')` (`edhrecSynergy.js:10-12`
+/// semantics via stats.js `edhrecSlug`) — mirrored here: `to_lowercase` first,
 /// then the generated NFD table (keyed by lowercase codepoint), then the
 /// generated \p{Diacritic} strip.
 pub fn edhrec_slug(n: &str) -> String {
     let first = n.split(" // ").next().unwrap_or("");
     let decomposed: String = first
         .chars()
-        .flat_map(|c| c.to_lowercase())
+        .flat_map(char::to_lowercase)
         .flat_map(nfd_decompose)
         .filter(|c| !is_diacritic(*c))
         .collect();
@@ -140,9 +140,9 @@ pub fn edhrec_slug(n: &str) -> String {
 /// NO canonical decomposition and are not \p{Diacritic}, so they become
 /// separators; the old hand table's fake stroke decompositions mapped them
 /// to base letters and built the wrong EDHREC URLs). Keys are LOWERCASE
-/// codepoints: edhrec_slug lowercases first, JS-style, and the only
+/// codepoints: `edhrec_slug` lowercases first, JS-style, and the only
 /// multi-char lowercase with a decomposition (U+0130 → i + U+0307) is
-/// reproduced identically by char::to_lowercase before the lookup.
+/// reproduced identically by `char::to_lowercase` before the lookup.
 /// Regenerate with the node snippet in PROGRESS-B (iter-11) if the pin set
 /// changes; do not hand-edit.
 const NFD_DECOMPOSITIONS: &[(u32, &[u32])] = &[
@@ -415,18 +415,16 @@ pub async fn handle_cotd(State(st): State<AppState>, req: Request) -> Response {
         Err(res) => return *res,
     };
     let _ = &pool;
-    let base = match local_base(&st) {
-        Some(b) => b,
-        None => return replay_get(&st, &headers, "/api/stats/commander-of-the-day", query).await,
+    let Some(base) = local_base(&st) else {
+        return replay_get(&st, &headers, "/api/stats/commander-of-the-day", query).await;
     };
     let day = cotd_day_from_query(query.as_deref());
     if let Some(hit) = cotd_cache().guard().0.get(&day) {
         return res_json(hit, &cond);
     }
     // Node's whole body sits in one try: EVERY throw → the 502 below.
-    let first = match fetch_window(&st, &WindowRequest { base: &base, q: COTD_QUERY, offset: 0, limit: 1, order: Some("name") }).await {
-        Ok(w) => w,
-        Err(_) => return err_json(StatusCode::BAD_GATEWAY, "Commander of the day unavailable"),
+    let Ok(first) = fetch_window(&st, &WindowRequest { base: &base, q: COTD_QUERY, offset: 0, limit: 1, order: Some("name") }).await else {
+        return err_json(StatusCode::BAD_GATEWAY, "Commander of the day unavailable");
     };
     let total = match first.total {
         Some(t) if js_number_truthy(t) => t,

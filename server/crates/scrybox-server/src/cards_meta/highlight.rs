@@ -21,7 +21,7 @@ use super::{
     res_json, Cond, WinErr, WindowRequest,
 };
 
-/// `stats.js` HIGHLIGHT_CHUNK.
+/// `stats.js` `HIGHLIGHT_CHUNK`.
 const HIGHLIGHT_CHUNK: usize = 100;
 
 /// The bare-word gate a query must clear for native answering: ASCII
@@ -38,7 +38,7 @@ pub fn safe_free_text(q: &str) -> bool {
     })
 }
 
-/// analyze(q)'s QuerySyntaxError message, from local-scryfall's parser
+/// `analyze(q)`'s `QuerySyntaxError` message, from local-scryfall's parser
 /// (via scryq). None = the query parses (the engine decides).
 pub fn provable_syntax_error(q: &str) -> Option<String> {
     crate::collq::syntax_reject(q)
@@ -53,7 +53,7 @@ pub(super) fn exact_name_query(n: &str) -> String {
 enum BodyVerdict {
     /// `req.body` destructures (object/array) or stays undefined.
     Parsed(Option<Value>),
-    /// A ready-to-send error response (Node-free strict-mode SyntaxError).
+    /// A ready-to-send error response (Node-free strict-mode `SyntaxError`).
     Respond(Response),
     /// Malformed / strict-rejected JSON: replay the raw bytes to Node.
     ReplayNode,
@@ -128,7 +128,18 @@ fn highlight_query_and_names(parsed: Option<&Value>) -> (String, Vec<String>) {
     (q, names)
 }
 
-/// Chunked fetchWindow walk: for each HIGHLIGHT_CHUNK of names, ask the
+/// The route's 400 shape check (`q` 1-500 chars, `names` 1-1000).
+fn highlight_shape_reject(q: &str, names: &[String]) -> Option<Response> {
+    if q.is_empty() || js_len(q) > 500 || names.is_empty() || names.len() > 1000 {
+        return Some(err_json(
+            StatusCode::BAD_REQUEST,
+            "q (1-500 chars) and names (1-1000) are required",
+        ));
+    }
+    None
+}
+
+/// Chunked `fetchWindow` walk: for each `HIGHLIGHT_CHUNK` of names, ask the
 /// sidecar for `(<q>) (<exact names or-joined>)` and collect the
 /// lowercased full + front-side names it matched. Errors become the
 /// route's ready-to-send response (400 / 404-shape / 502).
@@ -138,7 +149,7 @@ async fn matched_name_set(
     q: &str,
     names: &[String],
     wanted: &HashSet<String>,
-) -> Result<HashSet<String>, Response> {
+) -> Result<HashSet<String>, Box<Response>> {
     let mut matched: HashSet<String> = HashSet::new();
     let mut start = 0usize;
     while start < names.len() {
@@ -159,10 +170,15 @@ async fn matched_name_set(
         {
             Ok(w) => w,
             Err(WinErr::Status(s @ (400 | 422))) => {
-                return Err(err_json(StatusCode::BAD_REQUEST, &format!("Request failed with status code {s}")))
+                return Err(Box::new(err_json(
+                    StatusCode::BAD_REQUEST,
+                    &format!("Request failed with status code {s}"),
+                )))
             }
-            Err(WinErr::Status(404)) => return Err(res_json(&obj(&[("names", Value::Array(vec![]))]), &Cond::Post)),
-            Err(_) => return Err(err_json(StatusCode::BAD_GATEWAY, "Search engine unavailable")),
+            Err(WinErr::Status(404)) => {
+                return Err(Box::new(res_json(&obj(&[("names", Value::Array(vec![]))]), &Cond::Post)))
+            }
+            Err(_) => return Err(Box::new(err_json(StatusCode::BAD_GATEWAY, "Search engine unavailable"))),
         };
         for c in win.cards {
             // const full = String(c.name || '')
@@ -216,11 +232,8 @@ pub async fn handle_highlight(State(st): State<AppState>, req: Request) -> Respo
     };
 
     let (q, names) = highlight_query_and_names(parsed.as_ref());
-    if q.is_empty() || js_len(&q) > 500 || names.is_empty() || names.len() > 1000 {
-        return err_json(
-            StatusCode::BAD_REQUEST,
-            "q (1-500 chars) and names (1-1000) are required",
-        );
+    if let Some(res) = highlight_shape_reject(&q, &names) {
+        return res;
     }
 
     // analyze(q) validation gate: bare words provably never throw; anything
@@ -242,7 +255,7 @@ pub async fn handle_highlight(State(st): State<AppState>, req: Request) -> Respo
     let wanted: HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
     let matched = match matched_name_set(&st, &base, &q, &names, &wanted).await {
         Ok(m) => m,
-        Err(r) => return r,
+        Err(r) => return *r,
     };
     let out: Vec<Value> = names
         .into_iter()
