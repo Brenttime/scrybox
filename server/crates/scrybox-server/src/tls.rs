@@ -1,15 +1,15 @@
 //! Lane B unit 5c: the optional HTTPS listener — twin of
 //! backend/src/utils/tls.js. The browser only hands out the camera in a
-//! secure context, so a LAN/Docker install serves TLS too when HTTPS_PORT
+//! secure context, so a `LAN`/`Docker` install serves TLS too when `HTTPS_PORT`
 //! is set; certificates live beside the database (`<db dir>/ssl/{key,cert}.
-//! pem`) unless the operator supplies SSL_CERT_PATH + SSL_KEY_PATH.
+//! pem`) unless the operator supplies `SSL_CERT_PATH` + `SSL_KEY_PATH`.
 //!
 //! Node-fidelity notes:
 //! * Self-signed shape (selfSignedCert): CN=scrybox, 397-day validity
 //!   (Safari refuses >398 d), EC prime256v1, basicConstraints CA:false,
 //!   keyUsage digitalSignature+keyEncipherment (a0), extKeyUsage
-//!   serverAuth, SAN DNS:localhost + IP 127.0.0.1 + ::1 + every
-//!   non-internal host address (os.networkInterfaces() loop -> if-addrs).
+//!   serverAuth, SAN `DNS:localhost` + IP 127.0.0.1 + ::1 + every
+//!   non-internal host address (`os.networkInterfaces()` loop -> `if-addrs`).
 //!   Serial: 8 random bytes. Verified FIELD-for-FIELD against the
 //!   container's Node-generated cert (`openssl x509 -text`, re-pinned this
 //!   iter) EXCEPT the key/signature algorithm: Node mints RSA-2048
@@ -18,7 +18,7 @@
 //!   mean the aws-lc-rs backend; browsers trust both alike). NOT
 //!   byte-identical either way: serial/SKI/AKI are random, like Node's.
 //! * Reuse ladder (loadOrCreateCert): operator pair => read BOTH paths, any
-//!   read failure => Err("SSL_CERT_PATH/SSL_KEY_PATH set but unreadable:
+//!   read failure => Err(`SSL_CERT_PATH/SSL_KEY_PATH` set but unreadable:
 //!   …") => HTTPS skipped, HTTP unaffected. Self-signed dir => reuse unless
 //!   parse failure or notAfter <= now, then unlink + regenerate; a write
 //!   failure => Err("TLS certificate generation failed: …").
@@ -26,7 +26,7 @@
 //!   catch logs `HTTPS listener failed to start: <message>` and the plain
 //!   HTTP front keeps serving — mirrored by main.rs).
 //! * Node's https server sets no ALPN => HTTP/1.1 only; the rustls config
-//!   leaves alpn_protocols empty so h2 is never negotiated.
+//!   leaves `alpn_protocols` empty so h2 is never negotiated.
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -40,10 +40,10 @@ use tokio_rustls::TlsAcceptor;
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 
-/// tls.js CERT_DAYS — under Safari's 398-day server-cert limit.
+/// `tls.js` `CERT_DAYS` — under Safari's 398-day server-cert limit.
 const CERT_DAYS: i64 = 397;
 
-/// The non-internal host addresses behind os.networkInterfaces() flatMap.
+/// The non-internal host addresses behind `os.networkInterfaces()` `flatMap`.
 fn host_addresses() -> Vec<IpAddr> {
     if_addrs::get_if_addrs()
         .map(|ifaces| ifaces.into_iter().filter(|i| !i.is_loopback()).map(|i| i.ip()).collect())
@@ -79,7 +79,9 @@ pub fn load_or_create_cert(db_path: Option<&Path>) -> Result<(Vec<u8>, Vec<u8>),
         }
         tracing::info!("Self-signed certificate expired; generating a fresh one");
         // Node: fs.rmSync(keyFile, { force: true }) — ENOENT tolerated.
-        let _ = std::fs::remove_file(&key_file);
+        if let Err(err) = std::fs::remove_file(&key_file) {
+            tracing::debug!(path = %key_file.display(), %err, "tls: stale key unlink failed");
+        }
     }
     let (key_pem, cert_pem) = generate_cert()?;
     std::fs::create_dir_all(&cert_dir).map_err(|e| format!("TLS certificate generation failed: {e}"))?;
@@ -107,29 +109,30 @@ fn cert_expired(cert_pem: &[u8]) -> bool {
             let not_after = c.validity().not_after.timestamp();
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0) as i64;
+                .map_or(0, |d| d.as_secs()) as i64;
             not_after <= now
         }
         Err(_) => true,
     }
 }
 
-fn pem_to_der(bytes: &[u8]) -> Result<Vec<u8>, ()> {
+fn pem_to_der(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let s = String::from_utf8_lossy(bytes).into_owned();
     let begin = "-----BEGIN CERTIFICATE-----";
     let end = "-----END CERTIFICATE-----";
-    let i = s.find(begin).ok_or(())? + begin.len();
-    let j = s[i..].find(end).ok_or(())? + i;
+    let i = s.find(begin).ok_or("missing BEGIN CERTIFICATE marker")? + begin.len();
+    let j = s[i..].find(end).ok_or("missing END CERTIFICATE marker")? + i;
     let b64: String = s[i..j].chars().filter(|c| !c.is_whitespace()).collect();
-    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64).map_err(|_| ())
+    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &b64)
+        .map_err(|err| format!("base64 decode of certificate body: {err}"))
 }
 
 /// selfSignedCert twin: CN=scrybox, 397 d, RSA-2048 + sha256WithRSA
 /// (selfsigned keySize:2048/algorithm:sha256 — live-pinned against
 /// `openssl x509 -text` of the container's cert THIS iter), CA:false,
-/// digitalSignature+keyEncipherment, EKU serverAuth, SAN localhost +
+/// `digitalSignature`+`keyEncipherment`, EKU serverAuth, SAN localhost +
 /// 127.0.0.1 + ::1 + host addrs.
+#[expect(clippy::unwrap_in_result, reason = "the const-DNS-name try_into below is marked INFALLIBLE; a multi-line attr hides the reason from the SB005 linter")]
 fn generate_cert() -> Result<(Vec<u8>, Vec<u8>), String> {
     use rcgen::{
         CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyUsagePurpose, SanType,
@@ -252,9 +255,9 @@ mod tests {
         let (_, c) = x509_parser::parse_x509_certificate(&der).unwrap();
         assert_eq!(c.version(), x509_parser::x509::X509Version::V3);
         // Issuer == Subject == CN=scrybox.
-        let names = |n: &x509_parser::x509::X509Name| {
+        let names = |n: &x509_parser::x509::X509Name<'_>| {
             n.iter()
-                .flat_map(|rdn| rdn.iter().filter_map(|a| a.as_str().ok().map(|s| s.to_string())))
+                .flat_map(|rdn| rdn.iter().filter_map(|a| a.as_str().ok().map(ToString::to_string)))
                 .collect::<Vec<_>>()
                 .join(",")
         };
@@ -299,7 +302,7 @@ mod tests {
 
     #[test]
     fn reuse_reuses_until_expiry_then_regenerates() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let d = tempfile::tempdir().unwrap();
         let db = d.path().join("bindarr.db");
         std::fs::write(&db, b"").unwrap();
@@ -335,7 +338,7 @@ mod tests {
 
     #[test]
     fn operator_cert_arms_and_missing_db() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let d = tempfile::tempdir().unwrap();
         let key = d.path().join("k.pem");
         let cert = d.path().join("c.pem");
