@@ -1,46 +1,108 @@
 //! TOTORO mono scan2 differential runner: replays `requests.jsonl` written by
-//! bench/scan-engine/py_drive.py through the in-process engine
+//! `bench/scan-engine/py_drive.py` through the in-process engine
 //! (`scan_engine::handle`) and prints one JSON line per request.
 //!
-//! usage: scan_engine_eval <diff_dir> > rust.jsonl
-//! Needs ORT_DYLIB_PATH, SCRYBOX_JPEG_LIB, SCRYBOX_OCR_MODEL_DIR and
-//! SCRYBOX_CARDSCAN_DATA (oracle + printing indexes).
+//! usage: `scan_engine_eval <diff_dir> > rust.jsonl`
+//! Needs `ORT_DYLIB_PATH`, `SCRYBOX_JPEG_LIB`, `SCRYBOX_OCR_MODEL_DIR` and
+//! `SCRYBOX_CARDSCAN_DATA` (oracle + printing indexes).
 
 use scrybox_server::scan_engine;
+use serde_json::Value;
 use std::io::BufRead;
+use std::process::ExitCode;
 use std::time::Instant;
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--decode") {
-        // raw RGB dump of the engine's JPEG decode (decoder parity check)
-        let img = scan_engine::scene::decode(&std::fs::read(&args[2]).unwrap()).unwrap();
-        std::fs::write(&args[3], &img.px).unwrap();
-        println!("{} {}", img.w, img.h);
-        return;
-    }
-    let dir = args.get(1).expect("diff dir").clone();
-    let t0 = Instant::now();
-    scan_engine::engine().expect("engine");
-    eprintln!("engine load {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
-    let f = std::fs::File::open(format!("{dir}/requests.jsonl")).expect("requests");
-    for line in std::io::BufReader::new(f).lines() {
-        let r: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
-        let body = std::fs::read(format!("{dir}/{}", r["body"].as_str().unwrap())).unwrap();
-        let headers: Vec<(String, String)> = r["headers"]
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
-            .collect();
-        let t = Instant::now();
-        let (status, json) = scan_engine::handle("POST", r["path"].as_str().unwrap(), &headers, &body).expect("engine");
-        let ms = t.elapsed().as_secs_f64() * 1000.0;
-        println!("{}", serde_json::json!({"id": r["id"], "status": status, "ms": ms, "json": json}));
-    }
-    if let Ok(s) = std::fs::read_to_string("/proc/self/status") {
-        for l in s.lines().filter(|l| l.starts_with("VmHWM") || l.starts_with("VmRSS")) {
-            eprintln!("{l}");
+/// Harness failures surface on stderr with a non-zero exit (previously panics).
+type EvalResult = Result<(), String>;
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            #[expect( clippy::print_stderr, reason = "differential harness: stderr is the diagnostics channel (stdout is the JSONL contract); docs/RUST-STANDARDS.md exempts src/bin/*" )]
+            eprintln!("scan_engine_eval: {e}");
+            ExitCode::FAILURE
         }
     }
+}
+
+fn run() -> EvalResult {
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("--decode") {
+        return decode_dump(&argv);
+    }
+    let Some(dir) = argv.get(1) else {
+        return Err("usage: scan_engine_eval <diff_dir> > rust.jsonl".to_string());
+    };
+    let t0 = Instant::now();
+    scan_engine::engine().map_err(|e| format!("engine init: {e}"))?;
+    #[expect( clippy::print_stderr, reason = "differential harness progress line on stderr (stdout is the JSONL contract)" )]
+    eprintln!("engine load {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    let requests_path = format!("{dir}/requests.jsonl");
+    let file =
+        std::fs::File::open(&requests_path).map_err(|e| format!("open {requests_path}: {e}"))?;
+    for line in std::io::BufReader::new(file).lines() {
+        let line = line.map_err(|e| format!("read {requests_path}: {e}"))?;
+        replay_request(dir, &line)?;
+    }
+    report_memory();
+    Ok(())
+}
+
+/// Raw RGB dump of the engine's JPEG decode (decoder parity check):
+/// `scan_engine_eval --decode <in.jpg> <out.rgb>` prints "w h" on stdout.
+fn decode_dump(argv: &[String]) -> EvalResult {
+    let (Some(in_path), Some(out_path)) = (argv.get(2), argv.get(3)) else {
+        return Err("usage: scan_engine_eval --decode <in.jpg> <out.rgb>".to_string());
+    };
+    let raw = std::fs::read(in_path).map_err(|e| format!("read {in_path}: {e}"))?;
+    let img = scan_engine::scene::decode(&raw).map_err(|e| format!("decode {in_path}: {e}"))?;
+    std::fs::write(out_path, &img.px).map_err(|e| format!("write {out_path}: {e}"))?;
+    #[expect( clippy::print_stdout, reason = "stdout is the machine-readable parity contract line consumed by py_drive.py" )]
+    println!("{} {}", img.w, img.h);
+    Ok(())
+}
+
+/// Replays one requests.jsonl entry through the engine and prints its result.
+fn replay_request(dir: &str, line: &str) -> EvalResult {
+    let request: Value = serde_json::from_str(line).map_err(|e| format!("requests.jsonl: {e}"))?;
+    let body_name = str_field(&request, "body")?;
+    let path = str_field(&request, "path")?;
+    let body_path = format!("{dir}/{body_name}");
+    let body = std::fs::read(&body_path).map_err(|e| format!("read {body_path}: {e}"))?;
+    let headers = request
+        .get("headers")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "requests.jsonl: headers is not an object".to_string())?
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+        .collect::<Vec<(String, String)>>();
+    let t = Instant::now();
+    let (status, json) =
+        scan_engine::handle("POST", &path, &headers, &body).ok_or("engine returned no response")?;
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    let record = serde_json::json!({"id": request["id"], "status": status, "ms": ms, "json": json});
+    #[expect( clippy::print_stdout, reason = "stdout is the machine-readable rust.jsonl contract consumed by the differential harness" )]
+    println!("{record}");
+    Ok(())
+}
+
+/// Peak/current RSS lines from /proc/self/status (memory parity check).
+fn report_memory() {
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        for line in status
+            .lines()
+            .filter(|l| l.starts_with("VmHWM") || l.starts_with("VmRSS"))
+        {
+            #[expect( clippy::print_stderr, reason = "differential harness memory report on stderr (stdout is the JSONL contract)" )]
+            eprintln!("{line}");
+        }
+    }
+}
+
+fn str_field(v: &Value, key: &str) -> Result<String, String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("requests.jsonl: missing string field {key:?}"))
 }
