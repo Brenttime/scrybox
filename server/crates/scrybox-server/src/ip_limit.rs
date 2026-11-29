@@ -73,12 +73,10 @@ impl Trust {
 
     fn trusts(&self, ip: &IpAddr) -> bool {
         match self {
-            // One arm for both constant-trust variants (distinct bodies, so
-            // `match_same_arms` stays green): `None` never trusts a hop,
-            // `All` always does.
-            Trust::None => false,
+            // `None` never trusts a hop; `Hops` trusts positionally (handled
+            // in client_ip_key) — same answer, so one arm (match_same_arms).
+            Trust::None | Trust::Hops(_) => false,
             Trust::All => true,
-            Trust::Hops(_) => false, // handled positionally in client_ip
             Trust::Rules(rules) => rules.iter().any(|r| match r {
                 TrustRule::Loopback => ip.is_loopback(),
                 TrustRule::UniqueLocal => is_uniquelocal(ip),

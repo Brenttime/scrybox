@@ -212,8 +212,9 @@ async fn probe(st: &AppState, mode: ProbeMode) -> Response {
 
 /// Node's own /api/health handler (server.js:411) for the Node-free image:
 /// X-App-Name + SELECT 1 against the read pool. `helmet`/COEP headers ride the
-/// shared `secheaders::guard` layer, and the `express` JSON ETag is the 'etag'
-/// package's content-based weak form (W/"{base64 sha1}"), pinned per body.
+/// shared `secheaders::guard` layer, and the `express` JSON `ETag` is the
+/// 'etag' package's content-based weak form (W/"{base64 sha1}"), pinned per
+/// body.
 /// Node's `dbReady` gate maps to "no `SCRYBOX_DB_PATH` / pool": the boot ladder
 /// runs before listen, so a missing pool is the only uninitialized state.
 async fn native_health(st: &AppState) -> Response {
