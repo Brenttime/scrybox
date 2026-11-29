@@ -2,7 +2,7 @@
 //! `GET /collection/cardlist`, `PUT /collection/:id`, `DELETE /collection/:id`
 //! and `POST /collection/bulk`. Mounted under the `collection_writes` name in
 //! `RUST_ROUTES`; anything on those paths the port does not own (methods, and
-//! the PUT card_id branch when the target printing is not in `card_cache` —
+//! the PUT `card_id` branch when the target printing is not in `card_cache` —
 //! Node would hydrate it from Scryfall, which Rust never does) is forwarded
 //! to Node through the existing `crate::proxy` path so upstream stays
 //! canonical there.

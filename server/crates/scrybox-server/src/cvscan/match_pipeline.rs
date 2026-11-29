@@ -602,7 +602,7 @@ mod tests {
         // Truncated embedding => MatchError naming both lengths (HTTP 500,
         // not the ordinary catalog miss the NaN-similarity retain produced).
         let err = check(&[0.0f32; 3], &[catalog(4)]).unwrap_err();
-        assert!(err.0.contains("3") && err.0.contains("4"), "message names lengths: {}", err.0);
+        assert!(err.0.contains('3') && err.0.contains('4'), "message names lengths: {}", err.0);
         // The offender may be any selected catalog, not just the first.
         assert!(check(&[0.0f32; 3], &[catalog(2), catalog(4)]).is_err());
     }

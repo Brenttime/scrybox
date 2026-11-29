@@ -21,7 +21,7 @@ pub(super) fn model_dir() -> Option<PathBuf> {
     }
 }
 
-/// `catalog.js` / `modelAssets` MODEL_DIR twin for the build routes.
+/// `catalog.js` / `modelAssets` `MODEL_DIR` twin for the build routes.
 pub fn model_dir_pub() -> Option<PathBuf> {
     model_dir()
 }
@@ -263,7 +263,7 @@ impl CatBuf {
 #[derive(Default)]
 pub struct IdStore {
     buf: String,
-    /// Byte offsets into `buf`, len == n + 1 (final entry = buf.len()).
+    /// Byte offsets into `buf`, len == n + 1 (final entry = `buf.len()`).
     offs: Vec<u32>,
 }
 

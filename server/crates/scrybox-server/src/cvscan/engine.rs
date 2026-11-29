@@ -93,7 +93,7 @@ pub fn perspective_transform(src: &[Pt; 4], dst: &[Pt; 4]) -> Option<[f64; 8]> {
     Some(h)
 }
 
-/// `warpRgb`: inverse-map the EMBED_SIZE square through the homography with
+/// `warpRgb`: inverse-map the `EMBED_SIZE` square through the homography with
 /// bilinear sampling (JS `sx|0` floor, edge clamps, out-of-quad stays black).
 ///
 /// The eight homography coefficients keep the cvScan.js DLT names a..i
@@ -144,7 +144,7 @@ pub fn warp_rgb(src: &[u8], sw: usize, sh: usize, m: &[f64; 8], size: usize) -> 
 }
 
 /// `toTensor`: ImageNet-normalised planar NCHW float32 [1,3,size,size]. JS
-/// computes in double and rounds ONCE into the Float32Array — mirror that.
+/// computes in double and rounds ONCE into the `Float32Array` — mirror that.
 pub(super) fn to_tensor(rgb: &[u8], size: usize) -> Vec<f32> {
     let plane = size * size;
     let mut x = vec![0f32; 3 * plane];
@@ -294,10 +294,11 @@ pub struct CatRows<'a> {
     pub dim: usize,
 }
 
-/// `searchTopK`: Float32Array sims (-inf for filtered rows), insert-sorted top-k.
+/// `searchTopK`: `Float32Array` sims (-inf for filtered rows), insert-sorted top-k.
 ///
 /// Invariant (upheld by every caller): `k >= 1` — they pass
 /// `top_k.max(GAP_K)`.
+#[expect(clippy::needless_pass_by_value, reason = "CatRows is a by-value view struct (slices + counts); taking &CatRows only adds deref noise at the destructure")]
 pub fn search_top_k(
     emb: &[f32],
     rows: CatRows<'_>,

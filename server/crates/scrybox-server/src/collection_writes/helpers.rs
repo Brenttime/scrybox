@@ -48,7 +48,7 @@ pub(crate) fn alloc_lock() -> &'static tokio::sync::Mutex<()> {
 // application/json; charset=utf-8 + the Express default weak body ETag)
 // ---------------------------------------------------------------------------
 
-/// Re-stamp an error Response produced elsewhere (`auth.rs` builds axum::Json
+/// Re-stamp an error Response produced elsewhere (`auth.rs` builds `axum::Json`
 /// bodies without the Express charset/ETag) into Node's exact res.json form,
 /// keeping the JSON body byte-identical.
 pub(crate) async fn node_exact(res: Response) -> Response {
@@ -189,7 +189,7 @@ pub(crate) fn js_parse_float(s: &str) -> f64 {
     sign * rest[..pos].parse::<f64>().unwrap_or(f64::NAN)
 }
 
-/// `(total).toFixed(2)` for the purchase_split message. total >= 0 (or -0) is
+/// `(total).toFixed(2)` for the `purchase_split` message. total >= 0 (or -0) is
 /// validated before this runs; per the spec ladder it reduces to the closest
 /// cent with ties toward +Infinity, i.e. `Math.round(total*100)` (brief +
 /// ECMA-262 agree here).
@@ -254,7 +254,7 @@ pub(crate) fn sql_card_key(alias: &str) -> String {
     format!("LOWER(TRIM(COALESCE({alias}.name, '')))")
 }
 
-/// `cardIdentity.sqlIsBasicLand` — exposed for decks_reads (deckOwnership).
+/// `cardIdentity.sqlIsBasicLand` — exposed for `decks_reads` (`deckOwnership`).
 pub(crate) fn sql_is_basic_land_expr(alias: &str) -> String {
     sql_is_basic_land(alias)
 }
@@ -541,6 +541,7 @@ fn path_under(base: &str, p: &str) -> bool {
 /// content-type, empty body, or a legal object/array); Some = the parser's
 /// failure response (413 over-cap / 500 malformed), matching the old
 /// normalJson/bigJson probes.
+#[expect(clippy::needless_pass_by_value, reason = "small by-value budget marker (Copy-shaped enum); taking &Probe only adds deref noise at the match")]
 fn json_parse_probe(headers: &HeaderMap, bytes: &[u8], probe: Probe) -> Option<Response> {
     if !is_json_ct(headers) {
         return None;
@@ -604,7 +605,7 @@ pub(crate) fn internal_error() -> Response {
 // ---------------------------------------------------------------------------
 
 /// Node's body-parser ceilings (`backend/src/server.js:204-205,460-464`,
-/// `routes/cardscan.js:148`). read_parts/read_body stream AT MOST cap+1 bytes:
+/// `routes/cardscan.js:148`). `read_parts`/`read_body` stream AT MOST cap+1 bytes:
 /// a hostile (or broken) client can never grow the front's RSS by streaming
 /// an unbounded body — the old `to_bytes(.., usize::MAX)` reads buffered
 /// everything before the size-check arms ran (`REVIEW-auth.md` H1).
@@ -647,7 +648,7 @@ mod tx_tests {
     //! LANE-B review H1/H2-writes: `Tx` must leave the connection in a
     //! clean autocommit state when COMMIT itself fails — Node's
     //! `withTransaction` rolls back on the COMMIT failure too. Red before the
-    //! fix: commit() set `done` before executing COMMIT, so the guard's
+    //! fix: `commit()` set `done` before executing COMMIT, so the guard's
     //! rollback/Drop skipped it and the connection stayed inside an open
     //! transaction (pool lock-leak class, cf. the `admin_users` DELETE note).
 
