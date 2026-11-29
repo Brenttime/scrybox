@@ -238,9 +238,13 @@ fn stack_sibling_total(
         ],
     )?;
     let mut projected = 0.0;
-    for s in siblings.iter() {
+    for s in &siblings {
         projected += js_to_number(s.get("quantity")).max(0.0);
     }
+    // NOTE: Node summed `current + s1 + s2 …` left-to-right; the caller
+    // now adds `current + (siblings total)`. f64 addition is
+    // order-sensitive in general, but these are integer quantities, so
+    // the result is bit-identical.
     Ok(projected)
 }
 

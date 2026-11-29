@@ -499,12 +499,15 @@ pub(crate) async fn plan_add_standalone(
             let got = crate::search::lang_codes(norm.get("language").and_then(Value::as_str)).0;
             if got == want_code {
                 let pool_w = Arc::clone(pool);
-                let _cached = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                // The cache warm-up result is intentionally not inspected;
+                // drop() the (already-awaited) join result instead of binding
+                // an unused name.
+                drop(tokio::task::spawn_blocking(move || -> Result<(), String> {
                     let conn = pool_w.get().map_err(|e| e.to_string())?;
                     crate::card_cache::cache_normalized_cards(&conn, std::slice::from_ref(&norm))
                         .map_err(|e| e.to_string())
                 })
-                .await;
+                .await);
             }
         }
     }

@@ -4,6 +4,7 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use crate::auth::authenticate_async;
@@ -95,10 +96,14 @@ fn card_list_lines(rows: &[Map<String, Value>], detailed: bool) -> Vec<String> {
             let num = norm(r.get("number"));
             let mut l = name;
             if !set.is_empty() {
-                l = format!("{l} ({set})");
+                // INFALLIBLE: writing to a String-backed formatter never fails.
+                #[expect(clippy::let_underscore_must_use, reason = "String formatter is infallible")]
+                let _ = write!(l, " ({set})");
             }
             if !num.is_empty() {
-                l = format!("{l} {num}");
+                // INFALLIBLE: writing to a String-backed formatter never fails.
+                #[expect(clippy::let_underscore_must_use, reason = "String formatter is infallible")]
+                let _ = write!(l, " {num}");
             }
             format!("{qty} {l}")
         } else {
