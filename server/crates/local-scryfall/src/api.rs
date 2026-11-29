@@ -57,7 +57,7 @@ pub(crate) fn json_str(s: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if (c as u32) < 0x20 => {
-                push_fmt(out, format_args!("\\u{:04x}", c as u32));
+                push_fmt(&mut out, format_args!("\\u{:04x}", c as u32));
             }
             c => out.push(c),
         }
@@ -96,7 +96,7 @@ fn urlencode(s: &str) -> String {
                 out.push(b as char);
             }
             _ => {
-                push_fmt(out, format_args!("%{b:02X}"));
+                push_fmt(&mut out, format_args!("%{b:02X}"));
             }
         }
     }
@@ -877,10 +877,10 @@ fn set_record_json(ix: &Index, e: &crate::index::SetEntry) -> String {
         out.push_str("null");
     } else {
         let d = e.released.to_string();
-        push_fmt(out, format_args!("\"{}-{}-{}\"", &d[0..4], &d[4..6], &d[6..8]));
+        push_fmt(&mut out, format_args!("\"{}-{}-{}\"", &d[0..4], &d[4..6], &d[6..8]));
     }
     out.push_str(",\"card_count\":");
-    push_fmt(out, format_args!("{}", e.card_count));
+    push_fmt(&mut out, format_args!("{}", e.card_count));
     out.push_str(",\"sample_image\":");
     push_arena_or_null(ix, &mut out, e.sample_image);
     // --- additive fields (vendored Scryfall set metadata) ---
@@ -898,9 +898,9 @@ fn set_record_json(ix: &Index, e: &crate::index::SetEntry) -> String {
     if e.printed_size == u32::MAX {
         out.push_str("null");
     } else {
-        push_fmt(out, format_args!("{}", e.printed_size));
+        push_fmt(&mut out, format_args!("{}", e.printed_size));
     }
-    push_fmt(out, format_args!(",\"digital\":{},\"foil_only\":{},\"nonfoil_only\":{}", e.digital, e.foil_only, e.nonfoil_only));
+    push_fmt(&mut out, format_args!(",\"digital\":{},\"foil_only\":{},\"nonfoil_only\":{}", e.digital, e.foil_only, e.nonfoil_only));
     out.push('}');
     out
 }
