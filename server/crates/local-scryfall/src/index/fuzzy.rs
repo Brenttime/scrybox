@@ -6,7 +6,7 @@ use roaring::RoaringBitmap;
 use std::collections::HashMap;
 
 impl Index {
-    /// set codes whose lowercased set name contains `q` (for in:/s: by name).
+    /// set codes whose lowercased set name contains `q` (for `in:`/`s:` by name).
     pub fn set_name_matches(&self, q: &str) -> Vec<String> {
         let mut out = Vec::new();
         if q.len() < 3 {
@@ -25,7 +25,7 @@ impl Index {
     /// Candidates come from the query's first-2-byte token bucket, so a word
     /// scan never touches the full 21k-token vocabulary; verification is exact.
     pub fn fuzzy_name_cards(&self, q: &str) -> RoaringBitmap {
-        self.fuzzy_tok_cards(
+        fuzzy_tok_cards(
             q,
             &self.name_tok_list,
             &self.name_tok_buckets,
@@ -36,39 +36,12 @@ impl Index {
     /// Cards whose TYPE tokens fuzzy-match `q` — typo'd type words
     /// ("planezwalker" -> "planeswalker") still find the right cards.
     pub fn fuzzy_type_cards(&self, q: &str) -> RoaringBitmap {
-        self.fuzzy_tok_cards(
+        fuzzy_tok_cards(
             q,
             &self.type_tok_list,
             &self.type_tok_buckets,
             &self.type_tokens,
         )
-    }
-
-    fn fuzzy_tok_cards(
-        &self,
-        q: &str,
-        list: &[Box<str>],
-        buckets: &HashMap<u16, Vec<u32>>,
-        map: &HashMap<String, RoaringBitmap>,
-    ) -> RoaringBitmap {
-        let mut bm = RoaringBitmap::new();
-        let qb = q.as_bytes();
-        if qb.len() < 3 {
-            return bm;
-        }
-        let key = ((qb[0] as u16) << 8) | (qb[1] as u16);
-        let Some(ids) = buckets.get(&key) else {
-            return bm;
-        };
-        for &tid in ids {
-            let tok = &list[tid as usize];
-            if prefix_edit_dist(q, tok).is_some() {
-                if let Some(cards) = map.get(&**tok) {
-                    bm |= cards;
-                }
-            }
-        }
-        bm
     }
 
     /// Binary-search the sorted prefix table for `q`, return card ids whose lowercased
@@ -95,6 +68,35 @@ impl Index {
         }
         bm
     }
+}
+
+/// Shared fuzzy engine: candidate tokens come from the query's first-2-byte
+/// bucket; verification via [`prefix_edit_dist`] is exact. (Free function: it
+/// never touches `Index` state beyond the passed tables.)
+fn fuzzy_tok_cards(
+    q: &str,
+    list: &[Box<str>],
+    buckets: &HashMap<u16, Vec<u32>>,
+    map: &HashMap<String, RoaringBitmap>,
+) -> RoaringBitmap {
+    let mut bm = RoaringBitmap::new();
+    let qb = q.as_bytes();
+    if qb.len() < 3 {
+        return bm;
+    }
+    let key = (u16::from(qb[0]) << 8) | u16::from(qb[1]);
+    let Some(ids) = buckets.get(&key) else {
+        return bm;
+    };
+    for &tid in ids {
+        let tok = &list[tid as usize];
+        if prefix_edit_dist(q, tok).is_some() {
+            if let Some(cards) = map.get(&**tok) {
+                bm |= cards;
+            }
+        }
+    }
+    bm
 }
 
 /// Min Damerau-Levenshtein distance between `q` and any *prefix* of token `t`

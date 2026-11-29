@@ -6,7 +6,7 @@
 //! builds. Values are load-bearing (persisted nowhere, but the query layer
 //! matches on them) — change only together with the query layer.
 
-/// Full Scryfall format set (docs list), so f:/banned:/restricted: mirror upstream.
+/// Full Scryfall format set (docs list), so `f:`, `banned:`, `restricted:` mirror upstream.
 pub const FORMATS: [&str; 24] = [
     "standard",
     "future",
@@ -101,7 +101,7 @@ pub const F2_COMPANION: u64 = 1 << 19; // 'Companion' keyword on an expansion/co
 pub const F2_ANGEL: u64 = 1 << 20; // 'angel' on any face type (game:/t: combos)
 pub const F2_FRENCH: u64 = 1 << 21; // main text is keyword-abilities-only
 /// Parity w7 (borrow A1): preview object with source mentioning Scryfall —
-/// is:scryfallpreview additionally requires released_at > today (a preview
+/// `is:scryfallpreview` additionally requires `released_at` > today (a preview
 /// stops being one at release).
 pub const F2_SC_PREVIEW: u64 = 1 << 22;
 /// Parity w7 (borrow A6a): the printing's mana cost (top level OR any
@@ -113,7 +113,7 @@ pub const F2_SC_PREVIEW: u64 = 1 << 22;
 pub const F2_HYBRID: u64 = 1 << 23;
 /// Parity w7 (borrow A6c): some face type line (top-level or card_faces[])
 /// is simultaneously 'legendary' and creature/vehicle/spacecraft — the
-/// is:duelcommander commander-candidate shape (vehicles crew, so a
+/// `is:duelcommander` commander-candidate shape (vehicles crew, so a
 /// legendary Vehicle from a duel deck counts; validated veh=1 in the sim).
 pub const F2_LEGCRE_ANY: u64 = 1 << 24;
 
@@ -181,13 +181,6 @@ pub const FFX_LIST: [&str; 27] = [
     "borderless",
     "textless",
 ];
-// price indices for Card::prices
-pub const P_USD: usize = 0;
-pub const P_USD_FOIL: usize = 1;
-pub const P_TIX: usize = 2;
-pub const P_EUR: usize = 3;
-pub const P_EUR_FOIL: usize = 4;
-
 // security_stamp enum (Card::stamp)
 pub const ST_NONE: u8 = 0;
 pub const ST_OVAL: u8 = 1;
