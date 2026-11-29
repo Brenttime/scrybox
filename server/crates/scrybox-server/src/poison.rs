@@ -1,20 +1,25 @@
-//! Poison-tolerant locking (REVIEW-errors-maint M2).
+//! Poison-tolerant locking.
 //!
 //! `std::sync::Mutex` poisons when a panic unwinds while the guard is held,
 //! and every later `lock().unwrap()` panics too — one bug becomes a permanent
 //! outage (worst case: the DB pool's idle list, which took down every
-//! DB-backed route). Every cache/counter/state map behind a std Mutex or
-//! RwLock in this crate locks through the extension trait below instead:
-//! a panic under the guard recovers the data (`PoisonError::into_inner`)
-//! rather than poisoning every subsequent caller.
+//! DB-backed route). Every cache/counter/state map behind a std `Mutex` or
+//! `RwLock` in this crate locks through the extension trait below instead:
+//! a panic under the guard recovers the data rather than poisoning every
+//! subsequent caller.
 //!
 //! This matches the pattern the scheduler already used
 //! (`unwrap_or_else(PoisonError::into_inner)`), and is equivalent in
-//! behaviour to parking_lot's non-poisoning mutex without a new dependency.
+//! behaviour to `parking_lot`'s non-poisoning mutex without a new dependency.
 //! All of this state is caches, counters and job state (never a
 //! multi-invariant transactional structure), so recovering the inner value
 //! is always safe: at worst a cached entry is one revision stale and the
 //! revision-keyed caches revalidate on the next read.
+//!
+//! The three `PoisonError::into_inner` recoveries below are SB017 violations
+//! carried by this file's entry in `server/lint-baseline.json`; migrating to
+//! a non-poisoning lock (e.g. `parking_lot`) would retire the baseline entry
+//! and needs its own approved change.
 
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -27,8 +32,8 @@ pub trait LockExt {
     where
         Self: 'a;
 
-    /// Lock for exclusive access (Mutex) or for reading (RwLock), recovering
-    /// from poisoning rather than propagating the original panic.
+    /// Lock for exclusive access (`Mutex`) or for reading (`RwLock`),
+    /// recovering from poisoning rather than propagating the original panic.
     fn guard(&self) -> Self::Guard<'_>;
 }
 
@@ -50,9 +55,9 @@ impl<T> LockExt for RwLock<T> {
 /// panicking. Call sites are single-writer-per-state maps; unlike the plain
 /// `.write().unwrap()` there is no deadlock-vs-unlock-upgrade subtlety here
 /// because none of our writers take the read path while holding the write
-/// guard (RwLock is not reentrant — do not introduce that pattern).
-pub fn write<'a, T>(l: &'a RwLock<T>) -> RwLockWriteGuard<'a, T> {
-    l.write().unwrap_or_else(PoisonError::into_inner)
+/// guard (`RwLock` is not reentrant — do not introduce that pattern).
+pub fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -72,9 +77,7 @@ mod tests {
         // mutex — they run in parallel.)
         let panic_now = PANICS_BEFORE_LOCK.fetch_sub(1, Ordering::SeqCst) > 0;
         let _g = MUTEX.guard();
-        if panic_now {
-            panic!("simulated panic while holding the lock");
-        }
+        assert!(!panic_now, "simulated panic while holding the lock");
     }
 
     #[test]
