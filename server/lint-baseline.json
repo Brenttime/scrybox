@@ -129,89 +129,32 @@
   "clippy::doc_markdown": 24
  },
  "server/crates/local-scryfall/src/query/fields.rs": {
-  "SB008": 2,
-  "clippy::cognitive_complexity": 1,
-  "clippy::collapsible_str_replace": 1,
-  "clippy::doc_markdown": 1,
-  "clippy::excessive_nesting": 5,
-  "clippy::many_single_char_names": 1,
-  "clippy::match_same_arms": 1,
-  "clippy::question_mark": 1,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::too_many_lines": 2,
-  "clippy::type_complexity": 2,
-  "dead_code": 1,
-  "unreachable_patterns": 2
- },
- "server/crates/local-scryfall/src/query/lexer.rs": {
   "SB008": 1,
-  "SB011": 1,
-  "clippy::cognitive_complexity": 1,
-  "clippy::excessive_nesting": 1,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::question_mark": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::type_complexity": 1,
+  "clippy::doc_markdown": 1,
+  "clippy::redundant_closure_for_method_calls": 1,
   "dead_code": 1
  },
  "server/crates/local-scryfall/src/query/parse.rs": {
   "SB008": 2,
-  "SB011": 2,
-  "SB018": 2,
-  "clippy::cognitive_complexity": 1,
-  "clippy::collapsible_str_replace": 1,
-  "clippy::doc_markdown": 5,
-  "clippy::excessive_nesting": 4,
-  "clippy::fn_params_excessive_bools": 3,
-  "clippy::implicit_hasher": 1,
-  "clippy::manual_pattern_char_comparison": 1,
-  "clippy::match_same_arms": 3,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::single_match_else": 2,
-  "clippy::too_many_lines": 2,
-  "clippy::unnecessary_map_or": 1,
-  "clippy::useless_format": 1,
-  "let_underscore_drop": 1,
-  "unused_imports": 1
- },
- "server/crates/local-scryfall/src/query/tests.rs": {
-  "unused_imports": 1
- },
- "server/crates/scrybox-server/examples/dumpdec.rs": {
-  "clippy::print_stderr": 1,
-  "clippy::unwrap_used": 4
- },
- "server/crates/scrybox-server/examples/dumpres.rs": {
-  "clippy::print_stderr": 1,
-  "clippy::unwrap_used": 6
- },
- "server/crates/scrybox-server/examples/migrate-tool.rs": {
   "clippy::doc_markdown": 2,
-  "clippy::print_stderr": 2,
-  "clippy::print_stdout": 1
- },
- "server/crates/scrybox-server/examples/scanmatch.rs": {
-  "clippy::panic": 1,
-  "clippy::print_stderr": 1,
-  "clippy::print_stdout": 1,
-  "clippy::unwrap_used": 4
+  "clippy::excessive_nesting": 1,
+  "clippy::fn_params_excessive_bools": 1,
+  "clippy::match_same_arms": 3,
+  "clippy::single_match_else": 1,
+  "clippy::too_many_lines": 2
  },
  "server/crates/scrybox-server/src/admin_users.rs": {
-  "clippy::cognitive_complexity": 4,
-  "clippy::doc_markdown": 28,
+  "clippy::cognitive_complexity": 2,
+  "clippy::doc_markdown": 29,
   "clippy::fn_params_excessive_bools": 1,
   "clippy::items_after_statements": 1,
   "clippy::map_unwrap_or": 1,
   "clippy::result_large_err": 7,
   "clippy::too_many_arguments": 1,
-  "clippy::too_many_lines": 1,
   "unused_qualifications": 2
  },
  "server/crates/scrybox-server/src/auth.rs": {
-  "SB011": 3,
-  "clippy::doc_markdown": 2,
-  "clippy::fn_params_excessive_bools": 3,
-  "clippy::result_large_err": 3
+  "SB011": 3
  },
  "server/crates/scrybox-server/src/auth_routes.rs": {
   "SB010": 1,

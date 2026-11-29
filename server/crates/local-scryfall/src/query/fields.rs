@@ -8,11 +8,26 @@ use crate::query::lexer::split_cmp_prefix;
 /// Colon-less numeric/date/price/cross-field atoms Scryfall accepts:
 /// `usd>5`, `eur<=0.5`, `tix>1`, `usd_foil>2`, `edhrec<100`, `prints>=3`,
 /// `year=2024`, `released>2024-01-01`, `pow>tou`, `t<pow`. The colon forms
-/// (`usd:>5`) already go through build_filter; this covers the spellings
+/// (`usd:>5`) already go through `build_filter`; this covers the spellings
 /// without a colon, which previously fell through to free-text search.
+///
+/// Strategy: one small recogniser per atom family, tried in upstream order;
+/// the first match wins (what used to be sequential prefix loops).
 pub(super) fn bare_field_atom(text: &str) -> Option<Node> {
     let lower = text.to_lowercase();
-    // cross-field comparisons first: pow>tou, t<pow, toughness>=power, ...
+    cross_field_atom(&lower)
+        .or_else(|| numeric_key_atom(&lower))
+        .or_else(|| rarity_order_atom(&lower))
+        .or_else(|| mana_key_atom(&lower))
+        .or_else(|| devotion_atom(&lower))
+        .or_else(|| identity_atom(&lower))
+        .or_else(|| produces_atom(&lower))
+        .or_else(|| year_atom(&lower))
+        .or_else(|| released_atom(&lower))
+}
+
+/// cross-field comparisons first: pow>tou, t<pow, toughness>=power, ...
+fn cross_field_atom(lower: &str) -> Option<Node> {
     for (ak, a) in [
         ("power", NumField::Power),
         ("pow", NumField::Power),
@@ -21,20 +36,32 @@ pub(super) fn bare_field_atom(text: &str) -> Option<Node> {
         ("tou", NumField::Toughness),
         ("t", NumField::Toughness),
     ] {
-        if let Some(rest) = lower.strip_prefix(ak) {
-            if let Some((op, r)) = split_cmp_prefix(rest) {
-                let b = match r {
-                    "tou" | "toughness" | "t" => NumField::Toughness,
-                    "pow" | "power" | "p" => NumField::Power,
-                    "cmc" | "mv" | "convertedmana" | "manavalue" => NumField::Cmc,
-                    "loy" | "loyalty" => NumField::Loyalty,
-                    _ => continue,
-                };
-                return Some(Node::Filter(Filter::CrossCmp { a, op, b }));
-            }
+        let Some(rest) = lower.strip_prefix(ak) else {
+            continue;
+        };
+        let Some((op, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
+        if let Some(b) = cross_cmp_field(r) {
+            return Some(Node::Filter(Filter::CrossCmp { a, op, b }));
         }
     }
-    // price / rank / count keys with a numeric value
+    None
+}
+
+/// The right-hand field name in a cross-field comparison.
+fn cross_cmp_field(r: &str) -> Option<NumField> {
+    match r {
+        "tou" | "toughness" | "t" => Some(NumField::Toughness),
+        "pow" | "power" | "p" => Some(NumField::Power),
+        "cmc" | "mv" | "convertedmana" | "manavalue" => Some(NumField::Cmc),
+        "loy" | "loyalty" => Some(NumField::Loyalty),
+        _ => None,
+    }
+}
+
+/// price / rank / count keys with a numeric value.
+fn numeric_key_atom(lower: &str) -> Option<Node> {
     for (k, f) in [
         ("usd_foil", NumField::PriceUsdFoil),
         ("usdfoil", NumField::PriceUsdFoil),
@@ -60,128 +87,171 @@ pub(super) fn bare_field_atom(text: &str) -> Option<Node> {
         ("pt", NumField::Pt),
         ("cn", NumField::Cn),
     ] {
-        if let Some(rest) = lower.strip_prefix(k) {
-            if let Some((_, r)) = split_cmp_prefix(rest) {
-                // parity w5 §1: ALL bare collector-number operator atoms take
-                // the CnCmp quantifier path (∃-over-printings with suffixed
-                // prints NULL, gated pool via api dedup) — the plain f32
-                // cmp_filter here was ungated (cn>=1: 38,322 vs 33,826
-                // golden); suffixed atoms (cn>=12a) previously fell through
-                // to a 0-hit text search.
-                if f == NumField::Cn && r.starts_with(|c: char| c.is_ascii_digit()) {
-                    return Some(cn_atom(rest));
-                }
-                if !r.is_empty() && r.parse::<f32>().is_ok() {
-                    return Some(cmp_filter(f, rest));
-                }
-            }
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        let Some((_, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
+        // parity w5 §1: ALL bare collector-number operator atoms take
+        // the CnCmp quantifier path (∃-over-printings with suffixed
+        // prints NULL, gated pool via api dedup) — the plain f32
+        // cmp_filter here was ungated (cn>=1: 38,322 vs 33,826
+        // golden); suffixed atoms (cn>=12a) previously fell through
+        // to a 0-hit text search.
+        if f == NumField::Cn && r.starts_with(|c: char| c.is_ascii_digit()) {
+            return Some(cn_atom(rest));
+        }
+        if !r.is_empty() && r.parse::<f32>().is_ok() {
+            return Some(cmp_filter(f, rest));
         }
     }
-    // rarity letter orderings: r>=r (common < uncommon < rare < mythic < ...)
+    None
+}
+
+/// rarity letter orderings: r>=r (common < uncommon < rare < mythic < ...)
+fn rarity_order_atom(lower: &str) -> Option<Node> {
     for k in ["rarity", "r"] {
-        if let Some(rest) = lower.strip_prefix(k) {
-            if let Some((op, r)) = split_cmp_prefix(rest) {
-                if let Some(rank) = rarity_letter(r) {
-                    let ranks: Vec<u8> = match op {
-                        Cmp::Gt => (rank + 1..=6).collect(),
-                        Cmp::Ge => (rank..=6).collect(),
-                        Cmp::Lt => (0..rank).collect(),
-                        Cmp::Le => (0..=rank).collect(),
-                        Cmp::Ne => (0..=6).filter(|&x| x != rank).collect(),
-                        Cmp::Eq => vec![rank],
-                    };
-                    return Some(if ranks.len() == 1 {
-                        Node::Filter(Filter::Rarity(ranks[0]))
-                    } else {
-                        Node::Or(
-                            ranks
-                                .into_iter()
-                                .map(|x| Node::Filter(Filter::Rarity(x)))
-                                .collect(),
-                        )
-                    });
-                }
-            }
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        let Some((op, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
+        if let Some(rank) = rarity_letter(r) {
+            return Some(rarity_order_node(op, rank));
         }
     }
-    // multiset mana costs: m>3WU, mana>=2UU
+    None
+}
+
+/// Expand a rarity rank comparison into the set of matching rarities.
+pub(super) fn rarity_order_node(op: Cmp, rank: u8) -> Node {
+    let ranks: Vec<u8> = match op {
+        Cmp::Gt => (rank + 1..=6).collect(),
+        Cmp::Ge => (rank..=6).collect(),
+        Cmp::Lt => (0..rank).collect(),
+        Cmp::Le => (0..=rank).collect(),
+        Cmp::Ne => (0..=6).filter(|&x| x != rank).collect(),
+        Cmp::Eq => vec![rank],
+    };
+    let one = |x: u8| Node::Filter(Filter::Rarity(x));
+    if ranks.len() == 1 {
+        one(ranks[0])
+    } else {
+        Node::Or(ranks.into_iter().map(one).collect())
+    }
+}
+
+/// multiset mana costs: m>3WU, mana>=2UU
+fn mana_key_atom(lower: &str) -> Option<Node> {
     for k in ["m", "mana", "manacost"] {
-        if let Some(rest) = lower.strip_prefix(k) {
-            if split_cmp_prefix(rest).is_some() {
-                // brace specs (m:{Y}, m:{C}, m:{1}, m:{W}{U}, …) ride the
-                // literal-symbol model; unbraced specs keep the legacy path.
-                if rest.contains('{') {
-                    if let Some(f) = mana_brace_spec(rest) {
-                        return Some(Node::Filter(f));
-                    }
-                } else if let Some(f) = mana_spec(rest) {
-                    return Some(Node::Filter(f));
-                }
-                if let Some((need, gc, op)) = parse_mana_req(rest) {
-                    return Some(Node::Filter(Filter::Mana2 { need, gc, op }));
-                }
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        if split_cmp_prefix(rest).is_none() {
+            continue;
+        }
+        // brace specs (m:{Y}, m:{C}, m:{1}, m:{W}{U}, …) ride the
+        // literal-symbol model; unbraced specs keep the legacy path.
+        if rest.contains('{') {
+            if let Some(f) = mana_brace_spec(rest) {
+                return Some(Node::Filter(f));
             }
+        } else if let Some(f) = mana_spec(rest) {
+            return Some(Node::Filter(f));
+        }
+        if let Some((need, gc, op)) = parse_mana_req(rest) {
+            return Some(Node::Filter(Filter::Mana2 { need, gc, op }));
         }
     }
-    // devotion>=5, dev<2
+    None
+}
+
+/// devotion>=5, dev<2
+fn devotion_atom(lower: &str) -> Option<Node> {
     for k in ["devotion", "dev"] {
-        if let Some(rest) = lower.strip_prefix(k) {
-            if let Some((_, r)) = split_cmp_prefix(rest) {
-                if let Some((reqs, total)) = parse_devotion(r) {
-                    return Some(Node::Filter(Filter::Devotion { reqs, total }));
-                }
-            }
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        let Some((_, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
+        if let Some((reqs, total)) = parse_devotion(r) {
+            return Some(Node::Filter(Filter::Devotion { reqs, total }));
         }
     }
-    // identity operators without colon: id<=esper, id>=bg, identity=wu
+    None
+}
+
+/// identity operators without colon: id<=esper, id>=bg, identity=wu
+fn identity_atom(lower: &str) -> Option<Node> {
     for k in ["identity", "id"] {
-        if let Some(rest) = lower.strip_prefix(k) {
-            if split_cmp_prefix(rest).is_some() {
-                let r = rest.trim_start_matches(['<', '>', '=', '!']);
-                if !r.is_empty()
-                    && (r.chars().all(|c| matches!(c, 'w' | 'u' | 'b' | 'r' | 'g' | 'c'))
-                        || color_nickname(r).is_some())
-                {
-                    return Some(Node::Filter(Filter::Id(rest.to_string())));
-                }
-            }
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        if split_cmp_prefix(rest).is_none() {
+            continue;
+        }
+        let r = rest.trim_start_matches(['<', '>', '=', '!']);
+        let colors_only = r
+            .chars()
+            .all(|c| matches!(c, 'w' | 'u' | 'b' | 'r' | 'g' | 'c'));
+        if !r.is_empty() && (colors_only || color_nickname(r).is_some()) {
+            return Some(Node::Filter(Filter::Id(rest.to_string())));
         }
     }
-    // produces=wu, produce>{G}
+    None
+}
+
+/// produces=wu, produce>{G}
+fn produces_atom(lower: &str) -> Option<Node> {
     for k in ["produces", "produce", "producing"] {
-        if let Some(rest) = lower.strip_prefix(k) {
-            if let Some((op, r)) = split_cmp_prefix(rest) {
-                if !r.is_empty() {
-                    let mask = parse_produces(r);
-                    // `produces=X` (equality operator) means EXACTLY that
-                    // colour set (Scryfall distinguishes = from :).
-                    return Some(Node::Filter(Filter::Produces(if op == Cmp::Eq && mask < 32 {
-                        mask | 128
-                    } else {
-                        mask
-                    })));
-                }
-            }
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        let Some((op, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
+        if r.is_empty() {
+            continue;
         }
+        let mask = parse_produces(r);
+        // `produces=X` (equality operator) means EXACTLY that
+        // colour set (Scryfall distinguishes = from :).
+        let exact = if op == Cmp::Eq && mask < 32 {
+            mask | 128
+        } else {
+            mask
+        };
+        return Some(Node::Filter(Filter::Produces(exact)));
     }
-    if let Some(rest) = lower.strip_prefix("year") {
-        if let Some((_, r)) = split_cmp_prefix(rest) {
-            if !r.is_empty() && r.parse::<f32>().is_ok() {
-                return Some(cmp_filter(NumField::Year, rest));
-            }
-        }
+    None
+}
+
+fn year_atom(lower: &str) -> Option<Node> {
+    let rest = lower.strip_prefix("year")?;
+    let (_, r) = split_cmp_prefix(rest)?;
+    if !r.is_empty() && r.parse::<f32>().is_ok() {
+        return Some(cmp_filter(NumField::Year, rest));
     }
-    // released/date with an operator: value is a date, year, "now", or set code
+    None
+}
+
+/// released/date with an operator: value is a date, year, "now", or set code
+fn released_atom(lower: &str) -> Option<Node> {
     for k in ["released", "date"] {
-        if let Some(rest) = lower.strip_prefix(k) {
-            if let Some((op, r)) = split_cmp_prefix(rest) {
-                if !r.is_empty()
-                    && r.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
-                {
-                    return Some(Node::Filter(Filter::Released(op, r.to_string())));
-                }
-            }
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        let Some((op, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
+        let value_chars_ok = r
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+        if !r.is_empty() && value_chars_ok {
+            return Some(Node::Filter(Filter::Released(op, r.to_string())));
         }
     }
     None
@@ -213,7 +283,11 @@ pub(super) fn cmp_filter(field: NumField, v: &str) -> Node {
     }
     match rest.trim().parse::<f32>() {
         Ok(val) => Node::Filter(Filter::Cmp { field, op, val }),
-        Err(_) => Node::Filter(Filter::Cmp { field, op, val: f32::NAN }),
+        Err(_) => Node::Filter(Filter::Cmp {
+            field,
+            op,
+            val: f32::NAN,
+        }),
     }
 }
 
@@ -271,7 +345,7 @@ pub(super) fn tilde_pattern(v: &str) -> String {
 fn regex_syntax_needs_escape(c: char) -> bool {
     matches!(
         c,
-        '.' | '\\' | '+' | '*' | '?' | '(' | ')' | '|' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$'
+        '.' | '\\' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
     )
 }
 
@@ -294,19 +368,20 @@ pub(super) fn split_op(v: &str) -> (Cmp, &str) {
     }
 }
 
+/// Comparison operators accepted by `cross_cmp_atom`, longest first so
+/// `>=`/`<=` win over `>`/`<`.
+const CROSS_CMP_OPS: &[(&str, Cmp)] = &[
+    (">=", Cmp::Ge),
+    ("<=", Cmp::Le),
+    ("<", Cmp::Lt),
+    (">", Cmp::Gt),
+];
+
 /// pow>tou / power<cmc cross-field comparisons: value is "<op> <fieldname>".
 pub(super) fn cross_cmp_atom(v: &str, self_field: NumField) -> Option<Node> {
-    let (op, rest) = if let Some(r) = v.strip_prefix(">=") {
-        (Cmp::Ge, r)
-    } else if let Some(r) = v.strip_prefix("<=") {
-        (Cmp::Le, r)
-    } else if let Some(r) = v.strip_prefix('<') {
-        (Cmp::Lt, r)
-    } else if let Some(r) = v.strip_prefix('>') {
-        (Cmp::Gt, r)
-    } else {
-        return None;
-    };
+    let (op, rest) = CROSS_CMP_OPS
+        .iter()
+        .find_map(|(p, o)| v.strip_prefix(p).map(|r| (*o, r)))?;
     let b = match rest.trim() {
         "tou" | "toughness" | "t" => NumField::Toughness,
         "pow" | "power" | "p" => NumField::Power,
@@ -347,7 +422,7 @@ fn parse_cn_value(v: &str) -> Option<(Cmp, f32)> {
         return rest.parse::<f32>().ok().map(|x| (op, x));
     }
     // non-numeric suffix (1a / 001a): numeric prefix compare is close enough
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     if digits.is_empty() {
         return None;
     }
@@ -467,100 +542,152 @@ pub(super) fn mana_brace_spec(v: &str) -> Option<Filter> {
     Some(Filter::ManaSyms(parts))
 }
 
+/// Legacy multiset mana-cost spec: "3WU", ">=2UU", "{W}", "2W{W/U}U", "2BB".
+/// Generic digits sum; WUBRG are counted as multiset; X/S are tracked.
 pub(super) fn mana_spec(v: &str) -> Option<Filter> {
     let (op, rest) = split_op(v);
-    let s: String = rest.chars().filter(|c| !c.is_whitespace()).collect();
-    if s.is_empty() {
+    let spec: String = rest.chars().filter(|c| !c.is_whitespace()).collect();
+    if spec.is_empty() {
         return None;
     }
-    let chars: Vec<char> = s.chars().collect();
-    let mut need: Vec<(u8, u8)> = Vec::new();
-    let mut syms: Vec<String> = Vec::new();
-    let mut gc = 0u8;
-    let mut gc_given = false;
-    let mut need_x = false;
-    let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '{' {
-            let end = chars[i..].iter().position(|&x| x == '}')? + i;
-            let inner: String = chars[i + 1..end].iter().collect::<String>().to_lowercase();
-            i = end + 1;
-            if inner.is_empty() {
-                return None;
-            }
-            if inner.chars().all(|x| x.is_ascii_digit()) {
-                gc += inner.parse::<u8>().unwrap_or(0);
-                gc_given = true;
-                continue;
-            }
-            if inner == "x" {
-                need_x = true;
-                continue;
-            }
-            if inner == "s" {
-                syms.push("s".to_string());
-                continue;
-            }
-            if inner.contains('/') || inner.contains('-') {
-                syms.push(inner.replace('-', "/"));
-                continue;
-            }
-            for ch in inner.chars() {
-                let m = match ch {
-                    'w' => 1u8,
-                    'u' => 2,
-                    'b' => 4,
-                    'r' => 8,
-                    'g' => 16,
-                    _ => return None,
-                };
-                need.push((m, 1));
-            }
+    let mut acc = ManaSpec::default();
+    parse_mana_spec_chars(&spec, &mut acc)?;
+    acc.into_filter(op)
+}
+
+/// Accumulated result of parsing an unbraced mana spec.
+#[derive(Default)]
+struct ManaSpec {
+    need: Vec<(u8, u8)>,
+    syms: Vec<String>,
+    generic: u8,
+    generic_given: bool,
+    need_x: bool,
+}
+
+impl ManaSpec {
+    /// Map the accumulated symbols onto the two mana filter shapes.
+    fn into_filter(self, op: Cmp) -> Option<Filter> {
+        if !self.syms.is_empty() || self.need_x {
+            // exact-symbol mode wins over everything else in the spec
+            return Some(Filter::ManaExact {
+                syms: self.syms,
+                need_x: self.need_x,
+            });
+        }
+        if self.generic_given && !self.need.is_empty() {
+            return Some(Filter::ManaCover {
+                need: self.need,
+                gc: self.generic,
+                op,
+            });
+        }
+        if !self.need.is_empty() {
+            // colour-only specs: containment with free generic (calibrated vs
+            // upstream m:W/m:GU/m:2WW oracle-deduped totals: 2-10%).
+            return Some(Filter::ManaCover {
+                need: self.need,
+                gc: 0,
+                op,
+            });
+        }
+        None
+    }
+}
+
+/// Brace delimiters of a mana symbol, named so the parser reads as intent.
+const MANA_OPEN: char = '{';
+const MANA_CLOSE: char = '}';
+
+/// Character loop of an unbraced mana spec.
+fn parse_mana_spec_chars(spec: &str, acc: &mut ManaSpec) -> Option<()> {
+    let chars: Vec<char> = spec.chars().collect();
+    let mut pos = 0usize;
+    while pos < chars.len() {
+        let ch = chars[pos];
+        if ch == MANA_OPEN {
+            let end = chars[pos..].iter().position(|&x| x == MANA_CLOSE)? + pos;
+            let inner: String = chars[pos + 1..end]
+                .iter()
+                .collect::<String>()
+                .to_lowercase();
+            pos = end + 1;
+            parse_mana_spec_brace(&inner, acc)?;
             continue;
         }
-        if c.is_ascii_digit() {
-            let mut num = String::new();
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                num.push(chars[i]);
-                i += 1;
+        if ch.is_ascii_digit() {
+            let mut digits = String::new();
+            while pos < chars.len() && chars[pos].is_ascii_digit() {
+                digits.push(chars[pos]);
+                pos += 1;
             }
-            gc += num.parse::<u8>().unwrap_or(0);
-            gc_given = true;
+            acc.generic += digits.parse::<u8>().unwrap_or(0);
+            acc.generic_given = true;
             continue;
         }
-        match c.to_ascii_lowercase() {
-            'x' => need_x = true,
-            's' => syms.push("s".to_string()),
-            'w' => need.push((1, 1)),
-            'u' => need.push((2, 1)),
-            'b' => need.push((4, 1)),
-            'r' => need.push((8, 1)),
-            'g' => need.push((16, 1)),
+        match ch.to_ascii_lowercase() {
+            'x' => acc.need_x = true,
+            's' => acc.syms.push("s".to_string()),
+            'w' => acc.need.push((1, 1)),
+            'u' => acc.need.push((2, 1)),
+            'b' => acc.need.push((4, 1)),
+            'r' => acc.need.push((8, 1)),
+            'g' => acc.need.push((16, 1)),
             _ => return None,
         }
-        i += 1;
+        pos += 1;
     }
-    if !syms.is_empty() || need_x {
-        // exact-symbol mode wins over everything else in the spec
-        return Some(Filter::ManaExact { syms, need_x });
-    }
-    if gc_given && !need.is_empty() {
-        return Some(Filter::ManaCover { need, gc, op });
-    }
-    if !need.is_empty() {
-        // colour-only specs: containment with free generic (calibrated vs
-        // upstream m:W/m:GU/m:2WW oracle-deduped totals: 2-10%).
-        return Some(Filter::ManaCover { need, gc: 0, op });
-    }
-    None
+    Some(())
 }
+
+/// One brace-delimited body inside an unbraced spec: {2}, {W/U}, {S}, {X}.
+fn parse_mana_spec_brace(inner: &str, acc: &mut ManaSpec) -> Option<()> {
+    if inner.is_empty() {
+        return None;
+    }
+    if inner.chars().all(|c| c.is_ascii_digit()) {
+        acc.generic += inner.parse::<u8>().unwrap_or(0);
+        acc.generic_given = true;
+        return Some(());
+    }
+    if inner == "x" {
+        acc.need_x = true;
+        return Some(());
+    }
+    if inner == "s" {
+        acc.syms.push("s".to_string());
+        return Some(());
+    }
+    if inner.contains('/') || inner.contains('-') {
+        acc.syms.push(inner.replace('-', "/"));
+        return Some(());
+    }
+    for sym in inner.chars() {
+        let mask = match sym {
+            'w' => 1u8,
+            'u' => 2,
+            'b' => 4,
+            'r' => 8,
+            'g' => 16,
+            _ => return None,
+        };
+        acc.need.push((mask, 1));
+    }
+    Some(())
+}
+
+/// Per-colour pip requirement: (colour mask, required count).
+pub(super) type ColorPips = Vec<(u8, u8)>;
+/// m:/mana: multiset result: (per-colour pips, generic pips, operator).
+pub(super) type ManaReq = (ColorPips, u8, Cmp);
+/// devotion: symbol requirements and an optional total (bare-number form).
+pub(super) type DevotionReqs = (ColorPips, Option<u8>);
 
 /// m: / mana: multiset parsing. Returns (per-color reqs, generic, op) or None
 /// for values containing garbage (→ caller falls back to substring Mana filter).
-pub(super) fn parse_mana_req(v: &str) -> Option<(Vec<(u8, u8)>, u8, Cmp)> {
+pub(super) fn parse_mana_req(v: &str) -> Option<ManaReq> {
     let (op, rest) = split_op(v);
-    let mut need: Vec<(u8, u8)> = Vec::new();
+    let mut need: ColorPips = Vec::new();
     let mut gc = 0u8;
     let mut chars: Vec<char> = rest.chars().collect();
     chars.retain(|c| !c.is_whitespace());
@@ -630,8 +757,8 @@ fn mana_symbol(inner: &str) -> Option<(u8, u8)> {
             'B' => mask |= 4,
             'R' => mask |= 8,
             'G' => mask |= 16,
-            'S' | 'P' => {}
-            '/' | '-' => {}
+            // S/P carry no colour bit, and hybrid separators are stripped by
+            // the caller; anything else stays a silent no-op for parity.
             _ => {}
         }
     }
@@ -644,7 +771,7 @@ fn mana_symbol(inner: &str) -> Option<(u8, u8)> {
 
 /// devotion: parsing — symbol list (each symbol contributes its color set) or
 /// a bare number (total colored pips).
-pub(super) fn parse_devotion(v: &str) -> Option<(Vec<(u8, u8)>, Option<u8>)> {
+pub(super) fn parse_devotion(v: &str) -> Option<DevotionReqs> {
     let t: String = v.chars().filter(|c| !c.is_whitespace()).collect();
     if t.chars().all(|c| c.is_ascii_digit()) && !t.is_empty() {
         return Some((Vec::new(), t.parse::<u8>().ok()));
@@ -695,7 +822,10 @@ pub(super) fn parse_devotion(v: &str) -> Option<(Vec<(u8, u8)>, Option<u8>)> {
 
 /// produces: value parsing → bitmask (WUBRG | 32 colorless | 64 any).
 pub(super) fn parse_produces(v: &str) -> u8 {
-    let t = v.replace('{', "").replace('}', "").replace(' ', "");
+    let t: String = v
+        .chars()
+        .filter(|c| !matches!(c, '{' | '}' | ' '))
+        .collect();
     match t.as_str() {
         "any" | "all" => 64,
         "c" | "colorless" => 32,

@@ -22,21 +22,40 @@ pub(super) enum Tok {
 }
 
 pub(super) fn tokenize(input: &str) -> Vec<Tok> {
-    tokenize_dialect(input, Dialect::Scryfall).map(|(t, _)| t).unwrap_or_default()
+    tokenize_dialect(input, Dialect::Scryfall)
+        .map(|(t, _)| t)
+        .unwrap_or_default()
 }
 
 /// JS `\s` (and the `String#trim` set) — the Scrybox dialect's whitespace.
 pub fn is_js_ws(c: char) -> bool {
-    matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}'
-        | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
+}
+
+/// Which literal kind a word prefix is being tested against (Scrybox
+/// dialect). `!` (exact name) takes a quoted phrase, never a regex literal,
+/// so the two kinds differ on exactly that case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiteralKind {
+    Quote,
+    Regex,
 }
 
 /// `^-?!?` or `^-?[A-Za-z_]+(!=|<=|>=|:|=|<|>)$` — a word prefix after
-/// which a quote / regex literal may open (Scrybox dialect).
-fn literal_may_open(cur: &str, quote: bool) -> bool {
+/// which the given literal may open (Scrybox dialect).
+fn literal_may_open(cur: &str, kind: LiteralKind) -> bool {
     let t = cur.strip_prefix('-').unwrap_or(cur);
-    // `!` (exact name) takes a quoted phrase, never a regex literal
-    if t.is_empty() || (quote && t == "!") {
+    if t.is_empty() || (kind == LiteralKind::Quote && t == "!") {
         return true;
     }
     let b = t.as_bytes();
@@ -49,106 +68,151 @@ fn literal_may_open(cur: &str, quote: bool) -> bool {
 
 /// The single tokenizer. Returns tokens + byte spans (start, end) per token.
 /// The Scryfall dialect never errors (unterminated quotes run to the end).
-pub(super) fn tokenize_dialect(input: &str, dialect: Dialect) -> Result<(Vec<Tok>, Vec<(usize, usize)>), SyntaxError> {
-    let strict = dialect == Dialect::Scrybox;
-    let mut toks = Vec::new();
-    let mut spans = Vec::new();
-    let mut cur = String::new();
-    let mut first_quoted = false;
-    let mut started = false;
-    let mut in_quote = false;
-    let mut in_regex = false;
-    let mut escaped = false;
-    let mut start = 0usize;
-    macro_rules! flush_at {
-        ($end:expr) => {{
-            if started {
-                spans.push((start, $end));
-            }
-            flush(&mut toks, &mut cur, &mut started, &mut first_quoted);
-        }};
-    }
-    for (i, c) in input.char_indices() {
-        if strict && (in_quote || in_regex) {
-            cur.push(c);
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                // `\"` inside quotes, `\x` pairs inside regex
-                escaped = in_regex || input[i + 1..].starts_with('"');
-            } else if in_quote && c == '"' {
-                in_quote = false;
-                // a closed quote ends the term (Node readQuoted)
-                flush_at!(i + 1);
-            } else if in_regex && c == '/' {
-                in_regex = false;
-                flush_at!(i + 1);
-            }
-            continue;
-        }
-        let ws = if strict { is_js_ws(c) } else { c.is_whitespace() };
-        match c {
-            '"' if strict && !literal_may_open(&cur, true) => {
-                cur.push(c);
-            }
-            '"' => {
-                if !started {
-                    first_quoted = true;
-                    start = i;
-                }
-                started = true;
-                cur.push(c);
-                in_quote = !in_quote;
-            }
-            '/' if strict && literal_may_open(&cur, false) => {
-                if !started {
-                    start = i;
-                }
-                started = true;
-                cur.push(c);
-                in_regex = true;
-            }
-            '(' if !in_quote => {
-                flush_at!(i);
-                toks.push(Tok::LParen);
-                spans.push((i, i + 1));
-            }
-            ')' if !in_quote => {
-                flush_at!(i);
-                toks.push(Tok::RParen);
-                spans.push((i, i + 1));
-            }
-            _ if ws && !in_quote => {
-                flush_at!(i);
-            }
-            c => {
-                if !started {
-                    first_quoted = false;
-                    start = i;
-                }
-                started = true;
-                cur.push(c);
-            }
-        }
-    }
-    if strict && in_quote {
-        return Err(SyntaxError("Unterminated quoted phrase — close it with \"".into()));
-    }
-    if strict && in_regex {
-        return Err(SyntaxError("Unterminated regular expression — close it with /".into()));
-    }
-    flush_at!(input.len());
-    Ok((toks, spans))
+pub(super) fn tokenize_dialect(input: &str, dialect: Dialect) -> Result<Tokenized, SyntaxError> {
+    let mut lexer = Lexer::new(input, dialect);
+    lexer.run()?;
+    Ok((lexer.toks, lexer.spans))
 }
 
-fn flush(toks: &mut Vec<Tok>, cur: &mut String, started: &mut bool, first_quoted: &mut bool) {
-    if *started {
-        toks.push(Tok::Word(WordTok {
-            text: std::mem::take(cur),
-            first_quoted: *first_quoted,
-        }));
-        *started = false;
-        *first_quoted = false;
+/// Character-classification state machine for one input. One field group per
+/// concern: output (`toks`/`spans`), the atom under construction (`cur`/
+/// `started`/`first_quoted`/`start`), and the open literal
+/// (`in_quote`/`in_regex`/`escaped`).
+#[expect(clippy::struct_excessive_bools, reason = "independent scanner flags")]
+struct Lexer<'a> {
+    input: &'a str,
+    strict: bool,
+    toks: Vec<Tok>,
+    spans: Vec<(usize, usize)>,
+    cur: String,
+    first_quoted: bool,
+    started: bool,
+    in_quote: bool,
+    in_regex: bool,
+    escaped: bool,
+    start: usize,
+}
+
+impl<'a> Lexer<'a> {
+    /// The strict flag is derived from the dialect so the constructor takes
+    /// no bare bool.
+    fn new(input: &'a str, dialect: Dialect) -> Self {
+        let strict = dialect == Dialect::Scrybox;
+        Self {
+            input,
+            strict,
+            toks: Vec::new(),
+            spans: Vec::new(),
+            cur: String::new(),
+            first_quoted: false,
+            started: false,
+            in_quote: false,
+            in_regex: false,
+            escaped: false,
+            start: 0,
+        }
+    }
+
+    fn run(&mut self) -> Result<(), SyntaxError> {
+        for (i, c) in self.input.char_indices() {
+            if self.strict && (self.in_quote || self.in_regex) {
+                self.consume_literal(i, c);
+            } else {
+                self.consume_normal(i, c);
+            }
+        }
+        if self.strict && self.in_quote {
+            return Err(SyntaxError(
+                "Unterminated quoted phrase — close it with \"".into(),
+            ));
+        }
+        if self.strict && self.in_regex {
+            return Err(SyntaxError(
+                "Unterminated regular expression — close it with /".into(),
+            ));
+        }
+        self.flush_at(self.input.len());
+        Ok(())
+    }
+
+    /// Strict dialect: everything until the literal closes accumulates into
+    /// the current atom; a closed literal ends the term (Node readQuoted).
+    fn consume_literal(&mut self, i: usize, c: char) {
+        self.cur.push(c);
+        if self.escaped {
+            self.escaped = false;
+        } else if c == '\\' {
+            // `\"` inside quotes, `\x` pairs inside regex
+            self.escaped = self.in_regex || self.input[i + 1..].starts_with('"');
+        } else if self.in_quote && c == '"' {
+            self.in_quote = false;
+            self.flush_at(i + 1);
+        } else if self.in_regex && c == '/' {
+            self.in_regex = false;
+            self.flush_at(i + 1);
+        }
+    }
+
+    fn consume_normal(&mut self, i: usize, c: char) {
+        let ws = if self.strict {
+            is_js_ws(c)
+        } else {
+            c.is_whitespace()
+        };
+        match c {
+            '"' if self.strict && !literal_may_open(&self.cur, LiteralKind::Quote) => {
+                self.cur.push(c);
+            }
+            '"' => {
+                if !self.started {
+                    self.first_quoted = true;
+                    self.start = i;
+                }
+                self.started = true;
+                self.cur.push(c);
+                self.in_quote = !self.in_quote;
+            }
+            '/' if self.strict && literal_may_open(&self.cur, LiteralKind::Regex) => {
+                if !self.started {
+                    self.start = i;
+                }
+                self.started = true;
+                self.cur.push(c);
+                self.in_regex = true;
+            }
+            '(' if !self.in_quote => {
+                self.flush_at(i);
+                self.toks.push(Tok::LParen);
+                self.spans.push((i, i + 1));
+            }
+            ')' if !self.in_quote => {
+                self.flush_at(i);
+                self.toks.push(Tok::RParen);
+                self.spans.push((i, i + 1));
+            }
+            _ if ws && !self.in_quote => {
+                self.flush_at(i);
+            }
+            c => {
+                if !self.started {
+                    self.first_quoted = false;
+                    self.start = i;
+                }
+                self.started = true;
+                self.cur.push(c);
+            }
+        }
+    }
+
+    fn flush_at(&mut self, end: usize) {
+        if self.started {
+            self.spans.push((self.start, end));
+            self.toks.push(Tok::Word(WordTok {
+                text: std::mem::take(&mut self.cur),
+                first_quoted: std::mem::take(&mut self.first_quoted),
+            }));
+            self.started = false;
+        }
     }
 }
 
@@ -196,16 +260,24 @@ pub(super) fn split_color_op_atom(text: &str) -> Option<(String, String)> {
         ("c", r)
     } else if let Some(r) = lower.strip_prefix("ci") {
         ("ci", r)
-    } else if let Some(r) = lower.strip_prefix('c') {
-        ("c", r)
     } else {
-        return None;
+        let r = lower.strip_prefix('c')?;
+        ("c", r)
     };
     let op = rest.chars().next()?;
     if !matches!(op, '>' | '<' | '=' | '!') {
         return None;
     }
     Some((format!("{base}{op}"), rest[1..].to_string()))
+}
+
+/// Whether `rest` starts with a comparison operator followed by a numeric
+/// literal (digit or leading dot).
+fn has_numeric_op(rest: &str) -> bool {
+    ["<=", ">=", "!=", "=", "<", ">"].iter().any(|op| {
+        rest.strip_prefix(op)
+            .is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit() || c == '.'))
+    })
 }
 
 /// Numeric filters without a colon: cmc>=4, p=2, tou>=5, lov<=3, mv<2, pow!=1
@@ -229,13 +301,8 @@ pub(super) fn split_num_op_atom(text: &str) -> Option<(NumField, String)> {
     ];
     for (k, field) in keys {
         if let Some(rest) = lower.strip_prefix(*k) {
-            let starts = ["<=", ">=", "!=", "=", "<", ">"];
-            for op in starts {
-                if let Some(v) = rest.strip_prefix(op) {
-                    if !v.is_empty() && (v.starts_with(|c: char| c.is_ascii_digit() || c == '.')) {
-                        return Some((*field, rest.to_string()));
-                    }
-                }
+            if has_numeric_op(rest) {
+                return Some((*field, rest.to_string()));
             }
             return None; // key matched but no operator -> not a numeric atom
         }
