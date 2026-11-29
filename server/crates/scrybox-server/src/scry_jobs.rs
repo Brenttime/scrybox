@@ -31,6 +31,11 @@ pub enum Force {
     IfStale,
 }
 
+/// FOLLOW-UP (review round 2): `From<bool>` is a temporary bridge for
+/// callers outside this lane (CLI bin, integration tests pass bare bools,
+/// e.g. `fetch_and_cache_sets(conn, &scry, true)`). Migrate them to
+/// `Force::{Always, IfStale}` and delete this impl so SB011 holds at the
+/// call sites too.
 impl From<bool> for Force {
     fn from(v: bool) -> Self {
         if v {
@@ -52,6 +57,9 @@ pub enum Standalone {
     No,
 }
 
+/// FOLLOW-UP (review round 2): same temporary `From<bool>` bridge as
+/// [`Force`]; move the out-of-lane callers to `Standalone::{Yes, No}` and
+/// delete this impl.
 impl From<bool> for Standalone {
     fn from(v: bool) -> Self {
         if v {
@@ -390,8 +398,8 @@ fn write_sweep_autocommits(
 }
 
 /// Write phase, cj L3 grouped shape. One BEGIN IMMEDIATE … COMMIT
-/// (Node's `db.withTransaction` verb) per write_tx_rows priced rows:
-/// the chunk's card_cache `UPSERTs` + its `recordPrice` rows land
+/// (the `Node`-side `db.withTransaction` verb) per `write_tx_rows` priced rows:
+/// the chunk's `card_cache` `UPSERT` rows + its `recordPrice` rows land
 /// atomically, so ~20k row autocommits — each firing the
 /// stats/collection revision triggers — collapse to ceil(n/chunk)
 /// commits. Final DB state is identical to the autocommit path

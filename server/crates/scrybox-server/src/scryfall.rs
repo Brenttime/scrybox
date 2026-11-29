@@ -129,6 +129,9 @@ pub fn endpoint_gap(path: &str, gaps: (u64, u64, u64)) -> (&'static str, u64) {
 /// Pure wait computation (Node `waitFor`): the request's endpoint gap, the
 /// global floor, and any active 429 cooldown — whichever is longest.
 /// Exposed for tests with an injected clock.
+// FOLLOW-UP (review round 2): give `wait_ms` a params struct once the
+// out-of-lane positional caller (tests/scryfall_jobs.rs) moves to it, then
+// drop the too_many_arguments expect below.
 #[expect(clippy::too_many_arguments, reason = "tests/scryfall_jobs.rs (outside this lane) calls this positionally as a pure pacing fixture; restructuring to a param struct would change that test's API")]
 pub fn wait_ms(
     now: i64,
@@ -578,7 +581,11 @@ impl Scry {
     /// True when the breaker currently holds a negative entry for a URL
     /// (effective form). Test hook.
     #[expect(clippy::unused_async, reason = "tests/scryfall_jobs.rs:711 (outside this lane) awaits this; dropping async would change that test's call")]
-    #[expect(clippy::unused_async_trait_impl, reason = "same as the unused_async expect above: async kept only for the out-of-lane test caller")]
+    // Review round 2 asked to drop the trait-impl expect on the theory that
+    // only `unused_async` exists; lane_check.sh (build-server clippy) still
+    // emits `clippy::unused_async_trait_impl` for this fn, so the expect is
+    // fulfilled on this toolchain — removing it leaves a gate warning.
+    #[expect(clippy::unused_async_trait_impl, reason = "build-server clippy flags this async trait impl without .await; async kept only for the out-of-lane test caller (see unused_async expect above)")]
     pub async fn breaker_hit(&self, url: &str, opts: &ScryOpts) -> bool {
         let (abs, _) = self.resolve(url, opts);
         self.inner
