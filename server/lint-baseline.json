@@ -697,25 +697,11 @@
   "clippy::redundant_clone": 1,
   "clippy::too_many_lines": 1
  },
- "server/crates/scrybox-server/src/lists_reads.rs": {
-  "SB008": 2,
-  "SB011": 1,
-  "clippy::bool_to_int_with_if": 1,
-  "clippy::doc_markdown": 11,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::format_push_string": 4,
-  "clippy::manual_let_else": 1,
-  "clippy::map_err_ignore": 8,
-  "clippy::map_unwrap_or": 2,
-  "clippy::redundant_closure_for_method_calls": 4,
-  "clippy::too_many_lines": 3,
-  "let_underscore_drop": 1
- },
  "server/crates/scrybox-server/src/lists_writes.rs": {
   "SB008": 1,
   "clippy::bool_to_int_with_if": 1,
   "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 16,
+  "clippy::doc_markdown": 15,
   "clippy::excessive_nesting": 2,
   "clippy::float_cmp": 1,
   "clippy::many_single_char_names": 1,
@@ -727,31 +713,8 @@
   "clippy::unreadable_literal": 1,
   "unused_qualifications": 4
  },
- "server/crates/scrybox-server/src/lsf.rs": {
-  "SB002": 2,
-  "SB013": 1,
-  "SB016": 1,
-  "clippy::doc_markdown": 2,
-  "clippy::let_underscore_must_use": 1,
-  "clippy::map_err_ignore": 1,
-  "clippy::map_unwrap_or": 5,
-  "clippy::partial_pub_fields": 1,
-  "clippy::single_match_else": 1
- },
  "server/crates/scrybox-server/src/lsf_data.rs": {
-  "SB002": 1,
-  "SB016": 1,
-  "clippy::cast_lossless": 2,
-  "clippy::cognitive_complexity": 4,
-  "clippy::doc_markdown": 2,
-  "clippy::duration_suboptimal_units": 2,
-  "clippy::excessive_nesting": 2,
-  "clippy::let_underscore_must_use": 12,
-  "clippy::map_err_ignore": 1,
-  "clippy::map_unwrap_or": 5,
-  "clippy::single_match_else": 1,
-  "clippy::used_underscore_binding": 1,
-  "let_underscore_drop": 12
+  "SB002": 1
  },
  "server/crates/scrybox-server/src/main.rs": {
   "clippy::cognitive_complexity": 2,
