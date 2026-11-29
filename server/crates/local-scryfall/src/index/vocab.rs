@@ -14,11 +14,11 @@ use std::sync::OnceLock;
 /// every <=6-word oracle-text segment an upstream is:frenchvanilla member
 /// carries (learned from the full cached upstream population; the w7
 /// replay: ours 1,105 vs golden 1,094, d<1% CLOSE). A printing is
-/// is:frenchvanilla iff it has >=1 'creature' face, some creature face has
+/// `is:frenchvanilla` iff it has >=1 'creature' face, some creature face has
 /// text or keywords, and EVERY segment of every creature face's oracle
 /// text (reminder costs/parens stripped, split on , . \n ; / em-dash /
 /// ": ") is in this vocab. DOCUMENTED ALTERNATIVE (otag route): the tagger
-/// dump ships an 'isfrenchvanilla' oracle tag and Filter::OracleTag would
+/// dump ships an 'isfrenchvanilla' oracle tag and `Filter::OracleTag` would
 /// carry it verbatim — rejected: the offline otag dump is a trimmed
 /// vocabulary whose membership drifted from the live population (ward/
 /// vigilance-with-extra-sentences band), while this vocab is reproduced
@@ -235,8 +235,8 @@ pub(crate) fn fv_segments(t: &str) -> Vec<String> {
 
 /// The is:frenchvanilla predicate over one printing's face list —
 /// `faces: Vec<(type_line, oracle_text, has_keywords)>`, entry 0 = top
-/// level. Mirrors the validated replay (oracle_faces + fv_rule in
-/// scratch/w7/w7_verify.py): creature faces only, non-vanilla (some text/
+/// level. Mirrors the validated replay (`oracle_faces` + `fv_rule` in
+/// `scratch/w7/w7_verify.py`): creature faces only, non-vanilla (some text/
 /// keyword), every segment a vocab keyword phrase.
 pub fn fv_printing_ok(faces: &[(&str, &str, bool)]) -> bool {
     let cre: Vec<&(&str, &str, bool)> = faces
@@ -259,6 +259,67 @@ pub fn fv_printing_ok(faces: &[(&str, &str, bool)]) -> bool {
     true
 }
 
+/// Bare keyword phrases accepted by `keyword_only_text` (calibrated against
+/// upstream's 1094-card list; matching is prefix-based).
+const PLAIN_KEYWORDS: [&str; 40] = [
+    "flying",
+    "first strike",
+    "double strike",
+    "deathtouch",
+    "haste",
+    "hexproof",
+    "indestructible",
+    "lifelink",
+    "menace",
+    "reach",
+    "trample",
+    "vigilance",
+    "shadow",
+    "fear",
+    "intimidate",
+    "banding",
+    "flash",
+    "defender",
+    "ward",
+    "protection",
+    "this creature has",
+    "this creature gains",
+    "this card has",
+    "this card gains",
+    "this permanent has",
+    "this permanent gains",
+    "cycling",
+    "landwalk",
+    "horsemanship",
+    "buyback",
+    "kicker",
+    "split second",
+    "trample, ",
+    "cumulant upkeep",
+    "cubes",
+    "prowess",
+    "endure",
+    "extort",
+    "as this creature enters",
+    "when this creature enters",
+];
+
+/// Strip "{W}: "-style activation-cost prefixes ahead of a keyword ability
+/// (Trample etc.); two passes because symbols can contain digits or colour
+/// letters.
+fn strip_activation_prefix(low: &str) -> &str {
+    let low = low.trim_start_matches(|c: char| c.is_whitespace());
+    // activation costs "{W}: " prefix a keyword ability (Trample etc.)
+    let low = low
+        .trim_start_matches(|c: char| c == '{' || c == '}' || c == ' ' || (c.is_ascii_digit()));
+    let low = low.trim_start_matches(':').trim();
+    // "{1}{W}: " style needs a second pass after symbols
+    let low = low.trim_start_matches(|c: char| {
+        c == '{' || c == '}' || c == ' ' || (c.is_ascii_alphabetic() && "wubrg".contains(c))
+    });
+    low.trim_start_matches(':').trim()
+}
+
 /// True when oracle text (reminder parens already absent or removed) consists
 /// only of keyword abilities — the is:frenchvanilla test (calibrated against
 /// upstream's 1094-card list: sentence openers are keywords, ward/cube/prowess
@@ -269,67 +330,14 @@ pub fn keyword_only_text(s: &str) -> bool {
     if s.is_empty() {
         return false;
     }
-    for seg in s.split(|c| c == '.' || c == '\n' || c == '•') {
+    for seg in s.split(['.', '\n', '•']) {
         let seg = seg.trim();
         if seg.is_empty() {
             continue;
         }
         let low = seg.to_lowercase();
-        let low = low.trim_start_matches(|c: char| c.is_whitespace());
-        // activation costs "{W}: " prefix a keyword ability (Trample etc.)
-        let low = low
-            .trim_start_matches(|c: char| c == '{' || c == '}' || c == ' ' || (c.is_ascii_digit()));
-        let low = low.trim_start_matches(':').trim();
-        // "{1}{W}: " style needs a second pass after symbols
-        let low = low.trim_start_matches(|c: char| {
-            c == '{' || c == '}' || c == ' ' || (c.is_ascii_alphabetic() && "wubrg".contains(c))
-        });
-        let low = low.trim_start_matches(':').trim();
-        let ok = [
-            "flying",
-            "first strike",
-            "double strike",
-            "deathtouch",
-            "haste",
-            "hexproof",
-            "indestructible",
-            "lifelink",
-            "menace",
-            "reach",
-            "trample",
-            "vigilance",
-            "shadow",
-            "fear",
-            "intimidate",
-            "banding",
-            "flash",
-            "defender",
-            "ward",
-            "protection",
-            "this creature has",
-            "this creature gains",
-            "this card has",
-            "this card gains",
-            "this permanent has",
-            "this permanent gains",
-            "cycling",
-            "landwalk",
-            "horsemanship",
-            "buyback",
-            "kicker",
-            "split second",
-            "trample, ",
-            "cumulant upkeep",
-            "cubes",
-            "prowess",
-            "endure",
-            "extort",
-            "as this creature enters",
-            "when this creature enters",
-        ]
-        .iter()
-        .any(|k| low.starts_with(k));
-        if !ok {
+        let low = strip_activation_prefix(&low);
+        if !PLAIN_KEYWORDS.iter().any(|k| low.starts_with(k)) {
             return false;
         }
     }
@@ -350,7 +358,7 @@ pub fn is_hidden_set_code(code: &str) -> bool {
 
 /// Parity w7 (borrow A5): the FULL hidden-set-code calibration (OTAG list,
 /// ~196 codes) used by the cn: numeric row gate — distinct from
-/// is_hidden_set_code, the tiny is:unique blocklist above. Mirrors the w7
+/// `is_hidden_set_code`, the tiny is:unique blocklist above. Mirrors the w7
 /// replay's `set in OTAG_HIDDEN_SETS` gate (replay cn>100 23,208 vs 23,492).
 pub fn is_pool_hidden_set(code: &str) -> bool {
     OTAG_HIDDEN_SETS.contains(&code)
@@ -376,8 +384,8 @@ pub fn json_is_preview(x: Option<&serde_json::Value>) -> bool {
     }
 }
 
-/// Parity w7 (borrow A5): set_type hidden from the default-search pool —
-/// OTAG_HIDDEN_SET_TYPES ∪ ID_EXTRA_HIDDEN_SET_TYPES (the replay's IOT).
+/// Parity w7 (borrow A5): `set_type` hidden from the default-search pool —
+/// `OTAG_HIDDEN_SET_TYPES` ∪ `ID_EXTRA_HIDDEN_SET_TYPES` (the replay's IOT).
 pub fn is_hidden_set_type(st: &str) -> bool {
     OTAG_HIDDEN_SET_TYPES.contains(&st) || ID_EXTRA_HIDDEN_SET_TYPES.contains(&st)
 }
@@ -399,7 +407,7 @@ pub fn is_aux_layout(layout: &str) -> bool {
     )
 }
 
-/// set_types that never make an oracle 'visible' for is:unique/is:reprint.
+/// `set_types` that never make an oracle 'visible' for is:unique/is:reprint.
 pub fn is_aux_set_type(st: &str) -> bool {
     matches!(
         st,
@@ -408,7 +416,7 @@ pub fn is_aux_set_type(st: &str) -> bool {
 }
 /// Set-type enum codes (per-card `Card::set_type_code`). Dense, so the query
 /// layer can index `[RoaringBitmap; NSET_TYPES]`-style tables the same way
-/// `rarity_idx` works. Covers every set_type Scryfall's /sets dropdown lists
+/// `rarity_idx` works. Covers every `set_type` Scryfall's /sets dropdown lists
 /// plus the hidden "extras" types (asset/stock/gallery) that Scryfall's
 /// default search excludes.
 pub const ST_ALCHEMY: u8 = 0;
@@ -442,7 +450,7 @@ pub const ST_GALLERY: u8 = 27;
 pub const ST_OTHER: u8 = 28;
 pub const NSET_TYPES: usize = 29;
 
-/// Reverse lookup: enum code -> canonical set_type string ("" for ST_OTHER).
+/// Reverse lookup: enum code -> canonical `set_type` string ("" for `ST_OTHER`).
 pub const SET_TYPE_NAMES: [&str; NSET_TYPES] = [
     "alchemy",
     "archenemy",
@@ -520,7 +528,7 @@ pub fn set_type_code(s: &str) -> u8 {
 // NOT hidden despite appearances in early partial fetches.)
 // ---------------------------------------------------------------------------
 
-/// set_type values that never make an oracle visible in default search.
+/// `set_type` values that never make an oracle visible in default search.
 pub const OTAG_HIDDEN_SET_TYPES: &[&str] =
     &["archenemy", "duel_deck", "promo", "token", "vanguard"];
 
@@ -541,10 +549,10 @@ pub const OTAG_HIDDEN_LAYOUTS: &[&str] = &["emblem", "planar", "scheme", "token"
 //   probed values: ≤ +92 (+0.3%), monotone in pool size = blocklist staleness.
 // ---------------------------------------------------------------------------
 
-/// set_types hidden from the id:/unique pool BEYOND OTAG_HIDDEN_SET_TYPES.
+/// `set_types` hidden from the `id:/unique` pool BEYOND `OTAG_HIDDEN_SET_TYPES`.
 pub const ID_EXTRA_HIDDEN_SET_TYPES: &[&str] = &["minigame"];
 
-/// layouts hidden from the id:/unique pool BEYOND OTAG_HIDDEN_LAYOUTS.
+/// layouts hidden from the `id:/unique` pool BEYOND `OTAG_HIDDEN_LAYOUTS`.
 pub const ID_EXTRA_HIDDEN_LAYOUTS: &[&str] = &["art_series", "front_card"];
 
 /// Oracles Scryfall suppresses from the unique-card pool (blocked content
@@ -648,7 +656,7 @@ pub const OTAG_BLOCKED_ORACLES: &[&str] = &[
 
 /// Calibrated visibility rule (per oracle, conditions evaluated INDEPENDENTLY
 /// across all of the oracle's bulk printings): the oracle is visible iff it
-/// has >=1 printing whose set_type is not hidden AND >=1 printing whose layout
+/// has >=1 printing whose `set_type` is not hidden AND >=1 printing whose layout
 /// is not hidden AND >=1 printing whose set code is not hidden.
 #[inline]
 pub fn otag_good_set_type(set_type: &str) -> bool {
@@ -665,7 +673,7 @@ pub fn otag_good_set_code(set_code: &str) -> bool {
     !OTAG_HIDDEN_SETS.contains(&set_code)
 }
 
-/// id:/unique-pool variants: otag list + the extras proven by the live diffs.
+/// `id:/unique`-pool variants: otag list + the extras proven by the live diffs.
 #[inline]
 pub fn id_good_set_type(set_type: &str) -> bool {
     otag_good_set_type(set_type) && !ID_EXTRA_HIDDEN_SET_TYPES.contains(&set_type)

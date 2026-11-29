@@ -15,8 +15,8 @@ pub struct Card {
     pub set_name: u32,
     pub set_type: u32,
     pub collector_number: u32,
-    /// collector_number with trailing variant stars stripped; printings are
-    /// counted per (set, cn_key) so foil/star twins share one print (proven
+    /// `collector_number` with trailing variant stars stripped; printings are
+    /// counted per (set, `cn_key`) so foil/star twins share one print (proven
     /// against Scryfall: Embermage Goblin prints=1 despite cn "200" + "200★").
     pub cn_key: u32,
     pub type_line: u32,
@@ -35,10 +35,10 @@ pub struct Card {
     pub colors: u8,     // bitmask W U B R G
     pub ci: u8,
     /// per-face colour masks, 5 bits/slot (slot0 = top/front), max 8 faces;
-    /// drives any-face c: superset matching (see Index::color_incl).
+    /// drives any-face `c:` superset matching (see `Index::color_incl`).
     pub face_pack: u64,
     pub rarity: u8,
-    /// Dense enum code for the card's set_type (see `set_type_code()`), for the
+    /// Dense enum code for the card's `set_type` (see `set_type_code()`), for the
     /// query layer. Groundwork for Scryfall's default search hiding "extras"
     /// sets (token/asset/stock/etc). The readable string stays at `set_type`
     /// (string-table offset).
@@ -50,15 +50,15 @@ pub struct Card {
     /// bulk `reprint` flag for this printing.
     pub reprint: bool,
     /// print-level variant frame treatment (is:atypical / is:default; see
-    /// parse_line note).
+    /// `parse_line` note).
     pub atypical: bool,
     /// masterpiece-series printing (set_type/ffx/promo-type 'masterpiece').
     pub masterpiece: bool,
     pub cn_val: u32,   // numeric prefix of collector number
     pub released: u32, // YYYYMMDD, 0 = unknown
-    /// prices: usd, usd_foil, tix, eur, eur_foil — NAN = absent.
+    /// prices: usd, `usd_foil`, tix, eur, `eur_foil` — NAN = absent.
     pub prices: [f32; 5],
-    /// edhrec_rank; u32::MAX = absent.
+    /// `edhrec_rank`; `u32::MAX` = absent.
     pub edhrec: u32,
     pub lang: u32,         // interned lowercase lang code
     pub flavor: u32,       // interned lowercased flavor text ("" when absent)
@@ -76,15 +76,15 @@ pub struct Card {
     pub defense: f32,  // battle defense (NAN = absent)
     /// parity w5 (borrow-plan §6): per-face numeric attributes packed 8 bits
     /// per face (max 8 faces): 0 = absent, 1..=254 = value+1, 255 = '*'.
-    /// pow:/tou:/loyalty:/defense: comparisons satisfy on ANY face value.
+    /// `pow:/tou:/loyalty:/defense:` comparisons satisfy on ANY face value.
     pub face_pow: u64,
     pub face_tou: u64,
     pub face_loy: u64,
     pub face_def: u64,
 }
 
-/// Pack card_faces numeric attributes into the 4×(8-bit×8) words stored on
-/// Card (see face_pow). 0 = absent, 1..=254 = value+1, 255 = '*' wildcard.
+/// Pack `card_faces` numeric attributes into the 4×(8-bit×8) words stored on
+/// Card (see `face_pow`). 0 = absent, 1..=254 = value+1, 255 = '*' wildcard.
 pub fn pack_face_nums(faces: &[Value]) -> (u64, u64, u64, u64) {
     let code = |f: &Value, k: &str| -> u64 {
         match f.get(k) {
@@ -97,12 +97,12 @@ pub fn pack_face_nums(faces: &[Value]) -> (u64, u64, u64, u64) {
                     return 255;
                 }
                 match t.parse::<f64>() {
-                    Ok(x) if x >= 0.0 => ((x as u32).min(253) + 1) as u64,
+                    Ok(x) if x >= 0.0 => u64::from((x as u32).min(253) + 1),
                     _ => 0,
                 }
             }
             Some(Value::Number(n)) => match n.as_f64() {
-                Some(x) if x >= 0.0 => ((x as u32).min(253) + 1) as u64,
+                Some(x) if x >= 0.0 => u64::from((x as u32).min(253) + 1),
                 _ => 0,
             },
             _ => 0,
@@ -130,6 +130,7 @@ pub struct Orders {
 
 /// Aggregated per-oracle stats (built once at load) for reprint/artist operators.
 #[derive(Clone, Copy, Default)]
+#[expect(clippy::struct_excessive_bools, reason = "POD stats; filled by index/load.rs")]
 pub struct OracleStats {
     pub n_prints: u16,
     pub n_sets: u16,
@@ -141,7 +142,7 @@ pub struct OracleStats {
     /// any non-token printing carries the bulk `reprint` flag (is:reprint).
     pub reprint: bool,
     /// any non-token printing LACKS the bulk `reprint` flag. Upstream
-    /// `not:reprint` is a per-print exists() predicate (its own printing is
+    /// `not:reprint` is a per-print `exists()` predicate (its own printing is
     /// non-reprint), NOT the oracle-level complement of is:reprint: upstream
     /// is:reprint(17469)+not:reprint(33826) > pool(3383x) with a huge overlap
     /// (proven vs golden 'not:reprint game:paper' 33127 vs oracle-complement
@@ -154,20 +155,20 @@ pub struct OracleStats {
     /// hidden) printing — upstream only offers is:unique/is:reprint for such
     /// oracles (proven: full 16168/17469 list coverage).
     pub visible: bool,
-    /// any printing (gated or not) has layout art_series: upstream
-    /// has:art_series = 2352 counts cards whose art got a series print
+    /// any printing (gated or not) has layout `art_series`: upstream
+    /// `has:art_series` = 2352 counts cards whose art got a series print
     /// (the aux prints themselves stay invisible; only the oracle surfaces).
     pub has_artseries: bool,
 }
 
 /// Aggregated per-set row for /api/sets (built once at startup, cached).
 /// All string fields are offsets into `Index::strings`. `sample_image` is
-/// u32::MAX when the set has no card image; `released` is YYYYMMDD (0 = unknown).
+/// `u32::MAX` when the set has no card image; `released` is `YYYYMMDD` (0 = unknown).
 ///
 /// The `block`/`parent_set`/`icon`/`block_rank`/`printed_size`/flag fields are
 /// merged in from the vendored `data/blocks.json` + `data/sets-meta.json`
-/// (see data/gen_sets_meta.py) by `Index::load_set_meta`; they stay at their
-/// sentinel values (u32::MAX / false) when the vendored files are missing.
+/// (see `data/gen_sets_meta.py`) by `Index::load_set_meta`; they stay at their
+/// sentinel values (`u32::MAX` / false) when the vendored files are missing.
 #[derive(Clone, Copy)]
 pub struct SetEntry {
     pub code: u32,
@@ -177,28 +178,25 @@ pub struct SetEntry {
     pub card_count: u32,
     pub sample_image: u32,
     pub best_cn: u32,
-    /// block name string offset, u32::MAX = unblocked
+    /// block name string offset, `u32::MAX` = unblocked
     pub block: u32,
-    /// block index in the vendored blocks.json order (u32::MAX = unblocked)
+    /// block index in the vendored blocks.json order (`u32::MAX` = unblocked)
     pub block_rank: u32,
-    /// parent set code string offset (u32::MAX = none; null on this deployment)
+    /// parent set code string offset (`u32::MAX` = none; null on this deployment)
     pub parent_set: u32,
-    /// icon svg uri string offset (u32::MAX = none)
+    /// icon svg uri string offset (`u32::MAX` = none)
     pub icon: u32,
-    /// printed_size from Scryfall (u32::MAX = unknown)
+    /// `printed_size` from Scryfall (`u32::MAX` = unknown)
     pub printed_size: u32,
     pub digital: bool,
     pub foil_only: bool,
     pub nonfoil_only: bool,
-    /// type breakdown over the set's printings (see load_set_meta)
+    /// type breakdown over the set's printings (see `load_set_meta`)
     pub n_creatures: u32,
     pub n_noncreatures: u32,
     pub n_lands: u32,
 }
 
-/// Initial per-card capacity for the streaming build (default-cards has
-/// ~120k rows; slack is released once the stream ends).
-const CARD_CAP_GUESS: usize = 128 * 1024;
 /// One oracle tag: children (hierarchy) + directly tagged oracle rows.
 pub struct OTag {
     pub slug: Box<str>,

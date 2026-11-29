@@ -32,7 +32,7 @@ pub enum NumField {
     PriceEur,
     PriceEurFoil,
     /// Parity w6a: etched-price market field — never present on the slimmed
-    /// default dump; compared purely via the all_cards side index.
+    /// default dump; compared purely via the `all_cards` side index.
     PriceUsdEtched,
     Edhrec,
     Prints,
@@ -69,7 +69,7 @@ pub enum Filter {
     /// answers the REST of the query. Only when EVERY term is dropped does
     /// Scryfall return 400 "All of your terms were ignored." (probed live
     /// 2026-10-26: `kw:tap` alone -> 400, `k:flying t:instant` -> 200/3916
-    /// i.e. plain t:instant). prune_ignored() implements the drop; the
+    /// i.e. plain `t:instant`). `prune_ignored()` implements the drop; the
     /// all-dropped case emits a \u{1}-sentinel warning for api.rs's 400 path.
     Ignored(String),
     Colors { mask: u8, op: SubOp, identity: bool },
@@ -80,7 +80,7 @@ pub enum Filter {
     Artist(String),
     /// Parity w7 (borrow A2): bare `pow*`/`tou*` (power*/toughness*/p*) —
     /// upstream answers these as NAME-text wildcard searches: normalized
-    /// (punctuation-folded) substring over name ∪ flavor_name ONLY (oracle
+    /// (punctuation-folded) substring over name ∪ `flavor_name` ONLY (oracle
     /// text never). Validated: pow* 85/85 exact, tou* 94 vs 93.
     NameText(String),
     Cmp { field: NumField, op: Cmp, val: f32 },
@@ -102,7 +102,7 @@ pub enum Filter {
     OracleTag(String),
     /// id:<value> — "card name abbreviation". Real semantics (reverse-engineered
     /// from live Scryfall full-set diffs, Oct 2026): matches iff the card's
-    /// ORACLE-level color_identity ⊆ value letters (w/u/b/r/g); value "c"
+    /// ORACLE-level `color_identity` ⊆ value letters (w/u/b/r/g); value "c"
     /// matches colorless identities only; a single digit 0-5 matches cards
     /// with exactly that many colours in their identity (id:0 == id:c).
     /// Case/order/dupes irrelevant. Any other value => Scryfall ignores the
@@ -111,7 +111,7 @@ pub enum Filter {
     Id(String),
     /// tag:<value> — card-level tag; needs the live tagger API (offline: warning)
     CardTag(String),
-    /// art:/atag:/arttag:<value> — Tagger illustration tags; dump not bundled
+    /// `art:/atag:/arttag:<value>` — Tagger illustration tags; dump not bundled
     /// offline (loud warning + 0 results, never text fallback — probed upstream
     /// to NOT be an artist: alias).
     ArtTag(String),
@@ -123,7 +123,7 @@ pub enum Filter {
     Text(String),
 
     // ---- parity additions (Oct 2026 syntax-parity work) ----
-    /// unique:cards|prints|art — dedup mode for total_cards/data
+    /// `unique:cards|prints|art` — dedup mode for `total_cards`/data
     Unique(u8), // 0=cards 1=prints 2=art
     NameExact(String),
     /// regex name/oracle/type search (/.../ values): field 0=name 1=oracle 2=type
@@ -164,11 +164,11 @@ pub enum Filter {
     /// known key, value unsupported by our data: warn + empty result
     Warn0(String),
     /// printing index over a small enum-ish field: 0=border 1=frame 2=stamp
-    /// 3=frame_effects 4=promo_type
+    /// 3=`frame_effects` 4=`promo_type`
     InField { kind: u8, value: String },
 }
 
-/// HAS_* indices for Filter::HasField
+/// `HAS_*` indices for `Filter::HasField`
 pub const HAS_WATERMARK: u8 = 0;
 pub const HAS_INDICATOR: u8 = 1;
 pub const HAS_FOIL: u8 = 2;
@@ -226,6 +226,7 @@ pub struct SyntaxError(pub String);
 
 /// One surface term of the Scrybox dialect.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(clippy::struct_excessive_bools, reason = "POD flags; matched by query/parse.rs")]
 pub struct Atom {
     /// leading `-`
     pub neg: bool,
