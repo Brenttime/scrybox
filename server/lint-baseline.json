@@ -458,87 +458,8 @@
   "clippy::too_many_lines": 1,
   "let_underscore_drop": 1
  },
- "server/crates/scrybox-server/src/collection_writes/helpers.rs": {
-  "clippy::bool_to_int_with_if": 1,
-  "clippy::doc_markdown": 9,
-  "clippy::map_unwrap_or": 3,
-  "clippy::redundant_closure": 1,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::single_match_else": 1,
-  "clippy::too_many_lines": 1
- },
- "server/crates/scrybox-server/src/collection_writes/mod.rs": {
-  "clippy::doc_markdown": 3
- },
- "server/crates/scrybox-server/src/cvscan/catalog.rs": {
-  "SB008": 1,
-  "clippy::chunks_exact_to_as_chunks": 1,
-  "clippy::clone_on_ref_ptr": 4,
-  "clippy::doc_markdown": 8,
-  "clippy::items_after_statements": 1,
-  "clippy::len_without_is_empty": 1,
-  "clippy::manual_is_multiple_of": 2,
-  "clippy::manual_let_else": 1,
-  "clippy::partial_pub_fields": 1,
-  "clippy::ptr_arg": 3,
-  "clippy::redundant_clone": 3,
-  "clippy::redundant_closure_for_method_calls": 4,
-  "clippy::single_match_else": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::undocumented_unsafe_blocks": 1,
-  "clippy::unreadable_literal": 1,
-  "unused_qualifications": 8
- },
- "server/crates/scrybox-server/src/cvscan/engine.rs": {
-  "SB010": 1,
-  "SB012": 1,
-  "clippy::cast_lossless": 16,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 5,
-  "clippy::float_cmp": 2,
-  "clippy::many_single_char_names": 2,
-  "clippy::needless_range_loop": 3,
-  "clippy::neg_cmp_op_on_partial_ord": 1,
-  "clippy::print_stderr": 1,
-  "clippy::single_match_else": 1,
-  "clippy::too_many_arguments": 1,
-  "clippy::uninlined_format_args": 1
- },
- "server/crates/scrybox-server/src/cvscan/image_twin.rs": {
-  "clippy::cast_lossless": 3,
-  "clippy::doc_markdown": 5
- },
  "server/crates/scrybox-server/src/cvscan/match_pipeline.rs": {
-  "SB008": 2,
-  "SB010": 1,
-  "SB011": 2,
-  "clippy::bool_to_int_with_if": 1,
-  "clippy::cast_lossless": 8,
-  "clippy::clone_on_ref_ptr": 4,
-  "clippy::cognitive_complexity": 1,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 2,
-  "clippy::excessive_nesting": 1,
-  "clippy::float_cmp": 1,
-  "clippy::fn_params_excessive_bools": 2,
-  "clippy::manual_assert": 1,
-  "clippy::manual_let_else": 1,
-  "clippy::map_unwrap_or": 11,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::single_char_pattern": 2,
-  "clippy::too_many_arguments": 1,
-  "clippy::too_many_lines": 3,
-  "clippy::type_complexity": 1,
-  "clippy::undocumented_unsafe_blocks": 3,
-  "clippy::unnecessary_map_or": 1,
-  "clippy::unnested_or_patterns": 1,
-  "trivial_casts": 1,
-  "unused_imports": 5,
-  "unused_qualifications": 2
- },
- "server/crates/scrybox-server/src/cvscan/mod.rs": {
-  "clippy::doc_markdown": 6,
-  "unused_imports": 1
+  "SB010": 1
  },
  "server/crates/scrybox-server/src/cvscan/route.rs": {
   "SB008": 1,
