@@ -364,7 +364,7 @@ mod tests {
     fn js_math_round_matches_node() {
         assert_eq!(js_math_round(2.5), 3.0);
         assert_eq!(js_math_round(-2.5), -2.0);
-        assert_eq!(js_math_round(2_499_999.0), 2.0);
+        assert_eq!(js_math_round(2.499_999_9), 2.0);
         assert_eq!(js_math_round(-0.5), -0.0);
     }
 
