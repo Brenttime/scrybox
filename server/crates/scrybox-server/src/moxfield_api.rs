@@ -387,27 +387,27 @@ async fn drain_pipes(
     use tokio::io::AsyncReadExt;
     let mut out_pipe = child.stdout.take();
     let mut err_pipe = child.stderr.take();
-    let read_out = async {
-        let mut buf = Vec::new();
-        if let Some(p) = out_pipe.as_mut() {
-            if let Err(err) = p.take(MAX_STDOUT_BYTES as u64 + 1).read_to_end(&mut buf).await {
-                // Whatever was read before the error stays in `buf` — Node's
-                // execFile hands the callback the partial buffers too.
-                tracing::debug!("moxfield curl stdout read interrupted: {err}");
-            }
-        }
-        buf
-    };
     let err_sink = Arc::clone(err_shared);
-    let read_err = async {
-        if let Some(p) = err_pipe.as_mut() {
-            drain_stderr(p, &err_sink).await;
-        }
-    };
+    let mut err_done = false;
     let out = {
+        let read_out = async {
+            let mut buf = Vec::new();
+            if let Some(p) = out_pipe.as_mut() {
+                if let Err(err) = p.take(MAX_STDOUT_BYTES as u64 + 1).read_to_end(&mut buf).await {
+                    // Whatever was read before the error stays in `buf` — Node's
+                    // execFile hands the callback the partial buffers too.
+                    tracing::debug!("moxfield curl stdout read interrupted: {err}");
+                }
+            }
+            buf
+        };
+        let read_err = async {
+            if let Some(p) = err_pipe.as_mut() {
+                drain_stderr(p, &err_sink).await;
+            }
+        };
         tokio::pin!(read_out);
         tokio::pin!(read_err);
-        let mut err_done = false;
         loop {
             tokio::select! {
                 o = &mut read_out => break o,
@@ -423,13 +423,18 @@ async fn drain_pipes(
         return Ok((out, Vec::new(), None));
     }
     if !err_done {
-        read_err.await;
+        // The select dropped read_err mid-flight; resuming drain_stderr on the
+        // same pipe is byte-identical — every chunk is appended to the sink
+        // before the future yields, and the pipe itself is stateful.
+        if let Some(p) = err_pipe.as_mut() {
+            drain_stderr(p, &err_sink).await;
+        }
     }
     let err = err_shared.guard().clone();
     child.wait().await.map(|st| (out, err, Some(st)))
 }
 
-/// Copy stderr into the shared sink, capped at MAX_STDERR_BYTES — later
+/// Copy stderr into the shared sink, capped at `MAX_STDERR_BYTES` — later
 /// chunks are dropped once the cap is hit (only the first 200 chars are
 /// ever used anyway).
 async fn drain_stderr<R: tokio::io::AsyncRead + Unpin>(reader: &mut R, sink: &Arc<Mutex<Vec<u8>>>) {
@@ -472,7 +477,7 @@ fn classify_stdout(stdout: &str) -> Result<Value, MoxfieldError> {
     // status = parseInt(after, 10) || 0 (NaN → 0).
     let (body, status_src) = match stdout.rfind('\n') {
         Some(nl) => (&stdout[..nl], &stdout[nl + 1..]),
-        None => (&stdout[..stdout.len().saturating_sub(1)], &stdout[..]),
+        None => (&stdout[..stdout.len().saturating_sub(1)], stdout),
     };
     let status: u16 = js_parse_int(Some(&Value::String(status_src.to_string())))
         .filter(|n| (0..=i64::from(u16::MAX)).contains(n))
