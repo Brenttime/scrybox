@@ -126,7 +126,7 @@ pub(super) fn js_to_string(v: Option<&Value>) -> String {
 /// JS `x || y` over driver values (falsy: false, 0, -0, NaN, "", null, undefined).
 pub(super) fn js_or<'a>(v: Option<&'a Value>, fallback: &'a Value) -> &'a Value {
     match v {
-        None | Some(Value::Null) | Some(Value::Bool(false)) => fallback,
+        None | Some(Value::Null | Value::Bool(false)) => fallback,
         Some(Value::String(s)) if s.is_empty() => fallback,
         Some(Value::Number(n)) => {
             if n.as_f64().is_none_or(|f| f == 0.0 || f.is_nan()) {

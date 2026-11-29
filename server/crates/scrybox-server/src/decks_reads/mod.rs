@@ -64,7 +64,7 @@ use crate::decks_reads::detail::{build_deck_detail, build_deck_locations, Detail
 // the crate while the implementation lives in submodules).
 pub(crate) use self::detail::coverage_sql;
 pub(crate) use self::js::{js_number, js_trim};
-pub(crate) use self::minimum_value::{get_cheapest_prices, get_cheapest_printings, CheapestPrinting};
+pub(crate) use self::minimum_value::{get_cheapest_prices, get_cheapest_printings};
 pub(crate) use self::pricing::{
     current_printing_price, deck_current_print_values, empty_deck_minimum_value, round_cents,
 };
@@ -333,7 +333,7 @@ mod tests {
     fn js_math_round_matches_node() {
         assert_eq!(js_math_round(2.5), 3.0);
         assert_eq!(js_math_round(-2.5), -2.0);
-        assert_eq!(js_math_round(2.4_999_999), 2.0);
+        assert_eq!(js_math_round(2_499_999.0), 2.0);
         assert_eq!(js_math_round(-0.5), -0.0);
     }
 
