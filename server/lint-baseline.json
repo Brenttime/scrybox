@@ -128,55 +128,6 @@
  "server/crates/local-scryfall/src/index/mod.rs": {
   "clippy::doc_markdown": 24
  },
- "server/crates/local-scryfall/src/index/parse.rs": {
-  "SB006": 4,
-  "SB008": 1,
-  "clippy::doc_markdown": 30,
-  "clippy::manual_contains": 1,
-  "clippy::map_unwrap_or": 2,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::semicolon_if_nothing_returned": 3,
-  "clippy::too_many_lines": 1,
-  "clippy::wildcard_imports": 4
- },
- "server/crates/local-scryfall/src/index/setmeta.rs": {
-  "clippy::doc_markdown": 1,
-  "clippy::explicit_iter_loop": 1,
-  "clippy::format_push_string": 2,
-  "clippy::implicit_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 1
- },
- "server/crates/local-scryfall/src/index/tags.rs": {
-  "clippy::doc_markdown": 7,
-  "clippy::explicit_iter_loop": 1
- },
- "server/crates/local-scryfall/src/index/text.rs": {
-  "clippy::doc_markdown": 1
- },
- "server/crates/local-scryfall/src/index/types.rs": {
-  "clippy::cast_lossless": 2,
-  "clippy::doc_markdown": 25,
-  "clippy::struct_excessive_bools": 1,
-  "dead_code": 1
- },
- "server/crates/local-scryfall/src/index/vocab.rs": {
-  "clippy::doc_markdown": 20,
-  "clippy::manual_pattern_char_comparison": 1,
-  "clippy::too_many_lines": 1
- },
- "server/crates/local-scryfall/src/query/ast.rs": {
-  "clippy::doc_markdown": 9,
-  "clippy::struct_excessive_bools": 1
- },
- "server/crates/local-scryfall/src/query/color.rs": {
-  "clippy::cast_lossless": 1,
-  "clippy::doc_markdown": 1,
-  "clippy::fn_params_excessive_bools": 2,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::uninlined_format_args": 2,
-  "clippy::useless_format": 1
- },
  "server/crates/local-scryfall/src/query/fields.rs": {
   "SB008": 2,
   "clippy::cognitive_complexity": 1,
