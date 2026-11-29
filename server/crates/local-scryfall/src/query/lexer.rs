@@ -22,13 +22,24 @@ pub(super) enum Tok {
 }
 
 pub(super) fn tokenize(input: &str) -> Vec<Tok> {
-    tokenize_dialect(input, Dialect::Scryfall).map(|(t, _)| t).unwrap_or_default()
+    tokenize_dialect(input, Dialect::Scryfall)
+        .map(|(t, _)| t)
+        .unwrap_or_default()
 }
 
 /// JS `\s` (and the `String#trim` set) — the Scrybox dialect's whitespace.
 pub fn is_js_ws(c: char) -> bool {
-    matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}'
-        | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    matches!(
+        c,
+        '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
 }
 
 /// Which literal kind a word prefix is being tested against (Scrybox
@@ -109,10 +120,14 @@ impl<'a> Lexer<'a> {
             }
         }
         if self.strict && self.in_quote {
-            return Err(SyntaxError("Unterminated quoted phrase — close it with \"".into()));
+            return Err(SyntaxError(
+                "Unterminated quoted phrase — close it with \"".into(),
+            ));
         }
         if self.strict && self.in_regex {
-            return Err(SyntaxError("Unterminated regular expression — close it with /".into()));
+            return Err(SyntaxError(
+                "Unterminated regular expression — close it with /".into(),
+            ));
         }
         self.flush_at(self.input.len());
         Ok(())
@@ -137,7 +152,11 @@ impl<'a> Lexer<'a> {
     }
 
     fn consume_normal(&mut self, i: usize, c: char) {
-        let ws = if self.strict { is_js_ws(c) } else { c.is_whitespace() };
+        let ws = if self.strict {
+            is_js_ws(c)
+        } else {
+            c.is_whitespace()
+        };
         match c {
             '"' if self.strict && !literal_may_open(&self.cur, LiteralKind::Quote) => {
                 self.cur.push(c);

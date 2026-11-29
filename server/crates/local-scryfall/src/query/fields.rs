@@ -36,8 +36,12 @@ fn cross_field_atom(lower: &str) -> Option<Node> {
         ("tou", NumField::Toughness),
         ("t", NumField::Toughness),
     ] {
-        let Some(rest) = lower.strip_prefix(ak) else { continue };
-        let Some((op, r)) = split_cmp_prefix(rest) else { continue };
+        let Some(rest) = lower.strip_prefix(ak) else {
+            continue;
+        };
+        let Some((op, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
         if let Some(b) = cross_cmp_field(r) {
             return Some(Node::Filter(Filter::CrossCmp { a, op, b }));
         }
@@ -83,8 +87,12 @@ fn numeric_key_atom(lower: &str) -> Option<Node> {
         ("pt", NumField::Pt),
         ("cn", NumField::Cn),
     ] {
-        let Some(rest) = lower.strip_prefix(k) else { continue };
-        let Some((_, r)) = split_cmp_prefix(rest) else { continue };
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        let Some((_, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
         // parity w5 §1: ALL bare collector-number operator atoms take
         // the CnCmp quantifier path (∃-over-printings with suffixed
         // prints NULL, gated pool via api dedup) — the plain f32
@@ -104,8 +112,12 @@ fn numeric_key_atom(lower: &str) -> Option<Node> {
 /// rarity letter orderings: r>=r (common < uncommon < rare < mythic < ...)
 fn rarity_order_atom(lower: &str) -> Option<Node> {
     for k in ["rarity", "r"] {
-        let Some(rest) = lower.strip_prefix(k) else { continue };
-        let Some((op, r)) = split_cmp_prefix(rest) else { continue };
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        let Some((op, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
         if let Some(rank) = rarity_letter(r) {
             return Some(rarity_order_node(op, rank));
         }
@@ -134,7 +146,9 @@ pub(super) fn rarity_order_node(op: Cmp, rank: u8) -> Node {
 /// multiset mana costs: m>3WU, mana>=2UU
 fn mana_key_atom(lower: &str) -> Option<Node> {
     for k in ["m", "mana", "manacost"] {
-        let Some(rest) = lower.strip_prefix(k) else { continue };
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
         if split_cmp_prefix(rest).is_none() {
             continue;
         }
@@ -157,8 +171,12 @@ fn mana_key_atom(lower: &str) -> Option<Node> {
 /// devotion>=5, dev<2
 fn devotion_atom(lower: &str) -> Option<Node> {
     for k in ["devotion", "dev"] {
-        let Some(rest) = lower.strip_prefix(k) else { continue };
-        let Some((_, r)) = split_cmp_prefix(rest) else { continue };
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        let Some((_, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
         if let Some((reqs, total)) = parse_devotion(r) {
             return Some(Node::Filter(Filter::Devotion { reqs, total }));
         }
@@ -169,12 +187,16 @@ fn devotion_atom(lower: &str) -> Option<Node> {
 /// identity operators without colon: id<=esper, id>=bg, identity=wu
 fn identity_atom(lower: &str) -> Option<Node> {
     for k in ["identity", "id"] {
-        let Some(rest) = lower.strip_prefix(k) else { continue };
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
         if split_cmp_prefix(rest).is_none() {
             continue;
         }
         let r = rest.trim_start_matches(['<', '>', '=', '!']);
-        let colors_only = r.chars().all(|c| matches!(c, 'w' | 'u' | 'b' | 'r' | 'g' | 'c'));
+        let colors_only = r
+            .chars()
+            .all(|c| matches!(c, 'w' | 'u' | 'b' | 'r' | 'g' | 'c'));
         if !r.is_empty() && (colors_only || color_nickname(r).is_some()) {
             return Some(Node::Filter(Filter::Id(rest.to_string())));
         }
@@ -185,15 +207,23 @@ fn identity_atom(lower: &str) -> Option<Node> {
 /// produces=wu, produce>{G}
 fn produces_atom(lower: &str) -> Option<Node> {
     for k in ["produces", "produce", "producing"] {
-        let Some(rest) = lower.strip_prefix(k) else { continue };
-        let Some((op, r)) = split_cmp_prefix(rest) else { continue };
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        let Some((op, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
         if r.is_empty() {
             continue;
         }
         let mask = parse_produces(r);
         // `produces=X` (equality operator) means EXACTLY that
         // colour set (Scryfall distinguishes = from :).
-        let exact = if op == Cmp::Eq && mask < 32 { mask | 128 } else { mask };
+        let exact = if op == Cmp::Eq && mask < 32 {
+            mask | 128
+        } else {
+            mask
+        };
         return Some(Node::Filter(Filter::Produces(exact)));
     }
     None
@@ -211,8 +241,12 @@ fn year_atom(lower: &str) -> Option<Node> {
 /// released/date with an operator: value is a date, year, "now", or set code
 fn released_atom(lower: &str) -> Option<Node> {
     for k in ["released", "date"] {
-        let Some(rest) = lower.strip_prefix(k) else { continue };
-        let Some((op, r)) = split_cmp_prefix(rest) else { continue };
+        let Some(rest) = lower.strip_prefix(k) else {
+            continue;
+        };
+        let Some((op, r)) = split_cmp_prefix(rest) else {
+            continue;
+        };
         let value_chars_ok = r
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
@@ -249,7 +283,11 @@ pub(super) fn cmp_filter(field: NumField, v: &str) -> Node {
     }
     match rest.trim().parse::<f32>() {
         Ok(val) => Node::Filter(Filter::Cmp { field, op, val }),
-        Err(_) => Node::Filter(Filter::Cmp { field, op, val: f32::NAN }),
+        Err(_) => Node::Filter(Filter::Cmp {
+            field,
+            op,
+            val: f32::NAN,
+        }),
     }
 }
 
@@ -569,7 +607,10 @@ fn parse_mana_spec_chars(spec: &str, acc: &mut ManaSpec) -> Option<()> {
         let ch = chars[pos];
         if ch == MANA_OPEN {
             let end = chars[pos..].iter().position(|&x| x == MANA_CLOSE)? + pos;
-            let inner: String = chars[pos + 1..end].iter().collect::<String>().to_lowercase();
+            let inner: String = chars[pos + 1..end]
+                .iter()
+                .collect::<String>()
+                .to_lowercase();
             pos = end + 1;
             parse_mana_spec_brace(&inner, acc)?;
             continue;
@@ -781,7 +822,10 @@ pub(super) fn parse_devotion(v: &str) -> Option<DevotionReqs> {
 
 /// produces: value parsing → bitmask (WUBRG | 32 colorless | 64 any).
 pub(super) fn parse_produces(v: &str) -> u8 {
-    let t: String = v.chars().filter(|c| !matches!(c, '{' | '}' | ' ')).collect();
+    let t: String = v
+        .chars()
+        .filter(|c| !matches!(c, '{' | '}' | ' '))
+        .collect();
     match t.as_str() {
         "any" | "all" => 64,
         "c" | "colorless" => 32,

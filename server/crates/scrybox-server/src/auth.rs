@@ -99,10 +99,7 @@ impl From<bool> for ApiKeyAccess {
 /// NOTE (#194): `access` accepts `bool` via `From<bool>` so external call
 /// sites keep compiling; they should pass [`ApiKeyAccess`] directly once
 /// Brenttime/scrybox#194 migrates them.
-#[expect(
-    clippy::result_large_err,
-    reason = "Err(Response) is the established route-edge error type; boxing it would break the many call sites that return it straight into a handler response"
-)]
+#[expect(clippy::result_large_err, reason = "route-edge error type")]
 pub fn authenticate(
     pool: &DbPool,
     token: Option<&str>,
@@ -110,13 +107,19 @@ pub fn authenticate(
 ) -> Result<AuthUser, Response> {
     let access = access.into();
     let Some(token) = token else {
-        return Err(json_error(StatusCode::UNAUTHORIZED, "Access denied. No token provided."));
+        return Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "Access denied. No token provided.",
+        ));
     };
     let conn = match pool.get() {
         Ok(c) => c,
         Err(e) => {
             tracing::error!(error = %e, "auth: cannot open read connection");
-            return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Authentication error"));
+            return Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Authentication error",
+            ));
         }
     };
     authenticate_on(&conn, token, access)
@@ -130,10 +133,7 @@ pub fn authenticate(
 ///
 /// NOTE (#194): `access` accepts `bool` via `From<bool>` so external call
 /// sites keep compiling; see [`authenticate`].
-#[expect(
-    clippy::result_large_err,
-    reason = "Err(Response) is the established route-edge error type; see authenticate"
-)]
+#[expect(clippy::result_large_err, reason = "route-edge error type")]
 pub async fn authenticate_async(
     pool: &Arc<DbPool>,
     token: Option<&str>,
@@ -141,13 +141,19 @@ pub async fn authenticate_async(
 ) -> Result<AuthUser, Response> {
     let access = access.into();
     let Some(token) = token else {
-        return Err(json_error(StatusCode::UNAUTHORIZED, "Access denied. No token provided."));
+        return Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "Access denied. No token provided.",
+        ));
     };
     let conn = match pool.get_async().await {
         Ok(c) => c,
         Err(e) => {
             tracing::error!(error = %e, "auth: cannot open read connection");
-            return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Authentication error"));
+            return Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Authentication error",
+            ));
         }
     };
     authenticate_on(&conn, token, access)
@@ -155,10 +161,7 @@ pub async fn authenticate_async(
 
 /// The shared lookup body: Node's exact two queries, in order, on an
 /// already-held connection.
-#[expect(
-    clippy::result_large_err,
-    reason = "Err(Response) is the established route-edge error type; see authenticate"
-)]
+#[expect(clippy::result_large_err, reason = "route-edge error type")]
 fn authenticate_on(
     conn: &rusqlite::Connection,
     token: &str,
@@ -167,14 +170,30 @@ fn authenticate_on(
     // Node's exact two queries, in order. All seven columns come back
     // (middleware/auth.js selects them for req.user); the tuple maps
     // (user_id, username, role, share_token, share_enabled, api_key, oidc_sub).
-    type Row = (i64, Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>, Option<String>);
+    type Row = (
+        i64,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+    );
     // A HEAD re-dispatched as GET (standalone routing layer) is still
     // `req.method === 'HEAD'` to Node's API-key GET-only rule.
     let api_key_allowed = matches!(access, ApiKeyAccess::ReadOnlyAllowed)
         && !HEAD_AS_GET.try_with(|v| *v).unwrap_or(false);
     let lookup = (|| -> rusqlite::Result<Option<(Row, bool)>> {
         let map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Row> {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
         };
         let mut stmt = conn.prepare_cached(SESSION_SQL)?;
         if let Some(row) = stmt.query_row([token], map).optional()? {
@@ -188,7 +207,10 @@ fn authenticate_on(
     })();
 
     match lookup {
-        Ok(Some(((id, username, role, share_token, share_enabled, api_key, oidc_sub), via_api_key))) => {
+        Ok(Some((
+            (id, username, role, share_token, share_enabled, api_key, oidc_sub),
+            via_api_key,
+        ))) => {
             if via_api_key && !api_key_allowed {
                 return Err(json_error(
                     StatusCode::FORBIDDEN,
@@ -206,10 +228,16 @@ fn authenticate_on(
                 oidc_sub,
             })
         }
-        Ok(None) => Err(json_error(StatusCode::UNAUTHORIZED, "Invalid or expired session token.")),
+        Ok(None) => Err(json_error(
+            StatusCode::UNAUTHORIZED,
+            "Invalid or expired session token.",
+        )),
         Err(e) => {
             tracing::error!(error = %e, "auth: query failed");
-            Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Authentication error"))
+            Err(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Authentication error",
+            ))
         }
     }
 }
@@ -220,7 +248,8 @@ mod tests {
     use std::sync::Arc;
 
     fn seeded_pool(tag: &str) -> DbPool {
-        let dir = std::env::temp_dir().join(format!("scrybox-authasync-{}-{}", std::process::id(), tag));
+        let dir =
+            std::env::temp_dir().join(format!("scrybox-authasync-{}-{}", std::process::id(), tag));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("t.db");
         let conn = rusqlite::Connection::open(&p).unwrap();
@@ -242,29 +271,43 @@ mod tests {
         // hit, API-key hit (via_api_key), the read-only API-key 403 shape
         // (Err response), and the unknown-token 401 (Err response).
         let pool = Arc::new(seeded_pool("core"));
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
 
         let p = Arc::clone(&pool);
-        let user = rt.block_on(async move { authenticate_async(&p, Some("sess-7"), true).await.unwrap() });
+        let user =
+            rt.block_on(async move { authenticate_async(&p, Some("sess-7"), true).await.unwrap() });
         assert_eq!(user.id, 7);
         assert!(!user.via_api_key);
 
         let p = Arc::clone(&pool);
-        let user = rt.block_on(async move { authenticate_async(&p, Some("apikey-7"), true).await.unwrap() });
+        let user = rt.block_on(async move {
+            authenticate_async(&p, Some("apikey-7"), true)
+                .await
+                .unwrap()
+        });
         assert_eq!(user.id, 7);
         assert!(user.via_api_key);
 
         let p = Arc::clone(&pool);
-        assert!(rt.block_on(async move { authenticate_async(&p, Some("apikey-7"), false).await }).is_err());
+        assert!(rt
+            .block_on(async move { authenticate_async(&p, Some("apikey-7"), false).await })
+            .is_err());
         let p = Arc::clone(&pool);
-        assert!(rt.block_on(async move { authenticate_async(&p, Some("nope"), true).await }).is_err());
+        assert!(rt
+            .block_on(async move { authenticate_async(&p, Some("nope"), true).await })
+            .is_err());
         let p = Arc::clone(&pool);
-        assert!(rt.block_on(async move { authenticate_async(&p, None, true).await }).is_err());
+        assert!(rt
+            .block_on(async move { authenticate_async(&p, None, true).await })
+            .is_err());
 
         // Under the live cap the async path still completes (blocking hop).
         let held = pool.get().unwrap();
         let p = Arc::clone(&pool);
-        let user2 = rt.block_on(async move { authenticate_async(&p, Some("sess-7"), true).await.unwrap() });
+        let user2 =
+            rt.block_on(async move { authenticate_async(&p, Some("sess-7"), true).await.unwrap() });
         assert_eq!(user2.id, 7);
         drop((held, user2));
     }
