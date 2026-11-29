@@ -203,16 +203,7 @@ pub fn load_index(o: &BootOpts) -> Option<Index> {
     let path = resolve_cards_path(o)?;
     let t = Instant::now();
     log_line(format_args!("loading index from {}", path.display()));
-    // A failed bulk read is fatal: exit with a handled error (message +
-    // non-zero status) instead of serving an empty/truncated index. This
-    // replaces the former panic-on-IO-error in `Index::load`.
-    let mut ix = match Index::load(&path) {
-        Ok(ix) => ix,
-        Err(e) => {
-            log_line(format_args!("cannot load cards jsonl.gz at {}: {e}", path.display()));
-            std::process::exit(1);
-        }
-    };
+    let mut ix = Index::load(&path);
     let tags_path = resolve_tags_path(o, &path);
     let tags_ok = ix.load_tags(&tags_path);
     let lang_map_path = resolve_lang_map_path(o, &path);
