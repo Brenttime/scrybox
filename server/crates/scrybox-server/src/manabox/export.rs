@@ -1,3 +1,7 @@
+//! CSV parsing and row validation for the ManaBox sync (the pure half of the
+//! old `backend/src/utils/manaboxSync.js`): export rows, list entries,
+//! rejection reasons, and the identity mismatch check.
+
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -329,14 +333,14 @@ struct ListFold {
     entry_idx: Vec<HashMap<String, usize>>,
 }
 
-/// The insertion-ordered key -> OwnedRow accumulator (Vec order + index map).
+/// The insertion-ordered key -> `OwnedRow` accumulator (Vec order + index map).
 #[derive(Default)]
 struct OwnedFold {
     rows: Vec<OwnedRow>,
     idx: HashMap<String, usize>,
 }
 
-/// Fold one owned CSV row into the running key -> OwnedRow accumulation,
+/// Fold one owned CSV row into the running key -> `OwnedRow` accumulation,
 /// creating the row from `template` on first sight (Node's
 /// `byKey[key] ??= {...}` fold).
 fn upsert_owned<'a>(fold: &'a mut OwnedFold, template: OwnedRow) -> &'a mut OwnedRow {

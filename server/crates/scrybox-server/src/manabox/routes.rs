@@ -1,3 +1,7 @@
+//! The four `/api/manabox-sync` HTTP endpoints (port of the old
+//! `backend/src/routes/manaboxSync.js`): auth gating, preview/apply handlers,
+//! and the single BEGIN IMMEDIATE apply transaction.
+
 use axum::{
     extract::{Path, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
@@ -29,7 +33,7 @@ enum Access {
 // Route plumbing
 // ---------------------------------------------------------------------------
 
-/// Test-visible JS Number() with the NaN collapsed to None.
+/// Test-visible JS `Number()` with the NaN collapsed to None.
 pub fn js_number_pub(v: &Value) -> Option<f64> {
     let f = js_number(v);
     if f.is_nan() {

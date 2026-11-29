@@ -1,26 +1,9 @@
-//! Rust port of the `ManaBox` sync (Lane B unit 3b): `backend/src/utils/manaboxSync.js`
-//! (pure planning) and `backend/src/routes/manaboxSync.js` (the four
-//! /api/manabox-sync endpoints). Gated by `RUST_ROUTES=manabox_backup`.
-//!
-//! Planning rules (docs/manabox-sync.md, mirrored in the Node comments):
-//! - Owned = rows whose Binder Type is binder or deck. Lists are never owned;
-//!   they become Scrybox lists instead.
-//! - Identity = exact printing (mtg-<Scryfall ID>) + printing + condition +
-//!   language. The CSV's set code, collector number and name must agree with
-//!   the card Scryfall returns for that id, or the row is rejected.
-//! - Only collection rows that came from `ManaBox` (collection.source =
-//!   'manabox') can be removed. Cards added in Scrybox itself are never
-//!   removed, and count as owned, so nothing is added twice.
-//! - `ManaBox`'s "Added" date becomes the row's added_at.
-//! - Re-running the same file is a no-op.
-//!
-//! Apply re-plans from the same CSV against the collection as it is now, so a
-//! preview that went stale can never be applied blindly. All writes ride one
-//! BEGIN IMMEDIATE transaction, exactly like Node's db.withTransaction.
+//! Pure planning for the ManaBox sync: loads the current collection/lists
+//! state and folds the parsed CSV rows into add/remove plan entries. No HTTP,
+//! no SQL writes (the apply transaction lives in `routes`).
 
 use std::collections::HashMap;
 use rusqlite::types::Value as SqlValue;
-use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 use crate::card_cache::cache_normalized_cards;
@@ -49,7 +32,7 @@ pub struct CollRow {
 
 fn js_str(o: Option<&str>) -> String {
     // `${v}` over a node-sqlite3 column value: null -> "null".
-    o.map(str::to_owned).unwrap_or_else(|| "null".to_string())
+    o.map_or_else(|| "null".to_string(), str::to_owned)
 }
 
 fn key_of_row(c: &CollRow) -> String {
@@ -207,7 +190,7 @@ pub(super) fn q(list: &[SqlValue]) -> impl rusqlite::Params + '_ {
 }
 
 fn text_of(m: &Map<String, Value>, k: &str) -> Option<String> {
-    m.get(k).and_then(|v| v.as_str()).map(|s| s.to_string())
+    m.get(k).and_then(Value::as_str).map(ToString::to_string)
 }
 
 pub async fn cards_by_id(st: &AppState, ids: &[String]) -> Result<HashMap<String, CardRow>, String> {
@@ -262,12 +245,8 @@ pub async fn cards_by_id(st: &AppState, ids: &[String]) -> Result<HashMap<String
                 .post_retried("/cards/collection", Value::Object(body), &ScryOpts::default(), 4)
                 .await
                 .map_err(|e| e.to_string())?;
-            if let Some(batch) = resp.as_ref().and_then(|v| v.get("data")).and_then(|v| v.as_array()) {
-                for raw in batch {
-                    if let Some(norm) = normalize_card(raw, None).as_object().cloned() {
-                        fresh.push(norm);
-                    }
-                }
+            if let Some(batch) = resp.as_ref().and_then(|v| v.get("data")).and_then(Value::as_array) {
+                fresh.extend(batch.iter().filter_map(|raw| normalize_card(raw, None).as_object().cloned()));
             }
         }
         if !fresh.is_empty() {
@@ -578,11 +557,9 @@ fn now_stamp() -> String {
     // new Date().toISOString().slice(0, 16).replace('T', ' ')
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_millis() as i64);
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
-        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_else(|| "1970-01-01 00:00".to_string())
+        .map_or_else(|| "1970-01-01 00:00".to_string(), |d| d.format("%Y-%m-%d %H:%M").to_string())
 }
 
 fn js_slice10(s: &str) -> String {

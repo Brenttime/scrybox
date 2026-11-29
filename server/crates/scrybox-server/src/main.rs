@@ -255,8 +255,14 @@ fn blocking_threads_from_env() -> usize {
 /// `main`, before the jemalloc tuning re-exec and before the runtime exists,
 /// so every bootstrap diagnostic (tuning, config, migrations, one-shot
 /// errors) reaches stderr through tracing instead of raw stderr writes.
+///
+/// The writer is pinned to stderr on purpose: the one-shot CLI modes
+/// (`build-client-index`, `scan-index-refresh`) emit machine-readable JSON on
+/// stdout that ops tooling and the Python differential parse, and probes read
+/// server-mode logs from stderr — tracing output must never land on stdout.
 fn init_logging() {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         // App-target default, NOT bare "info": the bare default also enables
         // tower_http's per-request INFO span events, which meant every API
         // request paid a fmt+write to journald on a runtime worker (~9k
@@ -299,6 +305,14 @@ fn main() {
     rt.block_on(run());
 }
 
+/// Server boot sequence (one-shot CLI modes short-circuit before this).
+///
+/// Fatal boot failures exit through tracing (logged to stderr) with distinct
+/// codes replacing the old panic exit code 101: 2 = config error,
+/// 3 = fatal boot-phase error, 4 = async runtime build failed, 5 = bind
+/// address unavailable, 6 = serve failure after bind. Any supervisor/test
+/// that checked for 101 should match on non-zero instead, or on the specific
+/// new code for its phase.
 async fn run() {
     // TOTORO nightly one-shots (ops + the Python differential):
     //   scrybox-server build-client-index OUT_DIR [--model PATH]
