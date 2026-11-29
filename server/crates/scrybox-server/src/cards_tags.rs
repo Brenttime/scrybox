@@ -385,7 +385,7 @@ fn direct_tag_entries(
     Ok((tags, direct))
 }
 
-/// Inherited: closure edges minus self rows, grouped by ancestor tag_id in
+/// Inherited: closure edges minus self rows, grouped by ancestor `tag_id` in
 /// row order (ORDER BY `anc.slug`, `d.slug`), `via` lists deduped per tag.
 fn inherited_tag_entries(
     conn: &rusqlite::Connection,
@@ -703,7 +703,7 @@ struct Bucket {
 /// The `(slug, label, card_id)` scan rows over the requested card ids.
 ///
 /// `TagStatRow` is the raw triple: slug/label are NULL when the row's tag
-/// view carries no annotation, card_id is always present.
+/// view carries no annotation, `card_id` is always present.
 type TagStatRow = (Option<String>, Option<String>, String);
 
 fn tag_stat_rows(
