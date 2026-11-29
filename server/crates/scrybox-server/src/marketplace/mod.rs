@@ -1,6 +1,7 @@
 //! Port of the MARKETPLACE group from `backend/src/routes/marketplaceOrders.js`
 //! + `backend/src/utils/marketplaceOrders.js` (Lane A iter-41,
-//! `RUST_ROUTES`=`marketplace`):
+//! `RUST_ROUTES`=`marketplace`:
+//!
 //!   GET  /api/marketplace/accounts        -> masked per-provider status
 //!   PUT  /api/marketplace/accounts        -> save/clear one provider's credentials
 //!   GET  /api/marketplace/recent/:source  -> picker list (`ManaPool`)
@@ -8,8 +9,8 @@
 //! POST /preview and POST /add (slice 2, iter-43): `orderFromRequest` (source
 //! → shape → row → creds gate → provider fetch → `parseOrderPayload`) then
 //! `previewOrder` / `addOrderToCollection` on shared legs (precons bulk
-//! resolver, `card_cache`, `collection_writes` plan_add/execute_add). `Scryfall`
-//! leg, `cacheCards` DB failure and plan_add `Forward` replay the WHOLE POST
+//! resolver, `card_cache`, `collection_writes` `plan_add`/`execute_add`). `Scryfall`
+//! leg, `cacheCards` DB failure and `plan_add` `Forward` replay the WHOLE POST
 //! to Node — the proxied answers are exact, nothing local was written.
 //!
 //! Middleware order mirrored from server.js (:475 mount): `express.json` above
@@ -23,7 +24,7 @@
 //! - The live `ManaPool` API is probed-verified (utils header comment): the
 //!   buyer list GET /buyer/orders IGNORES paging and returns the whole set
 //!   oldest-first (so the SORT lives here), the detail is keyed by the row's
-//!   UUID `id` not the human order_number (a human number resolves through
+//!   UUID `id` not the human `order_number` (a human number resolves through
 //!   the list first), and card counts must come from the detail's nested
 //!   `order_seller_details[].items` — the list rows carry none.
 //! - `MANAPOOL_API_BASE` is read PER CALL here (Node reads it once at
@@ -37,8 +38,8 @@
 //!   timeout messages ("connect ECONNREFUSED …", "timeout of 16000ms
 //!   exceeded") cannot be byte-matched from Rust — provider arms are proven
 //!   here against the injected stub client, not against live manapool.com.
-//! - `String()`/truthiness/`Number()` run through the shared js_to_string/
-//!   js_falsy/js_number doubles; .slice/.length math is UTF-16 code-unit
+//! - `String()`/truthiness/`Number()` run through the shared `js_to_string`/
+//!   `js_falsy`/`js_number` doubles; .slice/.length math is UTF-16 code-unit
 //!   math, matching V8. `stampOf` ordering uses the shared root icu collator
 //!   (Node localeCompare); Array#sort is stable on both sides.
 

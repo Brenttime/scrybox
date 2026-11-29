@@ -768,7 +768,7 @@ impl From<bool> for IncludeExtras {
 }
 
 impl IncludeExtras {
-    fn on(self) -> bool {
+    pub(crate) fn on(self) -> bool {
         matches!(self, IncludeExtras::Yes)
     }
 }
