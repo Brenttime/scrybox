@@ -1656,7 +1656,8 @@ impl CollectionCache {
         self.computes.load(Ordering::Relaxed)
     }
     async fn build_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
-        // acquire() only fails on close(), which never happens here.
+        // INFALLIBLE: acquire_owned only fails once the semaphore is
+        // closed, and this cache-owned semaphore is never closed.
         Arc::clone(&self.builds).acquire_owned().await.expect("build semaphore")
     }
 }
@@ -1678,11 +1679,20 @@ impl CollectionCache {
 /// it is glibc's own boot-time setting and the operator's intent).
 pub fn tune_allocator() {
     #[cfg(target_env = "gnu")]
-    unsafe {
-        libc::mallopt(libc::M_MMAP_THRESHOLD, ALLOC_MMAP_THRESHOLD_BYTES);
-        libc::mallopt(libc::M_TRIM_THRESHOLD, 1 << 20);
-        if arena_max_from_env().is_none() {
-            libc::mallopt(libc::M_ARENA_MAX, ARENA_MAX_DEFAULT);
+    {
+        // SAFETY: mallopt is safe to call at runtime for these M_* commands;
+        // each call sets one independent glibc allocator knob to a constant,
+        // in-range value, and glibc serialises mallopt internally.
+        #[expect(
+            clippy::multiple_unsafe_ops_per_block,
+            reason = "three independent mallopt knobs, all set together once at boot"
+        )]
+        unsafe {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, ALLOC_MMAP_THRESHOLD_BYTES);
+            libc::mallopt(libc::M_TRIM_THRESHOLD, 1 << 20);
+            if arena_max_from_env().is_none() {
+                libc::mallopt(libc::M_ARENA_MAX, ARENA_MAX_DEFAULT);
+            }
         }
     }
 }
@@ -1760,7 +1770,9 @@ fn idle_trim_due(last: &mut Option<(u64, u64)>, now: (u64, u64), quiet_ticks: &m
 /// (never a serving thread); armed by `put` freeing ≥ `TRIM_DIRTY_BYTES`.
 pub(crate) fn trim_heap() {
     #[cfg(target_env = "gnu")]
-    unsafe {
+    {
+        // SAFETY: malloc_trim(0) is safe from any thread at any time; glibc
+        // serialises it internally and it only releases unused heap pages.
         libc::malloc_trim(0);
     }
 }
