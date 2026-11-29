@@ -329,7 +329,7 @@ pub(super) fn eval(f: &Filter, ix: &Index, w: &mut Vec<String>) -> Option<Roarin
         Filter::Format(f) => Some(eval_format(f, ix, w)),
         Filter::Banned(fi) => Some(eval_banned(fi, ix, w)),
         Filter::Restricted(fi) => Some(eval_restricted(fi, ix, w)),
-        Filter::Released(op) => Some(eval_released(op, v, ix, w)),
+        Filter::Released(op, v) => Some(eval_released(op, v, ix, w)),
         Filter::InField { kind, value } => Some(eval_in_field(kind, value, ix, w)),
         _ => None,
     }

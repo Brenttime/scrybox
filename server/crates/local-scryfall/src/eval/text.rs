@@ -1,6 +1,8 @@
 //! Name, oracle, type, keyword and other text-matching filters.
 
-use super::{prefix_union, scan};
+use super::fold_artist;
+use super::nodes::prefix_union;
+use super::scan;
 use crate::index::Index;
 use crate::prints;
 use crate::query::Filter;

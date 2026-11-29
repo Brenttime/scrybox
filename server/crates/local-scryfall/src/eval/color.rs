@@ -30,7 +30,7 @@ pub(super) fn eval_colors(
     ix: &Index,
     w: &mut Vec<String>,
 ) -> RoaringBitmap {
-    let (bits, subsets, exacts) = if *identity {
+    let (bits, subsets, exacts) = if basis == ColorBasis::Identity {
         (&ix.ci_bits, &ix.ci_subsets, &ix.ci_exacts)
     } else {
         (&ix.color_bits, &ix.subsets, &ix.exacts)
@@ -42,7 +42,7 @@ pub(super) fn eval_colors(
             if *mask == 0 {
                 return exacts[0].clone();
             }
-            if !*identity {
+            if basis == ColorBasis::Display {
                 // bare c:/c> = ANY-FACE superset (see Index::color_incl)
                 return ix.color_incl[*mask as usize].clone();
             }
@@ -80,7 +80,7 @@ pub(super) fn eval_color_special(
     ix: &Index,
     w: &mut Vec<String>,
 ) -> RoaringBitmap {
-    let (id, k) = (*identity, *kind);
+    let (id, k) = (basis == ColorBasis::Identity, *kind);
     scan(ix, move |i| {
         let c = &ix.cards[i as usize];
         let mask = if id {

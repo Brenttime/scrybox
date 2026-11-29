@@ -69,9 +69,9 @@ pub(super) fn eval_art_tag(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringB
 /// Dispatch for the filter variants handled by this module.
 pub(super) fn eval(f: &Filter, ix: &Index, w: &mut Vec<String>) -> Option<RoaringBitmap> {
     match f {
-        Filter::IncludeVal(_) => Some(eval_include_val(_, ix, w)),
+        Filter::IncludeVal(v) => Some(eval_include_val(v, ix, w)),
         Filter::Text(v) => Some(eval_key_text(v, ix, w)),
-        Filter::Unique(_) => Some(eval_unique_mode(_, ix, w)),
+        Filter::Unique(u) => Some(eval_unique_mode(u, ix, w)),
         Filter::Warn0(msg) => Some(eval_warn_zero(msg, ix, w)),
         Filter::Fatal400(msg) => Some(eval_fatal_400(msg, ix, w)),
         Filter::Ignored(msg) => Some(eval_ignored(msg, ix, w)),

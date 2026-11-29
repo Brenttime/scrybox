@@ -1,4 +1,4 @@
-use super::{prefix_union, scan};
+use super::{eval_filter, scan};
 use crate::index::Index;
 use crate::query::{Filter, Node};
 use rayon::iter::IntoParallelIterator;
@@ -175,7 +175,7 @@ fn eval_phrase(phrase: &str, ix: &Index) -> RoaringBitmap {
     })
 }
 
-fn prefix_union(
+pub(super) fn prefix_union(
     _ix: &Index,
     map: &std::collections::HashMap<String, RoaringBitmap>,
     w: &str,

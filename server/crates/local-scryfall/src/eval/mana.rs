@@ -156,7 +156,8 @@ pub(super) fn eval_mana_exact(
     ix: &Index,
     w: &mut Vec<String>,
 ) -> RoaringBitmap {
-    let (syms, need_x) = (syms.clone(), *need_x);
+    let syms = syms.clone();
+    let need_x = x_req == XRequirement::Required;
     scan(ix, move |i| {
         let raw = ix.s(ix.cards[i as usize].mana_cost).to_ascii_lowercase();
         let has = |want: &str| raw.split('{').any(|seg| seg.trim_end_matches('}') == want);

@@ -296,7 +296,7 @@ pub(super) fn eval_produces(kind: &u8, ix: &Index, w: &mut Vec<String>) -> Roari
 }
 
 pub(super) fn eval_cmc_parity(parity: CmcParity, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let e = *even;
+    let e = parity == CmcParity::Even;
     scan(ix, move |i| {
         let cmc = ix.cards[i as usize].cmc;
         !cmc.is_nan() && cmc.fract() == 0.0 && ((cmc as u32) % 2 == 0) == e

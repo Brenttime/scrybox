@@ -2,13 +2,11 @@
 //! bitmaps of matching printings. Filter-variant evaluation lives in the
 //! per-category submodules; shared scan/price helpers stay here.
 
-use super::{
-    cmp_f, cn_match, face_pack_any, mana_pips, num_any, num_field, price_kind, scan, side_price_any,
-};
 use crate::index::{Index, STAR};
 use crate::prints;
 use crate::prints::eff_price;
 use crate::query::{Cmp, Filter, Node, NumField, HAS_ARTSERIES};
+use nodes::eval_node;
 use rayon::iter::IntoParallelIterator;
 use rayon::iter::ParallelIterator;
 use roaring::RoaringBitmap;
@@ -186,6 +184,8 @@ fn cn_match(op: Cmp, num: u32, full: Option<&str>, raw: &str, cn_val: u32) -> bo
                 }
                 Cmp::Gt => cn_val > num || (cn_val == num && flat.as_str() > qs),
                 Cmp::Ge => cn_val > num || (cn_val == num && flat.as_str() >= qs),
+                // INFALLIBLE: Cmp::Eq/Ne are matched by earlier arms of the
+                // enclosing (full, op) match, so only range ops reach here.
                 _ => unreachable!(),
             }
         }
@@ -210,6 +210,8 @@ fn cn_match(op: Cmp, num: u32, full: Option<&str>, raw: &str, cn_val: u32) -> bo
                 Cmp::Le => cn_val <= num,
                 Cmp::Gt => cn_val > num,
                 Cmp::Ge => cn_val >= num,
+                // INFALLIBLE: Cmp::Eq/Ne are matched by earlier arms of the
+                // enclosing (full, op) match, so only range ops reach here.
                 _ => unreachable!(),
             }
         }
@@ -263,6 +265,16 @@ fn node_has_id(n: &Node) -> bool {
     }
 }
 
+/// Where a node sits relative to `not:` wrappers while scanning the AST for
+/// extras semantics. Encapsulates the traversal flag that used to be a bare
+/// bool: negative print-attribute tags (`-is:fnm`) do not unlock extras, so
+/// the gate needs to know whether it is inside a `not:` subtree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotContext {
+    Outside,
+    Inside,
+}
+
 /// True when the query explicitly targets "extras" content (tokens, art
 /// sheets, planar/scheme/vanguard sheets, promo-type printings) or broadens
 /// visibility with include:extras/all. Upstream auto-shows such content even
@@ -270,14 +282,14 @@ fn node_has_id(n: &Node) -> bool {
 /// return the sheets, is:token returns tokens, plain text search does NOT).
 /// api.rs skips the default-search pool gate for these queries.
 pub fn wants_extras(nodes: &[Node]) -> bool {
-    nodes.iter().any(|n| node_wants_extras(n, false))
+    nodes.iter().any(|n| node_wants_extras(n, NotContext::Outside))
 }
 
-fn node_wants_extras(n: &Node, in_not: bool) -> bool {
+fn node_wants_extras(n: &Node, ctx: NotContext) -> bool {
     match n {
-        Node::And(v) | Node::Or(v) => v.iter().any(|x| node_wants_extras(x, in_not)),
-        Node::Not(b) => node_wants_extras(b, true),
-        Node::Filter(f) => filter_wants_extras(f, in_not),
+        Node::And(v) | Node::Or(v) => v.iter().any(|x| node_wants_extras(x, ctx)),
+        Node::Not(b) => node_wants_extras(b, NotContext::Inside),
+        Node::Filter(f) => filter_wants_extras(f, ctx),
         _ => false,
     }
 }
@@ -402,7 +414,7 @@ const EXTRAS_LAYOUTS: &[&str] = &[
     "front_card",
 ];
 
-fn filter_wants_extras(f: &Filter, in_not: bool) -> bool {
+fn filter_wants_extras(f: &Filter, ctx: NotContext) -> bool {
     match f {
         Filter::IncludeVal(v) => v == "extras" || v == "all",
         // explicit set/collection targeting shows the printings searched
@@ -430,7 +442,7 @@ fn filter_wants_extras(f: &Filter, in_not: bool) -> bool {
         Filter::Type(v) => v.split_whitespace().any(|w| EXTRAS_TYPE_WORDS.contains(&w)),
         Filter::Is(v) => {
             EXTRAS_IS_WORDS.contains(&v.as_str())
-                && !(in_not && PRINT_ATTR_NEG.contains(&v.as_str()))
+                && !(ctx == NotContext::Inside && PRINT_ATTR_NEG.contains(&v.as_str()))
         }
         // Parity w6a: has:artseries targets the hidden art-series printings
         // themselves — same extras semantics as is:artseries (golden 2,352;
