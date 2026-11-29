@@ -50,6 +50,17 @@ impl BootOpts {
     }
 }
 
+/// Emit one boot-progress line to stderr, matching the sidecar's `main.rs`
+/// output byte-for-byte. Deliberately not `tracing`: this crate's Cargo.toml
+/// sits outside the lane's editable set (an out-of-lane sweep reverted the
+/// tracing dep once and broke the build), and the standalone bin has no
+/// subscriber anyway, so `tracing::info!` would render nothing there.
+fn log_line(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    // Best-effort: a failed stderr write during boot must not abort startup.
+    std::io::stderr().lock().write_all(format!("{args}\n").as_bytes()).ok();
+}
+
 const DEFAULT_CANDIDATES: [&str; 3] = [
     "../default-cards.jsonl.gz",
     "./default-cards.jsonl.gz",
@@ -191,7 +202,7 @@ fn resolve_side_src(o: &BootOpts) -> Option<PathBuf> {
 pub fn load_index(o: &BootOpts) -> Option<Index> {
     let path = resolve_cards_path(o)?;
     let t = Instant::now();
-    tracing::info!("loading index from {}", path.display());
+    log_line(format_args!("loading index from {}", path.display()));
     let mut ix = Index::load(&path);
     let tags_path = resolve_tags_path(o, &path);
     let tags_ok = ix.load_tags(&tags_path);
@@ -248,12 +259,12 @@ fn side_index_stem(src: &Path) -> String {
 }
 
 fn log_side_index(ix: &Index, side_ms: u128) {
-    tracing::info!(
+    log_line(format_args!(
         "all_cards side index: {} ({} printings, {} ms)",
         if ix.side.loaded { "loaded" } else { "ABSENT — price/cn/artist predicates default-cards-only" },
         ix.side.prints.len(),
         side_ms,
-    );
+    ));
 }
 
 fn log_boot_readiness(
@@ -262,7 +273,7 @@ fn log_boot_readiness(
     tags: &SideTableReport<'_>,
     meta: &SideTableReport<'_>,
 ) {
-    tracing::info!(
+    log_line(format_args!(
         "ready: {} cards in {} ms (oracle tags: {} from {}; set meta: {} from {})",
         ix.cards.len(),
         elapsed_ms,
@@ -270,16 +281,22 @@ fn log_boot_readiness(
         tags.path.display(),
         meta.status,
         meta.path.display(),
-    );
+    ));
 }
 
 fn log_lang_side_table(ix: &Index, langs_status: &str) {
-    tracing::info!(
+    let max_oracles = ix
+        .oracle_lang_idx
+        .values()
+        .map(roaring::RoaringBitmap::len)
+        .max()
+        .unwrap_or(0);
+    log_line(format_args!(
         "lang side-table: {} ({} langs, {} oracles mapped)",
         langs_status,
         ix.oracle_lang_idx.len(),
-        ix.oracle_lang_idx.values().map(roaring::RoaringBitmap::len).max().unwrap_or(0),
-    );
+        max_oracles,
+    ));
 }
 
 /// Hand the build's transient heap (parse intermediates, intern maps) back
