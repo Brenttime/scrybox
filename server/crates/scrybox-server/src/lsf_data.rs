@@ -59,11 +59,7 @@ pub(crate) type Https = Client<hyper_rustls::HttpsConnector<HttpConnector>, Empt
 pub(crate) fn client() -> Https {
     let https = HttpsConnectorBuilder::new()
         .with_native_roots()
-        // INFALLIBLE: the supported deployment ships its trust store by
-        // build contract — Dockerfile.rust copies ca-certificates.crt into
-        // the scratch rootfs and a missing bundle fails the image build, so
-        // rustls-native-certs always finds a store (same assumption as the
-        // other .expect("native roots") sites).
+        // INFALLIBLE: build contract — Dockerfile.rust copies ca-certificates.crt into the scratch rootfs and fails the image build without it, so rustls-native-certs always finds a store.
         .expect("native roots")
         .https_or_http()
         .enable_http1()

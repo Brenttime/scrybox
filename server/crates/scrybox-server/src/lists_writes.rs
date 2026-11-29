@@ -38,7 +38,7 @@
 //!     node-sqlite3 + INTEGER affinity would.
 //!   * PUT /order: `Array.isArray(req.body?.ids)` then map(Number).filter(
 //!     Number.isInteger) — null -> 0 survives, true -> 1 survives, {} ->
-//!     NaN dies, '4' -> 4 survives, 4.5 dies; sort_order is the POST-FILTER
+//!     NaN dies, '4' -> 4 survives, 4.5 dies; `sort_order` is the POST-FILTER
 //!     index. Empty or >1000 answers 400 without touching the DB.
 //!   * PUT /:id accent gate: `accent_color != null && accent_color
 //!     .startsWith('#')` — a present non-string non-null value throws
