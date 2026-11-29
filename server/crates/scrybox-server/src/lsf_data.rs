@@ -55,20 +55,20 @@ pub const BULK: [(&str, &str, &str); 2] = [
 
 pub(crate) type Https = Client<hyper_rustls::HttpsConnector<HttpConnector>, Empty<Bytes>>;
 
-/// TLS client with the platform root store; None with a logged reason when
-/// the store is unusable (callers then skip their fetch/refresh pass, the
-/// same engine-less degradation as any other fetch failure).
-pub(crate) fn client() -> Option<Https> {
-    match HttpsConnectorBuilder::new().with_native_roots() {
-        Ok(builder) => {
-            let https = builder.https_or_http().enable_http1().build();
-            Some(Client::builder(TokioExecutor::new()).build(https))
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "lsf_data: native TLS roots unavailable — data fetch disabled");
-            None
-        }
-    }
+/// TLS client with the platform root store (the host script's curl).
+pub(crate) fn client() -> Https {
+    let https = HttpsConnectorBuilder::new()
+        .with_native_roots()
+        // INFALLIBLE: the supported deployment ships its trust store by
+        // build contract — Dockerfile.rust copies ca-certificates.crt into
+        // the scratch rootfs and a missing bundle fails the image build, so
+        // rustls-native-certs always finds a store (same assumption as the
+        // other .expect("native roots") sites).
+        .expect("native roots")
+        .https_or_http()
+        .enable_http1()
+        .build();
+    Client::builder(TokioExecutor::new()).build(https)
 }
 
 fn bulk_meta_base() -> String {
@@ -164,7 +164,7 @@ pub async fn ensure_data(dir: &Path) {
         tracing::warn!(dir = %dir.display(), "fetch-data: cannot create data dir: {e}");
         return;
     }
-    let Some(c) = client() else { return };
+    let c = client();
     for (ty, out, pinned) in BULK {
         fetch_missing_bulk(&c, dir, ty, out, pinned).await;
     }
@@ -375,7 +375,7 @@ async fn restore_index_if_empty(eng: &Arc<InProcessEngine>) {
 pub async fn refresh_pass(eng: &Arc<InProcessEngine>) -> bool {
     let dir = eng.data_dir.clone();
     let Some(_lock) = try_lock(&dir) else { return false };
-    let Some(c) = client() else { return false };
+    let c = client();
     let changed = refresh_bulk_files(&c, &dir).await;
     let stale = eng.current().is_none_or(|l| l.fingerprint != crate::lsf::fingerprint(&dir));
     if changed.is_empty() && !stale {
