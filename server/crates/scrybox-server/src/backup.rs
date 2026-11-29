@@ -188,7 +188,8 @@ async fn run_auto_backup_round(st: &AppState, db_path: &Path) {
     let path = db_path.to_path_buf();
     match tokio::task::spawn_blocking(move || auto_backup_tick(&st2, &path)).await {
         Ok(Ok(file)) => tracing::info!("Auto-backup created: {file}"),
-        Ok(Err(e)) | Err(e) => tracing::error!("Auto-backup failed: {e}"),
+        Ok(Err(e)) => tracing::error!("Auto-backup failed: {e}"),
+        Err(e) => tracing::error!("Auto-backup failed: {e}"),
     }
 }
 
