@@ -102,25 +102,25 @@ pub struct Index {
     pub text_tokens: HashMap<String, RoaringBitmap>,
     /// oracle-text-only token index with reminder text stripped and light
     /// stemming (draws/drawn→draw etc); also folds compound keywords
-    /// (landcycling→cycling). o:/oracle: filters use this, NOT text_tokens
-    /// (which mixes in type-line words and caused o:draw over-matching).
+    /// (`landcycling`→`cycling`). `o:`/`oracle:` filters use this, NOT
+    /// `text_tokens` (which mixes in type-line words and caused `o:draw` over-matching).
     pub otext_tokens: HashMap<String, RoaringBitmap>,
     pub keyword_tokens: HashMap<String, RoaringBitmap>,
     /// full-keyword-phrase -> print bitmap, EXACT enum semantics (lowercased
     /// phrase keys, gate: non-token/non-hidden/non-aux prints). Upstream
-    /// keyword:/kw: matches whole keyword phrases, never word prefixes:
-    /// keyword:Double = 138 (the Spider-Man "Double" keyword), not 288
+    /// `keyword:`/`kw:` matches whole keyword phrases, never word prefixes:
+    /// `keyword:Double` = 138 (the Spider-Man "Double" keyword), not 288
     /// (word-token "double" also inside Double strike / Double team).
     pub keyword_phrase: HashMap<Box<str>, RoaringBitmap>,
-    /// lowercased full-phrase keyword enum (closed value space for kw:).
+    /// lowercased full-phrase keyword enum (closed value space for `kw:`).
     pub kw_enum: HashSet<String>,
-    /// (name_lc offset, card idx) sorted by lowercased name — prefix search + suggest.
+    /// (`name_lc` offset, card idx) sorted by lowercased name — prefix search + suggest.
     pub prefix: Vec<(u32, u32)>,
 
     pub color_bits: [RoaringBitmap; 5],
-    /// print membership for bare-c: INCLUDE semantics: print is in
-    /// color_incl[m] iff ANY of its faces (incl. top) has colors ⊇ m.
-    /// Upstream golden c:wb 626 / c:rw 688 / c:gu 645 = any-face superset,
+    /// print membership for bare-`c:` INCLUDE semantics: print is in
+    /// `color_incl[m]` iff ANY of its faces (incl. top) has colors ⊇ m.
+    /// Upstream golden `c:wb` 626 / `c:rw` 688 / `c:gu` 645 = any-face superset,
     /// not the union-mask contains (639/699/657).
     pub color_incl: [RoaringBitmap; 32],
     pub ci_bits: [RoaringBitmap; 5],
@@ -154,12 +154,12 @@ pub struct Index {
     pub in_langs: HashMap<Box<str>, RoaringBitmap>,
     /// Wave-5 item 3: lang -> EVERY printing of every oracle that has >=1
     /// print in that language, sourced from the full Scryfall all-cards
-    /// bulk (default-cards.jsonl.gz is English-slimmed, so the print-level
-    /// lang_idx above only sees ~400 ja prints vs upstream's 30,853 cards).
-    /// Built by load_langs() from bulk-langs/lang_map_full.json.gz.
+    /// bulk (`default-cards.jsonl.gz` is English-slimmed, so the print-level
+    /// `lang_idx` above only sees ~400 ja prints vs upstream's 30,853 cards).
+    /// Built by `load_langs()` from `bulk-langs/lang_map_full.json.gz`.
     pub oracle_lang_idx: HashMap<Box<str>, RoaringBitmap>,
     pub in_rarities: HashMap<Box<str>, RoaringBitmap>,
-    /// printing-level indexes for st:/game:/border:/frame:/stamp:/framefx-ish.
+    /// printing-level indexes for `st:`/`game:`/`border:`/`frame:`/`stamp:`/`framefx`-ish.
     pub settype_idx: HashMap<Box<str>, RoaringBitmap>,
     pub border_idx: HashMap<Box<str>, RoaringBitmap>,
     pub frame_idx: HashMap<Box<str>, RoaringBitmap>,
@@ -168,17 +168,17 @@ pub struct Index {
     pub ffx_idx: HashMap<Box<str>, RoaringBitmap>,
     pub ptype_idx: HashMap<Box<str>, RoaringBitmap>,
     pub lang_idx: HashMap<Box<str>, RoaringBitmap>,
-    /// b: (block name or any member set code) -> printings; built in load_set_meta.
+    /// `b:` (block name or any member set code) -> printings; built in `load_set_meta`.
     pub block_idx: HashMap<Box<str>, RoaringBitmap>,
-    /// set name (lowercase) -> block name; powers the b: member-set-name
-    /// fallback (b:legacy -> "Urza's Legacy" -> block "Urza").
+    /// set name (lowercase) -> block name; powers the `b:` member-set-name
+    /// fallback (`b:legacy` -> "Urza's Legacy" -> block "Urza").
     pub block_setname: HashMap<Box<str>, Box<str>>,
-    /// g: (set code/name) -> printings of the set's release group (self, parent,
-    /// siblings, children); built in load_set_meta.
+    /// `g:` (set code/name) -> printings of the set's release group (self, parent,
+    /// siblings, children); built in `load_set_meta`.
     pub group_idx: HashMap<Box<str>, RoaringBitmap>,
-    /// today as YYYYMMDD (for released:>now / date>now), captured at load.
+    /// today as YYYYMMDD (for `released:>now` / `date>now`), captured at load.
     pub today: u32,
-    /// land-cycle name sets (is:dual etc), loaded from data/land_cycles.json.
+    /// land-cycle name sets (`is:dual` etc), loaded from `data/land_cycles.json`.
     pub land_cycles: HashMap<String, Vec<String>>,
 
     // oracle table (otag:)
@@ -188,18 +188,19 @@ pub struct Index {
     pub oracle_id_off: Vec<u32>,
     /// oracle row -> visible in Scryfall default search (calibrated rule)
     pub oracle_vis: Vec<bool>,
-    /// oracle row -> union of color_identity over all its bulk printings
-    /// (id: matches at ORACLE level: ci(oracle) ⊆ value letters).
+    /// oracle row -> union of `color_identity` over all its bulk printings
+    /// (`id:` matches at ORACLE level: ci(oracle) ⊆ value letters).
     pub oracle_ci: Vec<u8>,
     /// oracle row -> visible in Scryfall's *unique-card pool* (the pool the
-    /// `*` query counts: live total_cards(" * ") == 33816 == total_cards("id:wubrg")).
-    /// = oracle_vis AND no memorabilia-style extras (see ID_EXTRA_HIDDEN_*).
+    /// `*` query counts: live `total_cards(" * ")` == 33816 ==
+    /// `total_cards("id:wubrg")`).
+    /// = `oracle_vis` AND no memorabilia-style extras (see `ID_EXTRA_HIDDEN_*`).
     pub oracle_id_vis: Vec<bool>,
-    /// printings whose oracle is id-pool visible (id_bitmap ANDs with this).
+    /// printings whose oracle is id-pool visible (`id_bitmap` ANDs with this).
     pub id_vis_bits: RoaringBitmap,
     pub oracle_intern: HashMap<Box<str>, u32>,
-    /// Parity w6a: per-printing side index from the all_cards bulk (see
-    /// prints.rs). Empty/!loaded when the bulk file is absent — every
+    /// Parity w6a: per-printing side index from the `all_cards` bulk (see
+    /// `prints.rs`). Empty/!loaded when the bulk file is absent — every
     /// predicate then behaves exactly as the default-cards baseline.
     pub side: crate::prints::SideIdx,
 
@@ -213,10 +214,10 @@ pub struct Index {
     pub otag_ready: bool,
 
     pub orders: Orders,
-    /// Aggregated set rows for /api/sets, sorted by released desc (built in load()).
+    /// Aggregated set rows for `/api/sets`, sorted by released desc (built in `load()`).
     pub sets: Vec<SetEntry>,
-    /// Pre-serialized JSON envelope per set for /api/set/{code}, keyed by the
-    /// SetEntry.code string offset (built once by load_set_meta — one pass).
+    /// Pre-serialized JSON envelope for `/api/set/{code}`, keyed by the
+    /// `SetEntry.code` string offset (built once by `load_set_meta` — one pass).
     pub set_detail_json: HashMap<u32, Box<str>>,
     pub universe: RoaringBitmap,
     pub build_ms: u128,
