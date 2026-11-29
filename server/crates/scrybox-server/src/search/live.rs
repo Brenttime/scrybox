@@ -1,11 +1,7 @@
 use std::{
     collections::HashMap,
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
-    },
+    sync::{Arc, Mutex, OnceLock},
 };
-use tokio::sync::{OnceCell, Semaphore};
 
 use axum::{
     body::Body,
@@ -13,31 +9,23 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     response::Response,
 };
-use bytes::Bytes;
-use rusqlite::{Connection, Row};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 use crate::poison::LockExt;
 use crate::{
-    auth, collq,
-    collection::{
-        body_etag, etag_matches, gzip_bytes, parse_array_col, sqlite_value, truthy,
-        wants_encoding,
-    },
+    collection::{body_etag, etag_matches, gzip_bytes, truthy, wants_encoding},
     db::DbPool,
-    ip_limit,
-    name_index::{self, NameIndex, OwnedCache, Txn},
     sidecar, AppState,
 };
-use crate::util::{json_error, now_ms};
+use crate::util::{js_parse_int, json_error, now_ms};
 
-use super::lang::*;
-use super::plan::*;
-use super::sql::*;
-use super::cache::*;
-use super::prices::*;
-use super::handler::*;
-use super::*;
+use super::handler::handle;
+use super::lang::{lang_codes, to_name};
+use super::plan::{merged_query, parse_limit, parse_page, SearchQuery};
+use super::prices::merge_search_prices;
+use super::sql::{
+    attach_owned_qty, bulk_refresh_stale, is_stale_row, local_cache_query, row_to_object,
+};
 // ---------------------------------------------------------------------------
 // Live specific/broad/fallback merge leg (runSearch scryfallApi.js:776-881,
 // lane-B iter-10): the field-filter branch once queryLocal came back empty
@@ -351,7 +339,9 @@ pub(super) async fn serve_raw_q_standalone(st: &AppState, pool: &Arc<DbPool>, rq
                 // Upstream down: a data-backed query is answered from the
                 // cache (checked before the 429 arm, exactly like Node).
                 tracing::error!("Scryfall raw query failed: {}", e.message);
-                return raw_answer_locally(st, pool, &rq, local_leaves.as_ref().unwrap(), &lang_name).await;
+                // INFALLIBLE: the guard above (local_leaves.is_some()) guarantees the Some arm
+                let leaves = local_leaves.as_ref().expect("local_leaves proven Some by guard");
+                return raw_answer_locally(st, pool, &rq, leaves, &lang_name).await;
             }
             Err(e) if e.status == Some(429) => {
                 return json_error(StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded");
@@ -401,7 +391,8 @@ pub(super) async fn serve_raw_q_standalone(st: &AppState, pool: &Arc<DbPool>, rq
     let mut res = axum::response::IntoResponse::into_response((StatusCode::OK, axum::Json(Value::Array(cards))));
     let h = res.headers_mut();
     if let Some(t) = total {
-        h.insert("x-total-count", HeaderValue::from_str(&t.to_string()).unwrap());
+        // INFALLIBLE: i64::to_string() is ASCII digits (optional leading '-'), always a legal header value
+        h.insert("x-total-count", HeaderValue::from_str(&t.to_string()).expect("ascii integer header value"));
     }
     h.insert("x-source", HeaderValue::from_static(source));
     h.insert("access-control-expose-headers", HeaderValue::from_static("X-Total-Count, X-Source"));
@@ -467,7 +458,8 @@ pub(super) async fn raw_answer_locally(
     let mut res = axum::response::IntoResponse::into_response((StatusCode::OK, axum::Json(Value::Array(cards))));
     let h = res.headers_mut();
     if let Some(t) = total {
-        h.insert("x-total-count", HeaderValue::from_str(&t.to_string()).unwrap());
+        // INFALLIBLE: i64::to_string() is ASCII digits (optional leading '-'), always a legal header value
+        h.insert("x-total-count", HeaderValue::from_str(&t.to_string()).expect("ascii integer header value"));
     }
     h.insert("x-source", HeaderValue::from_static("cache"));
     h.insert("access-control-expose-headers", HeaderValue::from_static("X-Total-Count, X-Source"));
@@ -487,7 +479,7 @@ pub(crate) struct InternalSearch;
 /// The merged query is reduced to the canonical single-valued GET query
 /// Node's code effectively reads, which the native GET planner then
 /// answers through an internal re-dispatch; prints and image wrap it.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "request-scoped args forwarded verbatim from handle()'s POST/GET q leg; a params struct would only rename the same fields (tracked alongside the lane's SB010 cleanups)")]
 pub(super) async fn standalone_search(
     st: &AppState,
     pool: &Arc<DbPool>,
@@ -631,7 +623,7 @@ pub(super) fn handle_boxed(
 /// A finished card list as Node's route emits it after runSearch: cvScan
 /// ranking (image), attachOwnedQty, mergeSearchPrices on scope=internet,
 /// X-Total-Count / X-Source headers. `cache` = runSearch's cacheCards.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the live-merge response assembly mirrors runSearch's cacheCards/price/total pipeline one arg per Node variable; reordering into structs obscures the Node parity mapping")]
 pub(super) async fn finish_live_cards(
     st: &AppState,
     pool: &Arc<DbPool>,
@@ -728,7 +720,8 @@ pub(super) fn emit_json(
         }
     }
     if status == StatusCode::OK && etag_matches(inm, &tag) {
-        return b.status(StatusCode::NOT_MODIFIED).header(header::ETAG, tag).body(Body::empty()).unwrap();
+        // INFALLIBLE: headers above are inserted from validated values only, so the builder chain is in Ok state
+        return b.status(StatusCode::NOT_MODIFIED).header(header::ETAG, tag).body(Body::empty()).expect("response builder in Ok state");
     }
     b = b
         .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"))
@@ -739,9 +732,11 @@ pub(super) fn emit_json(
             .header(header::CONTENT_ENCODING, "gzip")
             .header(header::VARY, "Accept-Encoding")
             .body(Body::from(gz))
-            .unwrap();
+            // INFALLIBLE: headers above are inserted from validated/static values only, so the builder chain is in Ok state
+            .expect("response builder in Ok state");
     }
-    b.body(Body::from(body)).unwrap()
+    // INFALLIBLE: headers above are inserted from validated/static values only, so the builder chain is in Ok state
+    b.body(Body::from(body)).expect("response builder in Ok state")
 }
 
 /// `image.replace(/^data:image\/\w+;base64,/, '')` → Buffer → scoreCards.
@@ -808,7 +803,7 @@ pub(super) async fn rank_response(
 /// rules. `meta` is meta.total — only the broad query's non-null total
 /// reaches it (the specific set+cn probe would report its own tiny count),
 /// and an errored/404 window leaves it untouched.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "one arg per scryGetRetried request component, kept flat to mirror Node's liveMerge call site; three call sites pass the same positional shape")]
 pub(super) async fn try_query_live(
     st: &AppState,
     q: &str,

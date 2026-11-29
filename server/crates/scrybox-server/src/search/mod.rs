@@ -35,12 +35,10 @@ mod tests;
 /// JS `parseInt(x, 10)` (shared implementation in `crate::util`).
 pub(crate) use crate::util::js_parse_int;
 
-pub(crate) use cache::CatalogMeta;
 pub(crate) use lang::{lang_codes, to_name};
-pub(crate) use live::InternalSearch;
-pub use cache::{SearchCache, SearchEntry, spawn_trim_timer};
+pub use cache::{spawn_trim_timer, SearchCache, SearchEntry};
 pub use handler::handle;
-pub use live::{LiveOutcome, RawQ, standalone_raw_q_plan};
+pub use live::{standalone_raw_q_plan, LiveOutcome, RawQ};
 pub use plan::{
     plan, plan_post, plan_standalone, CollectionOwned, Plan, ScryfallMode, SearchQuery,
 };

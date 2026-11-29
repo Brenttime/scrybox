@@ -1,44 +1,16 @@
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
-    },
-};
-use tokio::sync::{OnceCell, Semaphore};
+use std::sync::{atomic::Ordering, Arc};
 
-use axum::{
-    body::Body,
-    extract::{ConnectInfo, Request, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
-    response::Response,
-};
+use axum::{http::StatusCode, response::Response};
 use bytes::Bytes;
-use rusqlite::{Connection, Row};
-use serde_json::{json, Map, Value};
 
 use crate::poison::LockExt;
-use crate::{
-    auth, collq,
-    collection::{
-        body_etag, etag_matches, gzip_bytes, parse_array_col, sqlite_value, truthy,
-        wants_encoding,
-    },
-    db::DbPool,
-    ip_limit,
-    name_index::{self, NameIndex, OwnedCache, Txn},
-    sidecar, AppState,
-};
-use crate::util::{json_error, now_ms};
+use crate::db::DbPool;
 
-use super::lang::*;
-use super::plan::*;
-use super::sql::*;
-use super::cache::*;
-use super::live::*;
-use super::prices::*;
-use super::handler::*;
-use super::*;
+use super::cache::{
+    search_store_max_bytes, CatalogMeta, SearchCache, SearchEntry,
+    SEARCH_STORE_MAX_BYTES_DEFAULT,
+};
+use super::handler::{probe_revision, respond_entry};
 #[cfg(test)]
 mod cache_budget_tests {
     use super::*;
@@ -234,7 +206,7 @@ mod headers_l2 {
         SearchEntry {
             rev: 1,
             raw: Bytes::from_static(br#"{"cards":[]}"#),
-            gz: Bytes::from_static(br#""#),
+            gz: Bytes::from_static(br""),
             etag: "W/\"l2\"".to_string(),
             total: None,
             source: "sidecar",
@@ -305,6 +277,7 @@ mod headers_l2 {
 #[cfg(test)]
 mod revision_probe_park_tests {
     use super::*;
+    use rusqlite::Connection;
     use crate::db::PoolConfig;
     use std::sync::Arc;
 
@@ -313,7 +286,7 @@ mod revision_probe_park_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("probe-rev.db");
         // DbPool opens READ_WRITE without CREATE — the file must exist.
-        rusqlite::Connection::open(&path).unwrap();
+        Connection::open(&path).unwrap();
         let pool = Arc::new(
             DbPool::open_with(&path, PoolConfig { max: 1, cache_kb: 2048, mmap_kb: 0, live_max: 1 })
                 .unwrap(),

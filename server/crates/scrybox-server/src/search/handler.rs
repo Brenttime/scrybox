@@ -1,43 +1,35 @@
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, OnceLock,
-    },
-};
-use tokio::sync::{OnceCell, Semaphore};
+use std::sync::Arc;
 
 use axum::{
     body::Body,
     extract::{ConnectInfo, Request, State},
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
+    http::{header, HeaderValue, Method, StatusCode},
     response::Response,
 };
 use bytes::Bytes;
-use rusqlite::{Connection, Row};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
-use crate::poison::LockExt;
 use crate::{
     auth, collq,
-    collection::{
-        body_etag, etag_matches, gzip_bytes, parse_array_col, sqlite_value, truthy,
-        wants_encoding,
-    },
+    collection::{body_etag, etag_matches, gzip_bytes, wants_encoding},
     db::DbPool,
     ip_limit,
-    name_index::{self, NameIndex, OwnedCache, Txn},
+    name_index,
     sidecar, AppState,
 };
-use crate::util::{json_error, now_ms};
+use crate::util::json_error;
 
-use super::lang::*;
-use super::plan::*;
-use super::sql::*;
-use super::cache::*;
-use super::live::*;
-use super::prices::*;
-use super::*;
+use super::cache::{CatalogMeta, SearchEntry};
+use super::live::{
+    live_merge, live_sentinel_response, query_local_rows, serve_raw_q_standalone,
+    standalone_raw_q_plan, standalone_search, InternalSearch, LiveErr, LiveOutcome,
+    LIVE_RATE_LIMIT, LIVE_UNAVAILABLE,
+};
+use super::plan::{
+    parse_big_json, plan, plan_post, plan_standalone, BigBody, CollectionOwned, Plan,
+};
+use super::prices::merge_search_prices;
+use super::sql::{attach_owned_qty, build_body, build_owned_body, bulk_refresh_stale};
 
 // ---------------------------------------------------------------------------
 // Handler
@@ -51,7 +43,7 @@ use super::*;
 /// `get_async` idle-pops on the worker and hops to the blocking pool only
 /// when nothing is idle, so a stall can never pin a worker. Same SQL, same
 /// value, same error→None arms — parity-neutral by construction.
-pub(super) async fn probe_revision(pool: &std::sync::Arc<DbPool>) -> Option<i64> {
+pub(super) async fn probe_revision(pool: &Arc<DbPool>) -> Option<i64> {
     pool.get_async().await.ok().and_then(|c| crate::db::current_revision(&c).ok().flatten())
 }
 
@@ -115,7 +107,7 @@ pub async fn handle(
     // entity.too.large gets a bespoke body; everything else — including
     // strict-mode SyntaxError — logs and 500s), and happen BEFORE the
     // limiter counts the request.
-    let body_map: Option<serde_json::Map<String, Value>> = if is_post {
+    let body_map: Option<Map<String, Value>> = if is_post {
         match parse_big_json(&headers, &bytes) {
             BigBody::Parsed(m) => m,
             BigBody::Invalid => {
@@ -143,7 +135,7 @@ pub async fn handle(
     let internal = parts.extensions.get::<InternalSearch>().is_some();
     let rl_key = ip_limit::client_ip_key(Some(cc.0.ip()), &headers, &st.trust_proxy);
     let rl = if internal {
-        crate::ip_limit::Verdict { blocked: false, remaining: 0, reset_secs: 0 }
+        ip_limit::Verdict { blocked: false, remaining: 0, reset_secs: 0 }
     } else {
         crate::cvscan::search_limiter().hit(&rl_key, crate::cvscan::now_ms())
     };
@@ -155,18 +147,21 @@ pub async fn handle(
         let h = res.headers_mut();
         let _ = h.try_insert("ratelimit-policy", HeaderValue::from_static("300;w=900"));
         let _ = h.try_insert("ratelimit-limit", HeaderValue::from_static("300"));
+        // INFALLIBLE: i64::to_string() is ASCII digits (optional leading '-'), always a legal header value
         let _ = h.try_insert(
             "ratelimit-remaining",
-            HeaderValue::from_str(&rl.remaining.to_string()).unwrap(),
+            HeaderValue::from_str(&rl.remaining.to_string()).expect("ascii integer header value"),
         );
+        // INFALLIBLE: i64::to_string() is ASCII digits (optional leading '-'), always a legal header value
         let _ = h.try_insert(
             "ratelimit-reset",
-            HeaderValue::from_str(&rl.reset_secs.to_string()).unwrap(),
+            HeaderValue::from_str(&rl.reset_secs.to_string()).expect("ascii integer header value"),
         );
         if rl.blocked {
+            // INFALLIBLE: i64::to_string() is ASCII digits (optional leading '-'), always a legal header value
             let _ = h.try_insert(
                 "retry-after",
-                HeaderValue::from_str(&rl.reset_secs.to_string()).unwrap(),
+                HeaderValue::from_str(&rl.reset_secs.to_string()).expect("ascii integer header value"),
             );
         }
         res
@@ -294,7 +289,7 @@ pub async fn handle(
                             return Ok::<_, String>(None);
                         };
                         let stale = built.stale;
-                        let body = bytes::Bytes::from(built.body);
+                        let body = Bytes::from(built.body);
                         let etag = body_etag(&body);
                         let gz = gzip_bytes(&body);
                         Ok(Some((body, gz, etag, None, "cache", rev_i, stale)))
@@ -304,7 +299,7 @@ pub async fn handle(
                         built
                     };
 
-                    let (body, gz, etag, total, source, entry_rev, stale) = match built {
+                    let (body, gz, etag, total, source, _entry_rev, stale) = match built {
                         Some(v) => v,
                         // The local cache had nothing. Node's next leg is the
                         // sidecar walk; for the branch we port, run it
@@ -366,7 +361,7 @@ pub async fn handle(
                                 // uses; failure logs and continues, exactly
                                 // like Node's awaited-but-tolerant call.
                                 if outcome.source == "scryfall" {
-                                    let maps: Vec<serde_json::Map<String, Value>> = cards
+                                    let maps: Vec<Map<String, Value>> = cards
                                         .iter()
                                         .filter_map(|c| c.as_object().cloned())
                                         .collect();
@@ -565,7 +560,8 @@ pub async fn handle(
                 Ok(Ok(Some(e))) => e.clone(),
                 Ok(Ok(None)) => return to_node(&st, parts.clone(), bytes.clone()).await,
                 Ok(Err(ref e)) | Err(ref e) if live_sentinel_response(e).is_some() => {
-                    return with_rl(live_sentinel_response(e).unwrap());
+                    // INFALLIBLE: the guard above just proved live_sentinel_response(e) is Some; the function is pure in e
+                    return with_rl(live_sentinel_response(e).expect("sentinel matched in guard"));
                 }
                 Ok(Err(ref e)) | Err(ref e) => {
                     tracing::error!(error = %e, "search build failed");
@@ -608,9 +604,12 @@ pub(super) fn respond_entry(entry: &Arc<SearchEntry>, inm: Option<&str>, ae: Opt
         ),
     };
     let tag = entry.etag.clone();
+    // INFALLIBLE: tag comes from body_etag over built bytes — a fixed-width hex digest, always legal header bytes
+    let tag_value = HeaderValue::from_str(&tag).expect("hex etag header value");
     let total_hdr = entry
         .total
-        .map(|t| (header::HeaderName::from_static("x-total-count"), HeaderValue::from_str(&t.to_string()).unwrap()));
+        // INFALLIBLE: i64::to_string() is ASCII digits (optional leading '-'), always a legal header value
+        .map(|t| (header::HeaderName::from_static("x-total-count"), HeaderValue::from_str(&t.to_string()).expect("ascii integer header value")));
 
     // The q-leg header set (route lines 142–165): X-Total-Count when
     // requested, complete/upstream/cache/snapshot, X-Source (always
@@ -661,7 +660,7 @@ pub(super) fn respond_entry(entry: &Arc<SearchEntry>, inm: Option<&str>, ae: Opt
     if etag_matches(inm, &tag) {
         let mut b = Response::builder()
             .status(StatusCode::NOT_MODIFIED)
-            .header(header::ETAG, HeaderValue::from_str(&tag).unwrap());
+            .header(header::ETAG, tag_value.clone());
         if entry.x_source {
             if let Some(h) = src.clone() {
                 b = b.header("x-source", h);
@@ -676,7 +675,8 @@ pub(super) fn respond_entry(entry: &Arc<SearchEntry>, inm: Option<&str>, ae: Opt
         if let Some(expose) = expose {
             b = b.header("access-control-expose-headers", HeaderValue::from_static(expose));
         }
-        return b.body(Body::empty()).unwrap();
+        // INFALLIBLE: every header above is inserted from validated/static values, so the builder chain is in Ok state when body() is called
+        return b.body(Body::empty()).expect("response builder in Ok state");
     }
 
     let use_gzip = wants_encoding(ae, "gzip", entry.raw.len());
@@ -690,7 +690,7 @@ pub(super) fn respond_entry(entry: &Arc<SearchEntry>, inm: Option<&str>, ae: Opt
         b = b.header(header::CONTENT_ENCODING, HeaderValue::from_static(enc))
             .header(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }
-    b = b.header(header::ETAG, HeaderValue::from_str(&tag).unwrap());
+    b = b.header(header::ETAG, tag_value);
     if entry.x_source {
         if let Some(h) = src {
             b = b.header("x-source", h);
@@ -705,7 +705,8 @@ pub(super) fn respond_entry(entry: &Arc<SearchEntry>, inm: Option<&str>, ae: Opt
     if let Some(expose) = expose {
         b = b.header("access-control-expose-headers", HeaderValue::from_static(expose));
     }
-    b.body(Body::from(body)).unwrap()
+    // INFALLIBLE: every header above is inserted from validated/static values, so the builder chain is in Ok state when body() is called
+    b.body(Body::from(body)).expect("response builder in Ok state")
 }
 
 /// The collection field-filter leg for one planned request: rev-gated
@@ -737,7 +738,7 @@ pub(super) async fn serve_owned(st: AppState, pool: Arc<DbPool>, o: Box<Collecti
             let built = tokio::task::spawn_blocking(move || build_owned_body(&build_pool, &build_o))
                 .await
                 .unwrap_or_else(|e| Err(format!("collection-owned build task panicked: {e}")))?;
-            let body = bytes::Bytes::from(built);
+            let body = Bytes::from(built);
             let etag = body_etag(&body);
             let gz = gzip_bytes(&body);
             Ok(Ok(Some(init_cache.insert(
@@ -838,7 +839,7 @@ pub(super) async fn serve_collq(st: AppState, req: Request, pool: Arc<DbPool>, c
                 collq::BuildOutcome::Proxy => return Ok(Ok(None)),
                 collq::BuildOutcome::Failed(e) => return Err(e),
             };
-            let body = bytes::Bytes::from(built.raw);
+            let body = Bytes::from(built.raw);
             let etag = body_etag(&body);
             let gz = gzip_bytes(&body);
             Ok(Ok(Some(init_cache.insert(
@@ -917,7 +918,7 @@ pub(super) async fn standalone_walk_failed(
             }
         };
         let raw = match serde_json::to_vec(&cards) {
-            Ok(v) => bytes::Bytes::from(v),
+            Ok(v) => Bytes::from(v),
             Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Search failed"),
         };
         let etag = body_etag(&raw);
@@ -995,7 +996,7 @@ pub(super) async fn serve_local(
     // set with cacheStatus 'local' and no X-Source (route line 158 only
     // adds it for 'sidecar'/'local-fallback').
     let raw = match serde_json::to_vec(&cards) {
-        Ok(v) => bytes::Bytes::from(v),
+        Ok(v) => Bytes::from(v),
         Err(e) => {
             tracing::error!(error = %e, "local answer serialize failed");
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Search failed");
