@@ -14,6 +14,8 @@ use std::io::Read;
 /// Whether [`Fx::cfg`] builds a forced pass (enum over bool).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Force {
+    // Mirrors RunCfg::force; kept for symmetry — no current test forces a pass.
+    #[expect(dead_code, reason = "models RunCfg::force; no current test exercises the forced arm")]
     Yes,
     No,
 }

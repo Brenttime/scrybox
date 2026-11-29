@@ -387,10 +387,8 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
         adler: 0,
         reserved: 0,
     };
-    // SAFETY: `s` is a fresh z_stream with every zlib field initialised
-    // (`state` null until init succeeds); `addr_of_mut!` hands zlib the
-    // unique live borrow, and the asserted `Z_OK` return is what makes
-    // `state` valid for the deflate/deflateEnd calls that follow.
+    // SAFETY: fresh field-by-field z_stream (state null); the asserted Z_OK
+    // from deflateInit2_ is what makes state valid for the calls below.
     let rc = unsafe { z::deflateInit2_(addr_of_mut!(s), 9, z::Z_DEFLATED, 31, 8, z::Z_DEFAULT_STRATEGY, z::zlibVersion(), size_of::<z::z_stream>() as i32) };
     assert_eq!(rc, z::Z_OK, "deflateInit2");
     s.next_in = raw.as_ptr().cast_mut();
@@ -405,10 +403,8 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
         // allocation and the window it names is unwritten spare capacity.
         s.next_out = unsafe { out.as_mut_ptr().add(out.len()) };
         s.avail_out = spare as u32;
-        // SAFETY: `s` was initialised by the asserted deflateInit2_ above;
-        // next_in/avail_in describe the live `raw` slice, borrowed
-        // immutably for the whole loop and never mutated while zlib reads
-        // it; next_out/avail_out (just set) describe unwritten spare
+        // SAFETY: s initialised by the asserted deflateInit2_ above; next_in
+        // reads only the live `raw` slice; next_out names unwritten spare
         // capacity of `out`, which zlib alone writes within.
         let rc = unsafe { z::deflate(addr_of_mut!(s), z::Z_FINISH) };
         let produced = spare - s.avail_out as usize;
