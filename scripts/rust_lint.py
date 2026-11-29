@@ -306,7 +306,8 @@ def main() -> int:
             for (p, r), (b, n) in sorted(worse.items()):
                 print(f"  {p} {r}: {b} -> {n}")
             return 1
-        merged = Counter({k: n for k, n in baseline.items() if not in_scope(k)})
+        # Entries for deleted/split files are dropped so their debt can't be "spent" elsewhere.
+        merged = Counter({k: n for k, n in baseline.items() if not in_scope(k) and (ROOT / k[0]).exists()})
         merged.update({k: n for k, n in current.items() if in_scope(k)})
         BASELINE.write_text(json.dumps(to_nested(+merged), indent=1, sort_keys=True) + "\n")
         print(f"baseline written: {sum(merged.values())} recorded violations")
