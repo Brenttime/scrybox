@@ -317,14 +317,13 @@ impl OwnedCache {
             )
             .map_err(|e| e.to_string())?;
         let mut qty_by_key = HashMap::new();
-        let mut rows = stmt
+        let rows = stmt
             .query_map([user_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
             .map_err(|e| e.to_string())?;
         for row in rows {
             let (k, q) = row.map_err(|e| e.to_string())?;
             qty_by_key.insert(k, q);
         }
-        drop(rows);
         drop(stmt);
         txn.commit().map_err(|e| e.to_string())?;
         Ok(OwnedSlot { rev: want_rev, qty_by_key: Arc::new(qty_by_key) })
