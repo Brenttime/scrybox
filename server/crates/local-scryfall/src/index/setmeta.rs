@@ -136,6 +136,10 @@ impl Index {
         body.push_str(",\"card_count\":");
         body.push_str(&e.card_count.to_string());
         body.push_str(",\"printed_size\":");
+        // u32::MAX is the sentinel for "unknown": values above u32::MAX are
+        // dropped to None at parse time (u32::try_from), where the pre-split
+        // code truncated them via `as u32` — only absurd inputs differ, and
+        // the API reports null for both.
         body.push_str(&if e.printed_size == u32::MAX {
             "null".into()
         } else {

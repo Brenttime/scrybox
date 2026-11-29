@@ -137,6 +137,11 @@ pub fn prefix_edit_dist(q: &str, t: &str) -> Option<u8> {
         std::mem::swap(&mut prev2, &mut prev);
         std::mem::swap(&mut prev, &mut cur);
     }
+    // SAFETY of the slicing below: the `tlen + tolerance < qlen` early
+    // return above guarantees qlen - tolerance <= tlen, and jmax <= tlen, so
+    // start = qlen.saturating_sub(tolerance) <= jmax always holds here —
+    // the range is never empty-reversed (mirrors the old n-maxd..=jmax loop,
+    // which degenerated to None instead of panicking).
     let best = prev[qlen.saturating_sub(tolerance)..=jmax]
         .iter()
         .copied()

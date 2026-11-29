@@ -62,11 +62,21 @@ struct TokenIndexes {
 impl Index {
     /// Build the whole in-memory index from a default-cards JSONL.gz bulk.
     ///
-    /// A bulk IO failure (open / gzip / stream read) aborts startup with a
-    /// logged message and exit status 1 — the same fail-fast behaviour the
-    /// boot path had before, kept here so the `boot::load_index` signature
-    /// (`Option<Index>`, None only for "no bulk file") stays untouched.
-    /// Fallible mechanics live in [`Index::try_load`].
+    /// Fail-fast shim kept only so the `boot::load_index` signature
+    /// (`Option<Index>`, None only for "no bulk file") stays untouched while
+    /// the boot lane migrates: a bulk IO failure (open / gzip / stream read)
+    /// is logged, then panics so the whole load unwinds. A panic is safe
+    /// here — unlike `process::exit`, it is catchable: the in-process server
+    /// wraps `boot::load_index` in `catch_unwind`
+    /// (scrybox-server/src/lsf.rs) and keeps serving on the previous index
+    /// when a rebuild hits corrupt bulk data. New callers should use
+    /// [`Index::try_load`] and decide how to fail; once boot.rs switches to
+    /// `Index::try_load(&path)?` this shim can be deleted.
+    #[deprecated(note = "panics on IO failure; prefer Index::try_load and handle the io::Error")]
+    #[expect(
+        clippy::panic,
+        reason = "catchable fail-fast: the server wraps boot::load_index in catch_unwind and keeps the previous index on panic"
+    )]
     pub fn load(path: &Path) -> Index {
         match Index::try_load(path) {
             Ok(ix) => ix,
@@ -75,14 +85,18 @@ impl Index {
                     "cannot load cards jsonl.gz at {}: {e}",
                     path.display()
                 ));
-                std::process::exit(1);
+                // Recoverable-by-design: catch_unwind in the server's
+                // rebuild path (scrybox-server/src/lsf.rs) turns this into a
+                // failed build, not a crash — hence panic, never
+                // process::exit, on this path.
+                panic!("cannot load cards jsonl.gz at {}: {e}", path.display());
             }
         }
     }
 
     /// Streaming build proper; `Err` carries the open/gzip/stream IO failure
     /// for the caller to decide how to fail (see [`Index::load`]).
-    fn try_load(path: &Path) -> Result<Index, std::io::Error> {
+    pub fn try_load(path: &Path) -> Result<Index, std::io::Error> {
         let t0 = Instant::now();
         let file = File::open(path)?;
         let dec = GzDecoder::new(file);
@@ -258,6 +272,8 @@ fn today_ymd() -> u32 {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if month <= 2 { y + 1 } else { y };
     let day = doy - (153 * mp + 2) / 5 + 1;
+    // civil-from-days yields 1970..≈2150 and 1..12 / 1..31 for any sane
+    // epoch-based `days`; the try_from fallbacks keep the maths cast-free.
     u32::try_from(year).unwrap_or(1970) * 10_000
         + u32::try_from(month).unwrap_or(1) * 100
         + u32::try_from(day).unwrap_or(1)
@@ -518,10 +534,12 @@ impl Index {
         }
         for r in 0..n_or {
             let st = &mut self.oracle_stats[r];
-            st.n_sets = set_seen[r].len() as u16;
-            st.n_paper_sets = pset_seen[r].len() as u16;
-            st.n_artists = artist_seen[r].len() as u16;
-            st.n_illus = illus_seen[r].len() as u16;
+            // Per-oracle printing counts could in principle exceed u16;
+            // saturate instead of wrapping (card counts stay far below).
+            st.n_sets = u16::try_from(set_seen[r].len()).unwrap_or(u16::MAX);
+            st.n_paper_sets = u16::try_from(pset_seen[r].len()).unwrap_or(u16::MAX);
+            st.n_artists = u16::try_from(artist_seen[r].len()).unwrap_or(u16::MAX);
+            st.n_illus = u16::try_from(illus_seen[r].len()).unwrap_or(u16::MAX);
             st.tok_oracle = u64::from(tok_cnt[r]) == self.oracle_prints[r].len();
             st.visible = vis[r];
         }
