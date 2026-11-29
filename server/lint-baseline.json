@@ -181,42 +181,6 @@
  "server/crates/scrybox-server/src/card_sets.rs": {
   "SB010": 1
  },
- "server/crates/scrybox-server/src/cards_meta/suggest.rs": {
-  "clippy::doc_markdown": 3,
-  "clippy::manual_let_else": 2
- },
- "server/crates/scrybox-server/src/cards_meta/tests.rs": {
-  "clippy::doc_markdown": 4,
-  "clippy::single_char_pattern": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::unreadable_literal": 4
- },
- "server/crates/scrybox-server/src/cards_tags.rs": {
-  "clippy::doc_markdown": 5,
-  "clippy::single_match_else": 2,
-  "clippy::type_complexity": 1
- },
- "server/crates/scrybox-server/src/cardscan.rs": {
-  "SB008": 4,
-  "SB009": 1,
-  "clippy::clone_on_ref_ptr": 4,
-  "clippy::cognitive_complexity": 2,
-  "clippy::doc_link_with_quotes": 2,
-  "clippy::doc_markdown": 36,
-  "clippy::ignored_unit_patterns": 6,
-  "clippy::items_after_statements": 2,
-  "clippy::manual_let_else": 9,
-  "clippy::map_unwrap_or": 3,
-  "clippy::redundant_closure": 1,
-  "clippy::redundant_closure_for_method_calls": 4,
-  "clippy::result_large_err": 1,
-  "clippy::single_match_else": 1,
-  "clippy::too_many_lines": 4,
-  "clippy::unnecessary_map_or": 1,
-  "clippy::unnested_or_patterns": 1,
-  "let_underscore_drop": 2,
-  "unused_qualifications": 2
- },
  "server/crates/scrybox-server/src/catalog_build.rs": {
   "clippy::allow_attributes": 1,
   "clippy::allow_attributes_without_reason": 1,
