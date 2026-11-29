@@ -1,9 +1,28 @@
 //! Nightly scan-index refresh: skip / never-smaller / atomic swap /
-//! rollback-on-failure, plus the build_client_index.py byte format.
+//! rollback-on-failure, plus the `build_client_index.py` byte format.
+//!
+//! Compiled only under `cfg(test)` (declared as such by `nightly.rs`); the
+//! attribute below restates that so the linter treats the whole file as
+//! test code, where `unwrap` is the house idiom (docs/RUST-STANDARDS.md).
 
+#[cfg(test)]
 use super::*;
 use serde_json::json;
+use std::fmt::Write as _;
 use std::io::Read;
+
+/// Whether [`Fx::cfg`] builds a forced pass (enum over bool).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Force {
+    Yes,
+    No,
+}
+
+impl Force {
+    fn is_on(self) -> bool {
+        matches!(self, Force::Yes)
+    }
+}
 
 fn card(name: &str, id: &str, set: &str, num: &str) -> Value {
     json!({"object":"card","games":["paper"],"layout":"normal","type_line":"Creature — Elf",
@@ -13,7 +32,7 @@ fn card(name: &str, id: &str, set: &str, num: &str) -> Value {
 }
 
 fn write_jsonl(path: &Path, cards: &[Value]) {
-    let body = cards.iter().map(|c| c.to_string()).collect::<Vec<_>>().join("\n");
+    let body = cards.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n");
     let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     e.write_all(body.as_bytes()).unwrap();
     std::fs::write(path, e.finish().unwrap()).unwrap();
@@ -42,7 +61,7 @@ fn cards(n: usize) -> Vec<Value> {
 }
 
 impl Fx {
-    fn cfg(&self, cs: &[Value], force: bool) -> RunCfg {
+    fn cfg(&self, cs: &[Value], force: Force) -> RunCfg {
         let (o, p) = (self.root.join("oracle.jsonl.gz"), self.root.join("default.jsonl.gz"));
         write_jsonl(&o, cs);
         write_jsonl(&p, cs);
@@ -52,18 +71,19 @@ impl Fx {
             oracle_src: o,
             printing_src: p,
             rec: Some(RecAssets::new(&self.model, "a\nb\nc").unwrap()),
-            force,
+            force: force.is_on(),
         }
     }
     fn snapshot(&self) -> Vec<(String, Vec<u8>)> {
         let mut v = Vec::new();
         for d in [&self.data, &self.scan] {
-            if let Ok(rd) = std::fs::read_dir(d) {
-                for e in rd.flatten() {
-                    if e.path().is_file() {
-                        v.push((e.path().to_string_lossy().to_string(), std::fs::read(e.path()).unwrap()));
-                    }
+            let Ok(rd) = std::fs::read_dir(d) else { continue };
+            for e in rd.flatten() {
+                let path = e.path();
+                if !path.is_file() {
+                    continue;
                 }
+                v.push((path.to_string_lossy().to_string(), std::fs::read(&path).unwrap()));
             }
         }
         v.sort();
@@ -71,6 +91,7 @@ impl Fx {
     }
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "must match the install callback signature run_blocking takes")]
 fn no_install(_: Oracle, _: Printings) -> Result<bool, String> {
     Ok(false)
 }
@@ -82,7 +103,7 @@ fn manifest(f: &Fx) -> Value {
 #[test]
 fn first_run_publishes_then_skip_when_nothing_added() {
     let f = fx();
-    let r = run_blocking(&f.cfg(&cards(3), false), &no_install).unwrap();
+    let r = run_blocking(&f.cfg(&cards(3), Force::No), &no_install).unwrap();
     assert!(matches!(r.outcome, Outcome::Published { backup: None, .. }), "{r:?}");
     assert_eq!(r.after, (3, 3));
     let m = manifest(&f);
@@ -91,7 +112,7 @@ fn first_run_publishes_then_skip_when_nothing_added() {
     let snap = f.snapshot();
     // Same bulk again: nothing added → skip, nothing touched.
     let installed = std::cell::Cell::new(false);
-    let r = run_blocking(&f.cfg(&cards(3), false), &|_, _| {
+    let r = run_blocking(&f.cfg(&cards(3), Force::No), &|_, _| {
         installed.set(true);
         Ok(true)
     })
@@ -101,7 +122,7 @@ fn first_run_publishes_then_skip_when_nothing_added() {
     assert_eq!(f.snapshot(), snap, "skip must not touch data or client-scan files");
     // A new card → swap + publish with a manifest backup, old index kept.
     let old_index = m["index"].as_str().unwrap().to_string();
-    let r = run_blocking(&f.cfg(&cards(4), false), &no_install).unwrap();
+    let r = run_blocking(&f.cfg(&cards(4), Force::No), &no_install).unwrap();
     let Outcome::Published { index, backup: Some(bak) } = r.outcome else { panic!("{r:?}") };
     assert_ne!(index, old_index);
     assert_eq!(std::fs::read(f.scan.join(&bak)).unwrap(), snap.iter().find(|(p, _)| p.ends_with("/manifest.json")).unwrap().1);
@@ -114,11 +135,11 @@ fn first_run_publishes_then_skip_when_nothing_added() {
 #[test]
 fn prunes_all_but_live_and_previous_index() {
     let f = fx();
-    run_blocking(&f.cfg(&cards(2), false), &no_install).unwrap();
+    run_blocking(&f.cfg(&cards(2), Force::No), &no_install).unwrap();
     let first = manifest(&f)["index"].as_str().unwrap().to_string();
-    run_blocking(&f.cfg(&cards(3), false), &no_install).unwrap();
+    run_blocking(&f.cfg(&cards(3), Force::No), &no_install).unwrap();
     let second = manifest(&f)["index"].as_str().unwrap().to_string();
-    run_blocking(&f.cfg(&cards(4), false), &no_install).unwrap();
+    run_blocking(&f.cfg(&cards(4), Force::No), &no_install).unwrap();
     let third = manifest(&f)["index"].as_str().unwrap().to_string();
     let mut idx: Vec<String> = std::fs::read_dir(&f.scan)
         .unwrap()
@@ -136,7 +157,7 @@ fn prunes_all_but_live_and_previous_index() {
 #[test]
 fn never_publishes_a_smaller_client_index() {
     let f = fx();
-    run_blocking(&f.cfg(&cards(3), false), &no_install).unwrap();
+    run_blocking(&f.cfg(&cards(3), Force::No), &no_install).unwrap();
     // The live phone index is bigger than anything we will build.
     let big = json!({"v":1,"names":vec!["x";50],"printings":vec![json!(["a","b","1",0,0]);50]}).to_string();
     let gz = gzip_py(big.as_bytes());
@@ -146,7 +167,7 @@ fn never_publishes_a_smaller_client_index() {
     m["index"] = json!(name);
     std::fs::write(f.scan.join("manifest.json"), m.to_string()).unwrap();
     let snap_scan: Vec<_> = f.snapshot().into_iter().filter(|(p, _)| p.contains("client-scan")).collect();
-    let e = run_blocking(&f.cfg(&cards(4), false), &no_install).unwrap_err();
+    let e = run_blocking(&f.cfg(&cards(4), Force::No), &no_install).unwrap_err();
     assert!(e.starts_with("REFUSED: new index smaller"), "{e}");
     let after: Vec<_> = f.snapshot().into_iter().filter(|(p, _)| p.contains("client-scan")).collect();
     assert_eq!(after, snap_scan, "a refused publish leaves the live client-scan dir untouched");
@@ -155,9 +176,9 @@ fn never_publishes_a_smaller_client_index() {
 #[test]
 fn refuses_smaller_cardscan_rebuild_and_keeps_old() {
     let f = fx();
-    run_blocking(&f.cfg(&cards(5), false), &no_install).unwrap();
+    run_blocking(&f.cfg(&cards(5), Force::No), &no_install).unwrap();
     let snap = f.snapshot();
-    let e = run_blocking(&f.cfg(&cards(2), false), &no_install).unwrap_err();
+    let e = run_blocking(&f.cfg(&cards(2), Force::No), &no_install).unwrap_err();
     assert!(e.contains("REFUSED"), "{e}");
     assert_eq!(f.snapshot(), snap);
     assert!(!f.data.join(".nightly-staging").exists());
@@ -166,18 +187,18 @@ fn refuses_smaller_cardscan_rebuild_and_keeps_old() {
 #[test]
 fn refuses_recognizer_change() {
     let f = fx();
-    run_blocking(&f.cfg(&cards(2), false), &no_install).unwrap();
+    run_blocking(&f.cfg(&cards(2), Force::No), &no_install).unwrap();
     std::fs::write(&f.model, b"another-model").unwrap();
-    let e = run_blocking(&f.cfg(&cards(3), false), &no_install).unwrap_err();
+    let e = run_blocking(&f.cfg(&cards(3), Force::No), &no_install).unwrap_err();
     assert_eq!(e, "REFUSED: recognizer/dict changed; publish by hand");
 }
 
 #[test]
 fn rollback_on_corrupt_source_keeps_files_and_engine() {
     let f = fx();
-    run_blocking(&f.cfg(&cards(3), false), &no_install).unwrap();
+    run_blocking(&f.cfg(&cards(3), Force::No), &no_install).unwrap();
     let snap = f.snapshot();
-    let mut cfg = f.cfg(&cards(4), false);
+    let mut cfg = f.cfg(&cards(4), Force::No);
     std::fs::write(&cfg.printing_src, b"\x1f\x8bthis is not gzip").unwrap();
     cfg.printing_src = cfg.printing_src.clone();
     let called = std::cell::Cell::new(false);
@@ -194,11 +215,11 @@ fn rollback_on_corrupt_source_keeps_files_and_engine() {
 #[test]
 fn rollback_on_mid_swap_failure_restores_previous_indexes() {
     let f = fx();
-    run_blocking(&f.cfg(&cards(3), false), &no_install).unwrap();
+    run_blocking(&f.cfg(&cards(3), Force::No), &no_install).unwrap();
     let snap = f.snapshot();
     FAIL_AT.with(|x| *x.borrow_mut() = Some("printing_index.json"));
     let called = std::cell::Cell::new(false);
-    let e = run_blocking(&f.cfg(&cards(4), false), &|_, _| {
+    let e = run_blocking(&f.cfg(&cards(4), Force::No), &|_, _| {
         called.set(true);
         Ok(true)
     })
@@ -208,7 +229,7 @@ fn rollback_on_mid_swap_failure_restores_previous_indexes() {
     assert!(!called.get());
     assert_eq!(f.snapshot(), snap, "files must be exactly the previous set");
     // And the next pass recovers.
-    let r = run_blocking(&f.cfg(&cards(4), false), &no_install).unwrap();
+    let r = run_blocking(&f.cfg(&cards(4), Force::No), &no_install).unwrap();
     assert!(matches!(r.outcome, Outcome::Published { .. }));
 }
 
@@ -228,9 +249,9 @@ fn engine_hot_swap_is_atomic_and_receives_new_indexes() {
     // The pass hands the freshly loaded indexes (not the old ones) to the
     // installer, after the on-disk swap.
     let f = fx();
-    run_blocking(&f.cfg(&cards(3), false), &no_install).unwrap();
+    run_blocking(&f.cfg(&cards(3), Force::No), &no_install).unwrap();
     let seen = std::cell::RefCell::new(None);
-    let r = run_blocking(&f.cfg(&cards(6), false), &|o, p| {
+    let r = run_blocking(&f.cfg(&cards(6), Force::No), &|o, p| {
         assert_eq!(counts(&f.data), (6, 6), "files swapped before the engine");
         *seen.borrow_mut() = Some((o.norm_list.len(), p.len()));
         Ok(true)
@@ -254,7 +275,7 @@ fn python_byte_format() {
         "{\n \"v\": 1,\n \"index\": \"scan-index.a.json.gz\",\n \"rec\": \"m.b.onnx\",\n \"dict\": \"rec-dict.c.txt\",\n \"bytes\": 42\n}"
     );
     assert!(ff_tag("ffvii") && ff_tag("fftactics") && !ff_tag("ff") && !ff_tag("ffz"));
-    assert_eq!(released(&json!("2024-08-02")), 20240802);
+    assert_eq!(released(&json!("2024-08-02")), 20_240_802);
     assert_eq!(released(&json!("2024-8-2")), 0);
 }
 
@@ -266,15 +287,15 @@ fn client_index_columns_and_flags() {
     cs[1]["set"] = json!("pm19");
     cs[1]["frame"] = json!("1997");
     cs[1]["finishes"] = json!(["foil"]);
-    run_blocking(&f.cfg(&cs, false), &no_install).unwrap();
+    run_blocking(&f.cfg(&cs, Force::No), &no_install).unwrap();
     let m = manifest(&f);
     let mut raw = String::new();
     flate2::read::GzDecoder::new(std::fs::File::open(f.scan.join(m["index"].as_str().unwrap())).unwrap()).read_to_string(&mut raw).unwrap();
     let v: Value = serde_json::from_str(&raw).unwrap();
     let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["v", "names", "canon", "excluded", "sets", "printings", "byTitle", "uniqueAlias"]);
-    assert_eq!(v["printings"][0], json!(["id0", "m19", "1", 20190712, 0]));
-    assert_eq!(v["printings"][1], json!(["id1", "pm19", "2", 20190712, 1 | 2 | 4 | 8]));
+    assert_eq!(v["printings"][0], json!(["id0", "m19", "1", 20_190_712, 0]));
+    assert_eq!(v["printings"][1], json!(["id1", "pm19", "2", 20_190_712, 1 | 2 | 4 | 8]));
     assert_eq!(v["byTitle"]["card 0"], json!([0]));
 }
 
@@ -288,6 +309,9 @@ fn gzip_matches_cpython_zlib_bytes() {
         raw.extend(format!("card {} scan-index é ", i * 7919 % 1000).as_bytes());
     }
     let h = Sha256::digest(gzip_py(&raw));
-    let hex: String = h.iter().map(|b| format!("{b:02x}")).collect();
+    let mut hex = String::with_capacity(64);
+    for b in &h {
+        write!(&mut hex, "{b:02x}").expect("writing to a String never fails");
+    }
     assert_eq!(hex, "71d751e624fd4bee6083563e0e834b9c06f4b31e5dabd4de1e93997cb309652e");
 }
