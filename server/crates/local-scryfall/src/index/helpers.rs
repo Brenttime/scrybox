@@ -55,7 +55,7 @@ pub(crate) fn push_json_str(out: &mut String, s: &str) {
             '\t' => out.push_str("\\t"),
             // INFALLIBLE: writing to a String never fails (no IO behind it).
             c if (u32::from(c) < 0x20) => {
-                let _ = write!(out, "\\u{c:04x}");
+                write!(out, "\\u{cp:04x}", cp = u32::from(c)).expect("String write");
             }
             c => out.push(c),
         }
@@ -67,10 +67,7 @@ pub(crate) fn fmt_f32(v: f32) -> String {
     // Exact comparison is intentional: an integral f32 has a zero fraction
     // exactly, and an epsilon window would flip near-integral prices (e.g.
     // 2.9999999) to integer rendering, changing JSON output.
-    #[expect(
-        clippy::float_cmp,
-        reason = "exact zero-fraction test; epsilon would change which values render as integers"
-    )]
+    #[expect(clippy::float_cmp, reason = "exact integral test, not fuzzy")]
     if v == v.floor() {
         format!("{}", v as i64)
     } else {

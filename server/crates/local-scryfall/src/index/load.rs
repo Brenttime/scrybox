@@ -34,6 +34,21 @@ use std::mem::size_of;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// `Orders` is a plain bag of `Vec<u32>`; a `Default` impl (kept here since
+/// `types.rs` belongs to another lane) lets `Index` derive its own `Default`
+/// so `blank()` can be composed instead of spelled field-by-field.
+impl Default for Orders {
+    fn default() -> Self {
+        Self {
+            name: Vec::new(),
+            cmc: Vec::new(),
+            rarity: Vec::new(),
+            set: Vec::new(),
+            released: Vec::new(),
+        }
+    }
+}
+
 /// Strings the token pass reads back from the interned arena.
 struct TokSrc<'a> {
     name: &'a str,
@@ -70,67 +85,7 @@ impl Index {
         let mut reader = BufReader::with_capacity(1 << 20, dec);
 
         let mut ix = Index::blank();
-        let mut intern_table: HashMap<Box<str>, u32> = HashMap::with_capacity(300_000);
-        // Bind the per-card targets individually so their field borrows stay
-        // disjoint while the interner borrows `strings`.
-        let strings = &mut ix.strings;
-        let id_map = &mut ix.id_map;
-        let jsons = &mut ix.jsons;
-        let cards = &mut ix.cards;
-        let name_lc = &mut ix.name_lc;
-        let name_text = &mut ix.name_text;
-        let type_lc = &mut ix.type_lc;
-        let oracle_lc = &mut ix.oracle_lc;
-        let otext_lc = &mut ix.otext_lc;
-        let cost_all = &mut ix.cost_all;
-        let artist_lc = &mut ix.artist_lc;
-        let set_name_lc = &mut ix.set_name_lc;
-        let mana_norm = &mut ix.mana_norm;
-        let pip = &mut ix.pip;
-
-        let mut parse_dur = Duration::ZERO;
-        let mut source_bytes = 0u64;
-        loop {
-            let chunk = read_chunk(&mut reader)?;
-            source_bytes += chunk.bytes;
-            let tp = Instant::now();
-            let parsed: Vec<RawC> = chunk
-                .lines
-                .par_iter()
-                .map(String::as_str)
-                .filter_map(parse_line)
-                .collect();
-            parse_dur += tp.elapsed();
-            // intern each parsed chunk immediately: the build never holds
-            // more than one chunk of parse intermediates (streaming build).
-            for r in &parsed {
-                let idx = cards.len() as u32;
-                let (c, j) = append_card(
-                    idx,
-                    id_map,
-                    name_lc,
-                    name_text,
-                    type_lc,
-                    oracle_lc,
-                    otext_lc,
-                    cost_all,
-                    artist_lc,
-                    set_name_lc,
-                    mana_norm,
-                    pip,
-                    &mut intern_table,
-                    strings,
-                    r,
-                );
-                cards.push(c);
-                jsons.push(j);
-            }
-            drop(parsed);
-            if chunk.eof {
-                break;
-            }
-        }
-                ix.source_bytes = source_bytes;
+        let parse_dur = stream_parse_and_append(&mut ix, &mut reader)?;
         let parse_ms = parse_dur.as_millis();
         // capacities above were a size guess (the card count is unknown
         // until the stream ends): release the slack. The parse intermediates
@@ -139,14 +94,7 @@ impl Index {
 
         ix.build_oracle_table();
         ix.build_oracle_aggregates();
-        let toks = build_token_indexes(&ix.cards, &ix.strings);
-        ix.name_tokens = toks.name;
-        ix.text_tokens = toks.text;
-        ix.otext_tokens = toks.otext;
-        ix.type_tokens = toks.r#type;
-        ix.keyword_tokens = toks.keyword;
-        ix.keyword_phrase = toks.keyword_phrase;
-        ix.kw_enum = ix.keyword_phrase.keys().map(|k| k.to_string()).collect();
+        ix.adopt_token_indexes();
         ix.build_prefix_table();
         ix.build_fuzzy_buckets();
         ix.build_membership_bitmaps();
@@ -165,6 +113,22 @@ impl Index {
             ix.estimate_mb()
         ));
         Ok(ix)
+    }
+
+    /// 3. token inverted indexes (parallel build) + the closed keyword enum.
+    fn adopt_token_indexes(&mut self) {
+        let toks = build_token_indexes(&self.cards, &self.strings);
+        self.name_tokens = toks.name;
+        self.text_tokens = toks.text;
+        self.otext_tokens = toks.otext;
+        self.type_tokens = toks.r#type;
+        self.keyword_tokens = toks.keyword;
+        self.keyword_phrase = toks.keyword_phrase;
+        self.kw_enum = self
+            .keyword_phrase
+            .keys()
+            .map(ToString::to_string)
+            .collect();
     }
 
     pub fn estimate_mb(&self) -> usize {
@@ -221,12 +185,91 @@ fn read_chunk(reader: &mut BufReader<GzDecoder<File>>) -> std::io::Result<Chunk>
     Ok(Chunk { lines, bytes, eof })
 }
 
+/// Read the bulk stream chunk-by-chunk: parse each chunk in parallel, then
+/// intern + append it immediately so the build never holds more than one
+/// chunk of parse intermediates (streaming build). Returns the accumulated
+/// parse time and records `source_bytes` on `ix`.
+fn stream_parse_and_append(
+    ix: &mut Index,
+    reader: &mut BufReader<GzDecoder<File>>,
+) -> std::io::Result<Duration> {
+    let mut intern_table: HashMap<Box<str>, u32> = HashMap::with_capacity(300_000);
+    let mut parse_dur = Duration::ZERO;
+    let mut source_bytes = 0u64;
+    loop {
+        let chunk = read_chunk(reader)?;
+        source_bytes += chunk.bytes;
+        let tp = Instant::now();
+        let parsed: Vec<RawC> = chunk
+            .lines
+            .par_iter()
+            .map(String::as_str)
+            .filter_map(parse_line)
+            .collect();
+        parse_dur += tp.elapsed();
+        append_parsed_chunk(ix, &mut intern_table, &parsed);
+        drop(parsed);
+        if chunk.eof {
+            break;
+        }
+    }
+    ix.source_bytes = source_bytes;
+    Ok(parse_dur)
+}
+
+/// The per-card side tables `append_card` interns into: disjoint mutable
+/// borrows of the corresponding `Index` fields, bundled so the append call
+/// stays a small parameter list (SB010).
+struct AppendTargets<'a> {
+    cards: &'a mut Vec<Card>,
+    jsons: &'a mut crate::store::JsonStore,
+    id_map: &'a mut crate::store::IdMap,
+    name_lc: &'a mut Vec<u32>,
+    name_text: &'a mut Vec<u32>,
+    type_lc: &'a mut Vec<u32>,
+    oracle_lc: &'a mut Vec<u32>,
+    otext_lc: &'a mut Vec<u32>,
+    cost_all: &'a mut Vec<u32>,
+    artist_lc: &'a mut Vec<u32>,
+    set_name_lc: &'a mut Vec<u32>,
+    mana_norm: &'a mut Vec<u32>,
+    pip: &'a mut Vec<u32>,
+    intern_table: &'a mut HashMap<Box<str>, u32>,
+    arena: &'a mut crate::store::StrArena,
+}
+
+/// Intern + append one parsed chunk's cards onto `ix`.
+fn append_parsed_chunk(ix: &mut Index, intern_table: &mut HashMap<Box<str>, u32>, parsed: &[RawC]) {
+    let mut t = AppendTargets {
+        cards: &mut ix.cards,
+        jsons: &mut ix.jsons,
+        id_map: &mut ix.id_map,
+        name_lc: &mut ix.name_lc,
+        name_text: &mut ix.name_text,
+        type_lc: &mut ix.type_lc,
+        oracle_lc: &mut ix.oracle_lc,
+        otext_lc: &mut ix.otext_lc,
+        cost_all: &mut ix.cost_all,
+        artist_lc: &mut ix.artist_lc,
+        set_name_lc: &mut ix.set_name_lc,
+        mana_norm: &mut ix.mana_norm,
+        pip: &mut ix.pip,
+        intern_table,
+        arena: &mut ix.strings,
+    };
+    for r in parsed {
+        let idx = t.cards.len() as u32;
+        let (c, j) = append_card(idx, &mut t, r);
+        t.cards.push(c);
+        t.jsons.push(j);
+    }
+}
+
 /// Today as YYYYMMDD (for released:>now / date>now), captured at load.
 fn today_ymd() -> u32 {
     let days = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() / 86_400)
-        .unwrap_or(20_000);
+        .map_or(20_000, |d| d.as_secs() / 86_400);
     // civil-from-days (Howard Hinnant) -> YYYYMMDD
     let z = days as i64 + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -248,92 +291,38 @@ fn today_ymd() -> u32 {
 /// Fresh index with build-size capacity guesses; everything zeroed/empty.
 impl Index {
     fn blank() -> Index {
-        Index {
-            cards: Vec::with_capacity(CARD_CAP_GUESS),
-            strings: crate::store::StrArena::with_capacity(900_000, 64 << 20),
-            jsons: crate::store::JsonStore::with_capacity(CARD_CAP_GUESS),
-            id_map: crate::store::IdMap::default(),
-            name_lc: Vec::with_capacity(CARD_CAP_GUESS),
-            name_text: Vec::with_capacity(CARD_CAP_GUESS),
-            type_lc: Vec::with_capacity(CARD_CAP_GUESS),
-            oracle_lc: Vec::with_capacity(CARD_CAP_GUESS),
-            otext_lc: Vec::with_capacity(CARD_CAP_GUESS),
-            cost_all: Vec::with_capacity(CARD_CAP_GUESS),
-            artist_lc: Vec::with_capacity(CARD_CAP_GUESS),
-            set_name_lc: Vec::with_capacity(CARD_CAP_GUESS),
-            mana_norm: Vec::with_capacity(CARD_CAP_GUESS),
-            pip: Vec::with_capacity(CARD_CAP_GUESS),
-            name_tokens: HashMap::new(),
-            type_tokens: HashMap::new(),
-            text_tokens: HashMap::new(),
-            otext_tokens: HashMap::new(),
-            keyword_tokens: HashMap::new(),
-            keyword_phrase: HashMap::new(),
-            kw_enum: HashSet::new(),
-            prefix: Vec::with_capacity(CARD_CAP_GUESS),
-            color_bits: Default::default(),
-            color_incl: Default::default(),
-            ci_bits: Default::default(),
-            subsets: Default::default(),
-            exacts: Default::default(),
-            ci_subsets: Default::default(),
-            ci_exacts: Default::default(),
-            rarity_idx: Default::default(),
-            set_idx: HashMap::new(),
-            layout_idx: HashMap::new(),
-            name_tok_list: Vec::new(),
-            name_tok_buckets: HashMap::new(),
-            type_tok_list: Vec::new(),
-            type_tok_buckets: HashMap::new(),
-            format_legal: Default::default(),
-            format_banned: Default::default(),
-            format_restricted: Default::default(),
-            oracle_stats: Vec::new(),
-            oracle_prints: Vec::new(),
-            in_sets: HashMap::new(),
-            in_set_types: HashMap::new(),
-            in_games: HashMap::new(),
-            in_langs: HashMap::new(),
-            oracle_lang_idx: HashMap::new(),
-            in_rarities: HashMap::new(),
-            settype_idx: HashMap::new(),
-            border_idx: HashMap::new(),
-            frame_idx: HashMap::new(),
-            games_idx: HashMap::new(),
-            stamp_idx: HashMap::new(),
-            ffx_idx: HashMap::new(),
-            ptype_idx: HashMap::new(),
-            lang_idx: HashMap::new(),
-            block_idx: HashMap::new(),
-            block_setname: HashMap::new(),
-            group_idx: HashMap::new(),
-            land_cycles: HashMap::new(),
-            today: today_ymd(),
-            card_oracle: Vec::with_capacity(CARD_CAP_GUESS),
-            oracle_id_off: Vec::with_capacity(40_000),
-            oracle_vis: Vec::with_capacity(40_000),
-            oracle_ci: Vec::new(),
-            oracle_id_vis: Vec::new(),
-            id_vis_bits: RoaringBitmap::new(),
-            oracle_intern: HashMap::with_capacity(40_000),
-            side: Default::default(),
-            otags: Vec::new(),
-            otag_slug: HashMap::new(),
-            otag_alias: HashMap::new(),
-            otag_ready: false,
-            orders: Orders {
-                name: vec![],
-                cmc: vec![],
-                rarity: vec![],
-                set: vec![],
-                released: vec![],
-            },
-            sets: Vec::new(),
-            set_detail_json: HashMap::new(),
-            universe: RoaringBitmap::new(),
-            build_ms: 0,
-            source_bytes: 0,
+        let mut ix = Index::default();
+        ix.alloc_build_buffers();
+        ix
+    }
+
+    /// Allocate the count-sized build buffers on a fresh (zeroed) index.
+    /// Capacity numbers are size guesses for ~120k rows; `shrink_build_capacity`
+    /// releases the slack once the true size is known.
+    fn alloc_build_buffers(&mut self) {
+        self.cards = Vec::with_capacity(CARD_CAP_GUESS);
+        self.strings = crate::store::StrArena::with_capacity(900_000, 64 << 20);
+        self.jsons = crate::store::JsonStore::with_capacity(CARD_CAP_GUESS);
+        for v in [
+            &mut self.name_lc,
+            &mut self.name_text,
+            &mut self.type_lc,
+            &mut self.oracle_lc,
+            &mut self.otext_lc,
+            &mut self.cost_all,
+            &mut self.artist_lc,
+            &mut self.set_name_lc,
+            &mut self.mana_norm,
+            &mut self.pip,
+            &mut self.card_oracle,
+        ] {
+            *v = Vec::with_capacity(CARD_CAP_GUESS);
         }
+        self.prefix = Vec::with_capacity(CARD_CAP_GUESS);
+        self.oracle_id_off = Vec::with_capacity(40_000);
+        self.oracle_vis = Vec::with_capacity(40_000);
+        self.oracle_intern = HashMap::with_capacity(40_000);
+        self.today = today_ymd();
     }
 
     /// Release the `CARD_CAP_GUESS` slack once the true size is known.
@@ -357,7 +346,7 @@ impl Index {
         self.jsons.finish();
     }
 
-    /// 2.5 oracle table: intern oracle_ids to dense rows, compute
+    /// 2.5 oracle table: intern `oracle_ids` to dense rows, compute
     /// default-search visibility (per the calibrated rule — each condition
     /// checked INDEPENDENTLY across the oracle's printings), and map each
     /// card to its oracle row (otag: filtering + oracle-level dedup).
@@ -374,36 +363,20 @@ impl Index {
         // ID_EXTRA_HIDDEN_* lists added).
         let mut oracle_flags: Vec<u8> = Vec::with_capacity(self.oracle_vis.len());
         for (oid, st, lay, set) in card_keys {
-            let row = match self.oracle_intern.get(&self.strings[oid as usize]) {
-                Some(&r) => r,
-                None => {
-                    let r = self.oracle_id_off.len() as u32;
-                    self.oracle_id_off.push(oid);
-                    self.oracle_intern
-                        .insert(Box::<str>::from(&self.strings[oid as usize]), r);
-                    oracle_flags.push(0);
-                    r
-                }
+            let row = if let Some(&r) = self.oracle_intern.get(&self.strings[oid as usize]) {
+                r
+            } else {
+                let r = self.oracle_id_off.len() as u32;
+                self.oracle_id_off.push(oid);
+                self.oracle_intern
+                    .insert(Box::<str>::from(&self.strings[oid as usize]), r);
+                oracle_flags.push(0);
+                r
             };
-            let f = &mut oracle_flags[row as usize];
-            if *f & 1 == 0 && otag_good_set_type(&self.strings[st as usize]) {
-                *f |= 1;
-            }
-            if *f & 2 == 0 && otag_good_layout(&self.strings[lay as usize]) {
-                *f |= 2;
-            }
-            if *f & 4 == 0 && otag_good_set_code(&self.strings[set as usize]) {
-                *f |= 4;
-            }
-            if *f & 8 == 0 && id_good_set_type(&self.strings[st as usize]) {
-                *f |= 8;
-            }
-            if *f & 16 == 0 && id_good_layout(&self.strings[lay as usize]) {
-                *f |= 16;
-            }
+            oracle_flags[row as usize] |= self.oracle_flag_bits(st, lay, set);
             self.card_oracle.push(row);
         }
-        self.oracle_vis = oracle_flags.iter().map(|f| f & 7 == 7).collect();
+        self.oracle_vis = oracle_flags.iter().map(|f| f & 0x7 == 0x7).collect();
         for b in OTAG_BLOCKED_ORACLES {
             if let Some(&r) = self.oracle_intern.get(*b) {
                 self.oracle_vis[r as usize] = false;
@@ -417,7 +390,7 @@ impl Index {
         }
         self.oracle_id_vis = oracle_flags
             .iter()
-            .map(|f| f & 7 == 7 && f & 24 == 24)
+            .map(|f| f & 0x7 == 0x7 && f & 0x18 == 0x18)
             .collect();
         for b in ID_BLOCKED_ORACLES {
             if let Some(&r) = self.oracle_intern.get(*b) {
@@ -431,6 +404,32 @@ impl Index {
             }
         }
         self.id_vis_bits = idb;
+    }
+
+    /// Which oracle-visibility flag bits one printing contributes, given the
+    /// string offsets of its `set_type` / layout / set. Bits 1/2/4 feed
+    /// `oracle_vis` (otag side); bits 8/16 feed the `id:`/unique-card pool.
+    /// Pure lookups, so the lazy `*f & bit == 0 &&` skips of the original
+    /// per-bit accumulation can be dropped: OR-ing the returned mask once
+    /// yields the same final flags.
+    fn oracle_flag_bits(&self, st: u32, lay: u32, set: u32) -> u8 {
+        let mut bits = 0u8;
+        if otag_good_set_type(&self.strings[st as usize]) {
+            bits |= 0x01;
+        }
+        if otag_good_layout(&self.strings[lay as usize]) {
+            bits |= 0x02;
+        }
+        if otag_good_set_code(&self.strings[set as usize]) {
+            bits |= 0x04;
+        }
+        if id_good_set_type(&self.strings[st as usize]) {
+            bits |= 0x08;
+        }
+        if id_good_layout(&self.strings[lay as usize]) {
+            bits |= 0x10;
+        }
+        bits
     }
 
     /// 2.6 oracle aggregates + "ever printed in" oracle-row indexes (in:,
@@ -483,21 +482,14 @@ impl Index {
             artist_seen[r].insert(self.artist_lc[i]);
             illus_seen[r].insert(c.illustration);
         }
-        for (i, c) in self.cards.iter().enumerate() {
-            let r = self.card_oracle[i];
-            index_oracle_membership(
-                &self.strings[c.set as usize],
-                &self.strings[c.set_type as usize],
-                &self.strings[c.lang as usize],
-                c,
-                r,
-                &mut self.in_sets,
-                &mut self.in_set_types,
-                &mut self.in_langs,
-                &mut self.in_rarities,
-                &mut self.in_games,
-            );
-        }
+        let mut m = OracleMembership {
+            in_sets: &mut self.in_sets,
+            in_set_types: &mut self.in_set_types,
+            in_langs: &mut self.in_langs,
+            in_rarities: &mut self.in_rarities,
+            in_games: &mut self.in_games,
+        };
+        index_membership_rows(&self.strings, &self.cards, &self.card_oracle, &mut m);
         for r in 0..n_or {
             let st = &mut self.oracle_stats[r];
             // Per-oracle printing counts could in principle exceed u16;
@@ -559,7 +551,7 @@ impl Index {
     }
 
     /// A single-printing oracle keeps the other `new:` bits at 0 but still
-    /// earns NEW_PREVIEW when it is a preview print.
+    /// earns `NEW_PREVIEW` when it is a preview print.
     fn assign_singleton_preview_flag(&mut self, card: Option<u32>) {
         if let Some(i) = card.filter(|&i| self.cards[i as usize].flags & F_PREVIEW != 0) {
             self.cards[i as usize].new_flags |= NEW_PREVIEW;
@@ -660,14 +652,14 @@ impl Index {
         };
     }
 
-    /// 7. per-set aggregation for /api/sets — computed ONCE at startup,
-    /// cached. Scryfall's /sets default view includes token sets (its type
-    /// dropdown lists Token and /sets?type=token is a subset of the 1072
-    /// shown), while asset / stock / gallery sets are hidden entirely.
+    /// 7. per-set aggregation for `/api/sets` — computed ONCE at startup,
+    ///    cached. Scryfall's /sets default view includes token sets (its type
+    ///    dropdown lists Token and /sets?type=token is a subset of the 1072
+    ///    shown), while asset / stock / gallery sets are hidden entirely.
     fn build_set_rows(&mut self) {
         let mut map: HashMap<u32, usize> = HashMap::with_capacity(1200);
         let mut sets: Vec<SetEntry> = Vec::with_capacity(1200);
-        for c in self.cards.iter() {
+        for c in &self.cards {
             if self.strings[c.set as usize].is_empty() {
                 continue;
             }
@@ -677,33 +669,32 @@ impl Index {
             ) {
                 continue;
             }
-            let idx = match map.get(&c.set) {
-                Some(&i) => i,
-                None => {
-                    sets.push(SetEntry {
-                        code: c.set,
-                        name: c.set_name,
-                        set_type: c.set_type,
-                        released: c.released,
-                        card_count: 0,
-                        sample_image: u32::MAX,
-                        best_cn: u32::MAX,
-                        block: u32::MAX,
-                        block_rank: u32::MAX,
-                        parent_set: u32::MAX,
-                        icon: u32::MAX,
-                        printed_size: u32::MAX,
-                        digital: false,
-                        foil_only: false,
-                        nonfoil_only: false,
-                        n_creatures: 0,
-                        n_noncreatures: 0,
-                        n_lands: 0,
-                    });
-                    let i = sets.len() - 1;
-                    map.insert(c.set, i);
-                    i
-                }
+            let idx = if let Some(&i) = map.get(&c.set) {
+                i
+            } else {
+                sets.push(SetEntry {
+                    code: c.set,
+                    name: c.set_name,
+                    set_type: c.set_type,
+                    released: c.released,
+                    card_count: 0,
+                    sample_image: u32::MAX,
+                    best_cn: u32::MAX,
+                    block: u32::MAX,
+                    block_rank: u32::MAX,
+                    parent_set: u32::MAX,
+                    icon: u32::MAX,
+                    printed_size: u32::MAX,
+                    digital: false,
+                    foil_only: false,
+                    nonfoil_only: false,
+                    n_creatures: 0,
+                    n_noncreatures: 0,
+                    n_lands: 0,
+                });
+                let i = sets.len() - 1;
+                map.insert(c.set, i);
+                i
             };
             self.accumulate_set_row(&mut sets[idx], c);
         }
@@ -744,52 +735,132 @@ impl Index {
     }
 }
 
-/// Intern + build one parsed record: the `Card` row, its lowercased mirror
-/// offsets and the pre-serialized compact JSON (served verbatim). The
-/// caller pushes the results; the &mut params are the interning side-tables
-/// the lowercased mirrors land in.
-#[expect(clippy::too_many_arguments, reason = "disjoint borrow targets")]
-fn append_card(
-    idx: u32,
-    id_map: &mut crate::store::IdMap,
-    name_lc: &mut Vec<u32>,
-    name_text: &mut Vec<u32>,
-    type_lc: &mut Vec<u32>,
-    oracle_lc: &mut Vec<u32>,
-    otext_lc: &mut Vec<u32>,
-    cost_all: &mut Vec<u32>,
-    artist_lc: &mut Vec<u32>,
-    set_name_lc: &mut Vec<u32>,
-    mana_norm: &mut Vec<u32>,
-    pip: &mut Vec<u32>,
-    intern_table: &mut HashMap<Box<str>, u32>,
-    arena: &mut crate::store::StrArena,
-    r: &RawC,
-) -> (Card, String) {
-    let mut s = |v: &str| -> u32 {
-        if let Some(&o) = intern_table.get(v) {
+/// Intern + append one printing: the `Card` row, its pre-serialized compact
+/// JSON (served verbatim), and every lowercased mirror offset it owns. The
+/// caller pushes the results; print index == mirror index by construction.
+fn append_card(idx: u32, t: &mut AppendTargets<'_>, r: &RawC) -> (Card, String) {
+    let mut it = Interner {
+        arena: t.arena,
+        table: t.intern_table,
+    };
+    let c = card_row(&mut it, r);
+    t.id_map.insert(r.id.as_str(), idx);
+    push_mirror_offsets(t, r);
+    let j = card_json(r);
+    (c, j)
+}
+
+/// Intern all of one printing's lowercased/normalised mirror strings.
+fn push_mirror_offsets(t: &mut AppendTargets<'_>, r: &RawC) {
+    let AppendTargets {
+        name_lc,
+        name_text,
+        type_lc,
+        oracle_lc,
+        otext_lc,
+        cost_all,
+        artist_lc,
+        set_name_lc,
+        mana_norm,
+        pip,
+        intern_table,
+        arena,
+        ..
+    } = t;
+    let mut it = Interner {
+        arena,
+        table: intern_table,
+    };
+    name_lc.push(it.intern(&r.name.to_lowercase()));
+    name_text.push(it.intern(&r.name_text));
+    type_lc.push(it.intern(&r.type_line.to_lowercase()));
+    oracle_lc.push(it.intern(&r.oracle_text.to_lowercase()));
+    otext_lc.push(it.intern(&strip_paren_text(&r.oracle_text).to_lowercase()));
+    cost_all.push(it.intern(&r.mana_cost_all));
+    artist_lc.push(it.intern(&r.artist.to_lowercase()));
+    set_name_lc.push(it.intern(&r.set_name.to_lowercase()));
+    mana_norm.push(it.intern(&r.mana_cost.replace(['{', '}'], "").to_lowercase()));
+    pip.push(pip_pack(&r.mana_cost));
+}
+
+/// Interner over the shared string arena + offset table (one instance per
+/// printing chunk so `s()` stays one named operation across the row builders).
+struct Interner<'a> {
+    arena: &'a mut crate::store::StrArena,
+    table: &'a mut HashMap<Box<str>, u32>,
+}
+
+impl Interner<'_> {
+    fn intern(&mut self, v: &str) -> u32 {
+        if let Some(&o) = self.table.get(v) {
             return o;
         }
-        let off = arena.push(v);
-        intern_table.insert(v.into(), off);
+        let off = self.arena.push(v);
+        self.table.insert(v.into(), off);
         off
-    };
-    let c = Card {
-        id: s(&r.id),
-        oracle_id: s(&r.oracle_id),
-        name: s(&r.name),
-        set: s(&r.set),
-        set_name: s(&r.set_name),
-        set_type: s(&r.set_type),
-        collector_number: s(&r.collector_number),
-        cn_key: s(&r.cn_key),
-        type_line: s(&r.type_line),
-        mana_cost: s(&r.mana_cost),
-        oracle_text: s(&r.oracle_text),
-        artist: s(&r.artist),
-        keywords: s(&r.keywords_joined),
-        layout: s(&r.layout),
-        image_small: s(&r.img_small),
+    }
+}
+
+/// The interned text offsets of a `Card` row (the `s()` block of the
+/// constructor), built by their own helper to keep `card_row` scannable.
+struct CardCoreText {
+    id: u32,
+    oracle_id: u32,
+    name: u32,
+    set: u32,
+    set_name: u32,
+    set_type: u32,
+    collector_number: u32,
+    cn_key: u32,
+    type_line: u32,
+    mana_cost: u32,
+    oracle_text: u32,
+    artist: u32,
+    keywords: u32,
+    layout: u32,
+    image_small: u32,
+}
+
+/// Intern the 15 text fields every `Card` row references.
+fn card_core_text(it: &mut Interner<'_>, r: &RawC) -> CardCoreText {
+    CardCoreText {
+        id: it.intern(&r.id),
+        oracle_id: it.intern(&r.oracle_id),
+        name: it.intern(&r.name),
+        set: it.intern(&r.set),
+        set_name: it.intern(&r.set_name),
+        set_type: it.intern(&r.set_type),
+        collector_number: it.intern(&r.collector_number),
+        cn_key: it.intern(&r.cn_key),
+        type_line: it.intern(&r.type_line),
+        mana_cost: it.intern(&r.mana_cost),
+        oracle_text: it.intern(&r.oracle_text),
+        artist: it.intern(&r.artist),
+        keywords: it.intern(&r.keywords_joined),
+        layout: it.intern(&r.layout),
+        image_small: it.intern(&r.img_small),
+    }
+}
+
+/// Intern every string one `Card` row references and build the row.
+fn card_row(it: &mut Interner<'_>, r: &RawC) -> Card {
+    let t = card_core_text(it, r);
+    Card {
+        id: t.id,
+        oracle_id: t.oracle_id,
+        name: t.name,
+        set: t.set,
+        set_name: t.set_name,
+        set_type: t.set_type,
+        collector_number: t.collector_number,
+        cn_key: t.cn_key,
+        type_line: t.type_line,
+        mana_cost: t.mana_cost,
+        oracle_text: t.oracle_text,
+        artist: t.artist,
+        keywords: t.keywords,
+        layout: t.layout,
+        image_small: t.image_small,
         cmc: r.cmc,
         power: r.power,
         toughness: r.toughness,
@@ -814,11 +885,11 @@ fn append_card(
         released: r.released,
         prices: r.prices,
         edhrec: r.edhrec,
-        lang: s(&r.lang),
-        flavor: s(&r.flavor),
-        watermark: s(&r.watermark),
-        illustration: s(&r.illustration),
-        ptypes: s(&r.ptypes),
+        lang: it.intern(&r.lang),
+        flavor: it.intern(&r.flavor),
+        watermark: it.intern(&r.watermark),
+        illustration: it.intern(&r.illustration),
+        ptypes: it.intern(&r.ptypes),
         stamp: r.stamp,
         border: r.border,
         frame: r.frame,
@@ -827,48 +898,58 @@ fn append_card(
         produced: r.produced,
         ffx: r.ffx,
         new_flags: 0,
-    };
-    id_map.insert(r.id.as_str(), idx);
+    }
+}
 
-    name_lc.push(s(&r.name.to_lowercase()));
-    name_text.push(s(&r.name_text));
-    type_lc.push(s(&r.type_line.to_lowercase()));
-    oracle_lc.push(s(&r.oracle_text.to_lowercase()));
-    otext_lc.push(s(&strip_paren_text(&r.oracle_text).to_lowercase()));
-    cost_all.push(s(&r.mana_cost_all));
-    artist_lc.push(s(&r.artist.to_lowercase()));
-    set_name_lc.push(s(&r.set_name.to_lowercase()));
-    mana_norm.push(s(&r.mana_cost.replace(['{', '}'], "").to_lowercase()));
-    pip.push(pip_pack(&r.mana_cost));
+/// The five oracle-row membership maps `index_oracle_membership` writes into
+/// (disjoint borrows of the corresponding `Index` fields, SB010).
+#[expect(clippy::struct_field_names, reason = "mirrors the in_* Index fields")]
+struct OracleMembership<'a> {
+    in_sets: &'a mut HashMap<Box<str>, RoaringBitmap>,
+    in_set_types: &'a mut HashMap<Box<str>, RoaringBitmap>,
+    in_langs: &'a mut HashMap<Box<str>, RoaringBitmap>,
+    in_rarities: &'a mut HashMap<Box<str>, RoaringBitmap>,
+    in_games: &'a mut HashMap<Box<str>, RoaringBitmap>,
+}
 
-    let j = card_json(r);
-    (c, j)
+/// Fold every printing into its oracle row's "ever in:" maps.
+fn index_membership_rows(
+    strings: &crate::store::StrArena,
+    cards: &[Card],
+    card_oracle: &[u32],
+    m: &mut OracleMembership<'_>,
+) {
+    for (i, c) in cards.iter().enumerate() {
+        index_oracle_membership(strings, c, card_oracle[i], m);
+    }
 }
 
 /// Oracle-row "ever in:" membership indexes for one printing.
-#[expect(clippy::too_many_arguments, reason = "five disjoint target maps")]
 fn index_oracle_membership(
-    set: &str,
-    set_type: &str,
-    lang: &str,
+    strings: &crate::store::StrArena,
     c: &Card,
     row: u32,
-    in_sets: &mut HashMap<Box<str>, RoaringBitmap>,
-    in_set_types: &mut HashMap<Box<str>, RoaringBitmap>,
-    in_langs: &mut HashMap<Box<str>, RoaringBitmap>,
-    in_rarities: &mut HashMap<Box<str>, RoaringBitmap>,
-    in_games: &mut HashMap<Box<str>, RoaringBitmap>,
+    m: &mut OracleMembership<'_>,
 ) {
-    in_sets.entry(set.into()).or_default().insert(row);
-    in_set_types.entry(set_type.into()).or_default().insert(row);
-    in_langs.entry(lang.into()).or_default().insert(row);
-    in_rarities
+    m.in_sets
+        .entry(strings[c.set as usize].into())
+        .or_default()
+        .insert(row);
+    m.in_set_types
+        .entry(strings[c.set_type as usize].into())
+        .or_default()
+        .insert(row);
+    m.in_langs
+        .entry(strings[c.lang as usize].into())
+        .or_default()
+        .insert(row);
+    m.in_rarities
         .entry(str_of_rarity(c.rarity).into())
         .or_default()
         .insert(row);
     for (bit, name) in [(G_PAPER, "paper"), (G_MTGO, "mtgo"), (G_ARENA, "arena")] {
         if c.games & bit != 0 {
-            in_games.entry(name.into()).or_default().insert(row);
+            m.in_games.entry(name.into()).or_default().insert(row);
         }
     }
 }
@@ -946,7 +1027,7 @@ fn build_otext_tokens(raws: &[TokSrc<'_>]) -> HashMap<String, RoaringBitmap> {
     raws.par_iter()
         .enumerate()
         .fold(HashMap::<String, RoaringBitmap>::new, |mut m, (i, r)| {
-            let stripped = strip_paren_text(&r.oracle_text);
+            let stripped = strip_paren_text(r.oracle_text);
             let lc = stripped.to_lowercase();
             let bit = i as u32;
             for_each_token(&lc, 1, &mut |t| {
@@ -1157,37 +1238,52 @@ fn insert_format_indexes(ix: &mut Index, i: u32, c: &Card) {
     }
 }
 
-/// Pre-serialized compact JSON for one printing (served verbatim).
+/// Pre-serialized compact JSON for one printing (served verbatim). Field
+/// groups are written by the `json_*` helpers in order; the concatenation of
+/// their output is the exact wire format.
 fn card_json(r: &RawC) -> String {
     let mut j = String::with_capacity(1024);
+    json_identity_fields(&mut j, r);
+    json_text_fields(&mut j, r);
+    json_image_and_legal_fields(&mut j, r);
+    json_link_and_legalities_fields(&mut j, r);
+    j
+}
+
+/// Identity/identification fields up through `cmc`.
+fn json_identity_fields(j: &mut String, r: &RawC) {
     j.push_str("{\"id\":");
-    push_json_str(&mut j, &r.id);
+    push_json_str(j, &r.id);
     j.push_str(",\"oracle_id\":");
-    push_json_str(&mut j, &r.oracle_id);
+    push_json_str(j, &r.oracle_id);
     j.push_str(",\"name\":");
-    push_json_str(&mut j, &r.name);
+    push_json_str(j, &r.name);
     j.push_str(",\"set\":");
-    push_json_str(&mut j, &r.set);
+    push_json_str(j, &r.set);
     j.push_str(",\"set_name\":");
-    push_json_str(&mut j, &r.set_name);
+    push_json_str(j, &r.set_name);
     j.push_str(",\"collector_number\":");
-    push_json_str(&mut j, &r.collector_number);
+    push_json_str(j, &r.collector_number);
     j.push_str(",\"type_line\":");
-    push_json_str(&mut j, &r.type_line);
+    push_json_str(j, &r.type_line);
     j.push_str(",\"mana_cost\":");
-    push_json_str(&mut j, &r.mana_cost);
+    push_json_str(j, &r.mana_cost);
     j.push_str(",\"cmc\":");
     j.push_str(&if r.cmc.is_nan() {
         "null".into()
     } else {
         fmt_f32(r.cmc)
     });
-    push_colour_array(&mut j, ",\"colors\":[", r.colors);
-    push_colour_array(&mut j, ",\"color_identity\":[", r.ci);
+}
+
+/// Colour/rarity/oracle/keyword/P-T-loyalty/layout fields.
+fn json_text_fields(j: &mut String, r: &RawC) {
+    push_colour_array(j, ",\"colors\":[", r.colors);
+    push_colour_array(j, ",\"color_identity\":[", r.ci);
     j.push_str(",\"rarity\":");
-    push_json_str(&mut j, str_of_rarity(r.rarity));
+    push_json_str(j, str_of_rarity(r.rarity));
     j.push_str(",\"oracle_text\":");
-    push_json_str(&mut j, &r.oracle_text);
+    push_json_str(j, &r.oracle_text);
     j.push_str(",\"keywords\":[");
     let mut first = true;
     for kw in r.keywords_joined.split(' ') {
@@ -1196,7 +1292,7 @@ fn card_json(r: &RawC) -> String {
                 j.push(',');
             }
             first = false;
-            push_json_str(&mut j, kw);
+            push_json_str(j, kw);
         }
     }
     j.push_str("],\"power\":");
@@ -1206,15 +1302,19 @@ fn card_json(r: &RawC) -> String {
     j.push_str(",\"loyalty\":");
     j.push_str(&loyalty_json(r.loyalty));
     j.push_str(",\"layout\":");
-    push_json_str(&mut j, &r.layout);
+    push_json_str(j, &r.layout);
+}
+
+/// `image_uris` object plus the flat fields the frontend reads directly.
+fn json_image_and_legal_fields(j: &mut String, r: &RawC) {
     j.push_str(",\"image_uris\":{\"small\":");
-    push_json_str(&mut j, &r.img_small);
+    push_json_str(j, &r.img_small);
     j.push_str(",\"normal\":");
-    push_json_str(&mut j, &r.img_normal);
-    j.push_str("}");
+    push_json_str(j, &r.img_normal);
+    j.push('}');
     // flat fields the frontend reads directly
     j.push_str(",\"image_url\":");
-    push_json_str(&mut j, &r.img_normal);
+    push_json_str(j, &r.img_normal);
     j.push_str(",\"legal\":\"");
     let mut first = true;
     for (fi, f) in FORMATS.iter().enumerate() {
@@ -1227,10 +1327,14 @@ fn card_json(r: &RawC) -> String {
         }
     }
     j.push('"');
+}
+
+/// URI/artist/released fields plus the full `legalities` map.
+fn json_link_and_legalities_fields(j: &mut String, r: &RawC) {
     j.push_str(",\"scryfall_uri\":");
-    push_json_str(&mut j, &r.uri);
+    push_json_str(j, &r.uri);
     j.push_str(",\"artist\":");
-    push_json_str(&mut j, &r.artist);
+    push_json_str(j, &r.artist);
     j.push_str(",\"released_at\":");
     j.push_str(&released_at_json(r.released));
     j.push_str(",\"legalities\":{");
@@ -1238,7 +1342,7 @@ fn card_json(r: &RawC) -> String {
         if fi > 0 {
             j.push(',');
         }
-        push_json_str(&mut j, f);
+        push_json_str(j, f);
         j.push(':');
         match ((r.legal >> (fi as u32 * 2)) & 3) as u32 {
             L_LEGAL => j.push_str("\"legal\""),
@@ -1248,7 +1352,6 @@ fn card_json(r: &RawC) -> String {
         }
     }
     j.push_str("}}");
-    j
 }
 
 /// `["W","U",…]` JSON array for a colour bitmask.

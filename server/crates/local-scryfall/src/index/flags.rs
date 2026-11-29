@@ -105,13 +105,13 @@ pub const F2_FRENCH: u64 = 1 << 21; // main text is keyword-abilities-only
 /// stops being one at release).
 pub const F2_SC_PREVIEW: u64 = 1 << 22;
 /// Parity w7 (borrow A6a): the printing's mana cost (top level OR any
-/// card_faces[] cost) carries a HYBRID pip — {W/U} two-colour, {2/W}
+/// `card_faces[]` cost) carries a HYBRID pip — {W/U} two-colour, {2/W}
 /// hybrid-generic, or {W/U/P} hybrid-phyrexian. Pure phyrexian {W/P} and
 /// colour indicators do NOT count (the old `mana_norm contains('/')` test
 /// misfired on both: is:hybrid 927 vs golden 624). Regex-validated in the
 /// w7 replay: 631 vs 624, page-1 members all present.
 pub const F2_HYBRID: u64 = 1 << 23;
-/// Parity w7 (borrow A6c): some face type line (top-level or card_faces[])
+/// Parity w7 (borrow A6c): some face type line (top-level or `card_faces[]`)
 /// is simultaneously 'legendary' and creature/vehicle/spacecraft — the
 /// `is:duelcommander` commander-candidate shape (vehicles crew, so a
 /// legendary Vehicle from a duel deck counts; validated veh=1 in the sim).

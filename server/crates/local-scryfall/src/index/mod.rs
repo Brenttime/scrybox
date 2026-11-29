@@ -68,6 +68,7 @@ pub use vocab::{
 /// ~120k rows; slack is released once the stream ends).
 const CARD_CAP_GUESS: usize = 128 * 1024;
 
+#[derive(Default)]
 pub struct Index {
     pub cards: Vec<Card>,
     /// every interned string, one contiguous arena (`strings[i]` -> &str).
@@ -79,8 +80,8 @@ pub struct Index {
 
     // lowercased mirror offsets (into `strings`) for scans
     pub name_lc: Vec<u32>,
-    /// Parity w7 (borrow A2): folded name ∪ flavor_name haystack (see
-    /// norm_name_text) for the bare pow*/tou* name-text wildcards.
+    /// Parity w7 (borrow A2): folded name ∪ `flavor_name` haystack (see
+    /// `norm_name_text`) for the bare pow*/tou* name-text wildcards.
     pub name_text: Vec<u32>,
     pub type_lc: Vec<u32>,
     pub oracle_lc: Vec<u32>,
@@ -92,7 +93,7 @@ pub struct Index {
     pub set_name_lc: Vec<u32>,
     pub mana_norm: Vec<u32>, // {R}{G} -> "rg"
     /// packed coloured-pip counts, 4 bits per colour (w,u,b,r,g), computed
-    /// from the raw mana_cost before brace-stripping (devotion: needs
+    /// from the raw `mana_cost` before brace-stripping (devotion: needs
     /// per-symbol counts; "rg" without braces is ambiguous with {R/G}).
     pub pip: Vec<u32>,
 
@@ -184,7 +185,7 @@ pub struct Index {
     // oracle table (otag:)
     /// per-card -> oracle row index
     pub card_oracle: Vec<u32>,
-    /// oracle row -> interned oracle_id string offset
+    /// oracle row -> interned `oracle_id` string offset
     pub oracle_id_off: Vec<u32>,
     /// oracle row -> visible in Scryfall default search (calibrated rule)
     pub oracle_vis: Vec<bool>,

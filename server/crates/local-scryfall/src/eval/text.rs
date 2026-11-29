@@ -215,10 +215,7 @@ pub(super) fn eval_filter_artist(v: &str, ix: &Index, _w: &mut [String]) -> Roar
 // The dispatcher in `super::mod` destructures `Filter::Regex { field, .. }`
 // from `&Filter`, so `field` arrives as `&u8`; changing this signature would
 // require editing the dispatcher outside this module.
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "uniform dispatcher signature; caller passes &u8 from Filter destructuring"
-)]
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "dispatcher destructures &Filter")]
 pub(super) fn eval_filter_regex(
     field: &u8,
     pat: &str,
@@ -244,5 +241,3 @@ pub(super) fn eval_filter_regex(
         _ => re.is_match(ix.type_lc(i)),
     })
 }
-
-
