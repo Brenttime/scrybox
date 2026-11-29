@@ -18,34 +18,6 @@
   "clippy::doc_markdown": 1,
   "clippy::print_stdout": 4
  },
- "server/crates/local-scryfall/src/api.rs": {
-  "SB006": 1,
-  "SB008": 2,
-  "SB011": 1,
-  "clippy::cast_lossless": 5,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 15,
-  "clippy::excessive_nesting": 1,
-  "clippy::explicit_iter_loop": 4,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::format_push_string": 4,
-  "clippy::implicit_hasher": 4,
-  "clippy::many_single_char_names": 1,
-  "clippy::map_unwrap_or": 4,
-  "clippy::needless_borrow": 6,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::semicolon_if_nothing_returned": 1,
-  "clippy::single_char_pattern": 1,
-  "clippy::too_many_lines": 3,
-  "unused_imports": 1
- },
- "server/crates/local-scryfall/src/boot.rs": {
-  "SB012": 4,
-  "clippy::doc_markdown": 7,
-  "clippy::map_unwrap_or": 1,
-  "clippy::print_stderr": 4,
-  "clippy::redundant_closure_for_method_calls": 1
- },
  "server/crates/local-scryfall/src/eval.rs": {
   "SB002": 2,
   "SB006": 2,
