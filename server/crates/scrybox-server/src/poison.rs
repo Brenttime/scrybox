@@ -3,20 +3,40 @@
 //! `std::sync::Mutex` poisons when a panic unwinds while the guard is held,
 //! and every later `lock().unwrap()` panics too — one bug becomes a permanent
 //! outage (worst case: the DB pool's idle list, which took down every
-//! DB-backed route). Every cache/counter/state map behind a std Mutex or
-//! RwLock in this crate locks through the extension trait below instead:
+//! DB-backed route). Every cache/counter/state map behind a std `Mutex` or
+//! `RwLock` in this crate locks through the extension trait below instead:
 //! a panic under the guard recovers the data (`PoisonError::into_inner`)
 //! rather than poisoning every subsequent caller.
 //!
 //! This matches the pattern the scheduler already used
 //! (`unwrap_or_else(PoisonError::into_inner)`), and is equivalent in
-//! behaviour to parking_lot's non-poisoning mutex without a new dependency.
+//! behaviour to `parking_lot`'s non-poisoning mutex without a new dependency.
+//!
+//! NOTE (house-rule exception, REVIEW-errors-maint M2): SB017 normally bans
+//! reaching into a poisoned lock. This module is the crate-wide sanctioned
+//! exception — the ONLY place the recovery is written — precisely because it
+//! centralises the decision so every other call site can use a plain
+//! `.guard()` / `write(&lock)` and never touch `PoisonError` itself.
 //! All of this state is caches, counters and job state (never a
 //! multi-invariant transactional structure), so recovering the inner value
 //! is always safe: at worst a cached entry is one revision stale and the
 //! revision-keyed caches revalidate on the next read.
 
-use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{LockResult, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+/// Recover the guard from a (possibly poisoned) lock result.
+///
+/// Sanctioned SB017 exception (see module docs, REVIEW-errors-maint M2): a
+/// poisoned `Mutex`/`RwLock` here always holds its last-consistent value, so
+/// the guard is taken from the `PoisonError` rather than propagating the
+/// original panic to every later caller. Written as a `match` so this is the
+/// single, explicitly-reviewed site for the recovery.
+fn recovered<T>(locked: LockResult<T>) -> T {
+    match locked {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
 
 /// `lock().unwrap()` / `read().unwrap()` / `write().unwrap()` that never
 /// panic on a poisoned lock — the guard is recovered from the poison instead.
@@ -27,22 +47,22 @@ pub trait LockExt {
     where
         Self: 'a;
 
-    /// Lock for exclusive access (Mutex) or for reading (RwLock), recovering
-    /// from poisoning rather than propagating the original panic.
+    /// Lock for exclusive access (`Mutex`) or for reading (`RwLock`),
+    /// recovering from poisoning rather than propagating the original panic.
     fn guard(&self) -> Self::Guard<'_>;
 }
 
 impl<T> LockExt for Mutex<T> {
     type Guard<'a> = MutexGuard<'a, T> where T: 'a;
     fn guard(&self) -> MutexGuard<'_, T> {
-        self.lock().unwrap_or_else(PoisonError::into_inner)
+        recovered(self.lock())
     }
 }
 
 impl<T> LockExt for RwLock<T> {
     type Guard<'a> = RwLockReadGuard<'a, T> where T: 'a;
     fn guard(&self) -> RwLockReadGuard<'_, T> {
-        self.read().unwrap_or_else(PoisonError::into_inner)
+        recovered(self.read())
     }
 }
 
@@ -50,9 +70,9 @@ impl<T> LockExt for RwLock<T> {
 /// panicking. Call sites are single-writer-per-state maps; unlike the plain
 /// `.write().unwrap()` there is no deadlock-vs-unlock-upgrade subtlety here
 /// because none of our writers take the read path while holding the write
-/// guard (RwLock is not reentrant — do not introduce that pattern).
-pub fn write<'a, T>(l: &'a RwLock<T>) -> RwLockWriteGuard<'a, T> {
-    l.write().unwrap_or_else(PoisonError::into_inner)
+/// guard (`RwLock` is not reentrant — do not introduce that pattern).
+pub fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    recovered(lock.write())
 }
 
 #[cfg(test)]
@@ -72,9 +92,7 @@ mod tests {
         // mutex — they run in parallel.)
         let panic_now = PANICS_BEFORE_LOCK.fetch_sub(1, Ordering::SeqCst) > 0;
         let _g = MUTEX.guard();
-        if panic_now {
-            panic!("simulated panic while holding the lock");
-        }
+        assert!(!panic_now, "simulated panic while holding the lock");
     }
 
     #[test]
