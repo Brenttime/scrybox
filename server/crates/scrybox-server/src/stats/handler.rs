@@ -11,7 +11,7 @@ use axum::http::HeaderValue;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::response::Response;
-use axum::Method;
+use axum::http::Method;
 use bytes::Bytes;
 
 use crate::AppState;

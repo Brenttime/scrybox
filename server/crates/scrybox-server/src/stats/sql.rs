@@ -1,8 +1,6 @@
 //! Row shaping (parseCardRow-lite: raw driver values, column order
 //! preserved — the JSON field names must match the Node handler exactly).
 
-use std::time::Instant;
-
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use rusqlite::Row;
@@ -49,7 +47,7 @@ pub(crate) fn apply_proxy_rarity(mut row: Map<String, Value>) -> Map<String, Val
 /// resolveCardPrice reads the RAW row (pre-applyProxyRarity); price_trend
 /// already exists as a selected column, so the literal overwrite keeps its
 /// position.
-fn shape_price_row(row: Map<String, Value>) -> Map<String, Value> {
+pub(super) fn shape_price_row(row: Map<String, Value>) -> Map<String, Value> {
     let price = resolve_card_price(
         row.get("is_proxy").unwrap_or(&Value::Null),
         row.get("printing").unwrap_or(&Value::Null),
@@ -62,7 +60,7 @@ fn shape_price_row(row: Map<String, Value>) -> Map<String, Value> {
     out
 }
 
-fn all_rows(conn: &Connection, sql: &str, params: &[SqlValue]) -> Result<Vec<Map<String, Value>>, String> {
+pub(super) fn all_rows(conn: &Connection, sql: &str, params: &[SqlValue]) -> Result<Vec<Map<String, Value>>, String> {
     let t = std::time::Instant::now();
     let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
     let mut rows = stmt.query(rusqlite::params_from_iter(params.iter())).map_err(|e| e.to_string())?;

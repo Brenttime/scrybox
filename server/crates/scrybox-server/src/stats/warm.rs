@@ -2,6 +2,7 @@
 //! background refresher, and the boot-warm prebuild.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -23,7 +24,7 @@ use super::REFRESH_TICK;
 /// render the body, stamp the ETag, pre-gzip for the Accept-Encoding branch
 /// (the compression middleware's 1024-byte threshold lives in
 /// wants_encoding), store under `key` + record as the user's newest body.
-fn compute_and_store(
+pub(super) fn compute_and_store(
     cache: &Arc<StatsCache>,
     pool: &DbPool,
     user_id: i64,
@@ -274,6 +275,8 @@ pub fn spawn_boot_warm(state: &AppState) {
 
 #[cfg(test)]
 mod boot_warm_gate {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]

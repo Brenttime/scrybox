@@ -1,7 +1,6 @@
 //! The five-query fetch (`fetch_all`) and the JSON body render
 //! (`build_body`) — the byte-parity core of the port.
 
-use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use rusqlite::types::Value as SqlValue;
@@ -126,7 +125,7 @@ pub fn fetch_all(pool: &DbPool, user_id: i64) -> Result<QueryRows, String> {
 }
 
 /// The response assembly from stats.js lines 167-313 over the fetched rows.
-fn build_body(pool: &DbPool, user_id: i64) -> Result<Vec<u8>, String> {
+pub(super) fn build_body(pool: &DbPool, user_id: i64) -> Result<Vec<u8>, String> {
     let q = fetch_all(pool, user_id)?;
     let aggregate = q.aggregate;
 
@@ -366,8 +365,8 @@ mod starvation_tests {
              INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
         )
         .unwrap();
-        conn.execute_batch(include_str!("../tests/schema_fixture.sql")).unwrap();
-        conn.execute_batch(include_str!("../tests/stats_seed.sql")).unwrap();
+        conn.execute_batch(include_str!("../../tests/schema_fixture.sql")).unwrap();
+        conn.execute_batch(include_str!("../../tests/stats_seed.sql")).unwrap();
         conn.execute_batch(
             "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
              INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);

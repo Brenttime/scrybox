@@ -12,8 +12,6 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use rusqlite::Connection;
-use serde_json::Map;
-use serde_json::Value;
 use tokio::sync::OnceCell;
 use tokio::sync::Semaphore;
 
@@ -81,11 +79,11 @@ struct Inner {
 }
 
 pub(crate) struct StatsEntry {
-    raw: Bytes,
+    pub(super) raw: Bytes,
     /// Pre-gzipped body for clients that accept it; None when the raw body
     /// sits under the compression middleware's 1024-byte threshold.
-    gz: Option<Bytes>,
-    etag: String,
+    pub(super) gz: Option<Bytes>,
+    pub(super) etag: String,
 }
 
 impl StatsEntry {
@@ -108,7 +106,7 @@ impl StatsEntry {
 pub struct StatsCache {
     inner: Mutex<Inner>,
     /// Number of full bodies actually computed (test + observability).
-    computes: AtomicU64,
+    pub(super) computes: AtomicU64,
     /// Gate D iter-25: cold-recompute budget. Single-flight already caps
     /// ONE compute per key, but N distinct cold keys (rev-bump fan-out,
     /// fresh boot, refresher sweep) each spawned their own blocking build
@@ -201,7 +199,7 @@ impl StatsCache {
     }
 
     /// statsCache.keyFor: `${userId}|${gen || 0}|${rev ?? ''}|${name}`.
-    fn key_for(user_id: i64, gen: u64, rev: Option<&str>) -> String {
+    pub(super) fn key_for(user_id: i64, gen: u64, rev: Option<&str>) -> String {
         StatsCache::key_named(user_id, gen, rev, "stats")
     }
 
@@ -258,14 +256,14 @@ impl StatsCache {
     /// (The request path's key resolution is the only thing that marks a
     /// user "active" for the refresher — mirrors Node doing work only for
     /// users who asked.)
-    fn touch(&self, user_id: i64) -> u64 {
+    pub(super) fn touch(&self, user_id: i64) -> u64 {
         let mut inner = self.inner.guard();
         inner.seen.insert(user_id, Instant::now());
         inner.gens.get(&user_id).copied().unwrap_or(0)
     }
 
     /// Users whose last stats request is within `window`.
-    fn active_users(&self, window: Duration) -> Vec<i64> {
+    pub(super) fn active_users(&self, window: Duration) -> Vec<i64> {
         let now = Instant::now();
         self.inner
             .guard()
@@ -282,7 +280,7 @@ impl StatsCache {
     /// REFRESH_DEBOUNCE_TICKS consecutive observations, so a request that
     /// follows a write immediately still sees `miss` (Node answers `miss`
     /// in that window too) and edit+revert pairs do not fan out builds.
-    fn refresh_due(&self, user_id: i64, rev: Option<&str>) -> Option<String> {
+    pub(super) fn refresh_due(&self, user_id: i64, rev: Option<&str>) -> Option<String> {
         let mut inner = self.inner.guard();
         if inner
             .cooldown
@@ -329,12 +327,12 @@ impl StatsCache {
         Some(key)
     }
 
-    fn refresh_failed(&self, user_id: i64) {
+    pub(super) fn refresh_failed(&self, user_id: i64) {
         self.inner.guard().cooldown.insert(user_id, Instant::now());
     }
 
     /// statsCache.get: TTL-bound hit, expired entries dropped on probe.
-    fn get(&self, key: &str) -> Option<Arc<StatsEntry>> {
+    pub(super) fn get(&self, key: &str) -> Option<Arc<StatsEntry>> {
         let mut inner = self.inner.guard();
         let hit = inner.store.get(key)?;
         if Instant::now().duration_since(hit.at) > TTL {
@@ -348,7 +346,7 @@ impl StatsCache {
     /// a live key keeps its original insertion slot (JS Map semantics), which
     /// the stored `seq` preserves. Also records the entry as the user's
     /// newest computed body for the stale-while-revalidate path.
-    fn set(&self, user_id: i64, key: String, entry: Arc<StatsEntry>) {
+    pub(super) fn set(&self, user_id: i64, key: String, entry: Arc<StatsEntry>) {
         let mut inner = self.inner.guard();
         if !inner.store.contains_key(&key) && inner.store.len() >= MAX_ENTRIES {
             let oldest = inner.store.values().min_by_key(|e| e.seq).map(|e| e.seq);
@@ -379,7 +377,7 @@ impl StatsCache {
     /// `${c ?? '-'}.${d ?? '-'}.${a ?? '-'}`; None when the row is missing or
     /// the query errors (Node's `catch { return null }`) — the key then uses
     /// the empty revision segment.
-    fn db_revision(conn: &Connection) -> Option<String> {
+    pub(super) fn db_revision(conn: &Connection) -> Option<String> {
         let mut stmt = conn
             .prepare_cached(
                 "SELECT (SELECT revision FROM collection_read_revision WHERE id = 1) AS c,\n             (SELECT revision FROM deck_list_revision WHERE id = 1) AS d,\n             (SELECT revision FROM stats_aux_revision WHERE id = 1) AS a",

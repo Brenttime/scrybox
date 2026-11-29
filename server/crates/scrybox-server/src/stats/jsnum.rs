@@ -107,7 +107,7 @@ pub(crate) fn js_math_round(x: f64) -> f64 {
 }
 
 /// `Math.min(a, 100)` — Rust's f64::min swallows NaN, JS's Math.min does not.
-fn js_math_min(a: f64, b: f64) -> f64 {
+pub(super) fn js_math_min(a: f64, b: f64) -> f64 {
     if a.is_nan() || a < b {
         a
     } else {
@@ -119,7 +119,7 @@ fn js_math_min(a: f64, b: f64) -> f64 {
 /// Only used for the rare non-integer revision counter; prices serialize via
 /// the serde_json/ryu path which matches ECMAScript Number::toString for the
 /// magnitudes this route produces (search.rs relies on the same property).
-fn js_number_string(f: f64) -> String {
+pub(super) fn js_number_string(f: f64) -> String {
     if f == 0.0 {
         return "0".into();
     }
@@ -135,7 +135,7 @@ fn js_number_string(f: f64) -> String {
 /// handler's arithmetic performs; Null becomes None (comparisons then behave
 /// like JS's `null > 0` === false, and the toFixed paths would throw — which
 /// the handler maps to the same 500 Node's catch produces).
-fn js_num_opt(v: &Value) -> Option<f64> {
+pub(super) fn js_num_opt(v: &Value) -> Option<f64> {
     match v {
         Value::Number(n) => n.as_f64(),
         _ => None,
@@ -169,7 +169,7 @@ pub(crate) fn js_to_num(v: &Value) -> f64 {
 /// form, so integral floats are normalized to integers to reproduce Node's
 /// re-serialized bytes (types/rarities are SUMs — integers — but color_values
 /// runs through ROUND() and sets.value is a SUM of REALs).
-fn js_parse_json_array(v: &Value, name: &str) -> Result<Value, String> {
+pub(super) fn js_parse_json_array(v: &Value, name: &str) -> Result<Value, String> {
     let text = match v {
         Value::Null => "[]".to_string(),
         Value::String(s) if s.is_empty() => "[]".to_string(),
