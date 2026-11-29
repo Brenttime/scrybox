@@ -430,17 +430,6 @@
   "trivial_casts": 1,
   "unused_qualifications": 12
  },
- "server/crates/scrybox-server/src/catalog_read.rs": {
-  "SB008": 2,
-  "SB011": 1,
-  "clippy::default_trait_access": 1,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::items_after_statements": 7,
-  "clippy::redundant_closure_for_method_calls": 6,
-  "clippy::too_many_lines": 2,
-  "let_underscore_drop": 1,
-  "unused_qualifications": 1
- },
  "server/crates/scrybox-server/src/collection.rs": {
   "SB009": 1,
   "clippy::assertions_on_constants": 3,
