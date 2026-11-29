@@ -1,19 +1,35 @@
-use std::collections::{HashMap, HashSet};
+//! Rust port of the `ManaBox` sync (Lane B unit 3b): `backend/src/utils/manaboxSync.js`
+//! (pure planning) and `backend/src/routes/manaboxSync.js` (the four
+//! /api/manabox-sync endpoints). Gated by `RUST_ROUTES=manabox_backup`.
+//!
+//! Planning rules (docs/manabox-sync.md, mirrored in the Node comments):
+//! - Owned = rows whose Binder Type is binder or deck. Lists are never owned;
+//!   they become Scrybox lists instead.
+//! - Identity = exact printing (mtg-<Scryfall ID>) + printing + condition +
+//!   language. The CSV's set code, collector number and name must agree with
+//!   the card Scryfall returns for that id, or the row is rejected.
+//! - Only collection rows that came from `ManaBox` (collection.source =
+//!   'manabox') can be removed. Cards added in Scrybox itself are never
+//!   removed, and count as owned, so nothing is added twice.
+//! - `ManaBox`'s "Added" date becomes the row's added_at.
+//! - Re-running the same file is a no-op.
+//!
+//! Apply re-plans from the same CSV against the collection as it is now, so a
+//! preview that went stale can never be applied blindly. All writes ride one
+//! BEGIN IMMEDIATE transaction, exactly like Node's db.withTransaction.
 
+use std::collections::HashMap;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 
 use crate::card_cache::cache_normalized_cards;
 use crate::card_norm::{normalize_card, scryfall_uuid};
-use crate::db;
 use crate::mfx_payload::{js_to_string, js_truthy};
 use crate::scryfall::ScryOpts;
 use crate::AppState;
 
-use super::export::{
-    identity_mismatch, parse_manabox_export, CardRow, ListEntry, OwnedRow, Rejected,
-};
+use super::export::{identity_mismatch, parse_manabox_export, CardRow, ListEntry, OwnedRow, Rejected};
 
 // ---------------------------------------------------------------------------
 // planCollection
@@ -24,17 +40,16 @@ pub struct CollRow {
     pub id: i64,
     pub card_id: String,
     pub quantity: i64,
-    pub condition: String,
-    pub printing: String,
-    pub language: String,
+    pub printing: Option<String>,
+    pub condition: Option<String>,
+    pub language: Option<String>,
     pub added_at: Option<String>,
     pub source: Option<String>,
-    pub purchase_price: Option<f64>,
 }
 
-/// `${v}` — null/undefined print as the string "null" (Node template rules).
 fn js_str(o: Option<&str>) -> String {
-    o.map_or_else(|| "null".to_string(), str::to_owned)
+    // `${v}` over a node-sqlite3 column value: null -> "null".
+    o.map(str::to_owned).unwrap_or_else(|| "null".to_string())
 }
 
 fn key_of_row(c: &CollRow) -> String {
@@ -44,35 +59,36 @@ fn key_of_row(c: &CollRow) -> String {
 #[derive(Clone, Debug, Default)]
 pub struct AddRow {
     pub card_id: String,
-    pub quantity: i64,
-    pub condition: String,
     pub printing: String,
+    pub condition: String,
     pub language: String,
-    pub dates: Vec<Option<String>>,
-    pub added_at: Option<String>,
     pub purchase_price: Option<f64>,
+    pub added_at: Option<String>,
 }
 
 #[derive(Debug, Default)]
 pub struct CollPlan {
-    pub add: Vec<AddRow>,
     pub remove: Vec<CollRow>,
     pub redate: Vec<(i64, String)>,
+    pub add: Vec<AddRow>,
 }
 
-/// key -> (manabox row indexes, hand quantity, total quantity), first-seen
-/// order in the Vec, lookup in the map.
-fn group_rows_by_key(rows: &[CollRow]) -> (Vec<(String, Vec<usize>, i64, i64)>, HashMap<String, usize>) {
-    let mut by_key: Vec<(String, Vec<usize>, i64, i64)> = Vec::new(); // key, manabox idxs, hand, total
+pub fn plan_collection(rows: &[CollRow], owned: &[OwnedRow]) -> CollPlan {
+    let mut want: HashMap<String, usize> = HashMap::new();
+    for (i, o) in owned.iter().enumerate() {
+        want.insert(o.key.clone(), i);
+    }
+    let mut by_key: Vec<(String, Vec<usize>, i64, i64)> = Vec::new(); // key, manabox row-idxs, hand, total
     let mut by_idx: HashMap<String, usize> = HashMap::new();
     for (i, c) in rows.iter().enumerate() {
         let k = key_of_row(c);
-        let gi = if let Some(&x) = by_idx.get(&k) {
-            x
-        } else {
-            by_key.push((k.clone(), Vec::new(), 0, 0));
-            by_idx.insert(k.clone(), by_key.len() - 1);
-            by_key.len() - 1
+        let gi = match by_idx.get(&k) {
+            Some(x) => *x,
+            None => {
+                by_key.push((k.clone(), Vec::new(), 0, 0));
+                by_idx.insert(k.clone(), by_key.len() - 1);
+                by_key.len() - 1
+            }
         };
         let g = &mut by_key[gi];
         g.3 += c.quantity;
@@ -82,77 +98,8 @@ fn group_rows_by_key(rows: &[CollRow]) -> (Vec<(String, Vec<usize>, i64, i64)>, 
             g.2 += c.quantity;
         }
     }
-    (by_key, by_idx)
-}
-
-/// Keep the first `owned_qty` quantity of the key's manabox rows (ascending
-/// id), re-dating kept rows whose added_at drifted; everything past the
-/// owned quantity is removed. Returns the removed quantity.
-fn fold_kept(
-    plan: &mut CollPlan,
-    rows: &[CollRow],
-    manabox: &[usize],
-    dates: &mut Vec<Option<String>>,
-    owned_qty: i64,
-) -> i64 {
-    let mut sorted = manabox.to_vec();
-    sorted.sort_by_key(|&i| rows[i].id); // (a,b) => a.id - b.id, stable
-    let mut keep = owned_qty;
-    let mut removed_qty_this_key: i64 = 0;
-    for &i in &sorted {
-        let c = &rows[i];
-        if keep >= c.quantity {
-            keep -= c.quantity;
-            let take = (c.quantity as usize).min(dates.len());
-            let d = dates.first().cloned().flatten();
-            dates.drain(..take);
-            if let Some(d) = d.filter(|d| Some(&*d) != c.added_at.as_ref()) {
-                plan.redate.push((c.id, d));
-            }
-        } else {
-            removed_qty_this_key += c.quantity;
-            plan.remove.push(c.clone());
-        }
-    }
-    removed_qty_this_key
-}
-
-/// Add the missing quantity of an owned key as individual rows, popping one
-/// 'Added' date per copy (Node: splice(0,1)[0] || null).
-fn push_adds(
-    plan: &mut CollPlan,
-    o: &OwnedRow,
-    dates: &mut Vec<Option<String>>,
-    kept: i64,
-) {
-    let mut a_qty = o.quantity - kept;
-    if a_qty < 0 {
-        a_qty = 0;
-    }
-    for _ in 0..a_qty {
-        let d = dates.first().cloned().flatten();
-        dates.drain(..1);
-        plan.add.push(AddRow {
-            card_id: o.card_id.clone(),
-            quantity: 1,
-            condition: o.condition.clone(),
-            printing: o.printing.clone(),
-            language: o.language.clone(),
-            dates: Vec::new(),
-            added_at: d,
-            purchase_price: o.purchase_price,
-        });
-    }
-}
-
-pub fn plan_collection(rows: &[CollRow], owned: &[OwnedRow]) -> CollPlan {
-    let mut want: HashMap<String, usize> = HashMap::new();
-    for (i, o) in owned.iter().enumerate() {
-        want.insert(o.key.clone(), i);
-    }
-    let (by_key, by_idx) = group_rows_by_key(rows);
     let mut keys: Vec<String> = by_key.iter().map(|(k, ..)| k.clone()).collect();
-    let key_set: HashSet<String> = keys.iter().cloned().collect();
+    let key_set: std::collections::HashSet<String> = keys.iter().cloned().collect();
     for o in owned {
         if !key_set.contains(&o.key) {
             keys.push(o.key.clone());
@@ -160,20 +107,48 @@ pub fn plan_collection(rows: &[CollRow], owned: &[OwnedRow]) -> CollPlan {
     }
     let mut plan = CollPlan::default();
     for k in keys {
-        let gi = by_idx.get(&k).copied().unwrap_or(0);
-        let manabox: Vec<usize> = if gi < by_key.len() && by_key[gi].0 == k {
-            by_key[gi].1.clone()
-        } else {
-            Vec::new()
-        };
-        let total: i64 = if gi < by_key.len() && by_key[gi].0 == k { by_key[gi].3 } else { 0 };
+        let gi = by_idx.get(&k).copied();
+        let manabox: Vec<usize> = gi.map(|x| by_key[x].1.clone()).unwrap_or_default();
+        let total = gi.map(|x| by_key[x].3).unwrap_or(0);
         let o_idx = want.get(&k).copied();
-        let owned_qty = o_idx.map_or(0, |x| owned[x].quantity);
-        let mut dates: Vec<Option<String>> = o_idx.map_or_else(Vec::new, |x| owned[x].dates.clone());
-        let removed_qty_this_key = fold_kept(&mut plan, rows, &manabox, &mut dates, owned_qty);
+        let owned_qty = o_idx.map(|x| owned[x].quantity).unwrap_or(0);
+        let mut dates: Vec<Option<String>> = o_idx.map(|x| owned[x].dates.clone()).unwrap_or_default();
+        let mut keep = owned_qty;
+        let mut sorted = manabox.clone();
+        sorted.sort_by_key(|&i| rows[i].id); // (a,b) => a.id - b.id, stable
+        let mut removed_qty_this_key: i64 = 0;
+        for &i in &sorted {
+            let c = &rows[i];
+            if keep >= c.quantity {
+                keep -= c.quantity;
+                let take = (c.quantity as usize).min(dates.len());
+                let d = dates.first().cloned().flatten();
+                dates.drain(..take);
+                if let Some(d) = d {
+                    if Some(&d) != c.added_at.as_ref() {
+                        plan.redate.push((c.id, d));
+                    }
+                }
+            } else {
+                removed_qty_this_key += c.quantity;
+                plan.remove.push(c.clone());
+            }
+        }
         let kept = total - removed_qty_this_key;
         if let Some(oi) = o_idx {
-            push_adds(&mut plan, &owned[oi], &mut dates, kept);
+            let o = &owned[oi];
+            let mut n = kept;
+            while n < owned_qty {
+                plan.add.push(AddRow {
+                    card_id: o.card_id.clone(),
+                    printing: o.printing.clone(),
+                    condition: o.condition.clone(),
+                    language: o.language.clone(),
+                    purchase_price: o.purchase_price,
+                    added_at: if dates.is_empty() { None } else { dates.remove(0).filter(|s| !s.is_empty()) },
+                });
+                n += 1;
+            }
         }
     }
     plan
@@ -195,32 +170,29 @@ pub struct ExistingList {
 pub struct ListsPlan {
     pub create: Vec<(String, Vec<ListEntry>)>,
     pub update: Vec<(i64, String, Vec<ListEntry>)>,
-    pub remove: Vec<i64>,
-    pub conflicts: Vec<String>,
+    pub skipped: Vec<String>,
 }
 
 pub fn plan_lists(existing: &[ExistingList], csv_lists: &[(String, Vec<(String, ListEntry)>)]) -> ListsPlan {
-    let mut plan = ListsPlan::default();
-    for (name, entries) in csv_lists {
-        let ex = existing.iter().find(|l| &l.name == name);
-        let cards: Vec<ListEntry> = entries.iter().map(|(_, e)| e.clone()).collect();
-        match ex {
-            Some(l) => {
-                plan.update.push((l.id, name.clone(), cards));
-                if l.source.as_deref() != Some("manabox") {
-                    plan.conflicts.push(name.clone());
-                }
-            }
-            None => plan.create.push((name.clone(), cards)),
+    let mut out = ListsPlan::default();
+    for (name, cards) in csv_lists {
+        let entries: Vec<ListEntry> = cards.iter().map(|(_, e)| e.clone()).collect();
+        let ex = existing.iter().find(|l| l.name == *name);
+        let Some(ex) = ex else {
+            out.create.push((name.clone(), entries));
+            continue;
+        };
+        if ex.source.as_deref() != Some("manabox") {
+            out.skipped.push(name.clone());
+            continue;
+        }
+        let same = ex.cards.len() == entries.len()
+            && entries.iter().all(|e| ex.cards.iter().find(|(cid, _)| cid == &e.card_id).map(|(_, q)| *q) == Some(e.quantity));
+        if !same {
+            out.update.push((ex.id, name.clone(), entries));
         }
     }
-    let wanted: HashSet<&str> = csv_lists.iter().map(|(n, _)| n.as_str()).collect();
-    for l in existing.iter().filter(|l| l.source.as_deref() == Some("manabox")) {
-        if !wanted.contains(l.name.as_str()) {
-            plan.remove.push(l.id);
-        }
-    }
-    plan
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -235,86 +207,12 @@ pub(super) fn q(list: &[SqlValue]) -> impl rusqlite::Params + '_ {
 }
 
 fn text_of(m: &Map<String, Value>, k: &str) -> Option<String> {
-    m.get(k).and_then(Value::as_str).map(str::to_owned)
-}
-
-/// One cache chunk: normalized cards already in `cards` go straight into `out`.
-fn read_cached_cards(
-    conn: &Connection,
-    chunk: &[String],
-    out: &mut HashMap<String, CardRow>,
-) -> Result<(), String> {
-    let params: Vec<SqlValue> = chunk.iter().map(|s| SqlValue::Text(s.clone())).collect();
-    let placeholders = vec!["?"; chunk.len()].join(",");
-    let sql = format!(
-        "SELECT id, set, name, printed_name, collector_number FROM cards WHERE id IN ({placeholders})"
-    );
-    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(q(&params), |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, Option<String>>(4)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-    for row in rows {
-        let (id, set, name, printed_name, number) = row.map_err(|e| e.to_string())?;
-        out.insert(
-            id.clone(),
-            CardRow { set_code: set.to_lowercase(), name, printed_name, number },
-        );
-    }
-    Ok(())
-}
-
-/// Bulk-fetch one chunk from Scryfall exactly as Node does: collectorNumber
-/// forced to string, blocking bridge onto the caller's runtime (the paced
-/// shared queue inside Scry serializes across all lanes).
-async fn fetch_fresh(st: &AppState, chunk: &[String]) -> Result<Vec<Map<String, Value>>, String> {
-    let scry = st.scry.clone();
-    let ids = chunk.to_vec();
-    let data = tokio::task::spawn_blocking(move || {
-        let rt = tokio::runtime::Handle::current();
-        rt.block_on(async move {
-            scry
-                .by_ids(&ids, &ScryOpts { collector_number_as_string: true, ..Default::default() })
-                .await
-        })
-    })
-    .await
-    .map_err(|_| "scryfall bulk failed".to_string())?;
-    data.map_err(|_| "scryfall bulk failed".to_string())
-}
-
-/// Index freshly fetched raw cards through the SAME normalizeCard pipeline
-/// as Node (normalizeCard mutates collectorNumber + sets printed_name).
-fn index_fresh(fresh: &[Map<String, Value>], out: &mut HashMap<String, CardRow>) {
-    for normalized in fresh
-        .iter()
-        .filter_map(|raw| normalize_card(raw, None).as_object().cloned())
-    {
-        let Some(id) = scryfall_uuid(&normalized).filter(|u| !u.is_empty()) else {
-            continue;
-        };
-        out.insert(
-            id.clone(),
-            CardRow {
-                set_code: text_of(&normalized, "set").unwrap_or_default().to_lowercase(),
-                name: text_of(&normalized, "name").unwrap_or_default(),
-                printed_name: text_of(&normalized, "printed_name"),
-                number: text_of(&normalized, "collector_number"),
-            },
-        );
-    }
+    m.get(k).and_then(|v| v.as_str()).map(|s| s.to_string())
 }
 
 pub async fn cards_by_id(st: &AppState, ids: &[String]) -> Result<HashMap<String, CardRow>, String> {
     let mut list: Vec<String> = Vec::new();
-    let mut seen: HashSet<&str> = HashSet::new();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for id in ids {
         if seen.insert(id.as_str()) {
             list.push(id.clone());
@@ -324,20 +222,71 @@ pub async fn cards_by_id(st: &AppState, ids: &[String]) -> Result<HashMap<String
     let pool = st.db.as_ref().ok_or("no db")?;
     for chunk in list.chunks(CACHE_CHUNK) {
         let conn = pool.get().map_err(|e| e.to_string())?;
-        read_cached_cards(&conn, chunk, &mut out)?;
+        let ph = vec!["?"; chunk.len()].join(",");
+        let params: Vec<SqlValue> = chunk.iter().map(|s| SqlValue::Text(s.clone())).collect();
+        let mut stmt = conn
+            .prepare(&format!(
+                "SELECT id, name, printed_name, set_id, number FROM card_cache WHERE id IN ({ph})"
+            ))
+            .map_err(|e| e.to_string())?;
+        let rows = stmt.query_map(q(&params), |r| {
+            Ok(CardRow {
+                id: r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                name: r.get::<_, Option<String>>(1)?,
+                printed_name: r.get::<_, Option<String>>(2)?,
+                set_id: r.get::<_, Option<String>>(3)?,
+                number: r.get::<_, Option<String>>(4)?,
+            })
+        }).map_err(|e| e.to_string())?;
+        for r in rows {
+            let r = r.map_err(|e| e.to_string())?;
+            out.insert(r.id.clone(), r);
+        }
     }
     let missing: Vec<String> = list.iter().filter(|id| !out.contains_key(*id)).cloned().collect();
-    if missing.is_empty() {
-        return Ok(out);
-    }
-    let mut fresh: Vec<Map<String, Value>> = Vec::new();
-    for chunk in missing.chunks(COLLECTION_BATCH) {
-        fresh.extend(fetch_fresh(st, chunk).await?);
-    }
-    if !fresh.is_empty() {
-        let conn = pool.get().map_err(|e| e.to_string())?;
-        cache_normalized_cards(&conn, &fresh).map_err(|e| e.to_string())?;
-        index_fresh(&fresh, &mut out);
+    if !missing.is_empty() {
+        let mut fresh: Vec<Map<String, Value>> = Vec::new();
+        for chunk in missing.chunks(COLLECTION_BATCH) {
+            let identifiers: Vec<Value> = chunk
+                .iter()
+                .map(|id| match scryfall_uuid(Some(id)) {
+                    Some(uuid) => serde_json::json!({ "id": uuid }),
+                    None => serde_json::json!({ "name": "" }),
+                })
+                .collect();
+            let mut body = Map::new();
+            body.insert("identifiers".into(), Value::Array(identifiers));
+            let resp = st
+                .scry
+                // Node: scryPostRetried default retries = 4 attempts on 429.
+                .post_retried("/cards/collection", Value::Object(body), &ScryOpts::default(), 4)
+                .await
+                .map_err(|e| e.to_string())?;
+            if let Some(batch) = resp.as_ref().and_then(|v| v.get("data")).and_then(|v| v.as_array()) {
+                for raw in batch {
+                    if let Some(norm) = normalize_card(raw, None).as_object().cloned() {
+                        fresh.push(norm);
+                    }
+                }
+            }
+        }
+        if !fresh.is_empty() {
+            let conn = pool.get().map_err(|e| e.to_string())?;
+            cache_normalized_cards(&conn, &fresh).map_err(|e| e.to_string())?;
+            for c in &fresh {
+                let id = text_of(c, "id").unwrap_or_default();
+                out.insert(
+                    id.clone(),
+                    CardRow {
+                        id,
+                        name: text_of(c, "name"),
+                        printed_name: text_of(c, "printed_name"),
+                        set_id: text_of(c, "set_id"),
+                        number: text_of(c, "number"),
+                    },
+                );
+            }
+        }
     }
     Ok(out)
 }
@@ -348,53 +297,54 @@ pub async fn cards_by_id(st: &AppState, ids: &[String]) -> Result<HashMap<String
 
 #[derive(Debug)]
 pub struct Summary {
+    pub csv_rows: i64,
+    pub owned: i64,
     pub before: i64,
     pub after: i64,
-    pub add: usize,
-    pub removed: usize,
-    pub lists_created: usize,
-    pub lists_updated: usize,
-    pub lists_removed: usize,
-    pub lists_skipped: Vec<(String, i64, Option<String>)>,
-    pub rejected_count: usize,
-    pub redate_count: usize,
+    pub add: i64,
+    pub remove: i64,
+    pub redate: i64,
+    pub hand_added: i64,
+    pub lists_create: i64,
+    pub lists_update: i64,
+    pub lists_skipped: Vec<String>,
+    pub rejected: i64,
 }
 
 impl Summary {
     pub fn value(&self) -> Value {
         let mut m = Map::new();
+        m.insert("csvRows".into(), Value::from(self.csv_rows));
+        m.insert("owned".into(), Value::from(self.owned));
         m.insert("before".into(), Value::from(self.before));
         m.insert("after".into(), Value::from(self.after));
-        m.insert("added".into(), Value::from(self.add as i64));
-        m.insert("removed".into(), Value::from(self.removed as i64));
-        m.insert("listsCreated".into(), Value::from(self.lists_created as i64));
-        m.insert("listsUpdated".into(), Value::from(self.lists_updated as i64));
-        m.insert("listsRemoved".into(), Value::from(self.lists_removed as i64));
-        m.insert(
-            "listsSkipped".into(),
-            Value::Array(self.lists_skipped.iter().map(|(_, c, _)| Value::from(*c)).collect()),
-        );
-        m.insert("rejected".into(), Value::from(self.rejected_count as i64));
+        m.insert("add".into(), Value::from(self.add));
+        m.insert("remove".into(), Value::from(self.remove));
+        m.insert("redate".into(), Value::from(self.redate));
+        m.insert("handAdded".into(), Value::from(self.hand_added));
+        m.insert("listsCreate".into(), Value::from(self.lists_create));
+        m.insert("listsUpdate".into(), Value::from(self.lists_update));
+        m.insert("listsSkipped".into(), Value::Array(self.lists_skipped.iter().map(|s| Value::String(s.clone())).collect()));
+        m.insert("rejected".into(), Value::from(self.rejected));
         Value::Object(m)
     }
 }
 
 #[derive(Debug)]
 pub struct Plan {
+    pub summary: Summary,
     pub coll: CollPlan,
     pub lists: ListsPlan,
     pub rejected: Vec<Rejected>,
-    pub names: HashMap<String, (String, String)>,
-    pub before: i64,
-    pub after: i64,
-    pub summary: Summary,
+    pub cards: HashMap<String, CardRow>,
 }
 
-#[derive(Debug)]
 pub enum BuildOutcome {
-    BadRequest(String),
-    ServerError(String),
     Plan(Box<Plan>),
+    /// parseManaboxExport's `error` field — the route answers 400 {error}.
+    BadRequest(String),
+    /// A thrown leg (Scryfall fetch, DB) — the route's catch arm.
+    ServerError(String),
 }
 
 /// buildPlan's `includeLists` gate (SB011: enum over bool).
@@ -404,177 +354,162 @@ pub enum IncludeLists {
     No,
 }
 
-/// report()'s preview header switch (SB011: enum over bool).
+/// report()'s APPLIED/PREVIEW header switch (SB011: enum over bool).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReportMode {
     Applied,
     Preview,
 }
 
-/// The user's collection rows, in table order (Node's SELECT).
-fn load_coll_rows(pool: &db::DbPool, user_id: i64) -> Result<Vec<CollRow>, String> {
-    let conn = pool.get().map_err(|e| e.to_string())?;
-    let mut stmt = conn
-        .prepare("SELECT id, card_id, quantity, condition, printing, language, added_at, source, purchase_price FROM collection WHERE user_id = ?")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(q(&[SqlValue::Integer(user_id)]), |r| {
-            Ok(CollRow {
-                id: r.get::<_, i64>(0)?,
-                card_id: r.get::<_, String>(1)?,
-                quantity: r.get::<_, i64>(2)?,
-                condition: r.get::<_, String>(3)?,
-                printing: r.get::<_, String>(4)?,
-                language: r.get::<_, String>(5)?,
-                added_at: r.get::<_, Option<String>>(6)?,
-                source: r.get::<_, Option<String>>(7)?,
-                purchase_price: r.get::<_, Option<f64>>(8)?,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<CollRow>, _>>().map_err(|e| e.to_string())
-}
-
-/// Existing manabox lists (with their cards) + ALL of the user's lists
-/// (name, id, source) for the created-list name-collision check.
-fn load_list_state(
-    pool: &db::DbPool,
-    user_id: i64,
-) -> Result<(Vec<ExistingList>, Vec<(i64, String, Option<String>)>), String> {
-    let conn = pool.get().map_err(|e| e.to_string())?;
-    let mut stmt = conn
-        .prepare("SELECT id, name, source FROM card_lists WHERE user_id = ? AND source = 'manabox'")
-        .map_err(|e| e.to_string())?;
-    let triples = stmt
-        .query_map(q(&[SqlValue::Integer(user_id)]), |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    let mut existing: Vec<ExistingList> = Vec::new();
-    for (id, name, source) in triples {
-        let mut cs = conn
-            .prepare("SELECT card_id, quantity FROM list_cards WHERE list_id = ?")
-            .map_err(|e| e.to_string())?;
-        let cards = cs
-            .query_map(q(&[SqlValue::Integer(id)]), |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())?;
-        existing.push(ExistingList { id, name, source, cards });
-    }
-    let mut stmt = conn
-        .prepare("SELECT id, name, source FROM card_lists WHERE user_id = ?")
-        .map_err(|e| e.to_string())?;
-    let card_lists = stmt
-        .query_map(q(&[SqlValue::Integer(user_id)]), |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    Ok((existing, card_lists))
-}
-
-/// Keep only owned rows whose identity agrees with the resolved card,
-/// rejecting the rest exactly like Node (`unknown card id` / mismatch).
-fn verify_owned(
-    rows: &[OwnedRow],
+/// Keep only owned rows whose identity agrees with the resolved Scryfall
+/// card; rejects land in `rejected` in CSV order (Node's forEach).
+fn verify_owned_rows(
+    parsed: &[OwnedRow],
     cards: &HashMap<String, CardRow>,
     rejected: &mut Vec<Rejected>,
 ) -> Vec<OwnedRow> {
-    rows.iter()
-        .filter_map(|o| match cards.get(&o.card_id) {
-            Some(card) => match identity_mismatch(&o.expect, Some(card)) {
-                None => Some(o.clone()),
-                Some(why) => {
-                    rejected.push(Rejected {
-                        line: None,
-                        name: o.expect.name.clone(),
-                        reason: why,
-                        quantity: Some(o.quantity),
-                    });
-                    None
-                }
-            },
-            None => {
+    parsed
+        .iter()
+        .filter(|o| match identity_mismatch(&o.expect, cards.get(&o.card_id)) {
+            Some(why) => {
                 rejected.push(Rejected {
                     line: None,
                     name: o.expect.name.clone(),
-                    reason: "unknown card id".into(),
+                    reason: why,
                     quantity: Some(o.quantity),
                 });
-                None
+                false
             }
+            None => true,
         })
+        .cloned()
         .collect()
 }
 
-/// Drop list entries whose identity does not agree with the resolved card.
-fn verify_list_entries(
-    lists: &[(String, Vec<(String, ListEntry)>)],
+/// List-entry rejects delete from the (name, entries) vecs (Node keeps the
+/// name even when every entry is rejected, so push is unconditional).
+fn verify_list_rows(
+    parsed: &[(String, Vec<(String, ListEntry)>)],
     cards: &HashMap<String, CardRow>,
     rejected: &mut Vec<Rejected>,
 ) -> Vec<(String, Vec<(String, ListEntry)>)> {
-    let mut verified: Vec<(String, Vec<(String, ListEntry)>)> = Vec::new();
-    for (name, entries) in lists {
-        let mut kept: Vec<(String, ListEntry)> = Vec::new();
-        for (cid, e) in entries {
-            match cards.get(cid) {
-                Some(card) => match identity_mismatch(&e.expect, Some(card)) {
-                    None => kept.push((cid.clone(), e.clone())),
-                    Some(why) => rejected.push(Rejected {
-                        line: None,
-                        name: e.expect.name.clone(),
-                        reason: why,
-                        quantity: Some(e.quantity),
-                    }),
-                },
-                None => rejected.push(Rejected {
+    let mut lists: Vec<(String, Vec<(String, ListEntry)>)> = Vec::new();
+    for (name, m) in parsed {
+        let mut kept_entries = Vec::new();
+        for (cid, e) in m {
+            match identity_mismatch(&e.expect, cards.get(cid)) {
+                Some(why) => rejected.push(Rejected {
                     line: None,
                     name: e.expect.name.clone(),
-                    reason: "unknown card id".into(),
+                    reason: format!("{why} (list {name})"),
                     quantity: Some(e.quantity),
                 }),
+                None => kept_entries.push((cid.clone(), e.clone())),
             }
         }
-        if !kept.is_empty() {
-            verified.push((name.clone(), kept));
-        }
+        lists.push((name.clone(), kept_entries));
     }
-    verified
+    lists
 }
 
-/// Mirror of Node's summary fields (the 200-body key order + listsSkipped).
-fn summary_of(
-    coll: &CollPlan,
-    lists: &ListsPlan,
-    rejected: &[Rejected],
-    before: i64,
-    after: i64,
-) -> Summary {
+/// The user's collection rows, in table order (Node's SELECT).
+fn load_coll_rows(pool: &crate::db::DbPool, user_id: i64) -> Result<Vec<CollRow>, String> {
+    let conn = pool.get().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, card_id, quantity, printing, condition, language, added_at, source FROM collection WHERE user_id = ?",
+        )
+        .map_err(|e| e.to_string())?;
+    let params = vec![SqlValue::Integer(user_id)];
+    let rows = stmt
+        .query_map(q(&params), |r| {
+            Ok(CollRow {
+                id: r.get(0)?,
+                card_id: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                quantity: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                printing: r.get::<_, Option<String>>(3)?,
+                condition: r.get::<_, Option<String>>(4)?,
+                language: r.get::<_, Option<String>>(5)?,
+                added_at: r.get::<_, Option<String>>(6)?,
+                source: r.get::<_, Option<String>>(7)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(rows)
+}
+
+/// Existing manabox-tagged lists folded through plan_lists against the CSV.
+fn load_lists_plan(pool: &crate::db::DbPool, user_id: i64, lists: &[(String, Vec<(String, ListEntry)>)]) -> Result<ListsPlan, String> {
+    let conn = pool.get().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT id, name, source FROM card_lists WHERE user_id = ?")
+        .map_err(|e| e.to_string())?;
+    let params = vec![SqlValue::Integer(user_id)];
+    let ls: Vec<(i64, String, Option<String>)> = stmt
+        .query_map(q(&params), |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let existing: Option<Vec<ExistingList>> = ls
+        .into_iter()
+        .map(|(id, name, source)| {
+            let mut stmt = conn.prepare("SELECT card_id, quantity FROM list_cards WHERE list_id = ?").ok()?;
+            let params = vec![SqlValue::Integer(id)];
+            let cards = stmt
+                .query_map(q(&params), |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                        r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    ))
+                })
+                .ok()?
+                .collect::<Result<Vec<_>, _>>()
+                .ok()?;
+            Some(ExistingList { id, name, source, cards })
+        })
+        .collect();
+    let Some(existing) = existing else {
+        return Err("list query failed".into());
+    };
+    Ok(plan_lists(&existing, lists))
+}
+
+/// Inputs to the Node summary object.
+struct SummaryInput<'a> {
+    csv_rows: i64,
+    rows: &'a [CollRow],
+    owned: &'a [OwnedRow],
+    coll: &'a CollPlan,
+    lists_plan: &'a ListsPlan,
+    rejected: &'a [Rejected],
+}
+
+/// Mirror of Node's summary object (key order lives in Summary::value).
+fn summary_of(input: &SummaryInput<'_>) -> Summary {
+    let SummaryInput { csv_rows, rows, owned, coll, lists_plan, rejected } = *input;
+    let before: i64 = rows.iter().map(|r| r.quantity).sum();
+    let removed: i64 = coll.remove.iter().map(|r| r.quantity).sum();
     Summary {
+        csv_rows,
+        owned: owned.iter().map(|o| o.quantity).sum(),
         before,
-        after,
-        add: coll.add.len(),
-        removed: coll.remove.len(),
-        lists_created: lists.create.len(),
-        lists_updated: lists.update.len(),
-        lists_removed: lists.remove.len(),
-        lists_skipped: lists.create.clone(),
-        rejected_count: rejected.len(),
-        redate_count: coll.redate.len(),
+        after: before - removed + coll.add.len() as i64,
+        add: coll.add.len() as i64,
+        remove: removed,
+        redate: coll.redate.len() as i64,
+        hand_added: rows.iter().filter(|r| r.source.as_deref() != Some("manabox")).count() as i64,
+        lists_create: lists_plan.create.len() as i64,
+        lists_update: lists_plan.update.len() as i64,
+        lists_skipped: lists_plan.skipped.clone(),
+        rejected: rejected.len() as i64,
     }
 }
 
@@ -584,171 +519,147 @@ pub async fn build_plan(
     csv: Value,
     include_lists: IncludeLists,
 ) -> BuildOutcome {
-    let csv_text = js_to_string(&csv);
-    let parsed = match parse_manabox_export(&csv_text) {
-        Ok(p) => p,
-        Err(e) => return BuildOutcome::BadRequest(e),
+    // req.body?.csv — parseCsv does String(text): a missing key stringifies
+    // undefined/null to 'undefined'/'null' — a one-cell CSV whose rows.slice(1)
+    // is empty, so every non-string csv ends up 'The file is empty.'. js_to_string
+    // mirrors JS String() for the exotic shapes.
+    let csv_text = match csv {
+        Value::String(s) => s,
+        other => js_to_string(&other),
     };
-    let Some(pool) = st.db.as_ref() else {
-        return BuildOutcome::ServerError("no db".into());
+    // Review exec-sync M2: a 40 MB parse must not pin a runtime worker.
+    let parsed = match tokio::task::spawn_blocking(move || parse_manabox_export(&csv_text)).await {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => return BuildOutcome::BadRequest(e),
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
     };
-    let coll_rows = match load_coll_rows(pool, user_id) {
-        Ok(v) => v,
-        Err(e) => return BuildOutcome::ServerError(e),
-    };
-    let owned_ids: Vec<String> = parsed.owned.iter().map(|o| o.card_id.clone()).collect();
-    let mut list_ids: Vec<String> = Vec::new();
-    for (_, entries) in &parsed.lists {
-        for (cid, _) in entries {
-            list_ids.push(cid.clone());
+    let mut entry_ids: Vec<String> = parsed.owned.iter().map(|o| o.card_id.clone()).collect();
+    for (_, m) in &parsed.lists {
+        for (cid, _) in m {
+            entry_ids.push(cid.clone());
         }
     }
-    let mut all_ids = owned_ids.clone();
-    all_ids.extend(list_ids.iter().cloned());
-    let cards = match cards_by_id(st, &all_ids).await {
+    let cards = match cards_by_id(st, &entry_ids).await {
         Ok(c) => c,
         Err(e) => return BuildOutcome::ServerError(e),
     };
-    let mut rejected: Vec<Rejected> = parsed.errors.clone();
-    let owned = verify_owned(&parsed.owned, &cards, &mut rejected);
-    let mut lists: ListsPlan = ListsPlan::default();
-    if include_lists == IncludeLists::Yes {
-        let (existing, card_lists) = match load_list_state(pool, user_id) {
+    // Every printing must agree with the CSV's set, collector number and name.
+    let mut rejected = parsed.errors.clone();
+    let owned = verify_owned_rows(&parsed.owned, &cards, &mut rejected);
+    let lists = verify_list_rows(&parsed.lists, &cards, &mut rejected);
+    let Some(pool) = st.db.as_ref() else {
+        return BuildOutcome::ServerError("no db".into());
+    };
+    let rows = match load_coll_rows(pool, user_id) {
+        Ok(v) => v,
+        Err(e) => return BuildOutcome::ServerError(e),
+    };
+    let coll = plan_collection(&rows, &owned);
+    let lists_plan = if include_lists == IncludeLists::Yes {
+        match load_lists_plan(pool, user_id, &lists) {
             Ok(v) => v,
             Err(e) => return BuildOutcome::ServerError(e),
-        };
-        let verified = verify_list_entries(&parsed.lists, &cards, &mut rejected);
-        lists = plan_lists(&existing, &verified);
-        let create_names: Vec<String> = lists.create.iter().map(|(n, _)| n.clone()).collect();
-        for name in create_names {
-            if let Some((_, c, s)) = card_lists.iter().find(|(n, _, _)| n == &name) {
-                lists.remove.push(*c);
-                if s.as_deref() != Some("manabox") {
-                    lists.conflicts.push(name.clone());
-                }
-            }
         }
-    }
-    let coll = plan_collection(&coll_rows, &owned);
-    let before = coll_rows.iter().map(|c| c.quantity).sum();
-    let after = before + coll.add.len() as i64 - coll.remove.len() as i64;
-    let mut names: HashMap<String, (String, String)> = HashMap::new();
-    for id in owned_ids.iter().chain(list_ids.iter()) {
-        if let Some(cr) = cards.get(id) {
-            names.insert(id.clone(), (cr.name.clone(), cr.set_code.to_uppercase()));
-        }
-    }
-    BuildOutcome::Plan(Box::new(Plan {
-        coll,
-        lists,
-        rejected,
-        names,
-        before,
-        after,
-        summary: summary_of(&coll, &lists, &rejected, before, after),
-    }))
+    } else {
+        ListsPlan::default()
+    };
+    let summary = summary_of(&SummaryInput {
+        csv_rows: parsed.rows as i64,
+        rows: &rows,
+        owned: &owned,
+        coll: &coll,
+        lists_plan: &lists_plan,
+        rejected: &rejected,
+    });
+    BuildOutcome::Plan(Box::new(Plan { summary, coll, lists: lists_plan, rejected, cards }))
 }
 
 fn now_stamp() -> String {
-    use chrono::{Local, TimeZone};
+    // new Date().toISOString().slice(0, 16).replace('T', ' ')
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64);
-    Local
-        .timestamp_millis_opt(ms)
-        .single()
-        .map_or_else(|| "1970-01-01 00:00:00".to_string(), |d| {
-            d.format("%Y-%m-%d %H:%M:%S").to_string()
-        })
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+        .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| "1970-01-01 00:00".to_string())
 }
 
-/// JS s.slice(0,10) on a "YYYY-MM-DD HH:MM:SS" stamp.
 fn js_slice10(s: &str) -> String {
     s.chars().take(10).collect()
 }
 
-/// "Name (SET)" fallback to the raw id, Node's lookup.
+/// "Card | Set #" cell from the resolved card (Node's lookup).
 fn card_label(plan: &Plan, id: &str) -> String {
-    plan.names
-        .get(id)
-        .map_or_else(|| js_str(Some(id)), |(n, s)| format!("{n} ({s})"))
-}
-
-/// basename() with win-paths, then `${x}` — Node's fileName header.
-fn file_label(file_name: Option<&Value>) -> String {
-    let raw = file_name.and_then(Value::as_str).unwrap_or("export");
-    let base = raw.replace("\\", "/");
-    js_str(base.split('/').next_back())
-}
-
-fn removed_lines(plan: &Plan, l: &mut Vec<String>) {
-    if plan.coll.remove.is_empty() {
-        return;
+    match plan.cards.get(id) {
+        Some(c) => format!(
+            "{} | {} {}",
+            c.name.clone().unwrap_or_else(|| "null".to_string()),
+            c.set_id.clone().unwrap_or_else(|| "null".to_string()).to_uppercase(),
+            c.number.clone().unwrap_or_else(|| "null".to_string())
+        ),
+        None => format!("{id} | ?"),
     }
-    l.push(format!("\n## Removed ({}):", plan.coll.remove.len()));
+}
+
+fn removed_table(plan: &Plan, l: &mut Vec<String>) {
+    l.push(String::new());
+    l.push("## Removed".into());
+    l.push(String::new());
+    l.push("Row | Card | Set # | Printing | Condition | Language | Added".into());
+    l.push("---|---|---|---|---|---|---".into());
     for r in &plan.coll.remove {
         l.push(format!(
-            "- {} · {} · {} · added {}",
+            "{} | {} | {} | {} | {} | {}",
+            r.id,
             card_label(plan, &r.card_id),
             js_str(r.printing.as_deref()),
             js_str(r.condition.as_deref()),
-            js_slice10(r.added_at.as_deref().unwrap_or(""))
+            js_str(r.language.as_deref()),
+            js_slice10(r.added_at.as_deref().unwrap_or("null"))
         ));
     }
 }
 
-fn added_lines(plan: &Plan, l: &mut Vec<String>) {
-    if plan.coll.add.is_empty() {
-        return;
-    }
-    l.push(format!("\n## Added ({}):", plan.coll.add.len()));
+fn added_table(plan: &Plan, l: &mut Vec<String>) {
+    l.push(String::new());
+    l.push("## Added".into());
+    l.push(String::new());
+    l.push("Card | Set # | Printing | Condition | Language | ManaBox added".into());
+    l.push("---|---|---|---|---|---".into());
     for a in &plan.coll.add {
         l.push(format!(
-            "- {} · {} · {} · {} · {} · added {}",
+            "{} | {} | {} | {} | {}",
             card_label(plan, &a.card_id),
-            js_str(a.printing.as_deref()),
-            js_str(a.condition.as_deref()),
-            js_str(a.language.as_deref()),
-            a.purchase_price.map_or_else(|| "-".to_string(), |p| format!("{p:.2}")),
+            a.printing,
+            a.condition,
+            a.language,
             js_slice10(a.added_at.as_deref().unwrap_or(""))
         ));
     }
 }
 
-fn lists_lines(plan: &Plan, l: &mut Vec<String>) {
-    if !plan.lists.create.is_empty() {
-        l.push(format!("\n## Lists created ({}):", plan.lists.create.len()));
-        for (name, cards) in &plan.lists.create {
-            let first = cards.first().map(|e| card_label(plan, &e.card_id)).unwrap_or_else(|| "-".to_string());
-            l.push(format!("- {name} ({} cards) · {}", cards.len(), first));
-        }
+fn lists_section(plan: &Plan, l: &mut Vec<String>) {
+    l.push(String::new());
+    l.push("## Lists".into());
+    l.push(String::new());
+    for (name, cards) in &plan.lists.create {
+        let qty: i64 = cards.iter().map(|c| c.quantity).sum();
+        l.push(format!("- Created **{name}** ({qty} cards)"));
     }
-    if !plan.lists.update.is_empty() {
-        l.push(format!("\n## Lists updated ({}):", plan.lists.update.len()));
-        for (id, _n, cards) in &plan.lists.update {
-            let first = cards.first().map(|e| card_label(plan, &e.card_id)).unwrap_or_else(|| "-".to_string());
-            l.push(format!("- #{id} ({} cards) · {}", cards.len(), first));
-        }
-    }
-    if !plan.lists.remove.is_empty() {
-        l.push(format!("\n## Lists removed ({}): {}", plan.lists.remove.len(), plan.lists.remove.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")));
-    }
-    if !plan.lists.conflicts.is_empty() {
-        l.push(format!("\n## Conflicts ({}):", plan.lists.conflicts.len()));
-        for n in &plan.lists.conflicts {
-            l.push(format!("- {n}"));
-        }
+    for (_, name, cards) in &plan.lists.update {
+        let qty: i64 = cards.iter().map(|c| c.quantity).sum();
+        l.push(format!("- Updated **{name}** to {qty} cards"));
     }
 }
 
-fn rejected_lines(plan: &Plan, l: &mut Vec<String>) {
-    if plan.rejected.is_empty() {
-        return;
-    }
-    l.push(format!("\n## Rejected ({}):", plan.rejected.len()));
+fn rejected_section(plan: &Plan, l: &mut Vec<String>) {
+    l.push(String::new());
+    l.push("## Rejected".into());
+    l.push(String::new());
     for r in &plan.rejected {
         let prefix = match r.line {
-            Some(n) if n != 0 => format!("L{n} · "),
+            Some(n) if n != 0 => format!("line {n}: "),
             _ => String::new(),
         };
         l.push(format!("- {prefix}{}: {}", r.name, r.reason));
@@ -756,33 +667,36 @@ fn rejected_lines(plan: &Plan, l: &mut Vec<String>) {
 }
 
 pub fn report(plan: &Plan, mode: ReportMode, file_name: Option<&Value>) -> String {
-    let mut l: Vec<String> = Vec::new();
-    l.push(format!("# ManaBox sync — {}", file_label(file_name)));
-    if mode == ReportMode::Preview {
-        l.push("*(preview — nothing written)*".into());
-    }
     let s = &plan.summary;
-    l.push(format!("\n## Summary"));
-    l.push(format!("- Collection before: {} → after: {}", s.before, s.after));
-    l.push(format!("- Added: {}  removed: {}", s.add, s.removed));
+    let file_label = match file_name {
+        Some(v) if js_truthy(Some(v)) => js_to_string(v),
+        _ => "ManaBox export".to_string(),
+    };
+    let skipped = if s.lists_skipped.is_empty() {
+        String::new()
+    } else {
+        format!(", skipped (a Scrybox list already has the name): {}", s.lists_skipped.join(", "))
+    };
+    let mut l: Vec<String> = Vec::new();
     l.push(format!(
-        "- Lists: {} created, {} updated, {} removed{} skipped",
-        s.lists_created,
-        s.lists_updated,
-        s.lists_removed,
-        if s.lists_skipped.is_empty() {
-            String::new()
-        } else {
-            format!(", {} skipped (name conflict)", s.lists_skipped.len())
-        }
+        "# ManaBox sync {} UTC ({})",
+        now_stamp(),
+        if mode == ReportMode::Applied { "APPLIED" } else { "PREVIEW - nothing changed" }
     ));
-    if plan.redate_count > 0 {
-        l.push(format!("- Re-dated {} ManaBox rows to match the ManaBox \"Added\" field.", plan.redate_count));
-    }
-    removed_lines(plan, &mut l);
-    added_lines(plan, &mut l);
-    lists_lines(plan, &mut l);
-    rejected_lines(plan, &mut l);
+    l.push(String::new());
+    l.push(format!("- File: {file_label} ({} rows, {} owned copies)", s.csv_rows, s.owned));
+    l.push(format!("- Collection: {} -> {} copies", s.before, s.after));
+    l.push(format!("- Added: **{}**, removed: **{}**, dates set from ManaBox: {}", s.add, s.remove, s.redate));
+    l.push(format!("- Kept untouched: {} rows added in Scrybox itself", s.hand_added));
+    l.push(format!("- Lists created: {}, updated: {}{skipped}", s.lists_create, s.lists_update));
+    l.push(format!(
+        "- Rejected rows (set/number/name did not match the Scryfall ID, or unreadable): {}",
+        s.rejected
+    ));
+    removed_table(plan, &mut l);
+    added_table(plan, &mut l);
+    lists_section(plan, &mut l);
+    rejected_section(plan, &mut l);
     let mut out = l.join("\n");
     out.push('\n');
     out

@@ -14,7 +14,7 @@ use crate::AppState;
 
 use crate::cards_tags::{json_error, json_response, read_body};
 use super::plan::{
-    build_plan, report, BuildOutcome, IncludeLists, Plan, ReportMode,
+    build_plan, q, report, BuildOutcome, IncludeLists, Plan, ReportMode,
 };
 
 /// Whether the caller authenticated via GET (twin of Node's
@@ -132,31 +132,48 @@ fn owns_manabox(st: &AppState) -> bool {
     st.owns("manabox_backup") && st.db.is_some()
 }
 
-pub async fn handle_preview(State(st): State<AppState>, req: Request) -> Response {
-    if !owns_manabox(&st) {
-        return crate::proxy(State(st), req).await;
-    }
-    if req.method() != Method::POST {
-        return crate::collection_writes::unowned(st, req).await;
-    }
-    let (parts, bytes, oversize) = read_body(req, crate::collection_writes::BODY_MANABOX).await;
-    let headers = parts.headers.clone();
-    let user = match authed(&st, &headers, Access::Write) {
+/// An authenticated ManaBox-sync POST, past the Node middleware chain.
+struct SyncRequest {
+    user: crate::auth::AuthUser,
+
+    body: Value,
+    include_lists: IncludeLists,
+}
+
+/// The body collector's size verdict for the bigJson stage (SB011: enum
+/// over bool) — oversize JSON answers 413 only after the auth gate passed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PayloadSize {
+    Within,
+    Oversize,
+}
+
+/// One authenticated ManaBox-sync POST: auth gate -> bigJson(40mb) parse ->
+/// `includeLists !== false` switch. Err carries the exact Node response.
+async fn gate_sync_request(
+    st: &AppState,
+    headers: &HeaderMap,
+    bytes: &[u8],
+    size: PayloadSize,
+) -> Result<SyncRequest, Response> {
+    let user = match authed(st, headers, Access::Write) {
         Ok(u) => u,
-        Err(res) => return node_exact(*res).await,
+        Err(res) => return Err(node_exact(*res).await),
     };
     // bigJson (40mb, server.js:464) mounts AFTER the auth gate: oversize
     // JSON answers the parser's 413 only once authenticateToken passed.
     // Non-JSON content-types skip the parser entirely — empty body is the
     // equivalent (content-length was cleared with the abandoned stream).
-    if oversize && is_json_ct(&headers) {
-        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches.");
+    if size == PayloadSize::Oversize && is_json_ct(headers) {
+        return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches."));
     }
-    let body = match parse_body_40mb(&headers, &bytes) {
+    let body = match parse_body_40mb(headers, bytes) {
         BigOutcome::TooLarge => {
-            return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches.")
+            return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches."))
         }
-        BigOutcome::Invalid => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
+        BigOutcome::Invalid => {
+            return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"))
+        }
         BigOutcome::Parsed(v) => v,
     };
     // `req.body?.includeLists !== false` — everything but literal `false`
@@ -166,7 +183,28 @@ pub async fn handle_preview(State(st): State<AppState>, req: Request) -> Respons
     } else {
         IncludeLists::Yes
     };
-    match build_plan(&st, user.id, body.get("csv").cloned().unwrap_or(Value::Null), include_lists).await {
+    Ok(SyncRequest { user, body, include_lists })
+}
+
+pub async fn handle_preview(State(st): State<AppState>, req: Request) -> Response {
+    if !owns_manabox(&st) {
+        return crate::proxy(State(st), req).await;
+    }
+    if req.method() != Method::POST {
+        return crate::collection_writes::unowned(st, req).await;
+    }
+    let (parts, bytes, oversize) = read_body(req, crate::collection_writes::BODY_MANABOX).await;
+    let headers = parts.headers.clone();
+    let gate = match gate_sync_request(
+        &st,
+        &headers,
+        &bytes,
+        if oversize { PayloadSize::Oversize } else { PayloadSize::Within },
+    ).await {
+        Ok(g) => g,
+        Err(res) => return res,
+    };
+    match build_plan(&st, gate.user.id, gate.body.get("csv").cloned().unwrap_or(Value::Null), gate.include_lists).await {
         BuildOutcome::BadRequest(e) => json_response(StatusCode::BAD_REQUEST, &err_body(&e)),
         BuildOutcome::ServerError(e) => {
             tracing::error!("[manabox-sync] preview {e}");
@@ -176,7 +214,7 @@ pub async fn handle_preview(State(st): State<AppState>, req: Request) -> Respons
             )
         }
         BuildOutcome::Plan(plan) => {
-            let md = report(&plan, ReportMode::Preview, body.get("fileName"));
+            let md = report(&plan, ReportMode::Preview, gate.body.get("fileName"));
             let mut m = Map::new();
             m.insert("summary".into(), plan.summary.value());
             m.insert("report".into(), Value::String(md));
@@ -194,30 +232,16 @@ pub async fn handle_apply(State(st): State<AppState>, req: Request) -> Response 
     }
     let (parts, bytes, oversize) = read_body(req, crate::collection_writes::BODY_MANABOX).await;
     let headers = parts.headers.clone();
-    let user = match authed(&st, &headers, Access::Write) {
-        Ok(u) => u,
-        Err(res) => return node_exact(*res).await,
+    let gate = match gate_sync_request(
+        &st,
+        &headers,
+        &bytes,
+        if oversize { PayloadSize::Oversize } else { PayloadSize::Within },
+    ).await {
+        Ok(g) => g,
+        Err(res) => return res,
     };
-    // bigJson (40mb, server.js:464) mounts AFTER the auth gate: oversize
-    // JSON answers the parser's 413 only once authenticateToken passed.
-    // Non-JSON content-types skip the parser entirely — empty body is the
-    // equivalent (content-length was cleared with the abandoned stream).
-    if oversize && is_json_ct(&headers) {
-        return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches.");
-    }
-    let body = match parse_body_40mb(&headers, &bytes) {
-        BigOutcome::TooLarge => {
-            return json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches.")
-        }
-        BigOutcome::Invalid => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
-        BigOutcome::Parsed(v) => v,
-    };
-    let include_lists = if body.get("includeLists") == Some(&Value::Bool(false)) {
-        IncludeLists::No
-    } else {
-        IncludeLists::Yes
-    };
-    let plan = match build_plan(&st, user.id, body.get("csv").cloned().unwrap_or(Value::Null), include_lists).await {
+    let plan = match build_plan(&st, gate.user.id, gate.body.get("csv").cloned().unwrap_or(Value::Null), gate.include_lists).await {
         BuildOutcome::BadRequest(e) => return json_response(StatusCode::BAD_REQUEST, &err_body(&e)),
         BuildOutcome::ServerError(e) => {
             tracing::error!("[manabox-sync] apply {e}");
@@ -225,7 +249,7 @@ pub async fn handle_apply(State(st): State<AppState>, req: Request) -> Response 
         }
         BuildOutcome::Plan(p) => p,
     };
-    if let Some(eb) = body.get("expectBefore").filter(|v| !v.is_null()) {
+    if let Some(eb) = gate.body.get("expectBefore").filter(|v| !v.is_null()) {
         let n = js_number(eb);
         // Twin of Node's `Number(expectBefore) !== before`: IEEE `!=` is the
         // exact complement of `==`, so NaN stays unequal to everything.
@@ -237,12 +261,12 @@ pub async fn handle_apply(State(st): State<AppState>, req: Request) -> Response 
             );
         }
     }
-    let md = report(&plan, ReportMode::Applied, body.get("fileName"));
+    let md = report(&plan, ReportMode::Applied, gate.body.get("fileName"));
     let summary_json = serde_json::to_string(&plan.summary.value()).unwrap_or_else(|_| "{}".into());
     let Some(pool) = st.db.clone() else {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
     };
-    let uid = user.id;
+    let uid = gate.user.id;
     // Review exec-sync M2: thousands of synchronous writes run off the runtime.
     let (applied, plan, md) = match tokio::task::spawn_blocking(move || {
         let r = match pool.get() {

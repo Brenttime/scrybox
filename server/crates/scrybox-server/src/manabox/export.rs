@@ -292,9 +292,9 @@ enum MappingMiss {
 /// tables; the first miss reports which table rejected which cell.
 fn map_export_attrs(
     cell: &impl Fn(&str) -> Option<String>,
-    printing: &HashMap<&str, &str>,
-    condition: &HashMap<&str, &str>,
-    language: &HashMap<&str, &str>,
+    printing: &HashMap<&'static str, &'static str>,
+    condition: &HashMap<&'static str, &'static str>,
+    language: &HashMap<&'static str, &'static str>,
 ) -> Result<(&'static str, &'static str, &'static str), MappingMiss> {
     let foil_hit = cell("Foil").as_ref().and_then(|v| printing.get(v.as_str())).copied();
     let cond_hit = cell("Condition").as_ref().and_then(|v| condition.get(v.as_str())).copied();
@@ -329,24 +329,27 @@ struct ListFold {
     entry_idx: Vec<HashMap<String, usize>>,
 }
 
+/// The insertion-ordered key -> OwnedRow accumulator (Vec order + index map).
+#[derive(Default)]
+struct OwnedFold {
+    rows: Vec<OwnedRow>,
+    idx: HashMap<String, usize>,
+}
+
 /// Fold one owned CSV row into the running key -> OwnedRow accumulation,
 /// creating the row from `template` on first sight (Node's
 /// `byKey[key] ??= {...}` fold).
-fn upsert_owned<'a>(
-    owned: &'a mut Vec<OwnedRow>,
-    owned_idx: &mut HashMap<String, usize>,
-    template: OwnedRow,
-) -> &'a mut OwnedRow {
+fn upsert_owned<'a>(fold: &'a mut OwnedFold, template: OwnedRow) -> &'a mut OwnedRow {
     let key = template.key.clone();
-    let idx = match owned_idx.get(&key) {
+    let idx = match fold.idx.get(&key) {
         Some(&x) => x,
         None => {
-            owned.push(template);
-            owned_idx.insert(key, owned.len() - 1);
-            owned.len() - 1
+            fold.rows.push(template);
+            fold.idx.insert(key, fold.rows.len() - 1);
+            fold.rows.len() - 1
         }
     };
-    &mut owned[idx]
+    &mut fold.rows[idx]
 }
 
 /// Fold one list CSV row into the insertion-ordered list/entry structure.
@@ -385,9 +388,9 @@ fn mapped_attrs_or_reject(
     line: i64,
     qty: i64,
     errors: &mut Vec<Rejected>,
-    printing: &HashMap<&str, &str>,
-    condition: &HashMap<&str, &str>,
-    language: &HashMap<&str, &str>,
+    printing: &HashMap<&'static str, &'static str>,
+    condition: &HashMap<&'static str, &'static str>,
+    language: &HashMap<&'static str, &'static str>,
 ) -> Option<(&'static str, &'static str, &'static str)> {
     match map_export_attrs(cell, printing, condition, language) {
         Ok(triple) => Some(triple),
@@ -400,6 +403,79 @@ fn mapped_attrs_or_reject(
             errors.push(rejected_row(cell, line, &format!("unknown {which} \"{val}\""), Some(qty)));
             None
         }
+    }
+}
+
+/// The fixed foil/condition/language tables for one parse.
+struct AttrMaps<'a> {
+    printing: &'a HashMap<&'static str, &'static str>,
+    condition: &'a HashMap<&'static str, &'static str>,
+    language: &'a HashMap<&'static str, &'static str>,
+}
+
+/// The parsed, guard-passed identity fields of one CSV row.
+struct RowHead {
+    line: i64,
+    qty: i64,
+    card_id: String,
+    expect: Expectation,
+}
+
+/// Fold one guard-passed, non-list CSV row into the owned accumulator
+/// (Node's `byKey[key] ??= {...}` fold: dates per copy, first positive price
+/// wins).
+fn fold_owned_row(
+    fold: &mut OwnedFold,
+    errors: &mut Vec<Rejected>,
+    maps: &AttrMaps<'_>,
+    head: &RowHead,
+    cell: &impl Fn(&str) -> Option<String>,
+) {
+    let Some((printing_val, condition_val, language_val)) = mapped_attrs_or_reject(
+        cell,
+        head.line,
+        head.qty,
+        errors,
+        maps.printing,
+        maps.condition,
+        maps.language,
+    ) else {
+        return;
+    };
+    let key = format!("{}|{printing_val}|{condition_val}|{language_val}", head.card_id);
+    let added = to_sql_date(cell("Added").as_deref());
+    let price = js_parse_float(cell("Purchase price").as_deref());
+    let row = upsert_owned(
+        fold,
+        OwnedRow {
+            key,
+            card_id: head.card_id.clone(),
+            printing: printing_val.to_string(),
+            condition: condition_val.to_string(),
+            language: language_val.to_string(),
+            dates: Vec::new(),
+            quantity: 0,
+            purchase_price: None,
+            expect: head.expect.clone(),
+        },
+    );
+    row.quantity += head.qty;
+    for _ in 0..head.qty {
+        row.dates.push(added.clone());
+    }
+    if price > 0.0 && row.purchase_price.is_none() {
+        row.purchase_price = Some(price);
+    }
+}
+
+/// sort by String(a || '') — ASCII dates, code-point order == localeCompare.
+fn sort_owned_dates(rows: &mut [OwnedRow]) {
+    for row in rows {
+        row.dates.sort_by(|a, b| {
+            let ka = a.clone().unwrap_or_default();
+            let kb = b.clone().unwrap_or_default();
+            ka.cmp(&kb)
+        });
     }
 }
 
@@ -418,9 +494,9 @@ pub fn parse_manabox_export(text: &str) -> Result<Parsed, String> {
     let printing = printing_map();
     let condition = condition_map();
     let language = language_map();
-    let mut owned: Vec<OwnedRow> = Vec::new();
-    let mut owned_idx: HashMap<String, usize> = HashMap::new();
-    let mut fold = ListFold::default();
+    let maps = AttrMaps { printing: &printing, condition: &condition, language: &language };
+    let mut fold = OwnedFold::default();
+    let mut list_fold = ListFold::default();
     let mut errors: Vec<Rejected> = Vec::new();
     for row_idx in 0..table.rows.len() {
         let line = row_idx as i64 + 2;
@@ -445,55 +521,14 @@ pub fn parse_manabox_export(text: &str) -> Result<Parsed, String> {
         };
         let card_id = format!("mtg-{sid}");
         if cell("Binder Type").as_deref() == Some("list") {
-            merge_list_row(&mut fold, cell("Binder Name"), card_id, qty, expect);
+            merge_list_row(&mut list_fold, cell("Binder Name"), card_id, qty, expect);
             continue;
         }
-        let Some((printing_val, condition_val, language_val)) = mapped_attrs_or_reject(
-            &cell,
-            line,
-            qty,
-            &mut errors,
-            &printing,
-            &condition,
-            &language,
-        ) else {
-            continue;
-        };
-        let key = format!("{card_id}|{printing_val}|{condition_val}|{language_val}");
-        let added = to_sql_date(cell("Added").as_deref());
-        let price = js_parse_float(cell("Purchase price").as_deref());
-        let row = upsert_owned(
-            &mut owned,
-            &mut owned_idx,
-            OwnedRow {
-                key,
-                card_id,
-                printing: printing_val.to_string(),
-                condition: condition_val.to_string(),
-                language: language_val.to_string(),
-                dates: Vec::new(),
-                quantity: 0,
-                purchase_price: None,
-                expect,
-            },
-        );
-        row.quantity += qty;
-        for _ in 0..qty {
-            row.dates.push(added.clone());
-        }
-        if price > 0.0 && row.purchase_price.is_none() {
-            row.purchase_price = Some(price);
-        }
+        let head = RowHead { line, qty, card_id, expect };
+        fold_owned_row(&mut fold, &mut errors, &maps, &head, &cell);
     }
-    for row in &mut owned {
-        // sort by String(a || '') — ASCII dates, code-point order == localeCompare.
-        row.dates.sort_by(|a, b| {
-            let ka = a.clone().unwrap_or_default();
-            let kb = b.clone().unwrap_or_default();
-            ka.cmp(&kb)
-        });
-    }
-    Ok(Parsed { rows: table.rows.len(), owned, lists: fold.lists, errors })
+    sort_owned_dates(&mut fold.rows);
+    Ok(Parsed { rows: table.rows.len(), owned: fold.rows, lists: list_fold.lists, errors })
 }
 
 // ---------------------------------------------------------------------------
