@@ -48,8 +48,7 @@ type StackRow = (i64, Option<String>, Option<String>, Option<f64>);
 /// A failed `Result` here means the harness built a broken fixture — the
 /// same programmer error `unwrap()` reports. Panicking aborts the running
 /// test; no production path ever reaches these helpers.
-// INFALLIBLE: reached only from test-harness code; a panic here is the
-// harness reporting a broken fixture (RUST-STANDARDS tests policy).
+#[track_caller]
 fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     result.expect("migrations fixture")
 }
@@ -167,7 +166,6 @@ fn golden(name: &str) -> String {
         .join(name);
     // Deleted/corrupted golden: a test-suite failure by design — regenerate
     // with bench/mig-node-baseline.cjs.
-    // INFALLIBLE: goldens ship with the repo; nothing under test deletes them.
     std::fs::read_to_string(&path).unwrap_or_else(|e| {
         panic!("golden {name} missing ({e}) — regenerate with bench/mig-node-baseline.cjs")
     })
