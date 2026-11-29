@@ -478,14 +478,8 @@ enum Quoted {
     No,
 }
 
-impl From<bool> for Quoted {
-    fn from(value: bool) -> Self {
-        if value { Quoted::Yes } else { Quoted::No }
-    }
-}
-
-fn fmt_value(v: &str, quoted: impl Into<Quoted>) -> String {
-    let needs_quote = matches!(quoted.into(), Quoted::Yes)
+fn fmt_value(v: &str, quoted: Quoted) -> String {
+    let needs_quote = matches!(quoted, Quoted::Yes)
         || v.is_empty()
         || v.chars().any(|c| is_js_ws(c) || c == '(' || c == ')' || c == '\"');
     if needs_quote {
@@ -498,19 +492,24 @@ fn fmt_value(v: &str, quoted: impl Into<Quoted>) -> String {
 fn leaf_to_scryfall(n: &Node) -> String {
     match n {
         Node::Name { value, exact, quoted } => {
+            let forced = if *quoted { Quoted::Yes } else { Quoted::No };
             if *exact {
-                format!("!{}", fmt_value(value, *quoted || value.chars().any(is_js_ws)))
+                format!("!{}", fmt_value(value, forced))
             } else {
-                fmt_value(value, *quoted)
+                fmt_value(value, forced)
             }
         }
         Node::Op(l) if l.op == "is" => {
             let v = l.value.replace('-', " ");
-            let q = v.chars().any(is_js_ws);
+            let q = if v.chars().any(is_js_ws) { Quoted::Yes } else { Quoted::No };
             format!("t{}{}", if l.cmp == "!=" { "!=" } else { ":" }, fmt_value(&v, q))
         }
         Node::Op(l) => {
-            let value = if l.regex { format!("/{}/", l.value) } else { fmt_value(&l.value, l.quoted) };
+            let value = if l.regex {
+                format!("/{}/", l.value)
+            } else {
+                fmt_value(&l.value, if l.quoted { Quoted::Yes } else { Quoted::No })
+            };
             let raw = if l.raw.is_empty() { &l.op } else { &l.raw };
             let cmp = if l.cmp.is_empty() { ":" } else { &l.cmp };
             format!("{raw}{cmp}{value}")
@@ -594,14 +593,8 @@ enum NameMatch {
     Substring,
 }
 
-impl From<bool> for NameMatch {
-    fn from(value: bool) -> Self {
-        if value { NameMatch::Exact } else { NameMatch::Substring }
-    }
-}
-
-fn name_match(p: &mut Vec<Sql>, value: &str, mode: impl Into<NameMatch>) -> String {
-    if matches!(mode.into(), NameMatch::Exact) {
+fn name_match(p: &mut Vec<Sql>, value: &str, mode: NameMatch) -> String {
+    if matches!(mode, NameMatch::Exact) {
         let name_eq = push(p, text(value));
         let printed_eq = push(p, text(value));
         let suffix = push(p, text(format!("{value} // %")));
@@ -749,8 +742,10 @@ fn mv_match(p: &mut Vec<Sql>, leaf: &OpLeaf) -> String {
     let v = js_trim(&leaf.value).to_lowercase();
     if v == "even" || v == "odd" {
         let sql = format!(
+            // Even CMC has `% 2 = 0`, odd has `% 2 = 1` — parity is against
+            // "odd", matching the original `if v == "even" { 0 } else { 1 }`.
             "cc.cmc IS NOT NULL AND CAST(cc.cmc AS REAL) = CAST(cc.cmc AS INTEGER) AND CAST(cc.cmc AS INTEGER) % 2 = {}",
-            u8::from(v == "even")
+            u8::from(v == "odd")
         );
         return if leaf.cmp == "!=" { format!("(cc.cmc IS NOT NULL AND NOT ({sql}))") } else { format!("({sql})") };
     }
@@ -769,12 +764,15 @@ fn oracle_tag_match(p: &mut Vec<Sql>, raw: &str) -> String {
 
 fn leaf_to_sql(n: &Node, p: &mut Vec<Sql>) -> Result<String, String> {
     let l = match n {
-        Node::Name { value, exact, .. } => return Ok(name_match(p, value, *exact)),
+        Node::Name { value, exact, .. } => {
+            let mode = if *exact { NameMatch::Exact } else { NameMatch::Substring };
+            return Ok(name_match(p, value, mode));
+        }
         Node::Op(l) => l,
         _ => return Err("not a leaf".into()),
     };
     Ok(match l.op.as_str() {
-        "name" => negate_if(name_match(p, &l.value.to_lowercase(), false), &l.cmp),
+        "name" => negate_if(name_match(p, &l.value.to_lowercase(), NameMatch::Substring), &l.cmp),
         "is" => negate_if(is_match(p, &l.value), &l.cmp),
         "type" => negate_if(type_match(p, &l.value), &l.cmp),
         "color" => color_match(p, l, "cc.types", ">=")?,
@@ -847,6 +845,11 @@ pub enum Eligibility {
     All,
 }
 
+/// FOLLOW-UP (review round 2): `From<bool>` is a temporary bridge for
+/// callers outside this lane (`tests/scryfall_jobs.rs`,
+/// `tests/scryq_differential.rs` pass bare bools). Migrate those call
+/// sites to `Eligibility::{OnlyEligible, All}` and delete this impl so
+/// SB011 holds at the call sites too.
 impl From<bool> for Eligibility {
     fn from(value: bool) -> Self {
         if value { Eligibility::OnlyEligible } else { Eligibility::All }
@@ -917,5 +920,24 @@ mod tests {
         assert_eq!(js_number(" 2.5e1 "), Some(25.0));
         assert_eq!(js_number("inf"), None);
         assert_eq!(js_number("1e400"), Some(f64::INFINITY));
+    }
+
+    /// Regression: the SB011 enum-over-bool refactor must keep `mv:even`
+    /// compiling to `% 2 = 0` and `mv:odd` to `% 2 = 1` (an intermediate
+    /// version had `u8::from(v == "even")`, flipping the two result sets).
+    #[test]
+    fn mv_even_odd_parity_sql() {
+        for (query, want, unwanted) in [
+            ("mv:even", "% 2 = 0", "% 2 = 1"),
+            ("mv:odd", "% 2 = 1", "% 2 = 0"),
+            ("mv!=even", "% 2 = 0", "% 2 = 1"),
+            ("mv!=odd", "% 2 = 1", "% 2 = 0"),
+        ] {
+            let ast = parse(query).unwrap();
+            let mut params = Vec::new();
+            let sql = compile_where(&ast, &mut params).unwrap();
+            assert!(sql.contains(want), "{query} should compile to SQL containing {want:?}: {sql}");
+            assert!(!sql.contains(unwanted), "{query} must not contain {unwanted:?}: {sql}");
+        }
     }
 }
