@@ -57,6 +57,23 @@ impl From<bool> for Quoted {
     }
 }
 
+/// Which legality list a `banned:`-style key selects (the parser arms share
+/// everything but the Filter variant and the warning wording).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormatList {
+    Banned,
+    Restricted,
+}
+
+impl FormatList {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Banned => "banned",
+            Self::Restricted => "restricted",
+        }
+    }
+}
+
 /// Whether the atom being built is the residual word of a dropped `kw:` term
 /// (it then takes the strict TextKw path instead of the generic text path).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -324,7 +341,7 @@ impl Parser {
                 && !i.contains('(')
                 && !i.contains('"')
                 && !i.contains('|')
-                && !i.starts_with('{')
+                && !i.starts_with("{")
                 && !i.contains(['>', '<', '!', '~'])
                 && i != "c";
             if quoted_exact {
@@ -503,27 +520,9 @@ impl Parser {
                 }
                 Node::Filter(Filter::IncludeVal(v))
             }
-            "banned" | "ban" => {
-                let v = value.to_lowercase();
-                match format_index(&v) {
-                    Some(i) => Node::Filter(Filter::Banned(i)),
-                    // banned:<block code> form (banned:vk) — treat as
-                    // block-banned: Scryfall has no such thing; warn+0
-                    None => {
-                        self.warnings.push(format!("unknown format: {v}"));
-                        Node::Filter(Filter::Warn0(format!("unknown banned format '{v}'")))
-                    }
-                }
-            }
+            "banned" | "ban" => self.format_list_filter(value, FormatList::Banned),
             "restricted" | "limit" | "limits" => {
-                let v = value.to_lowercase();
-                match format_index(&v) {
-                    Some(i) => Node::Filter(Filter::Restricted(i)),
-                    None => {
-                        self.warnings.push(format!("unknown format: {v}"));
-                        Node::Filter(Filter::Warn0(format!("unknown restricted format '{v}'")))
-                    }
-                }
+                self.format_list_filter(value, FormatList::Restricted)
             }
             "cube" | "cubed" | "cubedby" => {
                 self.warnings
@@ -542,6 +541,27 @@ impl Parser {
                 } else {
                     Node::Text(v)
                 }
+            }
+        }
+    }
+
+    /// Shared arm for the `banned:`/`ban:` and `restricted:`/`limit:`/
+    /// `limits:` families: a known format maps to its legality-list filter;
+    /// an unknown value (e.g. the banned:<block code> form `banned:vk`,
+    /// which Scryfall has no such thing for) warns and matches nothing.
+    fn format_list_filter(&mut self, value: &str, list: FormatList) -> Node {
+        let v = value.to_lowercase();
+        match format_index(&v) {
+            Some(i) => Node::Filter(match list {
+                FormatList::Banned => Filter::Banned(i),
+                FormatList::Restricted => Filter::Restricted(i),
+            }),
+            None => {
+                self.warnings.push(format!("unknown format: {v}"));
+                Node::Filter(Filter::Warn0(format!(
+                    "unknown {} format '{v}'",
+                    list.label()
+                )))
             }
         }
     }
@@ -715,7 +735,7 @@ fn text_key_filter(k: &str, value: &str) -> Option<Node> {
             }
         }
         "m" | "mana" | "mana_cost" | "cost" => {
-            if v.contains('{') {
+            if v.contains("{") {
                 // brace specs ride the literal-symbol model (wave-4)
                 if let Some(f) = mana_brace_spec(&v) {
                     return Some(Node::Filter(f));
@@ -757,20 +777,8 @@ fn numeric_key_filter(k: &str, value: &str) -> Option<Node> {
             }),
             _ => cmp_filter(NumField::Cmc, &v),
         },
-        "pow" | "p" | "power" => {
-            if let Some(cc) = cross_cmp_atom(&v, NumField::Power) {
-                cc
-            } else {
-                cmp_filter(NumField::Pt, &v)
-            }
-        }
-        "tou" | "toughness" => {
-            if let Some(cc) = cross_cmp_atom(&v, NumField::Toughness) {
-                cc
-            } else {
-                cmp_filter(NumField::Pt, &v)
-            }
-        }
+        "pow" | "p" | "power" => pt_cross_or_cmp(&v, NumField::Power),
+        "tou" | "toughness" => pt_cross_or_cmp(&v, NumField::Toughness),
         "def" => cmp_filter(NumField::Toughness, &v),
         "loy" | "loyalty" | "lov" => cmp_filter(NumField::Loyalty, &v),
         "defense"
@@ -795,16 +803,7 @@ fn numeric_key_filter(k: &str, value: &str) -> Option<Node> {
         }
         "eur" | "euro" => price_cmp_or_exists(NumField::PriceEur, &v),
         "eur_foil" | "eurfoil" => price_cmp_or_exists(NumField::PriceEurFoil, &v),
-        "cheapest" | "cheap" => {
-            let kind = match v.as_str() {
-                "tix" => 2,
-                "eur" => 3,
-                "eur_foil" | "eurfoil" => 4,
-                "usd_foil" | "usdfoil" => 1,
-                _ => 0,
-            };
-            Node::Filter(Filter::PriceExists(kind))
-        }
+        "cheapest" | "cheap" => Node::Filter(Filter::PriceExists(cheap_price_kind(&v))),
         "edhrecrank" | "edhrec_rank" | "edhrec" => cmp_filter(NumField::Edhrec, &v),
         "prints" | "printings" => cmp_filter(NumField::Prints, &v),
         "reprints" => cmp_filter(NumField::Prints, &v),
@@ -814,100 +813,98 @@ fn numeric_key_filter(k: &str, value: &str) -> Option<Node> {
         "year" => cmp_filter(NumField::Year, &v),
         "date" => cmp_filter(NumField::Date, &v),
         "cn" | "number" | "collector" | "collector_number" | "collectornumber" => cn_atom(&v),
-        "r" | "rarity" => {
-            let (op, rest) = split_op(&v);
-            match rarity_letter(rest) {
-                Some(r) => {
-                    let ranks: Vec<u8> = match op {
-                        Cmp::Gt => (r + 1..=6).collect(),
-                        Cmp::Ge => (r..=6).collect(),
-                        Cmp::Lt => (0..r).collect(),
-                        Cmp::Le => (0..=r).collect(),
-                        Cmp::Ne => (0..=6).filter(|&x| x != r).collect(),
-                        Cmp::Eq => vec![r],
-                    };
-                    if ranks.len() == 1 {
-                        Node::Filter(Filter::Rarity(ranks[0]))
-                    } else {
-                        Node::Or(
-                            ranks
-                                .into_iter()
-                                .map(|x| Node::Filter(Filter::Rarity(x)))
-                                .collect(),
-                        )
-                    }
-                }
-                None => {
-                    // upstream drops the term with a warning; 400 only
-                    // when EVERY term is dropped (probed live 2026-10-26)
-                    Node::Filter(Filter::Ignored(format!("unknown rarity: {v}")))
-                }
-            }
-        }
+        "r" | "rarity" => rarity_key_filter(&v),
         _ => return None,
     })
 }
 
+/// `pow:`/`tou:` — a cross-comparison atom (`pow>tou`) when the value names
+/// the other P/T side, else the plain P/T numeric comparison.
+fn pt_cross_or_cmp(v: &str, side: NumField) -> Node {
+    match cross_cmp_atom(v, side) {
+        Some(cc) => cc,
+        None => cmp_filter(NumField::Pt, v),
+    }
+}
+
+/// `cheapest:` value → `PriceExists` kind index (0=usd, 1=usd_foil, 2=tix,
+/// 3=eur, 4=eur_foil).
+fn cheap_price_kind(v: &str) -> u8 {
+    match v {
+        "tix" => 2,
+        "eur" => 3,
+        "eur_foil" | "eurfoil" => 4,
+        "usd_foil" | "usdfoil" => 1,
+        _ => 0,
+    }
+}
+
+/// `r:`/`rarity:` — optional comparison operator + rarity letter expands to
+/// the covered rank set (single rank → one filter, a range → OR of filters);
+/// an unparseable value drops the term with a warning (400 only when EVERY
+/// term is dropped, probed live 2026-10-26).
+fn rarity_key_filter(v: &str) -> Node {
+    let (op, rest) = split_op(v);
+    match rarity_letter(rest) {
+        Some(r) => {
+            let ranks: Vec<u8> = match op {
+                Cmp::Gt => (r + 1..=6).collect(),
+                Cmp::Ge => (r..=6).collect(),
+                Cmp::Lt => (0..r).collect(),
+                Cmp::Le => (0..=r).collect(),
+                Cmp::Ne => (0..=6).filter(|&x| x != r).collect(),
+                Cmp::Eq => vec![r],
+            };
+            if ranks.len() == 1 {
+                Node::Filter(Filter::Rarity(ranks[0]))
+            } else {
+                Node::Or(
+                    ranks
+                        .into_iter()
+                        .map(|x| Node::Filter(Filter::Rarity(x)))
+                        .collect(),
+                )
+            }
+        }
+        None => {
+            // upstream drops the term with a warning; 400 only
+            // when EVERY term is dropped (probed live 2026-10-26)
+            Node::Filter(Filter::Ignored(format!("unknown rarity: {v}")))
+        }
+    }
+}
+
 /// Set, layout, identity, tag, enum and flag keys (no parser state needed).
+/// Keys with multi-step value validation delegate to one guard helper each.
 fn meta_key_filter(k: &str, value: &str) -> Option<Node> {
     let v = value.to_lowercase();
+    if let Some(node) = is_key_filter(k, &v) {
+        return Some(node);
+    }
+    if let Some(node) = color_identity_key_filter(k, value) {
+        return Some(node);
+    }
+    if let Some(node) = lang_key_filter(k, &v) {
+        return Some(node);
+    }
+    if let Some(node) = has_key_filter(k, &v) {
+        return Some(node);
+    }
+    if let Some(node) = not_key_filter(k, &v) {
+        return Some(node);
+    }
+    if let Some(node) = frame_key_filter(k, &v) {
+        return Some(node);
+    }
     Some(match k {
         "s" | "set" | "e" | "expansion" | "setcode" => Node::Filter(Filter::Set(v)),
-        "is" => {
-            // upstream supports neither is:legendary nor is:basic: the
-            // term is ignored with a warning and the query answers with
-            // the remaining terms (probed live 2026-10-26).
-            if v == "legendary" || v == "basic" {
-                return Some(Node::Filter(Filter::Ignored(format!(
-                    "checking if cards are \"{v}\" is not supported"
-                ))));
-            }
-            Node::Filter(Filter::Is(v))
-        }
         "layout" => Node::Filter(Filter::Layout(v)),
         // oracle tags: from the bundled tagger dump (never text fallback)
         "otag" | "oracle-tag" | "oracle_tag" | "tag-oracle" => {
             Node::Filter(Filter::OracleTag(value.to_lowercase()))
         }
-        // card colour abbreviation (= colour identity subset; see Filter::Id).
         // NOTE: `cardid:` is NOT a Scryfall alias (probed 400 "terms ignored")
         // — it goes through the same unknown-value warning path as id:zz.
-        "id" => {
-            // upstream value space (all live-probed 2026-10-26): single
-            // digit 0-5 (exact identity size), 'c' (colorless), pure
-            // w/u/b/r/g letter sets, and colour nicknames. Everything
-            // else ("id:zz"/"Unknown color z", "id:6", "id:11",
-            // "id:rc"/colored+colorless, "id:jb") is dropped as an
-            // invalid expression — 400 only when it's the only term
-            // (all-terms-ignored rule, mirrors the gambit reject rows).
-            let iv = value.to_lowercase();
-            let norm: String = iv.trim().chars().filter(|c| !c.is_whitespace()).collect();
-            let norm = norm
-                .strip_prefix("<=")
-                .or(norm.strip_prefix(">="))
-                .or(norm.strip_prefix("=="))
-                .or(norm.strip_prefix('='))
-                .or(norm.strip_prefix('<'))
-                .or(norm.strip_prefix('>'))
-                .unwrap_or(&norm)
-                .to_string();
-            let valid = norm.is_empty()
-                || norm == "c"
-                || (norm.len() == 1
-                    && norm.as_bytes()[0].is_ascii_digit()
-                    && norm.as_bytes()[0] <= b'5')
-                || (!norm.is_empty()
-                    && norm
-                        .chars()
-                        .all(|c| matches!(c, 'w' | 'u' | 'b' | 'r' | 'g')))
-                || color_nickname(&norm).is_some();
-            if !valid {
-                return Some(Node::Filter(Filter::Ignored(format!(
-                    "\"{norm}\" is not a valid id value"
-                ))));
-            }
-            Node::Filter(Filter::Id(iv))
-        }
         "cardid" => Node::Filter(Filter::Id(format!("\u{0}cardid:{value}"))),
         // card-level tags need the live tagger API -> helpful warning, 0 results
         "tag" | "card-tag" | "card_tag" => Node::Filter(Filter::CardTag(value.to_lowercase())),
@@ -920,64 +917,9 @@ fn meta_key_filter(k: &str, value: &str) -> Option<Node> {
         "in" | "inside" => Node::Filter(Filter::InVal(v)),
         "st" | "settype" | "set-type" | "stype" | "set_type" => Node::Filter(Filter::SetType(v)),
         "game" | "games" => Node::Filter(Filter::Games(v)),
-        "lang" | "language" | "languages" => {
-            // upstream 400s only these two observed junk values; the rest
-            // of the space (he/la/grc/… exotic valid codes) stays Lang().
-            const BADLANG: [&str; 2] = ["hans", "hant"];
-            if BADLANG.contains(&v.as_str()) {
-                Node::Filter(Filter::Ignored(format!("unknown language: {v}")))
-            } else {
-                Node::Filter(Filter::Lang(v))
-            }
-        }
         "b" | "block" | "blocking" => Node::Filter(Filter::Block(v)),
         "g" | "group" | "grouping" | "groups" => Node::Filter(Filter::Group(v)),
         "wm" | "watermark" => Node::Filter(Filter::Watermark(v)),
-        "has" => match v.as_str() {
-            "watermark" => Node::Filter(Filter::HasField(HAS_WATERMARK)),
-            "colorindicator" | "color_indicator" | "indicator" => {
-                Node::Filter(Filter::HasField(HAS_INDICATOR))
-            }
-            "foil" => Node::Filter(Filter::HasField(HAS_FOIL)),
-            "etched" | "etching" => Node::Filter(Filter::HasField(HAS_ETCHED)),
-            "nonfoil" => Node::Filter(Filter::HasField(HAS_NONFOIL)),
-            "hires" | "highres" | "highresimage" => Node::Filter(Filter::HasField(HAS_HIRES)),
-            "video" => Node::Filter(Filter::HasField(HAS_VIDEO)),
-            "booster" => Node::Filter(Filter::HasField(HAS_BOOSTER)),
-            "spotlight" | "story_spotlight" | "storyspotlight" => {
-                Node::Filter(Filter::HasField(HAS_SPOTLIGHT))
-            }
-            "text" => Node::Filter(Filter::HasField(HAS_TEXT)),
-            "flavor" | "flavortext" => Node::Filter(Filter::HasField(HAS_FLAVOR)),
-            "alchemy" => Node::Filter(Filter::HasField(HAS_ALCHEMY)),
-            "reprint" => Node::Filter(Filter::HasField(HAS_REPRINT)),
-            "unique" => Node::Filter(Filter::HasField(HAS_UNIQUE)),
-            "artist" => Node::Filter(Filter::HasField(HAS_ARTIST)),
-            "promo" => Node::Filter(Filter::HasField(HAS_PROMO)),
-            "art_series" | "artseries" => Node::Filter(Filter::HasField(HAS_ARTSERIES)),
-            "textless" => Node::Filter(Filter::HasField(HAS_TEXTLESS)),
-            "fullart" => Node::Filter(Filter::HasField(HAS_FULLART)),
-            "extendedart" => Node::Filter(Filter::HasField(HAS_EXTART)),
-            _ => {
-                // has: is a closed enum upstream; the values below are
-                // observed 400s (has:variations / has:framefx / …). Other
-                // unknowns keep the 200+warning path because upstream
-                // still 200s has:reprint, has:fullart, … (golden rows).
-                const REJECT: [&str; 6] = [
-                    "variations",
-                    "boostered",
-                    "framefx",
-                    "border",
-                    "hand",
-                    "mana_cost",
-                ];
-                if REJECT.contains(&v.as_str()) {
-                    Node::Filter(Filter::Ignored(format!("unknown has: value '{v}'")))
-                } else {
-                    Node::Filter(Filter::Warn0(format!("unknown has: value '{v}'")))
-                }
-            }
-        },
         "devotion" | "dev" => match parse_devotion(&v) {
             Some((reqs, total)) => Node::Filter(Filter::Devotion { reqs, total }),
             None => Node::Filter(Filter::Warn0(format!(
@@ -985,21 +927,6 @@ fn meta_key_filter(k: &str, value: &str) -> Option<Node> {
             ))),
         },
         "produces" | "produce" | "producing" => Node::Filter(Filter::Produces(parse_produces(&v))),
-        "not" => {
-            // not:legal:<fmt> — upstream's parser rejects `not:legal`
-            // wholesale ("Invalid expression ... is not supported",
-            // cached theirs) and answers the trailing word as a name
-            // search (probed: not:legal:historic -> only the 2
-            // "Prehistoric*" names). Mirror with the strict substring
-            // path: no warning must surface or the battery scores the
-            // row UNSUPPORTED.
-            if let Some(rest) = v.strip_prefix("legal:") {
-                if !rest.is_empty() {
-                    return Some(Node::TextKw(rest.to_string()));
-                }
-            }
-            Node::Filter(Filter::NotVal(v))
-        }
         // upstream has NO 'released' operator (probed 2026-10-26: 400
         // "Unknown keyword released"; in combos the term is DROPPED:
         // released:>2020-01-01 t:instant == plain t:instant 3916).
@@ -1012,30 +939,6 @@ fn meta_key_filter(k: &str, value: &str) -> Option<Node> {
             kind: 0,
             value: v.chars().filter(|c| *c != '_' && *c != ' ').collect(),
         }),
-        "frame" => {
-            // upstream 400s unknown frame enums (frame:acorn, frame:dreamlit…)
-            const FRAMES: [&str; 9] = [
-                "1993",
-                "2003",
-                "2015",
-                "future",
-                "retro",
-                "etched",
-                "showcase",
-                "inverted",
-                "extendedart",
-            ];
-            if FRAMES.contains(&v.as_str()) {
-                Node::Filter(Filter::InField {
-                    kind: 1,
-                    value: v.replace("series", ""),
-                })
-            } else {
-                // upstream drops the term: 400 "Unknown frame acorn" was
-                // an all-terms-ignored reject (probed live).
-                Node::Filter(Filter::Ignored(format!("unknown frame: {v}")))
-            }
-        }
         "stamp" => Node::Filter(Filter::InField { kind: 2, value: v }),
         "ptypes" | "promotype" | "promotypes" => {
             Node::Filter(Filter::InField { kind: 4, value: v })
@@ -1051,6 +954,171 @@ fn meta_key_filter(k: &str, value: &str) -> Option<Node> {
         ]),
         _ => return None,
     })
+}
+
+/// `is:` — upstream supports neither is:legendary nor is:basic: the term is
+/// ignored with a warning and the query answers with the remaining terms
+/// (probed live 2026-10-26).
+fn is_key_filter(k: &str, v: &str) -> Option<Node> {
+    if k != "is" {
+        return None;
+    }
+    if v == "legendary" || v == "basic" {
+        return Some(Node::Filter(Filter::Ignored(format!(
+            "checking if cards are \"{v}\" is not supported"
+        ))));
+    }
+    Some(Node::Filter(Filter::Is(v.to_string())))
+}
+
+/// `id:` — card colour abbreviation (= colour identity subset; see
+/// Filter::Id). Upstream value space (all live-probed 2026-10-26): single
+/// digit 0-5 (exact identity size), 'c' (colorless), pure w/u/b/r/g letter
+/// sets, and colour nicknames. Everything else ("id:zz"/"Unknown color z",
+/// "id:6", "id:11", "id:rc"/colored+colorless, "id:jb") is dropped as an
+/// invalid expression — 400 only when it's the only term (all-terms-ignored
+/// rule, mirrors the gambit reject rows).
+fn color_identity_key_filter(k: &str, value: &str) -> Option<Node> {
+    if k != "id" {
+        return None;
+    }
+    let iv = value.to_lowercase();
+    let norm: String = iv.trim().chars().filter(|c| !c.is_whitespace()).collect();
+    let norm = norm
+        .strip_prefix("<=")
+        .or(norm.strip_prefix(">="))
+        .or(norm.strip_prefix("=="))
+        .or(norm.strip_prefix('='))
+        .or(norm.strip_prefix('<'))
+        .or(norm.strip_prefix('>'))
+        .unwrap_or(&norm)
+        .to_string();
+    let valid = norm.is_empty()
+        || norm == "c"
+        || (norm.len() == 1 && norm.as_bytes()[0].is_ascii_digit() && norm.as_bytes()[0] <= b'5')
+        || (!norm.is_empty()
+            && norm
+                .chars()
+                .all(|c| matches!(c, 'w' | 'u' | 'b' | 'r' | 'g')))
+        || color_nickname(&norm).is_some();
+    if !valid {
+        return Some(Node::Filter(Filter::Ignored(format!(
+            "\"{norm}\" is not a valid id value"
+        ))));
+    }
+    Some(Node::Filter(Filter::Id(iv)))
+}
+
+/// `lang:` — upstream 400s only these two observed junk values; the rest of
+/// the space (he/la/grc/… exotic valid codes) stays Lang().
+fn lang_key_filter(k: &str, v: &str) -> Option<Node> {
+    if !matches!(k, "lang" | "language" | "languages") {
+        return None;
+    }
+    const BADLANG: [&str; 2] = ["hans", "hant"];
+    if BADLANG.contains(&v) {
+        Some(Node::Filter(Filter::Ignored(format!(
+            "unknown language: {v}"
+        ))))
+    } else {
+        Some(Node::Filter(Filter::Lang(v.to_string())))
+    }
+}
+
+/// `has:` — the closed flag enum. Unknown values: the REJECT list are
+/// observed 400s (has:variations / has:framefx / …); other unknowns keep
+/// the 200+warning path because upstream still 200s has:reprint,
+/// has:fullart, … (golden rows).
+fn has_key_filter(k: &str, v: &str) -> Option<Node> {
+    if k != "has" {
+        return None;
+    }
+    Some(match v {
+        "watermark" => Node::Filter(Filter::HasField(HAS_WATERMARK)),
+        "colorindicator" | "color_indicator" | "indicator" => {
+            Node::Filter(Filter::HasField(HAS_INDICATOR))
+        }
+        "foil" => Node::Filter(Filter::HasField(HAS_FOIL)),
+        "etched" | "etching" => Node::Filter(Filter::HasField(HAS_ETCHED)),
+        "nonfoil" => Node::Filter(Filter::HasField(HAS_NONFOIL)),
+        "hires" | "highres" | "highresimage" => Node::Filter(Filter::HasField(HAS_HIRES)),
+        "video" => Node::Filter(Filter::HasField(HAS_VIDEO)),
+        "booster" => Node::Filter(Filter::HasField(HAS_BOOSTER)),
+        "spotlight" | "story_spotlight" | "storyspotlight" => {
+            Node::Filter(Filter::HasField(HAS_SPOTLIGHT))
+        }
+        "text" => Node::Filter(Filter::HasField(HAS_TEXT)),
+        "flavor" | "flavortext" => Node::Filter(Filter::HasField(HAS_FLAVOR)),
+        "alchemy" => Node::Filter(Filter::HasField(HAS_ALCHEMY)),
+        "reprint" => Node::Filter(Filter::HasField(HAS_REPRINT)),
+        "unique" => Node::Filter(Filter::HasField(HAS_UNIQUE)),
+        "artist" => Node::Filter(Filter::HasField(HAS_ARTIST)),
+        "promo" => Node::Filter(Filter::HasField(HAS_PROMO)),
+        "art_series" | "artseries" => Node::Filter(Filter::HasField(HAS_ARTSERIES)),
+        "textless" => Node::Filter(Filter::HasField(HAS_TEXTLESS)),
+        "fullart" => Node::Filter(Filter::HasField(HAS_FULLART)),
+        "extendedart" => Node::Filter(Filter::HasField(HAS_EXTART)),
+        _ => {
+            const REJECT: [&str; 6] = [
+                "variations",
+                "boostered",
+                "framefx",
+                "border",
+                "hand",
+                "mana_cost",
+            ];
+            if REJECT.contains(&v) {
+                Node::Filter(Filter::Ignored(format!("unknown has: value '{v}'")))
+            } else {
+                Node::Filter(Filter::Warn0(format!("unknown has: value '{v}'")))
+            }
+        }
+    })
+}
+
+/// `not:` — `not:legal:<fmt>`: upstream's parser rejects `not:legal`
+/// wholesale ("Invalid expression ... is not supported", cached theirs) and
+/// answers the trailing word as a name search (probed: not:legal:historic
+/// -> only the 2 "Prehistoric*" names). Mirror with the strict substring
+/// path: no warning must surface or the battery scores the row UNSUPPORTED.
+fn not_key_filter(k: &str, v: &str) -> Option<Node> {
+    if k != "not" {
+        return None;
+    }
+    if let Some(rest) = v.strip_prefix("legal:") {
+        if !rest.is_empty() {
+            return Some(Node::TextKw(rest.to_string()));
+        }
+    }
+    Some(Node::Filter(Filter::NotVal(v.to_string())))
+}
+
+/// `frame:` — upstream 400s unknown frame enums (frame:acorn,
+/// frame:dreamlit…) as an all-terms-ignored reject (probed live), so the
+/// unknown value drops the term with a warning.
+fn frame_key_filter(k: &str, v: &str) -> Option<Node> {
+    if k != "frame" {
+        return None;
+    }
+    const FRAMES: [&str; 9] = [
+        "1993",
+        "2003",
+        "2015",
+        "future",
+        "retro",
+        "etched",
+        "showcase",
+        "inverted",
+        "extendedart",
+    ];
+    if FRAMES.contains(&v) {
+        Some(Node::Filter(Filter::InField {
+            kind: 1,
+            value: v.replace("series", ""),
+        }))
+    } else {
+        Some(Node::Filter(Filter::Ignored(format!("unknown frame: {v}"))))
+    }
 }
 
 /// Parse a query string into an AST (top-level AND of or-expressions).
