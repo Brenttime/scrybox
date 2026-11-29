@@ -61,13 +61,12 @@ struct TokenIndexes {
 
 impl Index {
     /// Build the whole in-memory index from a default-cards JSONL.gz bulk.
-    pub fn load(path: &Path) -> Index {
+    /// `Err` carries the IO failure (open / gzip / stream read): the boot
+    /// callers abort startup with this error rather than serving a silently
+    /// empty or truncated index.
+    pub fn load(path: &Path) -> Result<Index, std::io::Error> {
         let t0 = Instant::now();
-        // INFALLIBLE: boot resolves the bulk path through an existence
-        // filter and the standalone bin aborts on a missing file by design;
-        // a silently empty index would be far worse than a failed startup —
-        // identical to the original streaming build.
-        let file = File::open(path).expect("cannot open cards jsonl.gz");
+        let file = File::open(path)?;
         let dec = GzDecoder::new(file);
         let mut reader = BufReader::with_capacity(1 << 20, dec);
 
@@ -93,7 +92,7 @@ impl Index {
         let mut parse_dur = Duration::ZERO;
         let mut source_bytes = 0u64;
         loop {
-            let chunk = read_chunk(&mut reader);
+            let chunk = read_chunk(&mut reader)?;
             source_bytes += chunk.bytes;
             let tp = Instant::now();
             let parsed: Vec<RawC> = chunk
@@ -167,7 +166,7 @@ impl Index {
             ix.strings.len(),
             ix.estimate_mb()
         ));
-        ix
+        Ok(ix)
     }
 
     pub fn estimate_mb(&self) -> usize {
@@ -199,32 +198,29 @@ pub(crate) fn log_line(args: std::fmt::Arguments<'_>) {
         .ok();
 }
 
-/// Read up to 2048 non-empty lines from the bulk stream.
-fn read_chunk(reader: &mut BufReader<GzDecoder<File>>) -> Chunk {
+/// Read up to 2048 non-empty lines from the bulk stream. `Err` propagates a
+/// gzip/IO read error (e.g. a truncated or corrupt download): a normal
+/// runtime failure the caller must handle, never a panic.
+fn read_chunk(reader: &mut BufReader<GzDecoder<File>>) -> std::io::Result<Chunk> {
     let mut lines = Vec::with_capacity(2048);
     let mut bytes = 0u64;
     let mut eof = false;
     for _ in 0..2048 {
         let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => {
+        match reader.read_line(&mut line)? {
+            0 => {
                 eof = true;
                 break;
             }
-            Ok(n) => {
-                bytes += n as u64;
+            n => {
+                bytes += u64::try_from(n).unwrap_or(u64::MAX);
                 if !line.trim_end().is_empty() {
                     lines.push(line);
                 }
             }
-            // INFALLIBLE: a gzip/stream error over the boot-validated bulk
-            // file is fatal by design — a silently truncated index would be
-            // far worse than an aborted startup (original panic behaviour
-            // kept verbatim).
-            Err(e) => panic!("read error: {e}"),
         }
     }
-    Chunk { lines, bytes, eof }
+    Ok(Chunk { lines, bytes, eof })
 }
 
 /// Today as YYYYMMDD (for released:>now / date>now), captured at load.

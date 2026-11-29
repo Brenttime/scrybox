@@ -1027,8 +1027,10 @@ fn is_bear(c: &Flags2Ctx<'_>) -> bool {
     let shape222 = pts
         .iter()
         .any(|(p, t, m)| p == &Some(2.0) && t == &Some(2.0) && m == &Some(2.0));
-    let creatureish = has_main(c, "creature")
-        || has_main(c, "vehicle")
+    // Derive the creature-like test from the same main-face bits that set
+    // F2_CRE_MAIN/F2_VEH_MAIN (which together cover creature, vehicle *and*
+    // spacecraft), so the two rules can never drift apart again.
+    let creatureish = main_face_type_bits(c) & (F2_CRE_MAIN | F2_VEH_MAIN) != 0
         || c.any_words.iter().any(|t| t == "creature");
     shape222 && creatureish
 }
