@@ -97,7 +97,7 @@ pub fn py_round(x: f64, nd: usize) -> f64 {
     if !x.is_finite() {
         return x;
     }
-    format!("{x:.*}", nd).parse().unwrap_or(x)
+    format!("{x:.nd$}").parse().unwrap_or(x)
 }
 
 /// Python `round(x)` → int (half-even).

@@ -13,7 +13,7 @@
 //!  3. load the candidate engine from staging (a load failure keeps the old
 //!     files and engine), swap the files in (old ones kept in `.prev/`,
 //!     rolled back on a mid-swap error) and hot-swap the engine;
-//!  4. build the client-scan index exactly like build_client_index.py
+//!  4. build the client-scan index exactly like `build_client_index.py`
 //!     (byte-identical JSON + gzip) and publish it: never smaller than the
 //!     live one, recogniser/dict must match, `manifest.json.bak-<stamp>`
 //!     backup, prune all but the live + previous index.
@@ -34,11 +34,15 @@ use crate::scan_ocr::names::{norm_name, Oracle};
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use libz_sys as z;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::io::{BufRead, Read, Write};
+use std::mem::size_of;
 use std::path::{Path, PathBuf};
+use std::ptr::addr_of_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 pub const INDEX_FILES: [&str; 5] =
@@ -48,7 +52,7 @@ pub const INDEX_FILES: [&str; 5] =
 // build_client_index.py
 // ---------------------------------------------------------------------------
 
-/// `_card_meta()` row: (frame, promo_types, full_art, len(finishes)).
+/// `_card_meta()` row: (`frame`, `promo_types`, `full_art`, len(`finishes`)).
 pub type CardMeta = HashMap<Option<String>, (Option<String>, Vec<String>, bool, usize)>;
 
 fn truthy(v: &Value) -> bool {
@@ -63,7 +67,7 @@ fn truthy(v: &Value) -> bool {
 }
 
 /// `_card_meta()` over a default-cards jsonl(.gz). Missing file → empty
-/// (the script warns and builds flags without frame/promo_types).
+/// (the script warns and builds flags without `frame`/`promo_types`).
 ///
 /// # Errors
 ///
@@ -83,14 +87,14 @@ pub fn load_card_meta(path: &Path) -> Result<CardMeta, String> {
     for line in rd.lines() {
         let line = line.map_err(|e| format!("{}: {e}", path.display()))?;
         let line = line.trim().trim_end_matches(',');
-        if !line.starts_with('{') {
+        if !line.starts_with("{") {
             continue;
         }
         let c: Value = serde_json::from_str(line).map_err(|e| format!("{}: {e}", path.display()))?;
         let null = Value::Null;
         let g = |k: &str| c.get(k).unwrap_or(&null);
         let promo: Vec<String> = match g("promo_types") {
-            Value::Array(a) => a.iter().map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect(),
+            Value::Array(a) => a.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string)).collect(),
             _ => vec![],
         };
         let finishes = match g("finishes") {
@@ -151,12 +155,16 @@ impl PrintingCols {
 }
 
 /// `_variant_flags(p)`.
-fn variant_flags(p: &PrintingCols, id: &Option<String>, meta: &CardMeta) -> i64 {
+fn variant_flags(p: &PrintingCols, id: Option<&str>, meta: &CardMeta) -> i64 {
     let fx_hit = match &p.frame_effects {
         Value::Array(a) => a.iter().any(|x| x.as_str().is_some_and(|s| VARIANT_FX.contains(&s))),
         _ => false,
     };
-    let (frame, promo, full_art, finishes) = match meta.get(id) {
+    // The meta map is keyed by owned Option<String>; building the lookup
+    // key here keeps this signature borrowed (one small alloc per row, on
+    // the id-cached path).
+    let key = id.map(str::to_string);
+    let (frame, promo, full_art, finishes) = match meta.get(&key) {
         Some((f, pr, fa, fi)) => (f.as_deref(), pr.as_slice(), *fa, *fi),
         None => (None, &[][..], false, 2),
     };
@@ -232,7 +240,8 @@ pub fn build_index_json(oracle: &Oracle, printings: &Printings, meta: &CardMeta)
                 o.push(',');
             }
             first = false;
-            o.push_str(&format!("\"{i}\":"));
+            // INFALLIBLE: writing formatted ints to a String never fails.
+            write!(&mut o, "\"{i}\":").expect("writing to a String cannot fail");
             js(&mut o, &c);
         }
     }
@@ -287,7 +296,8 @@ impl RowTable {
         }
         r.push(',');
         js(&mut r, p.num.as_deref().unwrap_or(""));
-        r.push_str(&format!(",{},{}]", released(&cols.released_at), variant_flags(&cols, &p.id, meta)));
+        // INFALLIBLE: writing formatted numbers to a String never fails.
+        write!(&mut r, ",{},{}]", released(&cols.released_at), variant_flags(&cols, p.id.as_deref(), meta)).expect("writing to a String cannot fail");
         self.pid.insert(p.id.clone(), self.rows.len());
         self.rows.push(r);
         Ok(self.rows.len() - 1)
@@ -347,91 +357,99 @@ fn unique_alias_json(printings: &Printings, table: &mut RowTable, meta: &CardMet
 /// (flate2's backend) emits a different, valid deflate stream, so this goes
 /// through libz-sys' bundled stock zlib to stay byte-identical.
 pub fn gzip_py(raw: &[u8]) -> Vec<u8> {
-    use libz_sys as z;
     let mut out: Vec<u8> = Vec::with_capacity(raw.len() / 3 + 1024);
-    // SAFETY — the invariants justifying *every* operation in the block
-    // below (one block, one joint justification; see each part below):
-    // (1) `s` is a z_stream fully initialised field-by-field (all zlib
-    // fields, `state` null until `deflateInit2_` succeeds), handed exactly
-    // once to `deflateInit2_` (return code asserted `Z_OK` before any use,
-    // so `state` is valid thereafter) and ended exactly once via
-    // `deflateEnd` on every loop exit; the `zalloc`/`zfree` we register are
-    // the libc `calloc`/`free` pair zlib documents as compatible, and zlib
-    // only frees pointers `zalloc` returned. (2) `next_in`/`avail_in`
-    // describe the live `raw` slice, borrowed immutably for the whole loop
-    // and never mutated while zlib reads it. (3) `next_out`/`avail_out`
-    // always describe unwritten spare capacity of `out` (≥ 64 KiB is
-    // reserved before every `deflate` call, and `reserve` only ever grows
-    // the buffer, keeping prior bytes and the pointer valid); `out.set_len`
-    // is only ever called with `produced`, the byte count zlib reported
-    // writing into exactly that window, so no uninitialised bytes become
-    // readable. (4) The `as` casts only convert `*const u8` to `*mut u8`
-    // for zlib's signature and `usize` lengths to the `u32` zlib struct
-    // fields for windows the loop bounds by construction.
-    // SAFETY: the numbered invariants (1)-(4) immediately above hold for
-    // this block in full — they cover init/end, the alloc pair, and every
-    // pointer, length and `set_len` operation below.
-    unsafe {
-        extern "C" fn zalloc(_: z::voidpf, items: z::uInt, size: z::uInt) -> z::voidpf {
-            // SAFETY: plain libc allocation; zlib frees the result via zfree.
-            unsafe { libc::calloc(items as usize, size as usize) }
-        }
-        extern "C" fn zfree(_: z::voidpf, p: z::voidpf) {
-            // SAFETY: zlib only passes pointers previously returned by zalloc (calloc).
-            unsafe { libc::free(p) }
-        }
-        let mut s = z::z_stream {
-            next_in: std::ptr::null_mut(),
-            avail_in: 0,
-            total_in: 0,
-            next_out: std::ptr::null_mut(),
-            avail_out: 0,
-            total_out: 0,
-            msg: std::ptr::null_mut(),
-            state: std::ptr::null_mut(),
-            zalloc,
-            zfree,
-            opaque: std::ptr::null_mut(),
-            data_type: 0,
-            adler: 0,
-            reserved: 0,
-        };
-        let rc = z::deflateInit2_(
-            &mut s,
-            9,
-            z::Z_DEFLATED,
-            31,
-            8,
-            z::Z_DEFAULT_STRATEGY,
-            z::zlibVersion(),
-            std::mem::size_of::<z::z_stream>() as i32,
-        );
-        assert_eq!(rc, z::Z_OK, "deflateInit2");
-        s.next_in = raw.as_ptr() as *mut u8;
-        s.avail_in = raw.len() as u32;
-        loop {
-            if out.capacity() - out.len() < 64 * 1024 {
-                out.reserve(1 << 20);
-            }
-            let spare = out.capacity() - out.len();
-            s.next_out = out.as_mut_ptr().add(out.len());
-            s.avail_out = spare as u32;
-            let rc = z::deflate(&mut s, z::Z_FINISH);
-            let produced = spare - s.avail_out as usize;
-            out.set_len(out.len() + produced);
-            if rc == z::Z_STREAM_END {
-                break;
-            }
-            assert!(rc == z::Z_OK || rc == z::Z_BUF_ERROR, "deflate rc {rc}");
-        }
-        z::deflateEnd(&mut s);
-    }
+    zlib_deflate_gzip(raw, &mut out);
     out
 }
 
-fn digest12(data: &[u8]) -> String {
-    let h = Sha256::digest(data);
-    h.iter().map(|b| format!("{b:02x}")).collect::<String>()[..12].to_string()
+/// The stock-zlib deflate stream `gzip_py` puts behind its header, with the
+/// exact `zlib.compress(raw, 9, wbits=31)` parameters CPython's gzip module
+/// uses. One small `unsafe` block per zlib call, each with its own SAFETY
+/// argument; the joint invariants are: `s` is a fresh field-by-field
+/// initialisation, `deflateInit2_` (asserted `Z_OK`) is the only owner of
+/// `state`, `deflateEnd` runs exactly once on every exit, the registered
+/// allocator pair is libc calloc/free, and the out window always names
+/// unwritten spare capacity of `out`.
+fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
+    let mut s = z::z_stream {
+        next_in: std::ptr::null_mut(),
+        avail_in: 0,
+        total_in: 0,
+        next_out: std::ptr::null_mut(),
+        avail_out: 0,
+        total_out: 0,
+        msg: std::ptr::null_mut(),
+        state: std::ptr::null_mut(),
+        zalloc,
+        zfree,
+        opaque: std::ptr::null_mut(),
+        data_type: 0,
+        adler: 0,
+        reserved: 0,
+    };
+    // SAFETY: `s` is a fresh z_stream with every zlib field initialised
+    // (`state` null until init succeeds); `addr_of_mut!` hands zlib the
+    // unique live borrow, and the asserted `Z_OK` return is what makes
+    // `state` valid for the deflate/deflateEnd calls that follow.
+    let rc = unsafe { z::deflateInit2_(addr_of_mut!(s), 9, z::Z_DEFLATED, 31, 8, z::Z_DEFAULT_STRATEGY, z::zlibVersion(), size_of::<z::z_stream>() as i32) };
+    assert_eq!(rc, z::Z_OK, "deflateInit2");
+    s.next_in = raw.as_ptr().cast_mut();
+    s.avail_in = raw.len() as u32;
+    loop {
+        if out.capacity() - out.len() < 64 * 1024 {
+            out.reserve(1 << 20);
+        }
+        let spare = out.capacity() - out.len();
+        // SAFETY: `reserve` only ever grows the buffer, keeping prior bytes
+        // and the base pointer valid, so `out.len()` is inside the
+        // allocation and the window it names is unwritten spare capacity.
+        s.next_out = unsafe { out.as_mut_ptr().add(out.len()) };
+        s.avail_out = spare as u32;
+        // SAFETY: `s` was initialised by the asserted deflateInit2_ above;
+        // next_in/avail_in describe the live `raw` slice, borrowed
+        // immutably for the whole loop and never mutated while zlib reads
+        // it; next_out/avail_out (just set) describe unwritten spare
+        // capacity of `out`, which zlib alone writes within.
+        let rc = unsafe { z::deflate(addr_of_mut!(s), z::Z_FINISH) };
+        let produced = spare - s.avail_out as usize;
+        // SAFETY: zlib reported writing exactly `produced` bytes into the
+        // window starting at `out.len()`, so the extended length exposes
+        // only initialised bytes.
+        unsafe { out.set_len(out.len() + produced) };
+        if rc == z::Z_STREAM_END {
+            break;
+        }
+        assert!(rc == z::Z_OK || rc == z::Z_BUF_ERROR, "deflate rc {rc}");
+    }
+    // SAFETY: `s` is a live, initialised stream and `deflateEnd` runs
+    // exactly once on every loop exit; it releases only the state zlib
+    // allocated through the documented zalloc/zfree (calloc/free) pair.
+    unsafe { z::deflateEnd(addr_of_mut!(s)) };
+}
+
+// The zlib allocator pair registered in the stream above: plain libc
+// calloc/free, the pair zlib documents as compatible (CPython's gzip links
+// stock zlib the same way).
+extern "C" fn zalloc(_: z::voidpf, items: z::uInt, size: z::uInt) -> z::voidpf {
+    // SAFETY: plain libc allocation; zlib frees the result via zfree.
+    unsafe { libc::calloc(items as usize, size as usize) }
+}
+
+extern "C" fn zfree(_: z::voidpf, p: z::voidpf) {
+    // SAFETY: zlib only passes pointers previously returned by zalloc (calloc).
+    unsafe { libc::free(p) }
+}
+
+fn digest12(bytes: &[u8]) -> String {
+    let h = Sha256::digest(bytes);
+    // Same 12 chars the full lowercase hex's [..12] yields, written
+    // directly from the first 6 digest bytes.
+    let mut hex = String::with_capacity(12);
+    for b in h.iter().take(6) {
+        // INFALLIBLE: writing formatted hex to a String never fails.
+        write!(&mut hex, "{b:02x}").expect("writing to a String cannot fail");
+    }
+    hex
 }
 
 pub fn build_client_index(oracle: &Oracle, printings: &Printings, meta: &CardMeta) -> Result<ClientIndex, String> {
@@ -473,17 +491,17 @@ pub fn manifest_json(index: &str, rec: &str, dict: &str, bytes: u64) -> String {
 }
 
 /// `_hashed(out_dir, stem, ext, data)`: drop same-stem files, write `name`.
-fn write_hashed(dir: &Path, name: &str, stem: &str, ext: &str, data: &[u8]) -> Result<(), String> {
+fn write_hashed(dir: &Path, name: &str, stem: &str, ext: &str, payload: &[u8]) -> Result<(), String> {
     for e in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
         let f = e.file_name().to_string_lossy().to_string();
         if f.starts_with(&format!("{stem}.")) && f.ends_with(ext) && f != name {
             std::fs::remove_file(e.path()).map_err(|e| e.to_string())?;
         }
     }
-    std::fs::write(dir.join(name), data).map_err(|e| e.to_string())
+    std::fs::write(dir.join(name), payload).map_err(|e| e.to_string())
 }
 
-/// build_client_index.py `main()` into `out_dir` (the CLI twin used by the
+/// `build_client_index.py` `main()` into `out_dir` (the CLI twin used by the
 /// differential): index + model + dict + manifest.json.
 pub fn write_out_dir(out_dir: &Path, idx: &ClientIndex, rec: &RecAssets, model_stem: &str) -> Result<String, String> {
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
@@ -523,7 +541,7 @@ pub fn live_client(scan_dir: &Path) -> Result<Option<(Manifest, usize, usize)>, 
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(f).read_to_end(&mut raw).map_err(|e| format!("{}: {e}", ip.display()))?;
     let ix: HashMap<String, &RawValue> = serde_json::from_slice(&raw).map_err(|e| format!("{}: {e}", ip.display()))?;
-    let len = |k: &str| ix.get(k).and_then(|r| serde_json::from_str::<Vec<&RawValue>>(r.get()).ok()).map(|v| v.len()).unwrap_or(0);
+    let len = |k: &str| ix.get(k).and_then(|r| serde_json::from_str::<Vec<&RawValue>>(r.get()).ok()).map_or(0, |v| v.len());
     Ok(Some((m, len("names"), len("printings"))))
 }
 
@@ -571,7 +589,7 @@ pub struct Report {
 }
 
 fn rm_rf(p: &Path) {
-    let _ = std::fs::remove_dir_all(p);
+    std::fs::remove_dir_all(p).ok();
 }
 
 /// Move the staged index files into `data_dir`, the current ones into
@@ -605,10 +623,10 @@ pub fn swap_files(data_dir: &Path, staging: &Path) -> Result<(), String> {
     })();
     if let Err(e) = r {
         for f in placed {
-            let _ = std::fs::remove_file(data_dir.join(f));
+            std::fs::remove_file(data_dir.join(f)).ok();
         }
         for f in moved_old {
-            let _ = std::fs::rename(prev.join(f), data_dir.join(f));
+            std::fs::rename(prev.join(f), data_dir.join(f)).ok();
         }
         return Err(format!("index swap failed, previous indexes restored: {e}"));
     }
@@ -626,6 +644,7 @@ fn fail_point(f: &str) -> Result<(), String> {
 }
 
 #[cfg(not(test))]
+#[expect(clippy::unnecessary_wraps, reason = "must mirror the cfg(test) twin's Err-carrying signature so call sites use `?` uniformly")]
 fn fail_point(_: &str) -> Result<(), String> {
     Ok(())
 }
@@ -633,15 +652,15 @@ fn fail_point(_: &str) -> Result<(), String> {
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let name = path.file_name().ok_or_else(|| format!("{}: no file name", path.display()))?;
-    let tmp = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
+    let tmp_path = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
     let r = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
+        let mut f = std::fs::File::create(&tmp_path)?;
         f.write_all(bytes)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp_path, path)
     })();
     if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        std::fs::remove_file(&tmp_path).ok();
     }
     r.map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -685,7 +704,7 @@ pub fn publish(scan_dir: &Path, idx: &ClientIndex, rec: Option<&RecAssets>, live
         }
     }
     atomic_write(&scan_dir.join(&idx.name), &idx.gz)?;
-    let size = |n: &str| std::fs::metadata(scan_dir.join(n)).map(|m| m.len()).unwrap_or(0);
+    let size = |n: &str| std::fs::metadata(scan_dir.join(n)).map_or(0, |m| m.len());
     let bytes = size(&idx.name) + size(&rec_name) + size(&dict_name);
     let mut backup = None;
     let man = scan_dir.join("manifest.json");
@@ -702,7 +721,7 @@ pub fn publish(scan_dir: &Path, idx: &ClientIndex, rec: Option<&RecAssets>, live
         for e in rd.flatten() {
             let f = e.file_name().to_string_lossy().to_string();
             if f.starts_with("scan-index.") && !keep.contains(&f) {
-                let _ = std::fs::remove_file(e.path());
+                std::fs::remove_file(e.path()).ok();
             }
         }
     }
@@ -725,22 +744,13 @@ pub fn run_blocking(cfg: &RunCfg, install: &dyn Fn(Oracle, Printings) -> Result<
 }
 
 fn run_inner(cfg: &RunCfg, staging: &Path, install: &dyn Fn(Oracle, Printings) -> Result<bool, String>) -> Result<Report, String> {
-    let before = counts(&cfg.data_dir);
-    super::jobs::build_oracle_index(&cfg.oracle_src, &staging.join("oracle_index.json"), &staging.join("oracle_index.meta.json"))
-        .map_err(|e| format!("oracle index build failed (old kept): {e}"))?;
-    super::jobs::build_printing_index(&cfg.printing_src, &staging.join("printing_index.json"), &staging.join("printing_index.meta.json"))
-        .map_err(|e| format!("printing index build failed (old kept): {e}"))?;
-    let after = counts(staging);
-    tracing::info!("scan-index refresh: sidecar titles/printings {before:?} -> {after:?}");
-    if (after.0 < before.0 || after.1 < before.1) && !cfg.force {
-        return Err(format!("REFUSED: rebuilt cardscan indexes smaller ({after:?} vs live {before:?}); old kept"));
-    }
+    let (before, after) = rebuild_sidecar(cfg, staging)?;
     let live = live_client(&cfg.scan_dir).unwrap_or_else(|e| {
         tracing::warn!("scan-index refresh: live client index unreadable ({e}); treating as absent");
         None
     });
     let client_before = live.as_ref().map(|(m, n, p)| (m.index.clone(), *n, *p));
-    let lagging = live.as_ref().map(|l| after.1 > l.2).unwrap_or(true);
+    let lagging = live.as_ref().is_none_or(|l| after.1 > l.2);
     let stale = lagging || after.0 > before.0 || after.1 > before.1;
     if !(stale || cfg.force) {
         tracing::info!("scan-index refresh: no new cards; nothing to do");
@@ -751,41 +761,66 @@ fn run_inner(cfg: &RunCfg, staging: &Path, install: &dyn Fn(Oracle, Printings) -
     let meta = load_card_meta(&cfg.printing_src)?;
     let idx = build_client_index(&oracle, &printings, &meta)?;
     swap_files(&cfg.data_dir, staging)?;
-    // Keep the bulk beside the indexes like the sidecar does (rollback to
-    // the Python sidecar sees consistent data). Best effort.
+    place_bulk(cfg);
+    let installed = install(oracle, printings);
+    if let Err(e) = &installed {
+        tracing::warn!("scan-index refresh: engine hot-swap failed ({e}); new indexes load on next start");
+    }
+    let engine_swapped = installed.unwrap_or(false);
+    let outcome = publish(&cfg.scan_dir, &idx, cfg.rec.as_ref(), live.as_ref())?;
+    log_outcome(&outcome, &live, &idx);
+    Ok(Report { outcome, before, after, client_before, client_after: Some((idx.name.clone(), idx.names, idx.printings)), engine_swapped })
+}
+
+/// Rebuild the two cardscan indexes into `staging` and enforce the
+/// never-smaller gate (a smaller rebuild is refused unless forced).
+/// Returns the (titles, printings) counts before and after.
+fn rebuild_sidecar(cfg: &RunCfg, staging: &Path) -> Result<((usize, usize), (usize, usize)), String> {
+    let before = counts(&cfg.data_dir);
+    super::jobs::build_oracle_index(&cfg.oracle_src, &staging.join("oracle_index.json"), &staging.join("oracle_index.meta.json"))
+        .map_err(|e| format!("oracle index build failed (old kept): {e}"))?;
+    super::jobs::build_printing_index(&cfg.printing_src, &staging.join("printing_index.json"), &staging.join("printing_index.meta.json"))
+        .map_err(|e| format!("printing index build failed (old kept): {e}"))?;
+    let after = counts(staging);
+    tracing::info!("scan-index refresh: sidecar titles/printings {before:?} -> {after:?}");
+    if (after.0 < before.0 || after.1 < before.1) && !cfg.force {
+        return Err(format!("REFUSED: rebuilt cardscan indexes smaller ({after:?} vs live {before:?}); old kept"));
+    }
+    Ok((before, after))
+}
+
+/// Keep the bulk beside the indexes like the sidecar does (rollback to
+/// the Python sidecar sees consistent data). Best effort.
+fn place_bulk(cfg: &RunCfg) {
     for (src, name) in [(&cfg.oracle_src, "oracle-cards.jsonl.gz"), (&cfg.printing_src, "default-cards.jsonl.gz")] {
         let dst = cfg.data_dir.join(name);
-        if src.as_path() != dst.as_path() && src.exists() {
-            let tmp = cfg.data_dir.join(format!(".{name}.nightly.tmp"));
-            // Only our own downloads move; the lsf bulk (or an override) is copied.
-            let ours = src.starts_with(cfg.data_dir.join(".nightly-bulk"));
-            let r = (if ours { std::fs::rename(src, &tmp) } else { std::fs::copy(src, &tmp).map(|_| ()) }).and_then(|_| std::fs::rename(&tmp, &dst));
-            if let Err(e) = r {
-                let _ = std::fs::remove_file(&tmp);
-                tracing::warn!("scan-index refresh: could not place {name}: {e}");
-            }
+        if src.as_path() == dst.as_path() || !src.exists() {
+            continue;
+        }
+        let tmp_path = cfg.data_dir.join(format!(".{name}.nightly.tmp"));
+        // Only our own downloads move; the lsf bulk (or an override) is copied.
+        let ours = src.starts_with(cfg.data_dir.join(".nightly-bulk"));
+        let r = (if ours { std::fs::rename(src, &tmp_path) } else { std::fs::copy(src, &tmp_path).map(|_| ()) }).and_then(|()| std::fs::rename(&tmp_path, &dst));
+        if let Err(e) = r {
+            std::fs::remove_file(&tmp_path).ok();
+            tracing::warn!("scan-index refresh: could not place {name}: {e}");
         }
     }
-    let engine_swapped = match install(oracle, printings) {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!("scan-index refresh: engine hot-swap failed ({e}); new indexes load on next start");
-            false
-        }
-    };
-    let outcome = publish(&cfg.scan_dir, &idx, cfg.rec.as_ref(), live.as_ref())?;
-    match &outcome {
+}
+
+/// Script-parity outcome logging (the PUBLISHED line / the unchanged line).
+fn log_outcome(outcome: &Outcome, live: &Option<(Manifest, usize, usize)>, idx: &ClientIndex) {
+    match outcome {
         Outcome::Published { index, backup } => tracing::info!(
             "scan-index refresh: PUBLISHED {index}: names {}->{}, printings {}->{}; rollback {}",
-            live.as_ref().map(|l| l.1).unwrap_or(0),
+            live.as_ref().map_or(0, |l| l.1),
             idx.names,
-            live.as_ref().map(|l| l.2).unwrap_or(0),
+            live.as_ref().map_or(0, |l| l.2),
             idx.printings,
             backup.as_deref().unwrap_or("(first publish)")
         ),
         _ => tracing::info!("scan-index refresh: index unchanged; live already current"),
     }
-    Ok(Report { outcome, before, after, client_before, client_after: Some((idx.name.clone(), idx.names, idx.printings)), engine_swapped })
 }
 
 // ---------------------------------------------------------------------------
@@ -818,21 +853,32 @@ pub fn schedule() -> String {
     }
 }
 
+/// Lock the status slot. It only ever holds an `Option<Value>` that is
+/// atomically replaced (never mutated in place), so a panic elsewhere
+/// cannot have left it inconsistent — carrying on across a poison is safe
+/// (same reasoning as scan_engine's `LoadPoisoned`).
+fn status_lock() -> MutexGuard<'static, Option<Value>> {
+    match STATUS.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
 /// Admin status: config + the last pass.
 pub fn status_json() -> Value {
-    let last = STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(Value::Null);
+    let last = status_lock().clone().unwrap_or(Value::Null);
     json!({"enabled": enabled(), "schedule": schedule(), "running": RUNNING.load(Ordering::SeqCst), "last": last})
 }
 
 fn set_status(v: Value) {
-    *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+    *status_lock() = Some(v);
 }
 
 fn scan_dir() -> PathBuf {
     if let Some(d) = env_nonempty("CLIENT_SCAN_DIR") {
         return PathBuf::from(d);
     }
-    env_nonempty("CV_MODEL_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/app/database/models")).join("client-scan")
+    env_nonempty("CV_MODEL_DIR").map_or_else(|| PathBuf::from("/app/database/models"), PathBuf::from).join("client-scan")
 }
 
 /// Resolve the bulk sources (download when needed) into `staging_bulk`.
@@ -848,7 +894,7 @@ async fn sources(data_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
             let part = bulk.join(format!("{file}.part"));
             crate::lsf_data::download(&c, &url, &part).await?;
             if !crate::lsf_data::gzip_ok(&part) {
-                let _ = std::fs::remove_file(&part);
+                std::fs::remove_file(&part).ok();
                 return Err(format!("{file}: truncated/corrupt download"));
             }
             let dst = bulk.join(file);
