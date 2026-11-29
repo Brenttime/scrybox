@@ -6,7 +6,7 @@
 use rusqlite::{params, Connection};
 use serde_json::{Map, Value};
 
-/// `cardCache.js` COLUMNS — the one place that knows card_cache's column list.
+/// `cardCache.js` COLUMNS — the one place that knows `card_cache`'s column list.
 /// Upsert order; `last_updated` is appended as a SQL keyword, never a bind.
 const COLUMNS: [&str; 27] = [
     "id",
@@ -85,8 +85,6 @@ fn set_clause() -> String {
 /// cardCache.js `num(v)`: `v == null || v === '' || NaN → null`, else Number.
 fn num(v: Option<&Value>) -> Option<f64> {
     match v {
-        // Bool(false) lands in the `Some(_) => None` arm below — same None.
-        None | Some(Value::Null) => None,
         Some(Value::Bool(true)) => Some(1.0),
         Some(Value::Number(n)) => n.as_f64().filter(|f| !f.is_nan()),
         Some(Value::String(s)) => {
@@ -97,7 +95,8 @@ fn num(v: Option<&Value>) -> Option<f64> {
                 t.parse::<f64>().ok().filter(|f| !f.is_nan())
             }
         }
-        Some(_) => None,
+        // null, missing, false, arrays, objects → None (Node's `== null` gate).
+        _ => None,
     }
 }
 
@@ -392,7 +391,7 @@ fn js_truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().map_or(true, |f| f != 0.0 && !f.is_nan()),
+        Some(Value::Number(n)) => n.as_f64().is_none_or(|f| f != 0.0 && !f.is_nan()),
         Some(Value::String(s)) => !s.is_empty(),
         Some(Value::Array(a)) => !a.is_empty(),
         Some(Value::Object(o)) => !o.is_empty(),
@@ -520,7 +519,6 @@ fn rows_to_maps<P: rusqlite::Params>(
                     rusqlite::types::Value::Integer(n) => Value::from(n),
                     rusqlite::types::Value::Real(f) => Value::from(f),
                     rusqlite::types::Value::Text(s) => Value::String(s),
-                    rusqlite::types::Value::Blob(_) => Value::Null,
                 },
             );
         }
