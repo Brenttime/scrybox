@@ -26,8 +26,8 @@
 use std::sync::Arc;
 
 /// The inflight half of a single-flight cache: a map from key to one compute
-/// slot, consulted on every store miss. Implemented by SearchCache,
-/// StatsCache, CollectionCache and CollQCache; the guard machinery below is
+/// slot, consulted on every store miss. Implemented by `SearchCache`,
+/// `StatsCache`, `CollectionCache` and `CollQCache`; the guard machinery below is
 /// written once against this trait.
 pub(crate) trait FlightCache {
     /// Payload of the compute slot (`OnceCell<Result<.., ..>>` per cache).
@@ -82,21 +82,26 @@ mod tests {
     use tokio::sync::OnceCell;
 
     /// Minimal stand-in exercising the guard mechanics in isolation.
+    /// The slot/registry shapes are aliased so neither spot has to spell
+    /// out the full `Mutex<HashMap<..>>` type inline.
+    type ComputeSlot = OnceCell<Result<u32, String>>;
+    type Inflight = Mutex<HashMap<String, Arc<ComputeSlot>>>;
+
     struct TestCache {
-        inflight: Mutex<HashMap<String, Arc<OnceCell<Result<u32, String>>>>>,
+        inflight: Inflight,
     }
     impl TestCache {
         fn new() -> Self {
             Self { inflight: Mutex::new(HashMap::new()) }
         }
         fn len(&self, key: &str) -> usize {
-            self.inflight.lock().unwrap().contains_key(key) as usize
+            usize::from(self.inflight.lock().unwrap().contains_key(key))
         }
     }
     impl FlightCache for TestCache {
-        type Slot = OnceCell<Result<u32, String>>;
+        type Slot = ComputeSlot;
         fn flight_slot(&self, key: &str) -> Arc<Self::Slot> {
-            self.inflight.lock().unwrap().entry(key.to_string()).or_default().clone()
+            Arc::clone(self.inflight.lock().unwrap().entry(key.to_string()).or_default())
         }
         fn flight_remove(&self, key: &str, slot: &Arc<Self::Slot>) {
             let mut e = self.inflight.lock().unwrap();
@@ -127,11 +132,12 @@ mod tests {
         // the guard's drop glue must strictly precede the asserts.
         let res = AssertUnwindSafe(async move {
             let (slot, _g) = slot_guarded(&cache2, "k");
-            let _ = slot
-                .get_or_try_init(|| async {
-                    Err::<Result<u32, String>, String>(panic!("boom"))
-                })
-                .await;
+            // The compute always panics, so this await unwinds before the
+            // init result exists; the binding only pins the future's
+            // output type for inference.
+            let init: Result<&Result<u32, String>, String> =
+                slot.get_or_try_init(|| async { panic!("boom") }).await;
+            drop(init);
         })
         .catch_unwind()
         .await;
@@ -168,7 +174,7 @@ mod tests {
     /// panic-safety and pointer-identity guarantees on the real slot types.
     /// (The panic unwinds with the guard alive rather than inside a cell
     /// init — the cell's permit release is tokio's job, tested by the
-    /// TestCache arm above where the concrete value type is known.)
+    /// `TestCache` arm above where the concrete value type is known.)
     async fn panic_safety<C: FlightCache + Default + 'static>(name: &'static str) {
         let cache = Arc::new(C::default());
         let cache2 = Arc::clone(&cache);
