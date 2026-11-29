@@ -1,37 +1,59 @@
 // Debug tool: call match_scan exactly like node_truth_parity_on_eval_corpus.
 // usage: scanmatch <img>
+use std::error::Error;
+use std::io::Write;
 use std::path::PathBuf;
-fn main() {
-    let a: Vec<String> = std::env::args().collect();
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 2 {
+        return Err("usage: scanmatch <img>".into());
+    }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-    if std::env::var("ORT_DYLIB_PATH").unwrap_or_default().is_empty() {
+    if std::env::var("ORT_DYLIB_PATH")
+        .unwrap_or_default()
+        .is_empty()
+    {
         // The old fallback into the retired Node backend's onnxruntime-node
         // node_modules is gone — point at the dylib explicitly.
-        eprintln!(
-            "scanmatch: set ORT_DYLIB_PATH to the libonnxruntime dylib \
+        return Err("scanmatch: set ORT_DYLIB_PATH to the libonnxruntime dylib \
              (e.g. $(npm root -g)/onnxruntime-node/bin/napi-v6/linux/x64/libonnxruntime.so.1)"
-        );
-        std::process::exit(1);
+            .into());
     }
     if std::env::var("CV_MODEL_DIR").unwrap_or_default().is_empty() {
         std::env::set_var("CV_MODEL_DIR", root.join("data/models"));
     }
-    if std::env::var("SCRYBOX_JPEG_LIB").unwrap_or_default().is_empty() {
+    if std::env::var("SCRYBOX_JPEG_LIB")
+        .unwrap_or_default()
+        .is_empty()
+    {
         std::env::set_var("SCRYBOX_JPEG_LIB", root.join("data/lib/libscryjpeg.so"));
     }
-    let pool = scrybox_server::db::DbPool::open(root.join("data/bindarr.db"), 2).unwrap();
-    let bytes = std::fs::read(&a[1]).unwrap();
+    let pool = scrybox_server::db::DbPool::open(root.join("data/bindarr.db"), 2)?;
+    let bytes = std::fs::read(&args[1])?;
     // Run twice on a fresh thread each: probes for per-thread MXCSR (FTZ/DAZ)
     // drift — the server answers on tokio blocking threads, the bin on main.
     for round in 0..2 {
         let out = std::thread::scope(|s| {
             s.spawn(|| {
-                scrybox_server::cvscan::match_scan(&bytes, "mtg", 8, &[], Some("English"), false, &pool)
+                scrybox_server::cvscan::match_scan(
+                    &bytes,
+                    "mtg",
+                    8,
+                    &[],
+                    Some("English"),
+                    false,
+                    &pool,
+                )
             })
             .join()
-            .unwrap()
-            .unwrap_or_else(|e| panic!("match_scan: {}", e.0))
-        });
-        println!("round {round} {}", serde_json::to_string(&out).unwrap());
+        })
+        .map_err(|_| format!("round {round}: match_scan thread panicked"))?
+        .map_err(|e| format!("round {round}: match_scan: {}", e.0))?;
+        let json = serde_json::to_string(&out)?;
+        // Parity harnesses parse these lines verbatim from stdout, so emit
+        // them raw rather than through the tracing formatter.
+        writeln!(std::io::stdout(), "round {round} {json}")?;
     }
+    Ok(())
 }

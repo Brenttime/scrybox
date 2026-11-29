@@ -3,28 +3,38 @@
 //! --example migrate-tool -- <db-path>` then dump/compare against the Node
 //! twin (bench/mig-node-baseline.cjs) on a sibling copy.
 //!
-//! Env mirrors main.rs: DEFAULT_ADMIN_PASSWORD, CV_MODEL_DIR.
+//! Env mirrors main.rs: `DEFAULT_ADMIN_PASSWORD`, `CV_MODEL_DIR`.
+
+use std::path::Path;
+use std::path::PathBuf;
 
 fn main() {
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .init();
     let Some(path) = std::env::args().nth(1) else {
-        eprintln!("usage: migrate-tool <db-path>");
+        tracing::error!("usage: migrate-tool <db-path>");
         std::process::exit(2);
     };
-    tracing_subscriber::fmt().with_max_level(tracing::Level::INFO).init();
     let opts = scrybox_server::migrations::MigOpts {
-        admin_password: std::env::var("DEFAULT_ADMIN_PASSWORD").ok().filter(|s| !s.is_empty()),
-        model_dir: std::env::var_os("CV_MODEL_DIR").map(std::path::PathBuf::from),
+        admin_password: std::env::var("DEFAULT_ADMIN_PASSWORD")
+            .ok()
+            .filter(|s| !s.is_empty()),
+        model_dir: std::env::var_os("CV_MODEL_DIR").map(PathBuf::from),
         user_art_dir: None,
     };
-    match scrybox_server::migrations::run_boot_migration(std::path::Path::new(&path), &opts) {
+    match scrybox_server::migrations::run_boot_migration(Path::new(&path), &opts) {
         Ok(rep) => {
-            println!(
+            tracing::info!(
                 "migrations ok: skipped={} seeded_admin={} removed_models={} removed_art={}",
-                rep.skipped, rep.seeded_admin, rep.removed_models, rep.removed_art
+                rep.skipped,
+                rep.seeded_admin,
+                rep.removed_models,
+                rep.removed_art
             );
         }
         Err(e) => {
-            eprintln!("migrations failed: {e}");
+            tracing::error!("migrations failed: {e}");
             std::process::exit(3);
         }
     }

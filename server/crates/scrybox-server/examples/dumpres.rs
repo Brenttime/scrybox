@@ -1,14 +1,23 @@
 // Debug tool: dump vips-twin resize raw bytes for parity vs the container's
 // sharp raw output. usage: dumpres <img> <outW> <outH> <out.raw> [width-only]
+use std::error::Error;
 use std::io::Write;
-fn main() {
-    let a: Vec<String> = std::env::args().collect();
-    let bytes = std::fs::read(&a[1]).unwrap();
-    let ow: usize = a[2].parse().unwrap();
-    let oh: usize = a[3].parse().unwrap();
-    let img = scrybox_server::cvscan::decode_rgb(&bytes).unwrap();
+
+fn main() -> Result<(), Box<dyn Error>> {
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .init();
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 5 {
+        return Err("usage: dumpres <img> <outW> <outH> <out.raw> [width-only]".into());
+    }
+    let bytes = std::fs::read(&args[1])?;
+    let ow: usize = args[2].parse()?;
+    let oh: usize = args[3].parse()?;
+    let img = scrybox_server::cvscan::decode_rgb(&bytes).map_err(|e| format!("decode_rgb: {e}"))?;
     let r = scrybox_server::cvscan::resize_fill(&img, ow, oh);
-    let mut f = std::fs::File::create(&a[4]).unwrap();
-    f.write_all(&r.px).unwrap();
-    eprintln!("{}x{} -> {}x{} ({} B)", img.w, img.h, r.w, r.h, r.px.len());
+    let mut file = std::fs::File::create(&args[4])?;
+    file.write_all(&r.px)?;
+    tracing::info!("{}x{} -> {}x{} ({} B)", img.w, img.h, r.w, r.h, r.px.len());
+    Ok(())
 }
