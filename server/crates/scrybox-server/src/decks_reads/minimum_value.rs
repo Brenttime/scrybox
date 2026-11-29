@@ -14,7 +14,10 @@ use super::js::{js_number, js_str_lt, js_to_string};
 use super::pricing::{empty_deck_minimum_value, round_cents};
 use super::rows::{chunked, rows_map, sql_card_key};
 
-fn get_deck_requirements(conn: &Connection, deck_ids: &[i64]) -> Result<Vec<Map<String, Value>>, rusqlite::Error> {
+fn get_deck_requirements(
+    conn: &Connection,
+    deck_ids: &[i64],
+) -> Result<Vec<Map<String, Value>>, rusqlite::Error> {
     let mut requirements = Vec::new();
     for ids in chunked(deck_ids, 500) {
         let placeholders = vec!["?"; ids.len()].join(", ");
@@ -71,7 +74,9 @@ pub(crate) fn get_cheapest_printings(
         );
         let params: Vec<SqlValue> = keys.iter().map(|k| SqlValue::Text(k.clone())).collect();
         for row in rows_map(conn, &sql, &params)? {
-            let Some(price) = super::pricing::cheapest_eligible_price(&row) else { continue };
+            let Some(price) = super::pricing::cheapest_eligible_price(&row) else {
+                continue;
+            };
             let key = match row.get("card_key") {
                 Some(Value::String(s)) => s.clone(),
                 _ => continue, // NULL key rows are never requested keys
@@ -86,7 +91,10 @@ pub(crate) fn get_cheapest_printings(
                 Some(cur) => {
                     price < cur.price
                         || (price.total_cmp(&cur.price) == std::cmp::Ordering::Equal
-                            && js_str_lt(&js_to_string(Some(&id)), &js_to_string(Some(&cur.card_id))))
+                            && js_str_lt(
+                                &js_to_string(Some(&id)),
+                                &js_to_string(Some(&cur.card_id)),
+                            ))
                 }
             };
             if replace {
@@ -97,7 +105,10 @@ pub(crate) fn get_cheapest_printings(
     Ok(best)
 }
 
-pub(crate) fn get_cheapest_prices(conn: &Connection, card_keys: &[String]) -> Result<HashMap<String, f64>, rusqlite::Error> {
+pub(crate) fn get_cheapest_prices(
+    conn: &Connection,
+    card_keys: &[String],
+) -> Result<HashMap<String, f64>, rusqlite::Error> {
     Ok(get_cheapest_printings(conn, card_keys)?
         .into_iter()
         .map(|(k, p)| (k, p.price))
@@ -105,7 +116,10 @@ pub(crate) fn get_cheapest_prices(conn: &Connection, card_keys: &[String]) -> Re
 }
 
 /// getDeckMinimumValues + computeMinimumValues (deck flavour).
-pub(super) fn get_deck_minimum_values(conn: &Connection, deck_ids: &[i64]) -> Result<HashMap<i64, Map<String, Value>>, rusqlite::Error> {
+pub(super) fn get_deck_minimum_values(
+    conn: &Connection,
+    deck_ids: &[i64],
+) -> Result<HashMap<i64, Map<String, Value>>, rusqlite::Error> {
     // [...new Set(deckIds.map(Number).filter(Number.isSafeInteger))]
     let mut normalized: Vec<i64> = Vec::new();
     for id in deck_ids {
@@ -113,7 +127,8 @@ pub(super) fn get_deck_minimum_values(conn: &Connection, deck_ids: &[i64]) -> Re
             normalized.push(*id);
         }
     }
-    let mut values: HashMap<i64, (f64, f64, i64)> = normalized.iter().map(|id| (*id, (0.0, 0.0, 0))).collect();
+    let mut values: HashMap<i64, (f64, f64, i64)> =
+        normalized.iter().map(|id| (*id, (0.0, 0.0, 0))).collect();
     if normalized.is_empty() {
         return Ok(HashMap::new());
     }
@@ -131,8 +146,12 @@ pub(super) fn get_deck_minimum_values(conn: &Connection, deck_ids: &[i64]) -> Re
     let cheapest = get_cheapest_prices(conn, &card_keys)?;
 
     for r in &requirements {
-        let Some(owner) = r.get("deck_id").and_then(Value::as_i64) else { continue };
-        let Some(value) = values.get_mut(&owner) else { continue };
+        let Some(owner) = r.get("deck_id").and_then(Value::as_i64) else {
+            continue;
+        };
+        let Some(value) = values.get_mut(&owner) else {
+            continue;
+        };
         let quantity = {
             let q = js_number(r.get("quantity"));
             if q.is_nan() {
@@ -144,7 +163,11 @@ pub(super) fn get_deck_minimum_values(conn: &Connection, deck_ids: &[i64]) -> Re
         if quantity <= 0.0 {
             continue;
         }
-        match r.get("card_key").and_then(Value::as_str).and_then(|k| cheapest.get(k)) {
+        match r
+            .get("card_key")
+            .and_then(Value::as_str)
+            .and_then(|k| cheapest.get(k))
+        {
             None => {
                 value.1 += quantity;
                 value.2 += 1;
@@ -270,7 +293,10 @@ fn commander_sql() -> String {
         .replace("{agent}", &word_match("agent"))
 }
 
-pub(super) fn get_deck_commanders(conn: &Connection, user_id: i64) -> Result<HashMap<i64, Map<String, Value>>, rusqlite::Error> {
+pub(super) fn get_deck_commanders(
+    conn: &Connection,
+    user_id: i64,
+) -> Result<HashMap<i64, Map<String, Value>>, rusqlite::Error> {
     let rows = rows_map(conn, &commander_sql(), &[SqlValue::Integer(user_id)])?;
     let mut out = HashMap::new();
     for r in rows {
@@ -289,7 +315,10 @@ pub(super) fn get_deck_commanders(conn: &Connection, user_id: i64) -> Result<Has
 // getDeckOwnership (utils/deckOwnership.js, verbatim SQL)
 // ---------------------------------------------------------------------------
 
-pub(super) fn get_deck_ownership(conn: &Connection, user_id: i64) -> Result<HashMap<i64, (i64, i64)>, rusqlite::Error> {
+pub(super) fn get_deck_ownership(
+    conn: &Connection,
+    user_id: i64,
+) -> Result<HashMap<i64, (i64, i64)>, rusqlite::Error> {
     let sql = format!(
         "
   WITH need AS (
@@ -326,12 +355,21 @@ pub(super) fn get_deck_ownership(conn: &Connection, user_id: i64) -> Result<Hash
         basic = crate::collection_writes::sql_is_basic_land_expr("cc"),
         key_o = sql_card_key("occ"),
     );
-    let rows = rows_map(conn, &sql, &[SqlValue::Integer(user_id), SqlValue::Integer(user_id)])?;
+    let rows = rows_map(
+        conn,
+        &sql,
+        &[SqlValue::Integer(user_id), SqlValue::Integer(user_id)],
+    )?;
     let mut out = HashMap::new();
     for r in rows {
         if let Some(id) = r.get("deck_id").and_then(Value::as_i64) {
             // Number(x) || 0
-            let num = |k: &str| r.get(k).and_then(Value::as_f64).filter(|f| f.is_finite()).unwrap_or(0.0) as i64;
+            let num = |k: &str| {
+                r.get(k)
+                    .and_then(Value::as_f64)
+                    .filter(|f| f.is_finite())
+                    .unwrap_or(0.0) as i64
+            };
             out.insert(id, (num("missing_card_types"), num("missing_copies")));
         }
     }

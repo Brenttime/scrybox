@@ -23,7 +23,11 @@ pub(crate) fn rows_map(
     params: &[SqlValue],
 ) -> Result<Vec<Map<String, Value>>, rusqlite::Error> {
     let mut stmt = conn.prepare_cached(sql)?;
-    let cols: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
+    let cols: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
@@ -57,10 +61,15 @@ pub(super) fn parse_array_col(v: Option<&Value>) -> Result<Value, serde_json::Er
     }
 }
 
-pub(crate) fn parse_card_row(row: &Map<String, Value>) -> Result<Map<String, Value>, serde_json::Error> {
+pub(crate) fn parse_card_row(
+    row: &Map<String, Value>,
+) -> Result<Map<String, Value>, serde_json::Error> {
     let mut out = apply_proxy_rarity(row.clone());
     out.insert("subtypes".into(), parse_array_col(row.get("subtypes"))?);
     out.insert("types".into(), parse_array_col(row.get("types"))?);
-    out.insert("color_identity".into(), parse_array_col(row.get("color_identity"))?);
+    out.insert(
+        "color_identity".into(),
+        parse_array_col(row.get("color_identity"))?,
+    );
     Ok(out)
 }

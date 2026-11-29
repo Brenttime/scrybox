@@ -135,14 +135,23 @@ fn maybe_query() -> String {
     )
 }
 
-pub(super) fn build_deck_detail(conn: &Connection, deck_id: &str, user_id: i64) -> Result<Vec<u8>, DetailError> {
+pub(super) fn build_deck_detail(
+    conn: &Connection,
+    deck_id: &str,
+    user_id: i64,
+) -> Result<Vec<u8>, DetailError> {
     let deck = one_row(
         conn,
         "SELECT * FROM decks WHERE id = ? AND user_id = ?",
-        &[SqlValue::Text(deck_id.to_string()), SqlValue::Integer(user_id)],
+        &[
+            SqlValue::Text(deck_id.to_string()),
+            SqlValue::Integer(user_id),
+        ],
     )
     .map_err(detail_db)?;
-    let Some(deck) = deck else { return Err(DetailError::NotFound) };
+    let Some(deck) = deck else {
+        return Err(DetailError::NotFound);
+    };
     if unresolved_count(conn, deck_id).map_err(detail_db)? > 0.0 {
         return Err(DetailError::Unresolved);
     }
@@ -150,7 +159,10 @@ pub(super) fn build_deck_detail(conn: &Connection, deck_id: &str, user_id: i64) 
     let cards_rows = rows_map(
         conn,
         &cards_query(),
-        &[SqlValue::Text(deck_id.to_string()), SqlValue::Integer(user_id)],
+        &[
+            SqlValue::Text(deck_id.to_string()),
+            SqlValue::Integer(user_id),
+        ],
     )
     .map_err(detail_db)?;
     // Show the user's own copy, not the deck list's printing.
@@ -176,13 +188,28 @@ pub(super) fn build_deck_detail(conn: &Connection, deck_id: &str, user_id: i64) 
         .and_then(|i| values.get(&i))
         .cloned()
         .unwrap_or_else(empty_deck_minimum_value);
-    for k in ["minimum_value", "minimum_value_currency", "unpriced_cards", "unpriced_card_types"] {
+    for k in [
+        "minimum_value",
+        "minimum_value_currency",
+        "unpriced_cards",
+        "unpriced_card_types",
+    ] {
         body.insert(k.into(), mins.get(k).cloned().unwrap_or(Value::Null));
     }
-    for k in ["current_printing_value", "current_unpriced_cards", "current_estimated_cards"] {
-        body.insert(k.into(), current_values.get(k).cloned().unwrap_or(Value::Null));
+    for k in [
+        "current_printing_value",
+        "current_unpriced_cards",
+        "current_estimated_cards",
+    ] {
+        body.insert(
+            k.into(),
+            current_values.get(k).cloned().unwrap_or(Value::Null),
+        );
     }
-    body.insert("cards".into(), Value::Array(formatted.into_iter().map(Value::Object).collect()));
+    body.insert(
+        "cards".into(),
+        Value::Array(formatted.into_iter().map(Value::Object).collect()),
+    );
     body.insert("maybeboard".into(), Value::Array(maybeboard));
     Ok(serde_json::to_vec(&Value::Object(body)).unwrap_or_else(|_| b"{}".to_vec()))
 }
@@ -201,7 +228,10 @@ fn collect_card_keys(cards: &[Map<String, Value>]) -> Vec<String> {
 }
 
 /// parseCardRow + the current/cheapest price twins, in Node's insert order.
-fn format_detail_card(row: &Map<String, Value>, cheapest: &HashMap<String, f64>) -> Result<Map<String, Value>, DetailError> {
+fn format_detail_card(
+    row: &Map<String, Value>,
+    cheapest: &HashMap<String, f64>,
+) -> Result<Map<String, Value>, DetailError> {
     let mut parsed = parse_card_row(row).map_err(detail_db)?;
     parsed.insert(
         "current_price".into(),
@@ -209,7 +239,11 @@ fn format_detail_card(row: &Map<String, Value>, cheapest: &HashMap<String, f64>)
     );
     parsed.insert(
         "cheapest_price".into(),
-        match row.get("card_key").and_then(Value::as_str).and_then(|k| cheapest.get(k)) {
+        match row
+            .get("card_key")
+            .and_then(Value::as_str)
+            .and_then(|k| cheapest.get(k))
+        {
             Some(p) => json_num(*p),
             None => Value::Null,
         },
@@ -219,7 +253,11 @@ fn format_detail_card(row: &Map<String, Value>, cheapest: &HashMap<String, f64>)
 
 /// Sideboard rows: parseCardRow + current_price only (Node adds no
 /// cheapest_price to the maybeboard).
-fn fetch_maybeboard(conn: &Connection, deck_id: &str, user_id: i64) -> Result<Vec<Value>, DetailError> {
+fn fetch_maybeboard(
+    conn: &Connection,
+    deck_id: &str,
+    user_id: i64,
+) -> Result<Vec<Value>, DetailError> {
     let maybe_rows = rows_map(
         conn,
         &maybe_query(),
@@ -297,11 +335,18 @@ pub(crate) fn coverage_sql() -> String {
     )
 }
 
-pub(super) fn build_deck_locations(conn: &Connection, deck_id: &str, user_id: i64) -> Result<Vec<u8>, DetailError> {
+pub(super) fn build_deck_locations(
+    conn: &Connection,
+    deck_id: &str,
+    user_id: i64,
+) -> Result<Vec<u8>, DetailError> {
     let deck = one_row(
         conn,
         "SELECT id FROM decks WHERE id = ? AND user_id = ?",
-        &[SqlValue::Text(deck_id.to_string()), SqlValue::Integer(user_id)],
+        &[
+            SqlValue::Text(deck_id.to_string()),
+            SqlValue::Integer(user_id),
+        ],
     )
     .map_err(detail_db)?;
     if deck.is_none() {
@@ -329,21 +374,28 @@ pub(super) fn build_deck_locations(conn: &Connection, deck_id: &str, user_id: i6
     // Node throws (TypeError on a null name) when the comparator is invoked
     // with a null name; a 2+ row deck with a null name always hits that in
     // practice — mirror by erroring to the route's 500.
-    if results.len() >= 2 && results.iter().any(|(_, n, _)| !matches!(n, Value::String(_))) {
+    if results.len() >= 2
+        && results
+            .iter()
+            .any(|(_, n, _)| !matches!(n, Value::String(_)))
+    {
         return Err(DetailError::Db);
     }
     let coll = root_collator();
-    results.sort_by(|a, b| {
-        match b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal) {
+    results.sort_by(
+        |a, b| match b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal) {
             std::cmp::Ordering::Equal => {
                 let an = js_to_string(Some(&a.1));
                 let bn = js_to_string(Some(&b.1));
                 coll.compare(&an, &bn)
             }
             other => other,
-        }
-    });
-    let out: Vec<Value> = results.into_iter().map(|(_, _, m)| Value::Object(m)).collect();
+        },
+    );
+    let out: Vec<Value> = results
+        .into_iter()
+        .map(|(_, _, m)| Value::Object(m))
+        .collect();
     Ok(serde_json::to_vec(&Value::Array(out)).unwrap_or_else(|_| b"[]".to_vec()))
 }
 
@@ -355,15 +407,34 @@ fn coverage_row(card: &Map<String, Value>) -> (f64, Value, Map<String, Value>) {
     let available = owned - locked;
     let missing = (required - available).max(0.0);
     let mut m = Map::new();
-    m.insert("card_id".into(), card.get("card_id").cloned().unwrap_or(Value::Null));
-    m.insert("name".into(), card.get("name").cloned().unwrap_or(Value::Null));
+    m.insert(
+        "card_id".into(),
+        card.get("card_id").cloned().unwrap_or(Value::Null),
+    );
+    m.insert(
+        "name".into(),
+        card.get("name").cloned().unwrap_or(Value::Null),
+    );
     m.insert(
         "card_name".into(),
-        js_or(card.get("printed_name"), card.get("name").unwrap_or(&Value::Null)).clone(),
+        js_or(
+            card.get("printed_name"),
+            card.get("name").unwrap_or(&Value::Null),
+        )
+        .clone(),
     );
-    m.insert("set_name".into(), card.get("set_name").cloned().unwrap_or(Value::Null));
-    m.insert("number".into(), card.get("number").cloned().unwrap_or(Value::Null));
-    m.insert("image_url".into(), card.get("image_url").cloned().unwrap_or(Value::Null));
+    m.insert(
+        "set_name".into(),
+        card.get("set_name").cloned().unwrap_or(Value::Null),
+    );
+    m.insert(
+        "number".into(),
+        card.get("number").cloned().unwrap_or(Value::Null),
+    );
+    m.insert(
+        "image_url".into(),
+        card.get("image_url").cloned().unwrap_or(Value::Null),
+    );
     m.insert("required".into(), json_num(required));
     m.insert("owned".into(), json_num(owned));
     m.insert("in_use".into(), json_num(locked));
@@ -374,9 +445,18 @@ fn coverage_row(card: &Map<String, Value>) -> (f64, Value, Map<String, Value>) {
     // (deckRules.isBasicLand over the raw driver row values).
     let probe = {
         let mut p = Map::new();
-        p.insert("name".into(), card.get("name").cloned().unwrap_or(Value::Null));
-        p.insert("supertype".into(), card.get("supertype").cloned().unwrap_or(Value::Null));
-        p.insert("subtypes".into(), card.get("subtypes").cloned().unwrap_or(Value::Null));
+        p.insert(
+            "name".into(),
+            card.get("name").cloned().unwrap_or(Value::Null),
+        );
+        p.insert(
+            "supertype".into(),
+            card.get("supertype").cloned().unwrap_or(Value::Null),
+        );
+        p.insert(
+            "subtypes".into(),
+            card.get("subtypes").cloned().unwrap_or(Value::Null),
+        );
         p
     };
     m.insert("is_basic_land".into(), Value::Bool(is_basic_land(&probe)));

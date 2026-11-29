@@ -44,16 +44,17 @@ mod rows;
 use std::sync::Arc;
 
 use axum::body::Body;
+use axum::extract::Request;
 use axum::extract::{Path, State};
+use axum::http::response::Builder;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::Response;
-use axum::extract::Request;
-use axum::http::response::Builder;
 
 use crate::auth::{bearer_token, AuthUser};
 use crate::collection::{body_etag, etag_matches, gzip_bytes, wants_encoding};
 use crate::collection_writes::{
-    internal_error, is_json_ct, json_error, node_exact, parse_body, read_parts, too_large, BodyOutcome,
+    internal_error, is_json_ct, json_error, node_exact, parse_body, read_parts, too_large,
+    BodyOutcome,
 };
 use crate::db::DbPool;
 use crate::AppState;
@@ -113,7 +114,10 @@ pub async fn handle_list(State(st): State<AppState>, req: Request) -> Response {
     })
     .await;
     let Ok(Ok((raw, hit))) = outcome else {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to retrieve decks");
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to retrieve decks",
+        );
     };
     json_read_response(
         &headers,
@@ -122,7 +126,11 @@ pub async fn handle_list(State(st): State<AppState>, req: Request) -> Response {
     )
 }
 
-pub async fn handle_detail(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_detail(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     guard_get(st, req, "decks_reads", |pool, headers, user| async move {
         let id2 = id.clone();
         let outcome = tokio::task::spawn_blocking(move || {
@@ -148,7 +156,11 @@ pub async fn handle_detail(Path(id): Path<String>, State(st): State<AppState>, r
     .await
 }
 
-pub async fn handle_locations(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_locations(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     guard_get(st, req, "decks_reads", |pool, headers, user| async move {
         let id2 = id.clone();
         let outcome = tokio::task::spawn_blocking(move || {
@@ -162,12 +174,14 @@ pub async fn handle_locations(Path(id): Path<String>, State(st): State<AppState>
         match outcome {
             Ok(Ok(raw)) => json_read_response(&headers, raw, Vec::<(String, String)>::new()),
             Ok(Err(DetailError::NotFound)) => json_error(StatusCode::NOT_FOUND, "Deck not found"),
-            Ok(Err(DetailError::Unresolved)) => {
-                json_error(StatusCode::UNPROCESSABLE_ENTITY, "Deck contains cards with missing metadata")
-            }
-            Ok(Err(DetailError::Db)) | Err(_) => {
-                json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to retrieve checkout coverage")
-            }
+            Ok(Err(DetailError::Unresolved)) => json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Deck contains cards with missing metadata",
+            ),
+            Ok(Err(DetailError::Db)) | Err(_) => json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to retrieve checkout coverage",
+            ),
         }
     })
     .await
@@ -175,7 +189,11 @@ pub async fn handle_locations(Path(id): Path<String>, State(st): State<AppState>
 
 /// Dispatcher for the /api/decks/{id} shape shared by the two decks groups.
 /// Method + kill-switch decides; anything this pair does not own proxies.
-pub async fn route_entry(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn route_entry(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     let req = head_as_get(&st, req);
     if req.method() == Method::GET && st.owns("decks_reads") {
         return handle_detail(Path(id), State(st), req).await;
@@ -251,13 +269,17 @@ where
     T: Into<String>,
 {
     let tag = body_etag(&raw);
-    let extras: Vec<(String, String)> =
-        extras.into_iter().map(|(k, v)| (k.into(), v.into())).collect();
+    let extras: Vec<(String, String)> = extras
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
     if fresh_allows_304(headers) {
         if let Some(inm) = headers.get("if-none-match").and_then(|v| v.to_str().ok()) {
             if etag_matches(Some(inm), &tag) {
                 let b = builder_with_extras(
-                    Response::builder().status(StatusCode::NOT_MODIFIED).header(header::ETAG, &tag),
+                    Response::builder()
+                        .status(StatusCode::NOT_MODIFIED)
+                        .header(header::ETAG, &tag),
                     &extras,
                 );
                 // INFALLIBLE: constant status + visible-ASCII header values (ETag/static strings); Response::builder cannot fail
@@ -265,9 +287,15 @@ where
             }
         }
     }
-    let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok());
+    let ae = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
     let use_gzip = wants_encoding(ae, "gzip", raw.len());
-    let bytes = if use_gzip { Body::from(gzip_bytes(&raw)) } else { Body::from(raw) };
+    let bytes = if use_gzip {
+        Body::from(gzip_bytes(&raw))
+    } else {
+        Body::from(raw)
+    };
     let mut resp = builder_with_extras(
         Response::builder()
             .status(StatusCode::OK)
@@ -288,7 +316,10 @@ where
 /// standalone `no-cache` directive disables the ETag 304 entirely —
 /// live-pinned vs the container's `fresh@0.5.2` (iter-27).
 pub(crate) fn fresh_allows_304(headers: &HeaderMap) -> bool {
-    match headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()) {
+    match headers
+        .get(header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+    {
         Some(cc) => !cc.split(',').any(|d| d.trim() == "no-cache"),
         None => true,
     }
@@ -326,7 +357,7 @@ mod tests {
         assert_eq!(js_number(Some(&json!("Infinity"))), f64::INFINITY);
         assert_eq!(js_number(Some(&json!([5]))), 5.0); // ToPrimitive join
         assert!(js_number(Some(&json!([1, 2]))).is_nan());
-        assert!(js_number(Some(&json!({})) ).is_nan());
+        assert!(js_number(Some(&json!({}))).is_nan());
     }
 
     #[test]
@@ -356,9 +387,15 @@ mod tests {
         .clone();
         assert_eq!(cheapest_eligible_price(&row), Some(0.4));
         assert_eq!(current_printing_price(&row), Some(0.4));
-        let eur = json!({"price_normal": 0.5, "price_currency": "eur"}).as_object().unwrap().clone();
+        let eur = json!({"price_normal": 0.5, "price_currency": "eur"})
+            .as_object()
+            .unwrap()
+            .clone();
         assert_eq!(current_printing_price(&eur), None);
-        let allnull = json!({"price_currency": "USD"}).as_object().unwrap().clone();
+        let allnull = json!({"price_currency": "USD"})
+            .as_object()
+            .unwrap()
+            .clone();
         assert_eq!(current_printing_price(&allnull), None);
     }
 
@@ -388,7 +425,8 @@ mod tests {
     fn deck_list_store_requires_revision_unchanged_across_build() {
         let dir = tempfile::tempdir().unwrap();
         let conn = Connection::open(dir.path().join("h2.db")).unwrap();
-        conn.execute_batch(include_str!("../../tests/schema_fixture.sql")).unwrap();
+        conn.execute_batch(include_str!("../../tests/schema_fixture.sql"))
+            .unwrap();
         conn.execute_batch(
             "INSERT INTO users (id, username, password_hash, role, share_token) VALUES (1,'u1','x','member','tok-h2');
              INSERT INTO decks (id, user_id, name, created_at) VALUES (101, 1, 'D', '2026-01-01 00:00:00');
@@ -405,11 +443,13 @@ mod tests {
         assert!(!hit1 && b1 == b"body-A");
         let rev1 = current_revision(&conn).unwrap().unwrap();
         assert_eq!(store.guard().get(&1), Some(&(rev1, b"body-A".to_vec())));
-        let (b2, hit2) =
-            build_deck_list_cached_with(&conn, 1, &store, |_: &Connection| -> Result<Vec<u8>, rusqlite::Error> {
-                unreachable!()
-            })
-            .unwrap();
+        let (b2, hit2) = build_deck_list_cached_with(
+            &conn,
+            1,
+            &store,
+            |_: &Connection| -> Result<Vec<u8>, rusqlite::Error> { unreachable!() },
+        )
+        .unwrap();
         assert!(hit2 && b2 == b"body-A");
 
         // 2) The race: builder bumps deck_list_revision mid-build (simulates
@@ -433,7 +473,8 @@ mod tests {
 
         // 3) After the dropped build, a clean build stores under the new revision.
         let (b4, hit4) =
-            build_deck_list_cached_with(&conn, 2, &store, |_: &Connection| Ok(b"body-C".to_vec())).unwrap();
+            build_deck_list_cached_with(&conn, 2, &store, |_: &Connection| Ok(b"body-C".to_vec()))
+                .unwrap();
         assert!(!hit4 && b4 == b"body-C");
         assert_eq!(store.guard().get(&2), Some(&(after, b"body-C".to_vec())));
     }
@@ -483,7 +524,6 @@ mod poison_m2 {
     //! REVIEW-errors-maint M2 (lane-A remainder): the deck-list body store
     //! locks through `crate::poison::LockExt`; one panic under the guard
     //! must not turn every later deck-list read into a permanent 500.
-    use super::*;
     use crate::decks_reads::cached::{build_deck_list_cached_with, current_revision};
     use crate::poison::LockExt;
     use rusqlite::Connection;
@@ -494,9 +534,12 @@ mod poison_m2 {
     fn deck_list_store_survives_a_poisoning_panic() {
         let dir = tempfile::tempdir().unwrap();
         let conn = Connection::open(dir.path().join("m2.db")).unwrap();
-        conn.execute_batch(include_str!("../../tests/schema_fixture.sql")).unwrap();
-        conn.execute_batch("INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);")
+        conn.execute_batch(include_str!("../../tests/schema_fixture.sql"))
             .unwrap();
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);",
+        )
+        .unwrap();
         let store: std::sync::Mutex<HashMap<i64, (i64, Vec<u8>)>> =
             std::sync::Mutex::new(HashMap::new());
         let poisoned = catch_unwind(AssertUnwindSafe(|| {
@@ -507,18 +550,32 @@ mod poison_m2 {
                 });
             });
         }));
-        assert!(poisoned.is_err(), "precondition: the poisoning thread must panic");
+        assert!(
+            poisoned.is_err(),
+            "precondition: the poisoning thread must panic"
+        );
         // Pre-fix (`.lock().unwrap()`) this panicked with "mutex is poisoned".
-        let (body, hit) = build_deck_list_cached_with(&conn, 1, &store, |_: &Connection| {
-            Ok(b"body-M2".to_vec())
-        })
-        .unwrap();
-        assert!(!hit && body == b"body-M2", "cold build must survive poisoning");
+        let (body, hit) =
+            build_deck_list_cached_with(&conn, 1, &store, |_: &Connection| Ok(b"body-M2".to_vec()))
+                .unwrap();
+        assert!(
+            !hit && body == b"body-M2",
+            "cold build must survive poisoning"
+        );
         let rev = current_revision(&conn).unwrap().unwrap();
-        assert_eq!(store.guard().get(&1), Some(&(rev, b"body-M2".to_vec())), "store write survives");
-        let (_, hit2) = build_deck_list_cached_with(&conn, 1, &store, |_: &Connection| -> Result<Vec<u8>, rusqlite::Error> {
-            unreachable!("second call must hit the poisoned-but-recovered store")
-        })
+        assert_eq!(
+            store.guard().get(&1),
+            Some(&(rev, b"body-M2".to_vec())),
+            "store write survives"
+        );
+        let (_, hit2) = build_deck_list_cached_with(
+            &conn,
+            1,
+            &store,
+            |_: &Connection| -> Result<Vec<u8>, rusqlite::Error> {
+                unreachable!("second call must hit the poisoned-but-recovered store")
+            },
+        )
         .unwrap();
         assert!(hit2, "cache hit must survive a poisoned store");
     }

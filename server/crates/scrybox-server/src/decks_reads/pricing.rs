@@ -6,7 +6,12 @@ use crate::collection::json_num;
 
 use super::js::{js_math_round, js_number, js_to_string};
 
-const PRICE_FIELDS: [&str; 4] = ["price_normal", "price_holofoil", "price_etched", "price_trend"];
+const PRICE_FIELDS: [&str; 4] = [
+    "price_normal",
+    "price_holofoil",
+    "price_etched",
+    "price_trend",
+];
 
 pub(super) fn cheapest_eligible_price(row: &Map<String, Value>) -> Option<f64> {
     let mut cheapest: Option<f64> = None;
@@ -57,7 +62,8 @@ pub(crate) fn deck_current_print_values(rows: &[Map<String, Value>]) -> Map<Stri
             Some(price) => {
                 let price = js_number(Some(price));
                 value += quantity * price;
-                if js_number(row.get("price_estimated")) != 0.0 && !js_number(row.get("price_estimated")).is_nan()
+                if js_number(row.get("price_estimated")) != 0.0
+                    && !js_number(row.get("price_estimated")).is_nan()
                     && price > 0.0
                 {
                     estimated_copies += quantity;

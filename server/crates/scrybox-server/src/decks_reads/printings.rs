@@ -15,13 +15,25 @@ use super::js::{js_number, js_to_string};
 use super::rows::{rows_map, sql_card_key};
 
 const PRINTING_FIELDS: [&str; 13] = [
-    "id", "printed_name", "rarity", "set_id", "set_name", "number", "image_url",
-    "price_trend", "price_normal", "price_holofoil", "price_etched", "price_currency", "price_estimated",
+    "id",
+    "printed_name",
+    "rarity",
+    "set_id",
+    "set_name",
+    "number",
+    "image_url",
+    "price_trend",
+    "price_normal",
+    "price_holofoil",
+    "price_etched",
+    "price_currency",
+    "price_estimated",
 ];
 
 pub(crate) fn root_collator() -> CollatorBorrowed<'static> {
     // INFALLIBLE: "und" is a constant, always-valid bare subtag.
-    let und = icu_locale::Locale::try_from_str("und").expect("the bare \"und\" subtag always parses");
+    let und =
+        icu_locale::Locale::try_from_str("und").expect("the bare \"und\" subtag always parses");
     // INFALLIBLE: the root locale's collator preferences need no runtime data.
     let preferences = CollatorPreferences::from_locale_strict(&und)
         .expect("the root locale's collator preferences are compiled in");
@@ -30,7 +42,10 @@ pub(crate) fn root_collator() -> CollatorBorrowed<'static> {
         .expect("root collator data is compiled in")
 }
 
-fn choose_printings(rows: &[Map<String, Value>], owned: &[Map<String, Value>]) -> HashMap<String, Value> {
+fn choose_printings(
+    rows: &[Map<String, Value>],
+    owned: &[Map<String, Value>],
+) -> HashMap<String, Value> {
     let mut by_key: HashMap<String, Vec<(Value, f64)>> = HashMap::new();
     for o in owned {
         if let Some(Value::String(k)) = o.get("card_key") {
@@ -43,8 +58,12 @@ fn choose_printings(rows: &[Map<String, Value>], owned: &[Map<String, Value>]) -
     let coll = root_collator();
     let mut picks = HashMap::new();
     for row in rows {
-        let Some(Value::String(key)) = row.get("card_key") else { continue };
-        let Some(candidates) = by_key.get(key) else { continue };
+        let Some(Value::String(key)) = row.get("card_key") else {
+            continue;
+        };
+        let Some(candidates) = by_key.get(key) else {
+            continue;
+        };
         if candidates.is_empty() {
             continue;
         }
@@ -60,7 +79,10 @@ fn choose_printings(rows: &[Map<String, Value>], owned: &[Map<String, Value>]) -
                 Some(b) => {
                     // Exact qty equality mirrors Node's (b.qty - a.qty) zero
                     // test: NaN quantities must never compare equal.
-                    #[expect(clippy::float_cmp, reason = "exact f64 equality is the JS === zero test the Node sort uses")]
+                    #[expect(
+                        clippy::float_cmp,
+                        reason = "exact f64 equality is the JS === zero test the Node sort uses"
+                    )]
                     if c.1 > b.1
                         || (c.1 == b.1
                             && coll.compare(&js_to_string(Some(&c.0)), &js_to_string(Some(&b.0)))
@@ -173,14 +195,21 @@ fn merge_printing(
         Some(Value::String(k)) => k.clone(),
         _ => return row,
     };
-    let Some(pick) = picks.get(&key) else { return row };
-    let Some(printing) = by_id.get(&js_to_string(Some(pick))) else { return row };
+    let Some(pick) = picks.get(&key) else {
+        return row;
+    };
+    let Some(printing) = by_id.get(&js_to_string(Some(pick))) else {
+        return row;
+    };
     let mut merged = row.clone();
     for f in PRINTING_FIELDS {
         if let Some(v) = printing.get(f) {
             merged.insert(f.into(), v.clone());
         }
     }
-    merged.insert("deck_list_card_id".into(), row.get("id").cloned().unwrap_or(Value::Null));
+    merged.insert(
+        "deck_list_card_id".into(),
+        row.get("id").cloned().unwrap_or(Value::Null),
+    );
     merged
 }

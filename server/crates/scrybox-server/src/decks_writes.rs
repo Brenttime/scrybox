@@ -15,10 +15,10 @@
 //! bindings, utils/cardIdentity.js) plus live byte-pinning against the
 //! :3312 container — deliberate deviations are documented on the functions.
 
+use axum::extract::Request;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
-use axum::extract::Request;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use std::sync::Arc;
@@ -26,12 +26,13 @@ use std::sync::Arc;
 use crate::auth::{authenticate_async, bearer_token};
 use crate::collection::{sqlite_value, truthy};
 use crate::collection_writes::{
-    alloc_lock, get_row_map, internal_error, is_basic_land, is_json_ct, js_falsy, js_parse_int_v, js_to_string,
-    json_error, json_response, json_to_sql_value, node_exact, parse_body, read_parts, record_price,
-    rebuild, sql_is_basic_land_expr, too_large, tr, validate_deck_addition, BodyOutcome, BODY_NORMAL,
+    alloc_lock, get_row_map, internal_error, is_basic_land, is_json_ct, js_falsy, js_parse_int_v,
+    js_to_string, json_error, json_response, json_to_sql_value, node_exact, parse_body, read_parts,
+    rebuild, record_price, sql_is_basic_land_expr, too_large, tr, validate_deck_addition,
+    BodyOutcome, WriteError, BODY_NORMAL,
 };
-use crate::decks_reads::{coverage_sql, js_number, js_trim, rows_map, sql_card_key};
 use crate::db::{DbPool, PoolConfig};
+use crate::decks_reads::{coverage_sql, js_number, js_trim, rows_map, sql_card_key};
 use crate::AppState;
 use serde_json::{json, Map, Value};
 
@@ -66,7 +67,12 @@ fn desc_or_empty(v: Option<&Value>) -> SqlValue {
     }
 }
 
-fn get_col(conn: &Connection, sql: &str, params: &[SqlValue], idx: usize) -> Result<Option<Value>, rusqlite::Error> {
+fn get_col(
+    conn: &Connection,
+    sql: &str,
+    params: &[SqlValue],
+    idx: usize,
+) -> Result<Option<Value>, rusqlite::Error> {
     let mut stmt = conn.prepare_cached(sql)?;
     let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
     match rows.next()? {
@@ -149,7 +155,10 @@ async fn put_deck(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> R
     );
     match changes {
         Ok(0) => json_error(StatusCode::NOT_FOUND, "Deck not found or unauthorized"),
-        Ok(_) => json_response(StatusCode::OK, &json!({ "message": "Deck updated successfully" })),
+        Ok(_) => json_response(
+            StatusCode::OK,
+            &json!({ "message": "Deck updated successfully" }),
+        ),
         Err(e) => {
             tracing::error!(error = ?e, "deck put failed");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update deck")
@@ -202,14 +211,20 @@ async fn delete_deck(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
     };
     if truthy(&deck) {
         rollback();
-        return json_error(StatusCode::CONFLICT, "Check this deck in before changing its cards.");
+        return json_error(
+            StatusCode::CONFLICT,
+            "Check this deck in before changing its cards.",
+        );
     }
     for sql in [
         "DELETE FROM deck_cards WHERE deck_id = ?1",
         "DELETE FROM deck_maybe_cards WHERE deck_id = ?1",
     ] {
         if conn
-            .execute(sql, rusqlite::params_from_iter([SqlValue::Text(id.to_string())].iter()))
+            .execute(
+                sql,
+                rusqlite::params_from_iter([SqlValue::Text(id.to_string())].iter()),
+            )
             .is_err()
         {
             rollback();
@@ -218,7 +233,9 @@ async fn delete_deck(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
     }
     let deleted = conn.execute(
         "DELETE FROM decks WHERE id = ?1 AND user_id = ?2",
-        rusqlite::params_from_iter([SqlValue::Text(id.to_string()), SqlValue::Integer(user_id)].iter()),
+        rusqlite::params_from_iter(
+            [SqlValue::Text(id.to_string()), SqlValue::Integer(user_id)].iter(),
+        ),
     );
     // Node throws 'Deck disappeared during deletion' (-> catch -> 500) unless
     // exactly one row went away.
@@ -230,7 +247,10 @@ async fn delete_deck(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
         rollback();
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED);
     }
-    json_response(StatusCode::OK, &json!({ "message": "Deck deleted successfully" }))
+    json_response(
+        StatusCode::OK,
+        &json!({ "message": "Deck deleted successfully" }),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -262,7 +282,10 @@ async fn delete_deck_card(pool: &Arc<DbPool>, id: &str, card_id: &str, user_id: 
         return json_error(StatusCode::NOT_FOUND, "Deck not found or unauthorized");
     };
     if truthy(&deck) {
-        return json_error(StatusCode::CONFLICT, "Check this deck in before changing its cards.");
+        return json_error(
+            StatusCode::CONFLICT,
+            "Check this deck in before changing its cards.",
+        );
     }
     let removed = conn.execute(
         "DELETE FROM deck_cards
@@ -300,9 +323,15 @@ async fn delete_deck_card(pool: &Arc<DbPool>, id: &str, card_id: &str, user_id: 
                     "The deck was checked out before the card could be removed.",
                 );
             }
-            json_response(StatusCode::OK, &json!({ "message": "Card removed from deck successfully" }))
+            json_response(
+                StatusCode::OK,
+                &json!({ "message": "Card removed from deck successfully" }),
+            )
         }
-        Ok(_) => json_response(StatusCode::OK, &json!({ "message": "Card removed from deck successfully" })),
+        Ok(_) => json_response(
+            StatusCode::OK,
+            &json!({ "message": "Card removed from deck successfully" }),
+        ),
         Err(e) => {
             tracing::error!(error = ?e, "deck card delete failed");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
@@ -315,12 +344,18 @@ async fn delete_deck_card(pool: &Arc<DbPool>, id: &str, card_id: &str, user_id: 
 // /api/decks/5/combos etc. never 405 through this router.
 // ---------------------------------------------------------------------------
 
-pub async fn handle_entry(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_entry(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     let method = req.method().clone();
     if method != Method::PUT && method != Method::DELETE {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
     if oversize && is_json_ct(&parts.headers) {
         return too_large();
@@ -359,7 +394,9 @@ pub async fn handle_card(
     if req.method() != Method::DELETE {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
     if oversize && is_json_ct(&parts.headers) {
         return too_large();
@@ -409,7 +446,9 @@ pub async fn handle_create(State(st): State<AppState>, req: Request) -> Response
     if !st.owns("decks_writes") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
     if oversize && is_json_ct(&parts.headers) {
         return too_large();
@@ -498,13 +537,15 @@ async fn create_deck(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Response
 /// Node autocommits every line, so a mid-import failure 500s with the deck
 /// (and earlier lines) already written — no rollback, matching the Node
 /// driver's half-applied state.
-fn import_decklist(conn: &Connection, new_deck_id: i64, text: &str) -> Result<(), rusqlite::Error> {
+fn import_decklist(conn: &Connection, new_deck_id: i64, text: &str) -> Result<(), WriteError> {
     for line in text.split('\n') {
         let trimmed = js_trim(line);
         if trimmed.is_empty() {
             continue;
         }
-        let Some((qty, name_part)) = decklist_line_match(trimmed) else { continue };
+        let Some((qty, name_part)) = decklist_line_match(trimmed) else {
+            continue;
+        };
         let card_name = js_trim(&name_part);
         let card = get_row_map(
             conn,
@@ -550,7 +591,11 @@ fn decklist_line_match(line: &str) -> Option<(SqlValue, String)> {
         return None;
     }
     let rest: Vec<char> = chars[p..].to_vec();
-    if rest.is_empty() || rest.iter().any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')) {
+    if rest.is_empty()
+        || rest
+            .iter()
+            .any(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}'))
+    {
         return None;
     }
     let qty = digits
@@ -564,8 +609,16 @@ fn decklist_line_match(line: &str) -> Option<(SqlValue, String)> {
 fn js_regex_ws(c: char) -> bool {
     matches!(
         c,
-        ' ' | '\t' | '\u{000b}' | '\u{000c}' | '\r' | '\n' | '\u{00a0}' | '\u{feff}'
-            | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+        ' ' | '\t'
+            | '\u{000b}'
+            | '\u{000c}'
+            | '\r'
+            | '\n'
+            | '\u{00a0}'
+            | '\u{feff}'
+            | '\u{1680}'
+            | '\u{2000}'
+            ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
     )
 }
 
@@ -594,11 +647,17 @@ enum CardHydration {
     Fetched,
 }
 
-pub async fn handle_add_card(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_add_card(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("decks_writes") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
     if oversize && is_json_ct(&parts.headers) {
         return too_large();
@@ -670,7 +729,10 @@ async fn add_card(
         Err(e) => return AddCard::Response(fail(&e)),
     };
     let Some(deck) = deck else {
-        return AddCard::Response(json_error(StatusCode::NOT_FOUND, "Deck not found or unauthorized"));
+        return AddCard::Response(json_error(
+            StatusCode::NOT_FOUND,
+            "Deck not found or unauthorized",
+        ));
     };
     if tr(deck.get("checked_out")) {
         return AddCard::Response(json_error(
@@ -749,7 +811,7 @@ fn equivalent_deck_card(
     conn: &Connection,
     card_probe: &SqlValue,
     deck_id: &str,
-) -> Result<Option<Map<String, Value>>, rusqlite::Error> {
+) -> Result<Option<Map<String, Value>>, WriteError> {
     let ek = sql_card_key("existing_cc");
     let tk = sql_card_key("target_cc");
     get_row_map(
@@ -764,7 +826,11 @@ fn equivalent_deck_card(
              ORDER BY (dc.card_id = ?3) DESC, dc.card_id
              LIMIT 1"
         ),
-        &[card_probe.clone(), SqlValue::Text(deck_id.to_string()), card_probe.clone()],
+        &[
+            card_probe.clone(),
+            SqlValue::Text(deck_id.to_string()),
+            card_probe.clone(),
+        ],
     )
 }
 
@@ -812,7 +878,13 @@ fn apply_card_quantity(
                      WHERE {ek} = {tk}
                    )"
             ),
-            rusqlite::params![eff_sql.clone(), parsed_quantity, id_sql.clone(), uid.clone(), eff_sql.clone()],
+            rusqlite::params![
+                eff_sql.clone(),
+                parsed_quantity,
+                id_sql.clone(),
+                uid.clone(),
+                eff_sql.clone()
+            ],
         )?;
         if updated == 0 {
             return Ok(CardQuantityApplied::CheckedOut);
@@ -831,7 +903,13 @@ fn apply_card_quantity(
                  AND guarded_deck.user_id = ?5
                  AND guarded_deck.checked_out = 0
              )",
-            rusqlite::params![id_sql.clone(), eff_sql.clone(), parsed_quantity, id_sql, uid],
+            rusqlite::params![
+                id_sql.clone(),
+                eff_sql.clone(),
+                parsed_quantity,
+                id_sql,
+                uid
+            ],
         )?;
         if inserted == 0 {
             return Ok(CardQuantityApplied::CheckedOut);
@@ -842,7 +920,7 @@ fn apply_card_quantity(
 
 /// recordPrice for the effective card after an add, using its cached
 /// price_trend (Node reads the cache row again — a missing row is a no-op).
-fn record_added_card_price(conn: &Connection, eff_sql: &SqlValue) -> Result<(), rusqlite::Error> {
+fn record_added_card_price(conn: &Connection, eff_sql: &SqlValue) -> Result<(), WriteError> {
     let cache_card = get_row_map(
         conn,
         "SELECT price_trend FROM card_cache WHERE id = ?1",
@@ -859,11 +937,17 @@ fn record_added_card_price(conn: &Connection, eff_sql: &SqlValue) -> Result<(), 
 // POST /api/decks/:id/register-collection — routes/decks.js:728
 // ---------------------------------------------------------------------------
 
-pub async fn handle_register(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_register(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("decks_writes") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
     if oversize && is_json_ct(&parts.headers) {
         return too_large();
@@ -961,7 +1045,11 @@ async fn register_deck(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
     // const total = inserted.reduce((s, c) => s + Number(c.quantity || 0), 0)
     let total: f64 = inserted
         .iter()
-        .map(|r| r.get("quantity").filter(|q| truthy(q)).map_or(0.0, |q| js_number(Some(q))))
+        .map(|r| {
+            r.get("quantity")
+                .filter(|q| truthy(q))
+                .map_or(0.0, |q| js_number(Some(q)))
+        })
         .sum();
     let name = js_to_string(deck.get("name"));
     json_response(
@@ -994,7 +1082,10 @@ fn register_conflict_response(conn: &Connection, id: &str, user_id: i64) -> Resp
         return json_error(StatusCode::NOT_FOUND, "Deck not found or unauthorized");
     };
     if tr(current.get("checked_out")) {
-        return json_error(StatusCode::CONFLICT, "This deck is already checked out for play.");
+        return json_error(
+            StatusCode::CONFLICT,
+            "This deck is already checked out for play.",
+        );
     }
     let source_state = match get_row_map(
         conn,
@@ -1011,7 +1102,10 @@ fn register_conflict_response(conn: &Connection, id: &str, user_id: i64) -> Resp
     };
     let ss = source_state.unwrap_or_default();
     if !tr(ss.get("card_types")) {
-        return json_error(StatusCode::BAD_REQUEST, "This deck has no cards to register.");
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "This deck has no cards to register.",
+        );
     }
     if tr(ss.get("unresolved")) {
         return json_error(
@@ -1028,10 +1122,18 @@ fn register_conflict_response(conn: &Connection, id: &str, user_id: i64) -> Resp
 /// The auxiliary price-history sweep after a successful register. Per-card
 /// recordPrice errors are console.error'd and swallowed (Node); the sweep
 /// SELECT itself is NOT guarded individually — its error 500s the request.
-fn sweep_registered_prices(conn: &Connection, inserted: &[Map<String, Value>]) -> Result<(), rusqlite::Error> {
+fn sweep_registered_prices(
+    conn: &Connection,
+    inserted: &[Map<String, Value>],
+) -> Result<(), WriteError> {
     let price_ids: Vec<SqlValue> = inserted
         .iter()
-        .map(|r| r.get("card_id").cloned().map(|v| json_to_sql_value(&v)).unwrap_or(SqlValue::Null))
+        .map(|r| {
+            r.get("card_id")
+                .cloned()
+                .map(|v| json_to_sql_value(&v))
+                .unwrap_or(SqlValue::Null)
+        })
         .collect();
     if price_ids.is_empty() {
         return Ok(());
@@ -1046,7 +1148,11 @@ fn sweep_registered_prices(conn: &Connection, inserted: &[Map<String, Value>]) -
         &price_ids,
     )?;
     for row in rows {
-        let cid = row.get("id").cloned().map(|v| json_to_sql_value(&v)).unwrap_or(SqlValue::Null);
+        let cid = row
+            .get("id")
+            .cloned()
+            .map(|v| json_to_sql_value(&v))
+            .unwrap_or(SqlValue::Null);
         let price = row.get("price_trend").cloned().unwrap_or(Value::Null);
         if let Err(e) = record_price(conn, &cid, &price) {
             tracing::error!("decks register price for {cid:?}: {e:?}");
@@ -1059,11 +1165,17 @@ fn sweep_registered_prices(conn: &Connection, inserted: &[Map<String, Value>]) -
 // PUT /api/decks/:id/checkout — routes/decks.js:837
 // ---------------------------------------------------------------------------
 
-pub async fn handle_checkout(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_checkout(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("decks_writes") || req.method() != Method::PUT {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
     if oversize && is_json_ct(&parts.headers) {
         return too_large();
@@ -1214,7 +1326,10 @@ async fn checkout_deck(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
         Err(e) => return fail(&e),
     };
     if !checked_out.is_empty() {
-        return json_response(StatusCode::OK, &json!({ "message": "Deck checked out successfully" }));
+        return json_response(
+            StatusCode::OK,
+            &json!({ "message": "Deck checked out successfully" }),
+        );
     }
     // Diagnostics + mutation run outside the lock, like Node's — this
     // checkout is taken only on the slow path, after every alloc_lock wait.
@@ -1245,7 +1360,10 @@ fn checkout_conflict_response(conn: &Connection, id: &str, user_id: i64) -> Resp
         return json_error(StatusCode::NOT_FOUND, "Deck not found or unauthorized");
     };
     if tr(deck.get("checked_out")) {
-        return json_error(StatusCode::CONFLICT, "This deck is already checked out for play.");
+        return json_error(
+            StatusCode::CONFLICT,
+            "This deck is already checked out for play.",
+        );
     }
     let source_state = match get_row_map(
         conn,
@@ -1262,7 +1380,10 @@ fn checkout_conflict_response(conn: &Connection, id: &str, user_id: i64) -> Resp
     };
     let ss = source_state.unwrap_or_default();
     if !tr(ss.get("card_types")) {
-        return json_error(StatusCode::BAD_REQUEST, "This deck has no cards to check out.");
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "This deck has no cards to check out.",
+        );
     }
     if tr(ss.get("unresolved")) {
         return json_error(
@@ -1289,7 +1410,11 @@ fn checkout_conflict_response(conn: &Connection, id: &str, user_id: i64) -> Resp
 /// Per-key ownership shortfalls (owned minus locked-elsewhere vs required),
 /// skipping basic lands, as the Node diagnostics' "Missing Nx Name
 /// (Owned: a, In Use: b)" strings.
-fn coverage_shortfall_details(conn: &Connection, id: &str, user_id: i64) -> Result<Vec<Value>, rusqlite::Error> {
+fn coverage_shortfall_details(
+    conn: &Connection,
+    id: &str,
+    user_id: i64,
+) -> Result<Vec<Value>, WriteError> {
     let cards = rows_map(
         conn,
         &coverage_sql(),
@@ -1303,9 +1428,18 @@ fn coverage_shortfall_details(conn: &Connection, id: &str, user_id: i64) -> Resu
     let mut details: Vec<Value> = Vec::new();
     for card in &cards {
         let mut probe = Map::new();
-        probe.insert("name".into(), card.get("name").cloned().unwrap_or(Value::Null));
-        probe.insert("supertype".into(), card.get("supertype").cloned().unwrap_or(Value::Null));
-        probe.insert("subtypes".into(), card.get("subtypes").cloned().unwrap_or(Value::Null));
+        probe.insert(
+            "name".into(),
+            card.get("name").cloned().unwrap_or(Value::Null),
+        );
+        probe.insert(
+            "supertype".into(),
+            card.get("supertype").cloned().unwrap_or(Value::Null),
+        );
+        probe.insert(
+            "subtypes".into(),
+            card.get("subtypes").cloned().unwrap_or(Value::Null),
+        );
         if is_basic_land(&probe) {
             continue;
         }
@@ -1336,11 +1470,17 @@ fn js_or_number(v: Option<&Value>) -> f64 {
 // PUT /api/decks/:id/return — routes/decks.js:987
 // ---------------------------------------------------------------------------
 
-pub async fn handle_return(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_return(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("decks_writes") || req.method() != Method::PUT {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
     if oversize && is_json_ct(&parts.headers) {
         return too_large();
@@ -1425,7 +1565,10 @@ mod tests {
         assert!(matches!(desc_or_empty(Some(&json!(0))), SqlValue::Text(s) if s.is_empty()));
         assert!(matches!(desc_or_empty(Some(&json!(""))), SqlValue::Text(s) if s.is_empty()));
         assert!(matches!(desc_or_empty(Some(&json!("d"))), SqlValue::Text(s) if s == "d"));
-        assert!(matches!(desc_or_empty(Some(&json!(true))), SqlValue::Integer(1)));
+        assert!(matches!(
+            desc_or_empty(Some(&json!(true))),
+            SqlValue::Integer(1)
+        ));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1443,13 +1586,20 @@ mod tests {
         let path = dir.join("t.db");
         {
             let setup = rusqlite::Connection::open(&path).unwrap();
-            setup.execute_batch(include_str!("../tests/schema_fixture.sql")).unwrap();
+            setup
+                .execute_batch(include_str!("../tests/schema_fixture.sql"))
+                .unwrap();
         }
         // Exactly one connection may be LIVE.
         let pool = Arc::new(
             DbPool::open_with(
                 &path,
-                PoolConfig { max: 1, cache_kb: 2048, mmap_kb: 0, live_max: 1 },
+                PoolConfig {
+                    max: 1,
+                    cache_kb: 2048,
+                    mmap_kb: 0,
+                    live_max: 1,
+                },
             )
             .unwrap(),
         );

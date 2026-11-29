@@ -78,7 +78,11 @@ pub(super) fn build_deck_list_cached_with(
     build: impl Fn(&Connection) -> Result<Vec<u8>, rusqlite::Error>,
 ) -> Result<(Vec<u8>, bool), rusqlite::Error> {
     // Node: `const revision = await currentRevision(conn);` before build().
-    let revision = if cache_enabled() { current_revision(conn)? } else { None };
+    let revision = if cache_enabled() {
+        current_revision(conn)?
+    } else {
+        None
+    };
     if let Some(revision) = revision {
         if let Some(hit) = store.guard().get(&user_id) {
             if hit.0 == revision {
@@ -100,7 +104,10 @@ pub(super) fn build_deck_list_cached_with(
 
 fn build_deck_list(conn: &Connection, user_id: i64) -> Result<Vec<u8>, rusqlite::Error> {
     let rows = rows_map(conn, LIST_SQL, &[SqlValue::Integer(user_id)])?;
-    let ids: Vec<i64> = rows.iter().filter_map(|r| r.get("id").and_then(Value::as_i64)).collect();
+    let ids: Vec<i64> = rows
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_i64))
+        .collect();
     let values = get_deck_minimum_values(conn, &ids)?;
     let commanders = get_deck_commanders(conn, user_id)?;
     let ownership = get_deck_ownership(conn, user_id)?;
@@ -126,18 +133,32 @@ fn enrich_deck_row(
     values: &HashMap<i64, Map<String, Value>>,
     commanders: &HashMap<i64, Map<String, Value>>,
 ) {
-    let own = id.and_then(|i| ownership.get(&i)).copied().unwrap_or((0, 0));
+    let own = id
+        .and_then(|i| ownership.get(&i))
+        .copied()
+        .unwrap_or((0, 0));
     row.insert("missing_card_types".into(), Value::from(own.0));
     row.insert("missing_copies".into(), Value::from(own.1));
-    let mins = id.and_then(|i| values.get(&i)).cloned().unwrap_or_else(empty_deck_minimum_value);
-    for k in ["minimum_value", "minimum_value_currency", "unpriced_cards", "unpriced_card_types"] {
+    let mins = id
+        .and_then(|i| values.get(&i))
+        .cloned()
+        .unwrap_or_else(empty_deck_minimum_value);
+    for k in [
+        "minimum_value",
+        "minimum_value_currency",
+        "unpriced_cards",
+        "unpriced_card_types",
+    ] {
         row.insert(k.into(), mins.get(k).cloned().unwrap_or(Value::Null));
     }
     let commander = id.and_then(|i| commanders.get(&i));
     for k in ["commander_name", "commander_image_url", "commander_card_id"] {
         row.insert(
             k.into(),
-            commander.and_then(|c| c.get(k)).cloned().unwrap_or(Value::Null),
+            commander
+                .and_then(|c| c.get(k))
+                .cloned()
+                .unwrap_or(Value::Null),
         );
     }
 }
