@@ -398,17 +398,14 @@ fn parse_npy_header(b: &[u8]) -> Result<(String, bool, Vec<usize>, usize), Strin
 /// Map a parsed `descr` onto its `NpyData`; `n` is the product of the shape.
 fn parse_npy_data(descr: &str, body: &[u8], n: usize) -> Result<NpyData, String> {
     // Exact per-member error strings are load-bearing (JS npz twin parity):
-    // they must NOT include the parse error's own message.
-    #[expect(clippy::map_err_ignore, reason = "error text must stay byte-identical to the Node twin")]
+    // they must NOT include the parse error's own message, hence the named
+    // binding that is deliberately dropped.
     if let Some(width) = descr.strip_prefix("<U") {
-        let w: usize = width.parse().map_err(|_| "bad <U width")?;
+        let w: usize = width.parse().map_err(|_parse_err| "bad <U width")?;
         return Ok(NpyData::Str(decode_utf32_fixed(body, w, n)));
     }
-    // Exact per-member error strings are load-bearing (JS npz twin parity):
-    // they must NOT include the parse error's own message.
-    #[expect(clippy::map_err_ignore, reason = "error text must stay byte-identical to the Node twin")]
     if let Some(width) = descr.strip_prefix("|S") {
-        let w: usize = width.parse().map_err(|_| "bad |S width")?;
+        let w: usize = width.parse().map_err(|_parse_err| "bad |S width")?;
         return Ok(NpyData::Str(decode_bytes_fixed(body, w, n)));
     }
     if descr == "|O" {

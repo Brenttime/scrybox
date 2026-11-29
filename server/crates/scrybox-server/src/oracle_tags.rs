@@ -520,20 +520,13 @@ pub fn import_tag_data(conn: &Connection, tag_data: &TagData, source_updated_at:
 
 /// Whether a maintenance step must honor its stored "already done" gate
 /// (the daily `oracle_tags_checked_at` gate, or the backfill completion
-/// marker). Replaces the old `force: bool` parameter; `From<bool>` keeps
-/// existing bool call sites (jobs thread, integration tests) compiling.
+/// marker). Replaces the old `force: bool` parameter.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Gating {
     /// Honor the daily gate / completion marker (normal schedule).
     Respect,
     /// Ignore the gate and (re)run the work.
     Force,
-}
-
-impl From<bool> for Gating {
-    fn from(force: bool) -> Self {
-        if force { Gating::Force } else { Gating::Respect }
-    }
 }
 
 /// Atomically make `gid` the active tag generation: clear the old flag and
@@ -566,14 +559,13 @@ pub enum TagsStatus {
 /// Node `refreshOracleTags`.
 ///
 /// `gating`: `Gating::Respect` honors the daily gate; `Gating::Force`
-/// (or `true` via `From<bool>`) always checks Scryfall.
-pub async fn refresh_oracle_tags<F: Into<Gating>>(
+/// always checks Scryfall.
+pub async fn refresh_oracle_tags(
     conn: &Connection,
     http: &BulkHttp,
     now: i64,
-    gating: F,
+    gating: Gating,
 ) -> Result<TagsStatus, String> {
-    let gating = gating.into();
     let last: i64 = conn
         .query_row("SELECT oracle_tags_checked_at FROM app_settings WHERE id = 1", [], |r| {
             r.get::<_, Option<f64>>(0)
@@ -668,15 +660,14 @@ pub struct BackfillResult {
 /// Node `backfillOracleIds`.
 ///
 /// `gating`: `Gating::Respect` skips the bulk scan once the completion
-/// marker is set; `Gating::Force` (or `true`) reruns it.
-pub async fn backfill_oracle_ids<F: Into<Gating>>(
+/// marker is set; `Gating::Force` reruns it.
+pub async fn backfill_oracle_ids(
     conn: &Connection,
     http: &BulkHttp,
     scry: &Scry,
     now: i64,
-    gating: F,
+    gating: Gating,
 ) -> Result<BackfillResult, String> {
-    let gating = gating.into();
     let done: Option<f64> = conn
         .query_row("SELECT oracle_id_backfill_completed_at FROM app_settings WHERE id = 1", [], |r| r.get(0))
         .optional()
