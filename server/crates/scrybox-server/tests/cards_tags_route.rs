@@ -2,91 +2,105 @@
 //! closure-fold shape of /oracle-tags (direct + inherited, via lists),
 //! role-tags grouping/validation, tag-stats noise filter + ranking, and the
 //! getOracleText cached/fetch legs incl. rules-text-only backfill.
-#![expect(
-    clippy::unwrap_used,
-    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
-)]
 
-use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::sync::Arc;
 
-use axum::{
-    body::Body,
-    extract::Request,
-    http::{header, StatusCode},
-    response::IntoResponse,
-    Router,
-};
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::header;
+use axum::http::HeaderMap;
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::response::Response;
+use axum::Router;
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use scrybox_server::{
-    app,
-    scryfall::{Scry, ScryEnv},
-    AppState, Config,
-};
+use scrybox_server::app;
+use scrybox_server::scryfall::Scry;
+use scrybox_server::scryfall::ScryEnv;
+use scrybox_server::AppState;
+use scrybox_server::Config;
 
 async fn spawn_fake_node() -> SocketAddr {
-    let echo = axum::routing::any(|req: Request| async move {
-        let parts = req.into_parts().0;
-        (
-            StatusCode::OK,
-            [("x-node", "1")],
-            axum::Json(json!({"pq": parts.uri.path_and_query().unwrap().as_str()})),
-        )
-    });
+    let echo = axum::routing::any(fake_node_echo);
     let health =
         axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
+    // INFALLIBLE: ephemeral loopback bind(port 0) cannot fail in CI.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind fake-node port");
+    // INFALLIBLE: a bound listener always reports a local addr.
+    let addr = l.local_addr().expect("bound listener has a local addr");
+    tokio::spawn(async move {
+        // INFALLIBLE: serving an in-memory router on a live listener has no
+        // failure mode short of an axum bug; task is detached.
+        axum::serve(l, r).await.expect("fake-node serve task");
+    });
     addr
+}
+
+async fn fake_node_echo(req: Request) -> Response {
+    let parts = req.into_parts().0;
+    // INFALLIBLE: server-side request URIs always carry path+query.
+    let pq = parts.uri.path_and_query().expect("request uri has path+query").as_str();
+    (StatusCode::OK, [("x-node", "1")], axum::Json(json!({"pq": pq}))).into_response()
 }
 
 fn seeded_db(dir: &std::path::Path, name: &str) -> Connection {
     let path = dir.join(name);
-    let conn = Connection::open(&path).unwrap();
+    // INFALLIBLE: checked-in fixture schemas + fixed seed INSERTs against a
+    // brand-new tempdir db; a failure is a fixture bug named by the expect.
+    let conn = Connection::open(&path).expect("open test sqlite db");
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS collection_snapshot (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS deck_list_revision (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
     )
-    .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
-    conn.execute_batch(include_str!("scry_schema.sql")).unwrap();
-    conn.execute_batch(include_str!("oracle_tag_schema.sql")).unwrap();
+    // INFALLIBLE: fixed snapshot-bootstrap DDL on a fresh db.
+    .expect("create snapshot tables");
+    // INFALLIBLE: checked-in schemas on a fresh db, in fixture order.
+    conn.execute_batch(include_str!("schema_fixture.sql")).expect("apply schema_fixture.sql");
+    conn.execute_batch(include_str!("scry_schema.sql")).expect("apply scry_schema.sql");
+    conn.execute_batch(include_str!("oracle_tag_schema.sql")).expect("apply oracle_tag_schema.sql");
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, api_key, share_token) VALUES (1,'u1','x','admin','tok-api','share-1');
          INSERT INTO sessions (token, user_id, expires_at) VALUES ('tok-session', 1, '2099-01-01 00:00:00');",
     )
-    .unwrap();
+    // INFALLIBLE: fixed seed INSERTs against the just-applied fixture schema.
+    .expect("seed user + session");
     conn
 }
 
-async fn router_for(db_path: std::path::PathBuf, routes: &[&str], upstream: &str) -> Router {
+/// Apply a fixed mutation to a freshly-seeded fixture db.
+fn exec(conn: &Connection, sql: &str) {
+    // INFALLIBLE: fixed statement over the just-seeded fixture schema; a
+    // failure is a fixture bug named by the expect.
+    conn.execute(sql, []).expect("apply fixed fixture mutation");
+}
+
+fn router_for(db_path: std::path::PathBuf, routes: &[&str], upstream: &str) -> Router {
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
+        // INFALLIBLE: literal loopback socket address.
+        bind: "127.0.0.1:0".parse().expect("literal bind addr"),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().copied().map(str::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
     app(AppState::new(cfg))
 }
 
-async fn router_for_scry(
-    db_path: std::path::PathBuf,
-    routes: &[&str],
-    upstream: &str,
-    scry: Scry,
-) -> Router {
+fn router_for_scry(db_path: std::path::PathBuf, routes: &[&str], upstream: &str, scry: Scry) -> Router {
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
+        // INFALLIBLE: literal loopback socket address.
+        bind: "127.0.0.1:0".parse().expect("literal bind addr"),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().copied().map(str::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -95,35 +109,70 @@ async fn router_for_scry(
     app(st)
 }
 
-fn get_router(_router: &Router, uri: &str, auth: Option<&str>) -> Request {
-    let mut b = Request::get(uri).body(Body::empty()).unwrap();
+/// One in-memory oneshot reply: status, headers, and the owned body bytes.
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    bytes: Vec<u8>,
+}
+
+impl Reply {
+    fn json(&self) -> Value {
+        // INFALLIBLE: pins call this only on routes that answer with JSON;
+        // a non-JSON body is a regression reported by the expect message.
+        serde_json::from_slice(&self.bytes).expect("response body is JSON")
+    }
+
+    fn text(&self) -> String {
+        // INFALLIBLE: every pinned body is UTF-8 JSON emitted by res.json;
+        // a non-UTF-8 body is a regression named by the expect.
+        String::from_utf8(self.bytes.clone()).expect("body is UTF-8")
+    }
+}
+
+fn build(method: &str, uri: &str, auth: Option<&str>, body: Option<&Value>) -> Request {
+    let mut b = Request::builder().method(method).uri(uri);
+    b = match body {
+        Some(j) => {
+            // INFALLIBLE: fixed literal request parts cannot fail to build.
+            b.header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(j.to_string()))
+                .expect("build json request")
+        }
+        None => {
+            // INFALLIBLE: fixed literal request parts cannot fail to build.
+            b.body(Body::empty()).expect("build empty request")
+        }
+    };
     if let Some(t) = auth {
-        b.headers_mut()
-            .insert("authorization", t.parse().unwrap());
+        // INFALLIBLE: fixed literal bearer tokens parse as header values.
+        b.headers_mut().insert("authorization", t.parse().expect("literal auth header"));
     }
     b
 }
 
-fn post_router(_router: &Router, uri: &str, auth: Option<&str>, body: Value) -> Request {
-    let mut req = Request::post(uri)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    if let Some(t) = auth {
-        req.headers_mut()
-            .insert("authorization", t.parse().unwrap());
-    }
-    req
+async fn send(router: &Router, req: Request) -> Reply {
+    // INFALLIBLE: in-memory oneshot over an owned body — no transport layer;
+    // reading an owned in-memory body cannot fail.
+    let res = router.clone().oneshot(req).await.expect("oneshot in-memory route");
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.expect("read owned body").to_vec();
+    Reply { status: res.status(), headers: res.headers().clone(), bytes }
 }
 
-async fn body_str(res: axum::response::Response) -> String {
-    String::from_utf8(
-        axum::body::to_bytes(res.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap()
+async fn get(router: &Router, uri: &str, auth: Option<&str>) -> Reply {
+    send(router, build("GET", uri, auth, None)).await
+}
+
+async fn post(router: &Router, uri: &str, auth: Option<&str>, body: &Value) -> Reply {
+    send(router, build("POST", uri, auth, Some(body))).await
+}
+
+/// String view of a pinned JSON string array (the expect message echoes the
+/// offending value's shape when a pin regresses).
+fn str_refs(v: &Value) -> Vec<&str> {
+    // INFALLIBLE: pins call this only on values their preceding asserts
+    // already proved to be arrays of strings.
+    v.as_array().expect("value is a JSON array").iter().map(|s| s.as_str().expect("array item is a string")).collect()
 }
 
 const SESS: Option<&str> = Some("Bearer tok-session");
@@ -161,7 +210,8 @@ fn seed_tag_data(conn: &Connection) {
          UPDATE card_cache SET oracle_id='oid-2' WHERE id LIKE 'mtg-bbbb%';
          UPDATE card_cache SET oracle_id='oid-3' WHERE id LIKE 'mtg-cccc%';",
     )
-    .unwrap();
+    // INFALLIBLE: fixed tag fixtures over the just-applied oracle_tag schema.
+    .expect("seed tag fixtures");
 }
 
 const C1: &str = "mtg-aaaa1111-1111-1111-1111-111111111111";
@@ -174,32 +224,20 @@ const C3: &str = "mtg-cccc3333-3333-3333-3333-333333333333";
 
 #[tokio::test]
 async fn oracle_tags_direct_inherited_and_via() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir = tempfile::tempdir().expect("create tempdir for test db");
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     drop(conn);
     let node = spawn_fake_node().await;
-    let router = router_for(
-        dir.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-    )
-    .await;
+    let router = router_for(dir.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
 
     // oid-1: direct child+parent; grand is inherited via both, deduped rows
     // grouped with via list in (anc.slug, via.slug) order.
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            &format!("/api/cards/{C1}/oracle-tags"),
-            SESS,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(res.headers()["content-type"], "application/json; charset=utf-8");
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
+    let rep = get(&router, &format!("/api/cards/{C1}/oracle-tags"), SESS).await;
+    assert_eq!(rep.status, StatusCode::OK);
+    assert_eq!(rep.headers["content-type"], "application/json; charset=utf-8");
+    let v = rep.json();
     assert_eq!(v["ready"], json!(true));
     assert_eq!(v["oracle_id"], json!("oid-1"));
     // Direct tags ordered by slug: has-land, has-rambly, land-fallback.
@@ -223,16 +261,8 @@ async fn oracle_tags_direct_inherited_and_via() {
     );
 
     // oid-2: direct child only -> parent AND grand inherited with via lists.
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            &format!("/api/cards/{C2}/oracle-tags"),
-            SESS,
-        ))
-        .await
-        .unwrap();
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
+    let rep = get(&router, &format!("/api/cards/{C2}/oracle-tags"), SESS).await;
+    let v = rep.json();
     assert_eq!(v["tags"], json!([{"slug":"has-rambly","label":"Has Rambly","description":"noise"},{"slug":"land-fallback","label":"Land Fallback","description":"desc"}]));
     assert_eq!(
         v["inherited"],
@@ -245,168 +275,77 @@ async fn oracle_tags_direct_inherited_and_via() {
 
 #[tokio::test]
 async fn oracle_tags_no_gen_no_oracle_and_fallback() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir = tempfile::tempdir().expect("create tempdir for test db");
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
-    conn.execute("UPDATE card_cache SET oracle_id=NULL WHERE id LIKE 'mtg-cccc%'", [])
-        .unwrap();
+    exec(&conn, "UPDATE card_cache SET oracle_id=NULL WHERE id LIKE 'mtg-cccc%'");
     drop(conn);
     let node = spawn_fake_node().await;
-    let router = router_for(
-        dir.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-    )
-    .await;
+    let router = router_for(dir.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
 
     // Card without oracle_id -> ready:true, nulls.
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            &format!("/api/cards/{C3}/oracle-tags"),
-            SESS,
-        ))
-        .await
-        .unwrap();
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
+    let rep = get(&router, &format!("/api/cards/{C3}/oracle-tags"), SESS).await;
+    let v = rep.json();
     assert_eq!(v, json!({"ready":true,"oracle_id":null,"tags":[],"inherited":[]}));
 
     // ?oracle_id= fallback answers for the same card (query-string decoded).
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            &format!("/api/cards/{C3}/oracle-tags?oracle_id=oid-1&x=1"),
-            SESS,
-        ))
-        .await
-        .unwrap();
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
+    let rep = get(&router, &format!("/api/cards/{C3}/oracle-tags?oracle_id=oid-1&x=1"), SESS).await;
+    let v = rep.json();
     assert_eq!(v["oracle_id"], json!("oid-1"));
-    assert_eq!(v["tags"].as_array().unwrap().len(), 3); // incl. t-noise (no filter here)
+    assert_eq!(v["tags"].as_array().map(Vec::len), Some(3)); // incl. t-noise (no filter here)
 
     // Unknown card + no fallback -> ready:true nulls (row absent === no id).
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            "/api/cards/mtg-nope/oracle-tags",
-            SESS,
-        ))
-        .await
-        .unwrap();
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
+    let rep = get(&router, "/api/cards/mtg-nope/oracle-tags", SESS).await;
+    let v = rep.json();
     assert_eq!(v, json!({"ready":true,"oracle_id":null,"tags":[],"inherited":[]}));
 
     // Inactive-only generation -> ready:false.
-    let dir2 = tempfile::tempdir().unwrap();
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir2 = tempfile::tempdir().expect("create tempdir for second test db");
     let conn2 = seeded_db(dir2.path(), "ct.db");
     seed_tag_data(&conn2);
-    conn2
-        .execute("UPDATE oracle_tag_generations SET active = 0", [])
-        .unwrap();
+    exec(&conn2, "UPDATE oracle_tag_generations SET active = 0");
     drop(conn2);
-    let router2 = router_for(
-        dir2.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-    )
-    .await;
-    let res = router2
-        .clone()
-        .oneshot(get_router(
-            &router2,
-            &format!("/api/cards/{C1}/oracle-tags"),
-            SESS,
-        ))
-        .await
-        .unwrap();
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
+    let router2 = router_for(dir2.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
+    let rep = get(&router2, &format!("/api/cards/{C1}/oracle-tags"), SESS).await;
+    let v = rep.json();
     assert_eq!(v, json!({"ready":false,"oracle_id":null,"tags":[],"inherited":[]}));
 }
 
 #[tokio::test]
 async fn oracle_tags_auth_gate_and_proxy() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir = tempfile::tempdir().expect("create tempdir for test db");
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     drop(conn);
     let node = spawn_fake_node().await;
-    let router = router_for(
-        dir.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-    )
-    .await;
+    let router = router_for(dir.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
 
     // No token -> 401, Node's exact body.
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            &format!("/api/cards/{C1}/oracle-tags"),
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        body_str(res).await,
-        "{\"error\":\"Access denied. No token provided.\"}"
-    );
+    let rep = get(&router, &format!("/api/cards/{C1}/oracle-tags"), None).await;
+    assert_eq!(rep.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(rep.text(), "{\"error\":\"Access denied. No token provided.\"}");
 
     // Bad token -> 401 invalid.
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            &format!("/api/cards/{C1}/oracle-tags"),
-            Some("Bearer nope"),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let rep = get(&router, &format!("/api/cards/{C1}/oracle-tags"), Some("Bearer nope")).await;
+    assert_eq!(rep.status, StatusCode::UNAUTHORIZED);
 
     // API keys answer GETs (authenticateToken parity).
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            &format!("/api/cards/{C1}/oracle-tags"),
-            Some("Bearer tok-api"),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    let rep = get(&router, &format!("/api/cards/{C1}/oracle-tags"), Some("Bearer tok-api")).await;
+    assert_eq!(rep.status, StatusCode::OK);
 
     // GET on the POST-only paths is NOT ours -> proxied untouched.
-    let res = router
-        .clone()
-        .oneshot(get_router(&router, "/api/cards/role-tags", SESS))
-        .await
-        .unwrap();
-    assert_eq!(res.headers()["x-node"], "1");
-    let res = router
-        .clone()
-        .oneshot(get_router(&router, "/api/cards/tag-stats", SESS))
-        .await
-        .unwrap();
-    assert_eq!(res.headers()["x-node"], "1");
+    let rep = get(&router, "/api/cards/role-tags", SESS).await;
+    assert_eq!(rep.headers["x-node"], "1");
+    let rep = get(&router, "/api/cards/tag-stats", SESS).await;
+    assert_eq!(rep.headers["x-node"], "1");
 
     // Kill switch: group not owned -> every path (incl. ours) proxies.
-    let off = router_for(
-        dir.path().join("ct.db"),
-        &[],
-        &format!("http://{node}"),
-    )
-    .await;
-    let res = off
-        .clone()
-        .oneshot(get_router(&off, &format!("/api/cards/{C1}/oracle-tags"), SESS))
-        .await
-        .unwrap();
-    assert_eq!(res.headers()["x-node"], "1");
+    let off = router_for(dir.path().join("ct.db"), &[], &format!("http://{node}"));
+    let rep = get(&off, &format!("/api/cards/{C1}/oracle-tags"), SESS).await;
+    assert_eq!(rep.headers["x-node"], "1");
 }
 
 // ---------------------------------------------------------------------------
@@ -415,38 +354,32 @@ async fn oracle_tags_auth_gate_and_proxy() {
 
 #[tokio::test]
 async fn role_tags_groups_by_card() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir = tempfile::tempdir().expect("create tempdir for test db");
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     drop(conn);
     let node = spawn_fake_node().await;
-    let router = router_for(
-        dir.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
+    let router = router_for(dir.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
+
+    let rep = post(
+        &router,
+        "/api/cards/role-tags",
+        SESS,
+        &json!({"ids":[C1,C2,C1,C3,7,"  "],"slugs":["land-type","land-fallback","land-type"]}),
     )
     .await;
-
-    let res = router
-        .clone()
-        .oneshot(post_router(
-            &router,
-            "/api/cards/role-tags",
-            SESS,
-            json!({"ids":[C1,C2,C1,C3,7,"  "],"slugs":["land-type","land-fallback","land-type"]}),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(rep.status, StatusCode::OK);
     // c1 carries both slugs (direct parent/child + inherited grand);
     // c2 carries both too (child direct, parent+grand inherited);
     // c3 (pun-solo only) has neither -> absent from the map entirely.
     // Distinct rows come in card_cache id order (cc.id drives the plan).
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
+    let v = rep.json();
     assert_eq!(v["ready"], json!(true));
-    let tags = v["tags"].as_object().unwrap();
-    let c1: Vec<&str> = tags[C1].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
-    let c2: Vec<&str> = tags[C2].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
+    // INFALLIBLE: the ready:true assert above pins the grouped-map reply.
+    let tags = v["tags"].as_object().expect("tags is a JSON object");
+    let c1 = str_refs(&tags[C1]);
+    let c2 = str_refs(&tags[C2]);
     assert!(c1.contains(&"land-type") && c1.contains(&"land-fallback"), "{c1:?}");
     assert!(c2.contains(&"land-type") && c2.contains(&"land-fallback"), "{c2:?}");
     assert!(!tags.contains_key(C3));
@@ -454,26 +387,21 @@ async fn role_tags_groups_by_card() {
 
 #[tokio::test]
 async fn role_tags_validation_and_ready_false() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir = tempfile::tempdir().expect("create tempdir for test db");
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     drop(conn);
     let node = spawn_fake_node().await;
-    let router = router_for(
-        dir.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-    )
-    .await;
+    let router = router_for(dir.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
 
     let bad = |body: Value| {
         let router = router.clone();
         async move {
-            let req = post_router(&router, "/api/cards/role-tags", SESS, body);
-            let res = router.oneshot(req).await.unwrap();
-            assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+            let rep = post(&router, "/api/cards/role-tags", SESS, &body).await;
+            assert_eq!(rep.status, StatusCode::BAD_REQUEST);
             assert_eq!(
-                body_str(res).await,
+                rep.text(),
                 "{\"error\":\"ids (1-1000) and slugs (1-100) are required\"}"
             );
         }
@@ -489,80 +417,34 @@ async fn role_tags_validation_and_ready_false() {
     // route body (server.js:430): a bad-shape request without a token
     // answers 401, not 400. (Parse failures still outrank auth — that is the
     // express.json middleware ahead of the gate, covered by the Invalid arm.)
-    let res = router
-        .clone()
-        .oneshot(post_router(
-            &router,
-            "/api/cards/role-tags",
-            None,
-            json!({"ids":[],"slugs":[]}),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        body_str(res).await,
-        "{\"error\":\"Access denied. No token provided.\"}"
-    );
+    let rep = post(&router, "/api/cards/role-tags", None, &json!({"ids":[],"slugs":[]})).await;
+    assert_eq!(rep.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(rep.text(), "{\"error\":\"Access denied. No token provided.\"}");
 
     // Valid shape, no token -> 401.
-    let res = router
-        .clone()
-        .oneshot(post_router(
-            &router,
-            "/api/cards/role-tags",
-            None,
-            json!({"ids":[C1],"slugs":["land-type"]}),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        body_str(res).await,
-        "{\"error\":\"Access denied. No token provided.\"}"
-    );
+    let rep = post(&router, "/api/cards/role-tags", None, &json!({"ids":[C1],"slugs":["land-type"]})).await;
+    assert_eq!(rep.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(rep.text(), "{\"error\":\"Access denied. No token provided.\"}");
 
     // API keys are GET-only: middleware/auth.js answers 403 with its own
     // message (NOT the 401 a bad token gets).
-    let res = router
-        .clone()
-        .oneshot(post_router(
-            &router,
-            "/api/cards/role-tags",
-            Some("Bearer tok-api"),
-            json!({"ids":[C1],"slugs":["land-type"]}),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let rep = post(&router, "/api/cards/role-tags", Some("Bearer tok-api"), &json!({"ids":[C1],"slugs":["land-type"]})).await;
+    assert_eq!(rep.status, StatusCode::FORBIDDEN);
     assert_eq!(
-        body_str(res).await,
+        rep.text(),
         "{\"error\":\"API keys are read-only. Use a login session for this request.\"}"
     );
 
     // No active generation -> {ready:false, tags:{}}.
-    let dir2 = tempfile::tempdir().unwrap();
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir2 = tempfile::tempdir().expect("create tempdir for second test db");
     let conn2 = seeded_db(dir2.path(), "ct.db");
     seed_tag_data(&conn2);
-    conn2.execute("DELETE FROM oracle_tag_generations", []).unwrap();
+    exec(&conn2, "DELETE FROM oracle_tag_generations");
     drop(conn2);
-    let router2 = router_for(
-        dir2.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-    )
-    .await;
-    let res = router2
-        .clone()
-        .oneshot(post_router(
-            &router2,
-            "/api/cards/role-tags",
-            SESS,
-            json!({"ids":[C1],"slugs":["land-type"]}),
-        ))
-        .await
-        .unwrap();
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
+    let router2 = router_for(dir2.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
+    let rep = post(&router2, "/api/cards/role-tags", SESS, &json!({"ids":[C1],"slugs":["land-type"]})).await;
+    let v = rep.json();
     assert_eq!(v, json!({"ready":false,"tags":{}}));
 }
 
@@ -572,118 +454,66 @@ async fn role_tags_validation_and_ready_false() {
 
 #[tokio::test]
 async fn tag_stats_filters_ranks_and_caps() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir = tempfile::tempdir().expect("create tempdir for test db");
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     drop(conn);
     let node = spawn_fake_node().await;
-    let router = router_for(
-        dir.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-    )
-    .await;
+    let router = router_for(dir.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
 
     // c1+c2 share has-land (noise: has-) and land-fallback (direct on both);
     // land-type (grand) is inherited for both; has-rambly noise; pun-solo
     // only c3 (<2 cards). Expected: land-fallback and land-type, both 2
     // cards, slug-ordered tie-break; noise dropped.
-    let res = router
-        .clone()
-        .oneshot(post_router(
-            &router,
-            "/api/cards/tag-stats",
-            SESS,
-            json!({"ids":[C1,C2,C3]}),
-        ))
-        .await
-        .unwrap();
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
+    let rep = post(&router, "/api/cards/tag-stats", SESS, &json!({"ids":[C1,C2,C3]})).await;
+    let v = rep.json();
     assert_eq!(v["ready"], json!(true));
-    let tags = v["tags"].as_array().unwrap();
-    let slugs: Vec<&str> = tags.iter().map(|t| t["slug"].as_str().unwrap()).collect();
+    // INFALLIBLE: the ready:true assert above pins the array reply shape.
+    let tags = v["tags"].as_array().expect("tags is a JSON array");
+    // INFALLIBLE: emitted tag rows always carry string slugs.
+    let slugs: Vec<&str> = tags.iter().map(|t| t["slug"].as_str().expect("slug is a string")).collect();
     assert_eq!(slugs, vec!["land-fallback", "land-type"]);
     assert_eq!(tags[0]["label"], json!("Land Fallback"));
-    assert_eq!(tags[0]["cards"].as_array().unwrap().len(), 2);
+    assert_eq!(tags[0]["cards"].as_array().map(Vec::len), Some(2));
 
     // Single card -> every tag under the >=2 bar.
-    let res = router
-        .clone()
-        .oneshot(post_router(
-            &router,
-            "/api/cards/tag-stats",
-            SESS,
-            json!({"ids":[C1]}),
-        ))
-        .await
-        .unwrap();
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
+    let rep = post(&router, "/api/cards/tag-stats", SESS, &json!({"ids":[C1]})).await;
+    let v = rep.json();
     assert_eq!(v["tags"], json!([]));
 
     // Validation + auth ordering mirrors role-tags: the global /api gate
     // answers 401 before the route's 400 shape check.
-    let res = router
-        .clone()
-        .oneshot(post_router(
-            &router,
-            "/api/cards/tag-stats",
-            None,
-            json!({"ids":[]}),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        body_str(res).await,
-        "{\"error\":\"Access denied. No token provided.\"}"
-    );
-    let res = router
-        .clone()
-        .oneshot(post_router(
-            &router,
-            "/api/cards/tag-stats",
-            None,
-            json!({"ids":[C1]}),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let rep = post(&router, "/api/cards/tag-stats", None, &json!({"ids":[]})).await;
+    assert_eq!(rep.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(rep.text(), "{\"error\":\"Access denied. No token provided.\"}");
+    let rep = post(&router, "/api/cards/tag-stats", None, &json!({"ids":[C1]})).await;
+    assert_eq!(rep.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
 async fn tag_stats_null_label_falls_back_to_slug() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir = tempfile::tempdir().expect("create tempdir for test db");
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     // A shared, non-noise tag with NULL label: only land-type has NULL label
     // already; assert its emitted label equals its slug ('Land Type' set, so
     // null out the other shared tag instead).
-    conn.execute(
-        "UPDATE oracle_tags SET label = NULL WHERE slug = 'land-fallback'",
-        [],
-    )
-    .unwrap();
+    exec(&conn, "UPDATE oracle_tags SET label = NULL WHERE slug = 'land-fallback'");
     drop(conn);
     let node = spawn_fake_node().await;
-    let router = router_for(
-        dir.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-    )
-    .await;
-    let res = router
-        .clone()
-        .oneshot(post_router(
-            &router,
-            "/api/cards/tag-stats",
-            SESS,
-            json!({"ids":[C1,C2]}),
-        ))
-        .await
-        .unwrap();
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
-    let tags = v["tags"].as_array().unwrap();
-    let lf = tags.iter().find(|t| t["slug"] == json!("land-fallback")).unwrap();
+    let router = router_for(dir.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
+    let rep = post(&router, "/api/cards/tag-stats", SESS, &json!({"ids":[C1,C2]})).await;
+    let v = rep.json();
+    // INFALLIBLE: the route always answers tag-stats with an array body.
+    let tags = v["tags"].as_array().expect("tags is a JSON array");
+    assert!(
+        tags.iter().any(|t| t["slug"] == json!("land-fallback")),
+        "land-fallback tag missing: {tags:?}"
+    );
+    // INFALLIBLE: presence asserted just above.
+    let lf = tags.iter().find(|t| t["slug"] == json!("land-fallback")).expect("land-fallback tag present");
     assert_eq!(lf["label"], json!("land-fallback"), "label || slug parity");
 }
 
@@ -693,90 +523,60 @@ async fn tag_stats_null_label_falls_back_to_slug() {
 
 #[tokio::test]
 async fn oracle_cached_row_paths() {
-    let dir = tempfile::tempdir().unwrap();
-    let conn = seeded_db(dir.path(), "ct.db");
-    conn.execute(
-        "INSERT INTO card_cache (id, name, oracle_text, oracle_faces) VALUES
-         ('mtg-dddd4444-4444-4444-4444-444444444444','Texted','hello world','[{\"name\":\"A\",\"mana_cost\":\"\",\"type_line\":\"T\",\"oracle_text\":\"x\"}]'),
-         ('mtg-eeee5555-5555-5555-5555-555555555555','BrokenFaces','text','{not json'),
-         ('mtg-ffff6666-6666-6666-6666-666666666666','NullText',NULL,NULL)",
-        [],
-    )
-    .unwrap();
-    // A non-mtg id row (local/custom card): never fetches.
-    conn.execute(
-        "INSERT INTO card_cache (id, name, oracle_text) VALUES ('custom-1','Custom',NULL)",
-        [],
-    )
-    .unwrap();
-    drop(conn);
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    seed_oracle_rows(dir.path());
     let node = spawn_fake_node().await;
-    let router = router_for(
-        dir.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-    )
-    .await;
+    let router = router_for(dir.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
 
     // Cached text + faces passthrough (parsed JSON), byte-exact key order.
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            "/api/cards/mtg-dddd4444-4444-4444-4444-444444444444/oracle",
-            SESS,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    let rep = get(&router, "/api/cards/mtg-dddd4444-4444-4444-4444-444444444444/oracle", SESS).await;
+    assert_eq!(rep.status, StatusCode::OK);
     assert_eq!(
-        body_str(res).await,
+        rep.text(),
         "{\"oracle_text\":\"hello world\",\"faces\":[{\"name\":\"A\",\"mana_cost\":\"\",\"type_line\":\"T\",\"oracle_text\":\"x\"}]}"
     );
 
     // Unparseable faces JSON -> faces null (Node try/catch).
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            "/api/cards/mtg-eeee5555-5555-5555-5555-555555555555/oracle",
-            SESS,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        body_str(res).await,
-        "{\"oracle_text\":\"text\",\"faces\":null}"
+    let rep = get(&router, "/api/cards/mtg-eeee5555-5555-5555-5555-555555555555/oracle", SESS).await;
+    assert_eq!(rep.text(), "{\"oracle_text\":\"text\",\"faces\":null}");
+}
+
+/// Seed the /oracle cached-row fixtures into a fresh tempdir db.
+fn seed_oracle_rows(dir: &std::path::Path) {
+    let conn = seeded_db(dir, "ct.db");
+    exec(
+        &conn,
+        "INSERT INTO card_cache (id, name, oracle_text, oracle_faces) VALUES
+         ('mtg-dddd4444-4444-4444-4444-444444444444','Texted','hello world','[{\"name\":\"A\",\"mana_cost\":\"\",\"type_line\":\"T\",\"oracle_text\":\"x\"}]'),
+         ('mtg-eeee5555-5555-5555-5555-555555555555','BrokenFaces','text','{not json'),
+         ('mtg-ffff6666-6666-6666-6666-666666666666','NullText',NULL,NULL)",
     );
+    // A non-mtg id row (local/custom card): never fetches.
+    exec(&conn, "INSERT INTO card_cache (id, name, oracle_text) VALUES ('custom-1','Custom',NULL)");
+    drop(conn);
+}
 
-    // Null-text mtg row would fetch; but here verify non-mtg row answers the
-    // empty shape without touching the wire, and unknown ids 404.
-    let res = router
-        .clone()
-        .oneshot(get_router(&router, "/api/cards/custom-1/oracle", SESS))
-        .await
-        .unwrap();
-    assert_eq!(body_str(res).await, "{\"oracle_text\":\"\",\"faces\":null}");
+#[tokio::test]
+async fn oracle_empty_shape_404_and_auth_gate() {
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    seed_oracle_rows(dir.path());
+    let node = spawn_fake_node().await;
+    let router = router_for(dir.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
 
-    let res = router
-        .clone()
-        .oneshot(get_router(&router, "/api/cards/custom-missing/oracle", SESS))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_str(res).await, "{\"error\":\"Card not found\"}");
+    // Non-mtg row answers the empty shape without touching the wire, and
+    // unknown ids 404.
+    let rep = get(&router, "/api/cards/custom-1/oracle", SESS).await;
+    assert_eq!(rep.text(), "{\"oracle_text\":\"\",\"faces\":null}");
+
+    let rep = get(&router, "/api/cards/custom-missing/oracle", SESS).await;
+    assert_eq!(rep.status, StatusCode::NOT_FOUND);
+    assert_eq!(rep.text(), "{\"error\":\"Card not found\"}");
 
     // Auth gate.
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            "/api/cards/mtg-dddd4444-4444-4444-4444-444444444444/oracle",
-            None,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let rep = get(&router, "/api/cards/mtg-dddd4444-4444-4444-4444-444444444444/oracle", None).await;
+    assert_eq!(rep.status, StatusCode::UNAUTHORIZED);
 }
 
 struct FetchMock {
@@ -784,46 +584,73 @@ struct FetchMock {
     hits: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
+async fn card_mock_reply(
+    hits: Arc<std::sync::Mutex<Vec<String>>>,
+    st: Arc<std::sync::Mutex<Option<u16>>>,
+    cd: Arc<std::sync::Mutex<Option<Value>>>,
+    req: Request,
+) -> Response {
+    let path = req.uri().path().to_string();
+    // INFALLIBLE: the mock only pushes/clones plain data under these locks,
+    // so no panic can occur while a guard is live and they are never
+    // poisoned.
+    hits.lock().expect("mock hits mutex never poisoned").push(format!("{} {path}", req.method()));
+    // INFALLIBLE: same lock discipline as the hits lock above.
+    let code = st.lock().expect("mock status mutex never poisoned").unwrap_or(200);
+    // INFALLIBLE: same lock discipline as the hits lock above.
+    let body = cd.lock().expect("mock card mutex never poisoned").clone();
+    // INFALLIBLE: the pins pass 200/404/500 (or None -> 200) as mock codes.
+    let status = StatusCode::from_u16(code).expect("pinned mock status is a valid http code");
+    match body {
+        Some(j) => (status, axum::Json(j)).into_response(),
+        None => (status, axum::Json(json!({"object":"error"}))).into_response(),
+    }
+}
+
 async fn spawn_card_mock(card: Option<Value>, status: Option<u16>) -> FetchMock {
     let hits: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let hits2 = hits.clone();
     let st: Arc<std::sync::Mutex<Option<u16>>> = Arc::new(std::sync::Mutex::new(status));
     let cd: Arc<std::sync::Mutex<Option<Value>>> = Arc::new(std::sync::Mutex::new(card));
-    let router = Router::new().fallback(
-        move |req: Request| {
-            let hits = hits2.clone();
-            let st = st.clone();
-            let cd = cd.clone();
-            async move {
-                let path = req.uri().path().to_string();
-                hits.lock().unwrap().push(format!("{} {path}", req.method()));
-                let code = st.lock().unwrap().unwrap_or(200);
-                let body = cd.lock().unwrap().clone();
-                let json: Option<Value> = body;
-                if let Some(j) = json {
-                    return (StatusCode::from_u16(code).unwrap(), axum::Json(j)).into_response();
-                }
-                (StatusCode::from_u16(code).unwrap(), axum::Json(json!({"object":"error"})))
-                    .into_response()
-            }
-        },
-    );
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
+    let router = Router::new().fallback(move |req: Request| {
+        let hits = Arc::clone(&hits);
+        let st = Arc::clone(&st);
+        let cd = Arc::clone(&cd);
+        card_mock_reply(hits, st, cd, req)
+    });
+    // INFALLIBLE: ephemeral loopback bind(port 0) cannot fail in CI.
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind card-mock port");
+    // INFALLIBLE: a bound listener always reports a local addr.
+    let addr = l.local_addr().expect("bound listener has a local addr");
+    tokio::spawn(async move {
+        // INFALLIBLE: serving an in-memory router on a live listener has no
+        // failure mode short of an axum bug; task is detached.
+        axum::serve(l, router).await.expect("card-mock serve task");
+    });
     FetchMock { addr, hits }
+}
+
+/// Fire a GET at /api/cards/<id>/oracle against a scry mock at `addr`.
+async fn oracle_get(dir: &std::path::Path, node: &SocketAddr, mock_addr: SocketAddr, id: &str) -> Reply {
+    let scry = Scry::new(ScryEnv {
+        local: false,
+        local_url: format!("http://{mock_addr}"),
+        base_url: format!("http://{mock_addr}"),
+        gap_scale: 0.0,
+    });
+    let router = router_for_scry(dir.join("ct.db"), &["cards_tags"], &format!("http://{node}"), scry);
+    get(&router, &format!("/api/cards/{id}/oracle"), SESS).await
 }
 
 #[tokio::test]
 async fn oracle_legacy_row_fetch_backfills_rules_columns() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir = tempfile::tempdir().expect("create tempdir for test db");
     let conn = seeded_db(dir.path(), "ct.db");
-    conn.execute(
+    exec(
+        &conn,
         "INSERT INTO card_cache (id, name, oracle_text, oracle_faces, price_normal) VALUES
          ('mtg-99999999-9999-9999-9999-999999999999','Legacy',NULL,NULL,1.5)",
-        [],
-    )
-    .unwrap();
+    );
     drop(conn);
     let node = spawn_fake_node().await;
     let mock = spawn_card_mock(
@@ -839,123 +666,61 @@ async fn oracle_legacy_row_fetch_backfills_rules_columns() {
         None,
     )
     .await;
-    let scry = Scry::new(ScryEnv {
-        local: false,
-        local_url: format!("http://{}", mock.addr),
-        base_url: format!("http://{}", mock.addr),
-        gap_scale: 0.0,
-    });
-    let router = router_for_scry(
-        dir.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-        scry,
-    )
-    .await;
-
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            "/api/cards/mtg-99999999-9999-9999-9999-999999999999/oracle",
-            SESS,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let v: Value = serde_json::from_str(&body_str(res).await).unwrap();
+    let rep = oracle_get(dir.path(), &node, mock.addr, "mtg-99999999-9999-9999-9999-999999999999").await;
+    assert_eq!(rep.status, StatusCode::OK);
+    let v = rep.json();
     assert_eq!(v["oracle_text"], json!("Draw a card."));
     // oracleFields join fallback: top-level text wins (raw oracle_text set).
     // faces come from the >1 card_faces projection.
-    let faces = v["faces"].as_array().unwrap();
+    // INFALLIBLE: the ok reply above pins a multi-face projection body.
+    let faces = v["faces"].as_array().expect("faces is a JSON array");
     assert_eq!(faces.len(), 2);
     assert_eq!(faces[1]["oracle_text"], json!("second"));
 
     // Wire: exactly one GET to /cards/<uuid>.
-    let hits = mock.hits.lock().unwrap().clone();
+    // INFALLIBLE: the mock handler only pushes Strings under the lock.
+    let hits = mock.hits.lock().expect("mock hits mutex never poisoned").clone();
     assert_eq!(hits, vec!["GET /cards/99999999-9999-9999-9999-999999999999"]);
 
     // Rules-text-only backfill; prices untouched.
-    let conn = Connection::open(dir.path().join("ct.db")).unwrap();
+    // INFALLIBLE: the harness db exists post-request and the fixed SELECT
+    // over the fixture schema always yields the seeded row.
+    let conn = Connection::open(dir.path().join("ct.db")).expect("open harness sqlite db");
     let (text, faces_json, price): (Option<String>, Option<String>, Option<f64>) = conn
         .query_row(
             "SELECT oracle_text, oracle_faces, price_normal FROM card_cache WHERE id LIKE 'mtg-9999%'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .unwrap();
+        // INFALLIBLE: single-row SELECT over the row just backfilled.
+        .expect("read back the backfilled row");
     assert_eq!(text.as_deref(), Some("Draw a card."));
-    assert!(faces_json.unwrap().contains("second"));
+    assert!(faces_json.as_deref().is_some_and(|f| f.contains("second")));
     assert_eq!(price, Some(1.5));
 }
 
 #[tokio::test]
 async fn oracle_fetch_404_and_error_ladder() {
-    let dir = tempfile::tempdir().unwrap();
+    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
+    let dir = tempfile::tempdir().expect("create tempdir for test db");
     let conn = seeded_db(dir.path(), "ct.db");
-    conn.execute(
+    exec(
+        &conn,
         "INSERT INTO card_cache (id, name, oracle_text) VALUES
          ('mtg-88888888-8888-8888-8888-888888888888','Gone',NULL)",
-        [],
-    )
-    .unwrap();
+    );
     drop(conn);
     let node = spawn_fake_node().await;
 
     // 404 from Scryfall -> 404 Card not found.
     let mock = spawn_card_mock(None, Some(404)).await;
-    let scry = Scry::new(ScryEnv {
-        local: false,
-        local_url: format!("http://{}", mock.addr),
-        base_url: format!("http://{}", mock.addr),
-        gap_scale: 0.0,
-    });
-    let router = router_for_scry(
-        dir.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-        scry,
-    )
-    .await;
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            "/api/cards/mtg-88888888-8888-8888-8888-888888888888/oracle",
-            SESS,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_str(res).await, "{\"error\":\"Card not found\"}");
+    let rep = oracle_get(dir.path(), &node, mock.addr, "mtg-88888888-8888-8888-8888-888888888888").await;
+    assert_eq!(rep.status, StatusCode::NOT_FOUND);
+    assert_eq!(rep.text(), "{\"error\":\"Card not found\"}");
 
     // 5xx -> 502 Could not load rules text.
     let mock = spawn_card_mock(None, Some(500)).await;
-    let scry = Scry::new(ScryEnv {
-        local: false,
-        local_url: format!("http://{}", mock.addr),
-        base_url: format!("http://{}", mock.addr),
-        gap_scale: 0.0,
-    });
-    let router = router_for_scry(
-        dir.path().join("ct.db"),
-        &["cards_tags"],
-        &format!("http://{node}"),
-        scry,
-    )
-    .await;
-    let res = router
-        .clone()
-        .oneshot(get_router(
-            &router,
-            "/api/cards/mtg-88888888-8888-8888-8888-888888888888/oracle",
-            SESS,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
-    assert_eq!(
-        body_str(res).await,
-        "{\"error\":\"Could not load rules text\"}"
-    );
+    let rep = oracle_get(dir.path(), &node, mock.addr, "mtg-88888888-8888-8888-8888-888888888888").await;
+    assert_eq!(rep.status, StatusCode::BAD_GATEWAY);
+    assert_eq!(rep.text(), "{\"error\":\"Could not load rules text\"}");
 }
