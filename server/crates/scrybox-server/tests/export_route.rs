@@ -1,13 +1,13 @@
 //! LANE A — iter-38 route tests for the export group (export.rs).
 //!
 //! Pinned: attachment bytes + Content-Type/Disposition + Express default
-//! body ETag (+304) on the two export reads, the /import JSON contract
+//! body `ETag` (+304) on the two export reads, the `/import` JSON contract
 //! (key ORDER included), every rejection list verbatim, and the whole-
 //! request forward policy (fake Node answers with x-node: 1).
 //!
 //! The seeded shape mirrors what parity.mjs pins against the live Node
-//! container: a proxy row (market_price = Number(price_trend||0)||0) and a
-//! non-proxy row (market_price key ABSENT from JSON, 0 in CSV).
+//! container: a proxy row (`market_price = Number(price_trend||0)||0`) and a
+//! non-proxy row (`market_price` key ABSENT from JSON, 0 in CSV).
 #![expect(
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
@@ -89,21 +89,21 @@ struct Fix {
 }
 
 async fn fixture(routes: &[&str]) -> Fix {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = seeded_db(tmp.path(), "export.db");
+    let sandbox = tempfile::tempdir().unwrap();
+    let db = seeded_db(sandbox.path(), "export.db");
     let node = spawn_fake_node().await;
     let (scry_addr, scry) = mock_scryfall::spawn_mock().await;
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: format!("http://{node}"),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db.clone()),
         sidecar_url: None,
     };
     let mut st = AppState::new(cfg);
     st.scry = Arc::new(mock_scryfall::scry_for(scry_addr, 0.0));
-    Fix { router: app(st), scry, db_path: db, _tmp: tmp }
+    Fix { router: app(st), scry, db_path: db, _tmp: sandbox }
 }
 
 async fn request(
@@ -127,6 +127,16 @@ async fn request(
 
 fn json_body(b: &[u8]) -> Value {
     serde_json::from_slice(b).unwrap()
+}
+
+/// POST /api/export with a raw JSON body as the member.
+async fn post_export(f: &Fix, body: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+    request(&f.router, "POST", "/api/export", &MEMBER_JSON, Some(body)).await
+}
+
+/// POST /api/import with a raw JSON body as the member.
+async fn post_import(f: &Fix, body: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+    request(&f.router, "POST", "/api/import", &MEMBER_JSON, Some(body)).await
 }
 
 const MEMBER: [(&str, &str); 1] = [("authorization", "Bearer sess-member")];
@@ -182,7 +192,7 @@ async fn get_export_csv_internal_bytes_and_headers() {
         (status, headers, bytes)
     };
     assert_eq!(st2, StatusCode::NOT_MODIFIED);
-    assert!(body2.is_empty());
+    assert!(body2.is_empty(), "304 must answer with an empty body");
     assert_eq!(hd2["etag"], etag.as_str());
     assert_eq!(hd2["content-disposition"], "attachment; filename=scrybox_collection_internal.csv");
     assert!(hd2.get("content-type").is_none());
@@ -201,7 +211,7 @@ async fn get_export_json_key_order_and_market_price_omission() {
     assert_eq!(rows.len(), 2);
     // destructure order: SELECT columns minus entry_id/price_* + market_price
     // (resolveCardPrice ALWAYS returns → the key is always present).
-    let keys: Vec<&str> = rows[0].as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let keys: Vec<&str> = rows[0].as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(
         keys,
         vec![
@@ -278,14 +288,7 @@ async fn get_export_requires_auth_and_proxies_other_methods() {
 async fn post_export_view_order_dedup_and_validation() {
     let f = fixture(&["export"]).await;
     // reversed order + duplicate id → dedup, request order kept.
-    let (st, hd, body) = request(
-        &f.router,
-        "POST",
-        "/api/export",
-        &MEMBER_JSON,
-        Some(r#"{"entry_ids":[900002,900001,900002]}"#),
-    )
-    .await;
+    let (st, hd, body) = post_export(&f, r#"{"entry_ids":[900002,900001,900002]}"#).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["content-disposition"], "attachment; filename=scrybox_view_internal.csv");
     let text = String::from_utf8_lossy(&body);
@@ -295,55 +298,27 @@ async fn post_export_view_order_dedup_and_validation() {
     assert_eq!(lines.len(), 3);
 
     // string ids → Number() coercion keeps '900001'.
-    let (_, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/export",
-        &MEMBER_JSON,
-        Some(r#"{"entry_ids":["900001", 999999]}"#),
-    )
-    .await;
+    let (_, _, body) = post_export(&f, r#"{"entry_ids":["900001", 999999]}"#).await;
     let text = String::from_utf8_lossy(&body);
     assert_eq!(text.lines().count(), 2, "only 900001 survives: {text}");
 
     // non-array → 400 non-empty array
-    let (st, _, body) =
-        request(&f.router, "POST", "/api/export", &MEMBER_JSON, Some(r#"{}"#)).await;
+    let (st, _, body) = post_export(&f, r"{}").await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&body)["error"], json!("entry_ids must be a non-empty array"));
     // Node FILTERS non-integers (map Number, filter isInteger): null→0 and
     // true→1 SURVIVE (no rows match → empty CSV), {} drops. 400 only when
     // the filtered list is EMPTY.
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/export",
-        &MEMBER_JSON,
-        Some(r#"{"entry_ids":["a",null,true,{}]}"#),
-    )
-    .await;
+    let (st, _, body) = post_export(&f, r#"{"entry_ids":["a",null,true,{}]}"#).await;
     assert_eq!(st, StatusCode::OK);
     assert!(body.is_empty(), "rows [] → res.send(''): {body:?}");
-    let (st2, _, body2) = request(
-        &f.router,
-        "POST",
-        "/api/export",
-        &MEMBER_JSON,
-        Some(r#"{"entry_ids":["a",{}]}"#),
-    )
-    .await;
+    let (st2, _, body2) = post_export(&f, r#"{"entry_ids":["a",{}]}"#).await;
     assert_eq!(st2, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&body2)["error"], json!("entry_ids must be integers"));
 
     // format:json branch keyed by body.format; ecosystem String() coercion.
-    let (st, hd, body) = request(
-        &f.router,
-        "POST",
-        "/api/export",
-        &MEMBER_JSON,
-        Some(r#"{"entry_ids":[900001],"format":"JSON","ecosystem":5}"#),
-    )
-    .await;
+    let (st, hd, body) =
+        post_export(&f, r#"{"entry_ids":[900001],"format":"JSON","ecosystem":5}"#).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["content-type"], "application/json; charset=utf-8");
     assert_eq!(hd["content-disposition"], "attachment; filename=scrybox_view_5.json");
@@ -369,51 +344,30 @@ async fn import_validation_rejections() {
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
     // no data
-    let (st, _, body) =
-        request(&f.router, "POST", "/api/import", &MEMBER_JSON, Some("{}")).await;
+    let (st, _, body) = post_import(&f, "{}").await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&body)["error"], json!("No data provided"));
-    let (st, _, body) =
-        request(&f.router, "POST", "/api/import", &MEMBER_JSON, Some(r#"{"data":""}"#))
-            .await;
+    let (st, _, body) = post_import(&f, r#"{"data":""}"#).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&body)["error"], json!("No data provided"));
 
     // json mode, non-array payload
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":"json","data":{}}"#),
-    )
-    .await;
+    let (st, _, body) = post_import(&f, r#"{"format":"json","data":{}}"#).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&body)["error"], json!("Invalid data payload"));
 
     // csv with one line → empty
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":"tcgplayer","data":"Card Name\n"}"#),
-    )
-    .await;
+    let (st, _, body) =
+        post_import(&f, r#"{"format":"tcgplayer","data":"Card Name\n"}"#).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&body)["error"], json!("CSV file is empty or missing headers"));
 
     // csv: rows go through the strategy ONCE, then the Scryfall gate —
     // unrecognized names all rejected, verbatim reason.
     *f.scry.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": 1})];
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(
-            r#"{"format":"tcgplayer","data":"Card Name,Quantity\nLightning Bolt,2\n\"Delver of Secrets\",1"}"#,
-        ),
+    let (st, _, body) = post_import(
+        &f,
+        r#"{"format":"tcgplayer","data":"Card Name,Quantity\nLightning Bolt,2\n\"Delver of Secrets\",1"}"#,
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -432,50 +386,22 @@ async fn import_validation_rejections() {
     );
 
     // json: null item → the V8 property-access message, verbatim.
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":"json","data":[null]}"#),
-    )
-    .await;
+    let (st, _, body) = post_import(&f, r#"{"format":"json","data":[null]}"#).await;
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     let v = json_body(&body);
     assert_eq!(v["error"], json!("Import failed"));
     assert_eq!(v["message"], json!("Cannot read properties of null (reading 'game')"));
 
     // format null / non-string → pinned toLowerCase throws.
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":null,"data":"a,b\nc,d"}"#),
-    )
-    .await;
+    let (st, _, body) = post_import(&f, r#"{"format":null,"data":"a,b\nc,d"}"#).await;
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(json_body(&body)["message"], json!("Cannot read properties of null (reading 'toLowerCase')"));
-    let (_, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":5,"data":"a,b\nc,d"}"#),
-    )
-    .await;
+    let (_, _, body) = post_import(&f, r#"{"format":5,"data":"a,b\nc,d"}"#).await;
     assert_eq!(json_body(&body)["message"], json!("format.toLowerCase is not a function"));
 
     // json mode with a STRING data that fails JSON.parse → forwarded (V8
     // parse-error text is unreproducible).
-    let (st, hd, _) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":"json","data":"zzz"}"#),
-    )
-    .await;
+    let (st, hd, _) = post_import(&f, r#"{"format":"json","data":"zzz"}"#).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["x-node"], "1");
 }
@@ -483,14 +409,9 @@ async fn import_validation_rejections() {
 #[tokio::test]
 async fn import_rejects_bad_game_and_printing_shapes() {
     let f = fixture(&["export"]).await;
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(
-            r#"{"format":"json","data":[{"game":"Pokemon","name":"X"},{"name":"Y","printing":"Foil-ish"},{"printing":"null","name":"Z"}]}"#,
-        ),
+    let (st, _, body) = post_import(
+        &f,
+        r#"{"format":"json","data":[{"game":"Pokemon","name":"X"},{"name":"Y","printing":"Foil-ish"},{"printing":"null","name":"Z"}]}"#,
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -504,14 +425,7 @@ async fn import_rejects_bad_game_and_printing_shapes() {
     assert_eq!(v["rejected"][2]["reason"], json!("printing 'null' is not supported"));
 
     // no identifier at all (name '' + no id/set/number) → identifier gate.
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":"json","data":[{"game":null,"name":""}]}"#),
-    )
-    .await;
+    let (st, _, body) = post_import(&f, r#"{"format":"json","data":[{"game":null,"name":""}]}"#).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         json_body(&body)["rejected"][0]["reason"],
@@ -522,20 +436,15 @@ async fn import_rejects_bad_game_and_printing_shapes() {
 #[tokio::test]
 async fn import_success_cache_hit_writes_and_replies() {
     let f = fixture(&["export"]).await;
-    let (st, hd, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(
-            r#"{"format":"json","data":[{"game":"mtg","name":"Test Card","quantity":3,"condition":"Lightly Played","printing":"Normal","language":"English","purchase_price":0.5,"card_id":"mtg-aaa1"}]}"#,
-        ),
+    let (st, hd, body) = post_import(
+        &f,
+        r#"{"format":"json","data":[{"game":"mtg","name":"Test Card","quantity":3,"condition":"Lightly Played","printing":"Normal","language":"English","purchase_price":0.5,"card_id":"mtg-aaa1"}]}"#,
     )
     .await;
     assert_eq!(st, StatusCode::OK);
     let v = json_body(&body);
     // byte shape: key order success → count → message.
-    let keys: Vec<&str> = v.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(keys, vec!["success", "count", "message"]);
     assert_eq!(v["success"], json!(true));
     assert_eq!(v["count"], json!(1));
@@ -555,7 +464,7 @@ async fn import_success_cache_hit_writes_and_replies() {
     assert_eq!((q, c.as_str(), pp), (3, "Lightly Played", 0.5));
     assert!(!added.is_empty(), "CURRENT_TIMESTAMP must be set");
     // no Scryfall traffic for cache hits
-    assert!(f.scry.hits_for("POST /cards/collection").is_empty());
+    assert!(f.scry.hits_for("POST /cards/collection").is_empty(), "cache hits must not hit Scryfall");
     // the cached card_cache row is used VERBATIM — never rewritten by
     // cacheCards (Node only caches bulk-resolved matches).
     let name: String = conn
@@ -571,14 +480,7 @@ async fn import_success_uncached_goes_through_shared_bulk_resolver() {
         "data": [mock_scryfall::raw_card("bbb-1", "Fresh Card", "10e", "5", Some(1.0))],
         "not_found": 0,
     })];
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":"json","data":[{"game":"mtg","name":"Fresh Card","set_code":"10e","number":"5"}]}"#),
-    )
-    .await;
+    let (st, _, body) = post_import(&f, r#"{"format":"json","data":[{"game":"mtg","name":"Fresh Card","set_code":"10e","number":"5"}]}"#).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(json_body(&body)["count"], json!(1));
     // one bulk call per uncached row, sn: key from set_code/number
@@ -602,14 +504,7 @@ async fn import_rejects_unrecognized_and_non_mtg_cached() {
     let f = fixture(&["export"]).await;
     // unrecognized (empty collection response)
     *f.scry.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": 1})];
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":"json","data":[{"game":"mtg","name":"Nope Card"}]}"#),
-    )
-    .await;
+    let (st, _, body) = post_import(&f, r#"{"format":"json","data":[{"game":"mtg","name":"Nope Card"}]}"#).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         json_body(&body)["rejected"][0]["reason"],
@@ -617,14 +512,7 @@ async fn import_rejects_unrecognized_and_non_mtg_cached() {
     );
 
     // cached row whose id is not mtg- prefixed
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":"json","data":[{"game":"mtg","name":"X","card_id":"not-mtg"}]}"#),
-    )
-    .await;
+    let (st, _, body) = post_import(&f, r#"{"format":"json","data":[{"game":"mtg","name":"X","card_id":"not-mtg"}]}"#).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         json_body(&body)["rejected"][0]["reason"],
@@ -633,14 +521,7 @@ async fn import_rejects_unrecognized_and_non_mtg_cached() {
 
     // 'Foil' is NOT on the allowed list (['Normal','Holofoil'] only) →
     // gate rejection, not a CHECK violation — nothing reaches the DB.
-    let (st, _, body) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":"json","data":[{"game":"mtg","name":"Foil Card","printing":"Foil"}]}"#),
-    )
-    .await;
+    let (st, _, body) = post_import(&f, r#"{"format":"json","data":[{"game":"mtg","name":"Foil Card","printing":"Foil"}]}"#).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         json_body(&body)["rejected"][0]["reason"],
@@ -658,14 +539,7 @@ async fn import_bulk_client_error_forwards_whole_request() {
     let f = fixture(&["export"]).await;
     *f.scry.statuses.lock().unwrap() =
         std::collections::HashMap::from([("POST /cards/collection".to_string(), vec![500u16])]);
-    let (st, hd, _) = request(
-        &f.router,
-        "POST",
-        "/api/import",
-        &MEMBER_JSON,
-        Some(r#"{"format":"json","data":[{"game":"mtg","name":"Retry Card"}]}"#),
-    )
-    .await;
+    let (st, hd, _) = post_import(&f, r#"{"format":"json","data":[{"game":"mtg","name":"Retry Card"}]}"#).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["x-node"], "1");
 }

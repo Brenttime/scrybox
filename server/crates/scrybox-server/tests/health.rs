@@ -7,6 +7,7 @@
 )]
 
 use std::{
+    collections::BTreeSet,
     net::SocketAddr,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -75,7 +76,7 @@ fn cfg_for(upstream: String) -> Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream,
         static_dir: None,
-        rust_routes: Default::default(),
+        rust_routes: BTreeSet::default(),
         db_path: None,
         sidecar_url: None,
     }
@@ -97,7 +98,7 @@ async fn cached_burst_hits_node_once() {
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
+        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
     });
 
     let (status, body, app_name, coep) = get_health(rust).await;
@@ -129,7 +130,7 @@ async fn ttl_expiry_reprobes_node() {
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
+        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
     });
 
     get_health(rust).await;
@@ -153,7 +154,7 @@ async fn node_down_degrades_to_live_503() {
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
+        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
     });
 
     let (s, _, _, _) = get_health(rust).await;
@@ -182,7 +183,7 @@ async fn node_down_degrades_to_live_503() {
 
 /// Kill switch path: cache disabled -> every request costs a Node probe
 /// (the env var `SCRYBOX_HEALTH_CACHE=0` just produces this state; env
-/// parsing itself is unit-tested in the lib's store_tests).
+/// parsing itself is unit-tested in the lib's `store_tests`).
 #[tokio::test]
 async fn kill_switch_probes_every_request() {
     let healthy = Arc::new(AtomicBool::new(true));
@@ -195,7 +196,7 @@ async fn kill_switch_probes_every_request() {
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
+        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
     });
 
     for _ in 0..5 {
@@ -229,8 +230,8 @@ async fn get_health_full(addr: SocketAddr) -> (StatusCode, String, Vec<(String, 
     (status, String::from_utf8_lossy(&bytes).to_string(), headers)
 }
 
-/// Empty SCRYBOX_NODE_UPSTREAM + a real DB copy: Node's own handler shape —
-/// 200, {"status":"ok"}, X-App-Name, express JSON ETag twin, and NO
+/// Empty `SCRYBOX_NODE_UPSTREAM` + a real DB copy: Node's own handler shape —
+/// 200, `{"status":"ok"}`, `X-App-Name`, express JSON `ETag` twin, and NO
 /// upstream/cache machinery involved (prober never spawned; there is no peer).
 #[tokio::test]
 async fn standalone_answers_node_handler_shape() {
@@ -245,7 +246,7 @@ async fn standalone_answers_node_handler_shape() {
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
+        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
     });
 
     let (s, body, headers) = get_health_full(rust).await;
@@ -258,8 +259,8 @@ async fn standalone_answers_node_handler_shape() {
     assert_eq!(h("content-length").as_deref(), Some("15"));
 }
 
-/// No SCRYBOX_DB_PATH (pool missing) => Node's !dbReady arm, 503
-/// {"status":"db_initializing"} — again with zero upstream traffic possible.
+/// No `SCRYBOX_DB_PATH` (pool missing) => Node's `!dbReady` arm, 503
+/// `{"status":"db_initializing"}` — again with zero upstream traffic possible.
 #[tokio::test]
 async fn standalone_without_db_is_db_initializing() {
     let cfg = cfg_for(String::new());
@@ -269,7 +270,7 @@ async fn standalone_without_db_is_db_initializing() {
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
+        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
     });
 
     let (s, body, headers) = get_health_full(rust).await;

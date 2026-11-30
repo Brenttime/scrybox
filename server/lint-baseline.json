@@ -648,41 +648,6 @@
   "clippy::needless_lifetimes": 1,
   "clippy::redundant_closure_for_method_calls": 1
  },
- "server/crates/scrybox-server/tests/decks_writes.rs": {
-  "clippy::doc_markdown": 2,
-  "clippy::manual_string_new": 1,
-  "clippy::many_single_char_names": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::unreadable_literal": 3
- },
- "server/crates/scrybox-server/tests/export_route.rs": {
-  "clippy::assert_is_empty": 2,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 4,
-  "clippy::needless_raw_string_hashes": 1,
-  "clippy::redundant_closure_for_method_calls": 3,
-  "clippy::too_many_lines": 2
- },
- "server/crates/scrybox-server/tests/health.rs": {
-  "clippy::default_trait_access": 1,
-  "clippy::doc_markdown": 5,
-  "clippy::semicolon_if_nothing_returned": 6
- },
- "server/crates/scrybox-server/tests/limited.rs": {
-  "clippy::assert_is_empty": 1,
-  "clippy::doc_markdown": 1,
-  "clippy::format_collect": 2,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::uninlined_format_args": 2,
-  "unused_imports": 2
- },
- "server/crates/scrybox-server/tests/lists_body_writes.rs": {
-  "clippy::doc_markdown": 4,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unreadable_literal": 3,
-  "let_underscore_drop": 1
- },
  "server/crates/scrybox-server/tests/lists_reads.rs": {
   "clippy::assert_is_empty": 3,
   "clippy::doc_markdown": 2,

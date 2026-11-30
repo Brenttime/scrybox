@@ -7,13 +7,13 @@
 //!   * single add SETS the quantity — CASE/ELSE-0 fold onto the effective
 //!     printing then a quantity<=0 purge (bulk add INCREMENTs instead);
 //!   * Math.max(1, parseInt(q,10) || 1) quantity clamping;
-//!   * card_cache miss + string id -> the WHOLE request is forwarded to the
+//!   * `card_cache` miss + string id -> the WHOLE request is forwarded to the
 //!     upstream untouched, before any local statement (bulk: a read-only
 //!     pre-pass over every entry, never a half-applied replay);
 //!   * bulk-remove has no per-entry catch (the route 500s whole) and counts
 //!     Math.min(qty, row.quantity);
 //!   * remove-from-collection budgets owned-locked per logical card across
-//!     rows, dry_run leaves every byte alone, DELETE/UPDATE are user-scoped;
+//!     rows, `dry_run` leaves every byte alone, DELETE/UPDATE are user-scoped;
 //!   * cheapest-printings skips demands that are ALREADY aligned
 //!     (`if (!misaligned) continue;`) — the move only fires when the list
 //!     holds a non-cheapest row for the key.
@@ -110,7 +110,7 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -142,7 +142,7 @@ fn open(db: &PathBuf) -> Connection {
     Connection::open(db).unwrap()
 }
 
-/// (card_id, quantity) rows of one list, ordered by card_id.
+/// (`card_id`, `quantity`) rows of one list, ordered by `card_id`.
 fn lc(conn: &Connection, list_id: i64) -> Vec<(String, i64)> {
     let mut stmt = conn
         .prepare("SELECT card_id, quantity FROM list_cards WHERE list_id = ?1 ORDER BY card_id")
@@ -253,7 +253,7 @@ async fn add_card_hydration_forward_and_type_error() {
         .unwrap();
     assert_eq!(n, 0, "forward path writes nothing before deciding");
     // Non-string id on a cache miss: Node's getCardById TypeError -> route 500.
-    let (s, h, body) = c.call("POST", "/api/lists/201/cards", &JSON_CT, Some(json!({"card_id": 931211931}))).await;
+    let (s, h, body) = c.call("POST", "/api/lists/201/cards", &JSON_CT, Some(json!({"card_id": 931_211_931}))).await;
     assert_eq!(s, 500);
     assert_eq!(body["error"], "Failed to add card to list");
     assert!(h.get("x-node").is_none());
@@ -290,14 +290,14 @@ async fn bulk_add_increments_and_skips_falsy() {
                 {"card_id": "z-alpha2", "quantity": "2x"},     // fold key onto existing row
                 {"quantity": 5},                                // falsy card_id -> skipped
                 {"card_id": null},                              // skipped
-                {"card_id": 424242}                             // non-string cache miss -> failed
+                {"card_id": 424_242}                             // non-string cache miss -> failed
             ]})),
         )
         .await;
     assert_eq!(s, 200, "{body}");
     assert!(h.get("x-node").is_none());
     assert_eq!(body["added"], 5); // 3 + 2; skipped/failed contribute nothing
-    assert_eq!(body["failed"], json!([424242]));
+    assert_eq!(body["failed"], json!([424_242]));
     let got = lc(&c.conn(), 201);
     // z-beta 2+3=5; the alpha key increments the existing z-alpha row (self
     // preferred by ORDER BY), never creating a parallel z-alpha2 row.
@@ -519,13 +519,12 @@ async fn printing_gates_and_moves() {
 async fn printing_merges_onto_existing_target_row() {
     let c = ctx("lb-print-merge.db", &["lists_writes"]).await;
     c.conn().execute("INSERT INTO list_cards (list_id, card_id, quantity) VALUES (201, 'z-alpha2', 3)", []).unwrap();
-    let (s, _, body) = c.call("PUT", "/api/lists/201/cards/z-alpha/printing", &JSON_CT, Some(json!({"card_id": "z-alpha2"}))).await;
+    let (s, _, _) = c.call("PUT", "/api/lists/201/cards/z-alpha/printing", &JSON_CT, Some(json!({"card_id": "z-alpha2"}))).await;
     assert_eq!(s, 200);
     let got = lc(&c.conn(), 201);
     // ON CONFLICT merge: 3 + 1, and the from-row is gone.
     assert!(got.iter().any(|(card, q)| card == "z-alpha2" && *q == 4), "{got:?}");
     assert!(!got.iter().any(|(card, _)| card == "z-alpha"), "{got:?}");
-    let _ = body;
 }
 
 // ---------------------------------------------------------------------------

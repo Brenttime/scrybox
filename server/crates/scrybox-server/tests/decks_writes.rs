@@ -1,11 +1,11 @@
 //! Path-level tests for the iter-28 group: `decks_writes`
-//! (PUT /api/decks/:id, DELETE /api/decks/:id, DELETE /api/decks/:id/cards/:card_id).
+//! (`PUT /api/decks/:id`, `DELETE /api/decks/:id`, `DELETE /api/decks/:id/cards/:card_id`).
 //!
 //! Live byte-vs-Node equality is bench/parity.mjs (dk_* cases). These tests
 //! pin the contract locally: kill-switch proxying, method/shape guards
 //! (nothing 405s through this router), the auth gate with parse-before-auth
 //! order, the PUT falsiness contract and Node-driver binding shapes, the
-//! deck delete transaction (incl. deck_list_revision invalidation), and the
+//! deck delete transaction (incl. `deck_list_revision` invalidation), and the
 //! logical-card delete (all printings of the same name leave the deck).
 #![expect(
     clippy::unwrap_used,
@@ -93,7 +93,7 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -341,39 +341,39 @@ async fn delete_deck_contract() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let db = seeded_db(dir.path(), "del.db");
-    let r = router_for(db.clone(), &["decks_writes"], &format!("http://{upstream}"));
+    let router = router_for(db.clone(), &["decks_writes"], &format!("http://{upstream}"));
     let conn = open(&db);
-    let rev0: i64 = conn.query_row("SELECT revision FROM deck_list_revision WHERE id=1", [], |r| r.get(0)).unwrap();
+    let rev0: i64 = conn.query_row("SELECT revision FROM deck_list_revision WHERE id=1", [], |row| row.get(0)).unwrap();
 
     // Checked-out deck -> 409 and nothing removed.
-    let (s, _, b) = request(&r, "DELETE", "/api/decks/931002", &AUTH, None).await;
+    let (s, _, b) = request(&router, "DELETE", "/api/decks/931002", &AUTH, None).await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert_eq!(json_body(&b), json!({ "error": "Check this deck in before changing its cards." }));
     assert_eq!(
-        conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM deck_cards WHERE deck_id=931002", [], |r| r.get(0)).unwrap(),
+        conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM deck_cards WHERE deck_id=931002", [], |row| row.get(0)).unwrap(),
         1
     );
 
     // Cross-user / missing -> 404.
-    for p in ["/api/decks/931003", "/api/decks/999999", "/api/decks/abc"] {
-        let (s, _, b) = request(&r, "DELETE", p, &AUTH, None).await;
-        assert_eq!(s, StatusCode::NOT_FOUND, "{p}");
+    for path in ["/api/decks/931003", "/api/decks/999999", "/api/decks/abc"] {
+        let (s, _, b) = request(&router, "DELETE", path, &AUTH, None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{path}");
         assert_eq!(json_body(&b), json!({ "error": "Deck not found or unauthorized" }));
     }
 
     // Happy path: deck + deck_cards + deck_maybe_cards all go; the DB
     // triggers bump deck_list_revision so Node's deck-list cache invalidates.
-    let (s, h, b) = request(&r, "DELETE", "/api/decks/931001", &AUTH, None).await;
+    let (s, h, b) = request(&router, "DELETE", "/api/decks/931001", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json_body(&b), json!({ "message": "Deck deleted successfully" }));
     assert_eq!(h.get(header::CONTENT_TYPE).unwrap().to_str().unwrap(), "application/json; charset=utf-8");
     for (table, col) in [("decks", "id"), ("deck_cards", "deck_id"), ("deck_maybe_cards", "deck_id")] {
         let n: i64 = conn
-            .query_row(&format!("SELECT COUNT(*) FROM {table} WHERE {col}=931001"), [], |r| r.get(0))
+            .query_row(&format!("SELECT COUNT(*) FROM {table} WHERE {col}=931001"), [], |row| row.get(0))
             .unwrap();
         assert_eq!(n, 0, "{table} rows for the deleted deck must be gone");
     }
-    let rev1: i64 = conn.query_row("SELECT revision FROM deck_list_revision WHERE id=1", [], |r| r.get(0)).unwrap();
+    let rev1: i64 = conn.query_row("SELECT revision FROM deck_list_revision WHERE id=1", [], |row| row.get(0)).unwrap();
     assert!(rev1 > rev0, "deck_list_revision must bump on Rust-side writes (Node cache invalidation)");
 }
 
@@ -461,7 +461,7 @@ async fn create_deck_contract() {
     let created = json_body(&b);
     assert_eq!(created["message"], "Deck created successfully");
     let new_id = created["id"].as_i64().unwrap();
-    assert!(new_id > 931004, "id {new_id}");
+    assert!(new_id > 931_004, "id {new_id}");
     assert_eq!(h.get(header::CONTENT_TYPE).unwrap().to_str().unwrap(), "application/json; charset=utf-8");
     let row: (String, String, String, String, String, i64) = conn
         .query_row(
@@ -470,7 +470,7 @@ async fn create_deck_contract() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .unwrap();
-    assert_eq!(row, ("Fresh".into(), "".into(), "Standard".into(), "Competitive".into(), "#eab308".into(), 60));
+    assert_eq!(row, ("Fresh".into(), String::new(), "Standard".into(), "Competitive".into(), "#eab308".into(), 60));
 
     // parseInt(target_size,10) || 60 twin: strings parse, junk/0/null -> 60.
     for (body, want) in [
@@ -548,7 +548,7 @@ async fn add_card_contract() {
     let (s, _, b) = request(&r, "POST", "/api/decks/931004/cards", &JSON_CT, Some("{\"card_id\":\"c-sol-a\",\"quantity\":\"3\"}")).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json_body(&b), json!({ "message": "Card added/updated in deck successfully" }));
-    assert_eq!(deck_cards_of(&conn, 931004), vec![("c-sol-a".to_string(), 3)]);
+    assert_eq!(deck_cards_of(&conn, 931_004), vec![("c-sol-a".to_string(), 3)]);
     let ph: i64 = conn
         .query_row("SELECT COUNT(*) FROM price_history WHERE card_id='c-sol-a' AND price=0.5", [], |r| r.get(0))
         .unwrap();
@@ -569,7 +569,7 @@ async fn add_card_contract() {
     // requested printing and drops the zeros.
     let (s, _, _) = request(&r, "POST", "/api/decks/931001/cards", &JSON_CT, Some("{\"card_id\":\"c-sol-b\",\"quantity\":4}")).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(deck_cards_of(&conn, 931001), vec![("c-other".to_string(), 1), ("c-sol-b".to_string(), 4)]);
+    assert_eq!(deck_cards_of(&conn, 931_001), vec![("c-other".to_string(), 1), ("c-sol-b".to_string(), 4)]);
 }
 
 #[tokio::test]
@@ -636,6 +636,46 @@ async fn register_collection_contract() {
     assert_eq!(total, 6);
 }
 
+/// PUT /:id/checkout error-first ladder: 404 / already / empty / unresolved.
+async fn checkout_error_ladder(router: &Router) {
+    let (s, _, b) = request(router, "PUT", "/api/decks/999999/checkout", &JSON_CT, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "missing deck");
+    assert_eq!(json_body(&b), json!({ "error": "Deck not found or unauthorized" }), "missing/foreign deck");
+    let (s, _, _b) = request(router, "PUT", "/api/decks/931003/checkout", &JSON_CT, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "foreign deck");
+    let (s, _, b) = request(router, "PUT", "/api/decks/931002/checkout", &JSON_CT, None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "already checked out");
+    assert_eq!(json_body(&b), json!({ "error": "This deck is already checked out for play." }), "already out");
+    let (s, _, b) = request(router, "PUT", "/api/decks/931004/checkout", &JSON_CT, None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "empty deck");
+    assert_eq!(json_body(&b), json!({ "error": "This deck has no cards to check out." }), "empty deck");
+    let (s, _, b) = request(router, "PUT", "/api/decks/931005/checkout", &JSON_CT, None).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "unresolved cards");
+    assert_eq!(
+        json_body(&b),
+        json!({ "error": "This deck contains cards whose details are unavailable. Refresh or re-import it before checkout." }),
+        "unresolved cards"
+    );
+}
+
+/// PUT /:id/return: 200, flags cleared, idempotent second return, 404s.
+async fn return_contract(router: &Router, conn: &Connection) {
+    let (s, _, b) = request(router, "PUT", "/api/decks/931001/return", &JSON_CT, None).await;
+    assert_eq!(s, StatusCode::OK, "return checked-out deck");
+    assert_eq!(json_body(&b), json!({ "message": "Deck returned to collection successfully" }), "return body");
+    let (co, at): (i64, Option<String>) = conn
+        .query_row("SELECT checked_out, checked_out_at FROM decks WHERE id=931001", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(co, 0, "checked_out flag cleared");
+    assert_eq!(at, None, "checked_out_at cleared");
+    let (s, _, _) = request(router, "PUT", "/api/decks/931001/return", &JSON_CT, None).await;
+    assert_eq!(s, StatusCode::OK, "returning an unchecked deck is still 200");
+    let (s, _, _) = request(router, "PUT", "/api/decks/931003/return", &JSON_CT, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "missing deck");
+    let (s, _, _) = request(router, "PUT", "/api/decks/999999/return", &JSON_CT, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "missing deck");
+}
+
 #[tokio::test]
 async fn checkout_contract() {
     let dir = tempfile::tempdir().unwrap();
@@ -649,24 +689,7 @@ async fn checkout_contract() {
     )
     .unwrap();
 
-    // Error-first ladder: 404 / already / empty / unresolved.
-    let (s, _, b) = request(&r, "PUT", "/api/decks/999999/checkout", &JSON_CT, None).await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
-    assert_eq!(json_body(&b), json!({ "error": "Deck not found or unauthorized" }));
-    let (s, _, _b) = request(&r, "PUT", "/api/decks/931003/checkout", &JSON_CT, None).await;
-    assert_eq!(s, StatusCode::NOT_FOUND, "foreign deck");
-    let (s, _, b) = request(&r, "PUT", "/api/decks/931002/checkout", &JSON_CT, None).await;
-    assert_eq!(s, StatusCode::CONFLICT);
-    assert_eq!(json_body(&b), json!({ "error": "This deck is already checked out for play." }));
-    let (s, _, b) = request(&r, "PUT", "/api/decks/931004/checkout", &JSON_CT, None).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&b), json!({ "error": "This deck has no cards to check out." }));
-    let (s, _, b) = request(&r, "PUT", "/api/decks/931005/checkout", &JSON_CT, None).await;
-    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(
-        json_body(&b),
-        json!({ "error": "This deck contains cards whose details are unavailable. Refresh or re-import it before checkout." })
-    );
+    checkout_error_ladder(&r).await;
 
     // Shortfall diagnostics: deck 931006 (Counterspell x1) with deck 931002
     // (same key) checked out elsewhere -> available -1, deficit 2, and the
@@ -701,19 +724,5 @@ async fn checkout_contract() {
     assert_eq!(s, StatusCode::CONFLICT);
     assert_eq!(json_body(&b), json!({ "error": "This deck is already checked out for play." }));
 
-    // Return: 200, flags cleared, idempotent second return, 404s.
-    let (s, _, b) = request(&r, "PUT", "/api/decks/931001/return", &JSON_CT, None).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(json_body(&b), json!({ "message": "Deck returned to collection successfully" }));
-    let (co, at): (i64, Option<String>) = conn
-        .query_row("SELECT checked_out, checked_out_at FROM decks WHERE id=931001", [], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap();
-    assert_eq!(co, 0);
-    assert_eq!(at, None);
-    let (s, _, _) = request(&r, "PUT", "/api/decks/931001/return", &JSON_CT, None).await;
-    assert_eq!(s, StatusCode::OK, "returning an unchecked deck is still 200");
-    let (s, _, _) = request(&r, "PUT", "/api/decks/931003/return", &JSON_CT, None).await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
-    let (s, _, _) = request(&r, "PUT", "/api/decks/999999/return", &JSON_CT, None).await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
+    return_contract(&r, &conn).await;
 }
