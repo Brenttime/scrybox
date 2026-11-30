@@ -6,10 +6,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
-use bytes::Bytes;
-use rusqlite::Row;
 use serde_json::{Map, Value};
 
 use crate::db::DbPool;
@@ -753,14 +750,14 @@ mod perf_probe {
             let _alloc = checked_out_allocation(&conn, p.user_id).unwrap();
             let t2 = Instant::now();
             // shape sequentially (copy of build_values loop)
-            let vals: Vec<Value> = raw_rows.iter().map(shape_row_probe).collect();
+            let vals: Vec<Value> = raw_rows.iter().map(|r| shape_row_probe(r)).collect();
             let t3 = Instant::now();
             // parallel shape+serialize via thread::scope chunks
             let nthreads = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get).min(4);
             let chunk = raw_rows.len().div_ceil(nthreads);
             let parts: Vec<Vec<u8>> = std::thread::scope(|s| {
                 let handles: Vec<_> = raw_rows.chunks(chunk).map(|chunk_rows| {
-                    s.spawn(move || chunk_rows.iter().map(shape_row_probe).map(|v| serde_json::to_vec(&v).unwrap()).collect::<Vec<_>>())
+                    s.spawn(move || chunk_rows.iter().map(|r| shape_row_probe(r)).map(|v| serde_json::to_vec(&v).unwrap()).collect::<Vec<_>>())
                 }).collect();
                 handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
             });

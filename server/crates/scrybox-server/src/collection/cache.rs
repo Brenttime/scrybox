@@ -28,15 +28,15 @@ use super::params::CollectionParams;
 /// path. Purely an optimization: the request-path miss build is untouched
 /// and the refresher produces the identical body through the same code, so
 /// strict parity (BRIEF rule 1) is unaffected.
-const REFRESH_TICK: Duration = Duration::from_millis(250);
+pub(crate) const REFRESH_TICK: Duration = Duration::from_millis(250);
 /// Only shapes requested within this window are pre-built; a shape nobody
 /// asks for must not cost background query work (Node does no unrequested
 /// work either).
-const REFRESH_ACTIVE: Duration = Duration::from_secs(30);
+pub(crate) const REFRESH_ACTIVE: Duration = Duration::from_secs(30);
 /// Debounce: the revision must be observed stable across two consecutive
 /// ticks before the fan-out — keeps in-flight edit+revert write pairs from
 /// spawning builds for the intermediate state.
-const REFRESH_DEBOUNCE_TICKS: u8 = 2;
+pub(crate) const REFRESH_DEBOUNCE_TICKS: u8 = 2;
 /// After a failed pre-build, back off per key instead of retrying every tick.
 const REFRESH_COOLDOWN: Duration = Duration::from_secs(5);
 /// Soft cap on the recently-requested-shape map (params variety × users).
@@ -102,7 +102,7 @@ pub(crate) const PREWARM_MIN_COST_MS_DEFAULT: u64 = 40;
 /// at most this much estimated build time (summed from last-build costs),
 /// most-recently-requested first. Bounds the blast radius when many expensive
 /// shapes are all recent at once.
-const PREWARM_GEN_BUDGET_MS: u64 = 2_000;
+pub(crate) const PREWARM_GEN_BUDGET_MS: u64 = 2_000;
 /// Recent entries older than this are dropped when the reaper runs.
 const RECENT_WINDOW: Duration = Duration::from_secs(120);
 
@@ -150,7 +150,7 @@ impl From<i64> for RevPair {
 /// route ETag computed from R2 — sticky in the browser cache until the next
 /// write. Keying the slot by the pair makes each revision a separate
 /// coalescing group; stale in-flight builds simply lose the race.
-fn slot_key(key: &str, rp: RevPair) -> String {
+pub(crate) fn slot_key(key: &str, rp: RevPair) -> String {
     format!("{key}\u{0}{}\u{0}{}", rp.coll, rp.deck)
 }
 
@@ -163,11 +163,11 @@ pub struct CacheEntry {
     raw: Option<Bytes>,
     /// Uncompressed body length, retained even when `raw` is dropped: the
     /// 1 KB compression threshold and the identity-encode path need it.
-    raw_len: usize,
-    total: Option<u64>,
+    pub(crate) raw_len: usize,
+    pub(crate) total: Option<u64>,
     /// Express-default body ETag, computed once with the body (over RAW —
     /// stable regardless of which encoding is stored).
-    etag: String,
+    pub(crate) etag: String,
     /// gzip is filled lazily on the first gzip-demanding hit for small
     /// shapes; large shapes have it pre-filled at `put` (single-encoding,
     /// review M4). Node pays for compression inside each response that asks
@@ -192,7 +192,7 @@ impl CacheEntry {
     /// gz-only (M4) entries — a fresh inflate of the stored gzip. Inflating
     /// is deterministic, so the bytes are identical and the Express-default
     /// ETag (computed over raw at build) stays valid.
-    async fn raw_body(&self) -> Result<Bytes, String> {
+    pub(crate) async fn raw_body(&self) -> Result<Bytes, String> {
         if let Some(r) = &self.raw {
             return Ok(r.clone());
         }
@@ -211,7 +211,7 @@ impl CacheEntry {
     /// Body for a gzip-encoded client: the stored gzip copy when present,
     /// else the lazy parallel compress of raw (coalesced through the
     /// `OnceCell`, as before).
-    async fn gz_body(&self) -> Result<Bytes, String> {
+    pub(crate) async fn gz_body(&self) -> Result<Bytes, String> {
         let raw = self.raw.clone();
         self.gz
             .get_or_try_init(move || async move {
@@ -344,7 +344,7 @@ impl CollectionCache {
     pub fn new() -> Self {
         Self::default()
     }
-    fn get(&self, key: &str, rev: impl Into<RevPair>) -> Option<Arc<CacheEntry>> {
+    pub(crate) fn get(&self, key: &str, rev: impl Into<RevPair>) -> Option<Arc<CacheEntry>> {
         let rp = rev.into();
         let e = self.inner.guard();
         let hit = e
@@ -408,7 +408,7 @@ impl CollectionCache {
     }
     /// Review M3: the gz copy is filled lazily after `put`'s budget check, so
     /// re-run eviction once it lands to keep raw+gz inside `max_bytes`.
-    fn account_encoded(&self) {
+    pub(crate) fn account_encoded(&self) {
         let freed = {
             let mut e = self.inner.guard();
             self.evict_over_budget(&mut e)
@@ -573,7 +573,7 @@ impl CollectionCache {
         self.computes.fetch_add(1, Ordering::Relaxed);
     }
     /// Swap off the "heap was freed" flag (refresher tick → `malloc_trim`).
-    fn take_trim(&self) -> bool {
+    pub(crate) fn take_trim(&self) -> bool {
         self.trim_dirty.swap(false, Ordering::Relaxed)
     }
     /// The coalescing slot for a key (created on first miss).
@@ -585,7 +585,7 @@ impl CollectionCache {
         self.inner.guard().inflight.remove(key);
     }
     /// Record a request for this params shape (refresher candidate).
-    fn touch(&self, p: &CollectionParams) {
+    pub(crate) fn touch(&self, p: &CollectionParams) {
         let key = p.cache_key();
         let mut e = self.inner.guard();
         if e.recent.len() > RECENT_MAX && !e.recent.contains_key(&key) {
@@ -603,7 +603,7 @@ impl CollectionCache {
     /// `budget_ms` of estimated build time is spent. Never-built shapes are
     /// excluded — the request path pays their first build and records the
     /// cost for a later generation.
-    fn prewarm_keys(&self, window: Duration, min_cost_ms: u64, budget_ms: u64) -> Vec<(String, CollectionParams)> {
+    pub(crate) fn prewarm_keys(&self, window: Duration, min_cost_ms: u64, budget_ms: u64) -> Vec<(String, CollectionParams)> {
         let e = self.inner.guard();
         let mut v: Vec<_> = e
             .recent
@@ -627,7 +627,7 @@ impl CollectionCache {
         out
     }
     /// True when the stored entry for `key` already carries the current rev.
-    fn is_current(&self, key: &str, rev: impl Into<RevPair>) -> bool {
+    pub(crate) fn is_current(&self, key: &str, rev: impl Into<RevPair>) -> bool {
         let rp = rev.into();
         let e = self.inner.guard();
         e.entries
@@ -636,24 +636,24 @@ impl CollectionCache {
     }
     /// A build already in flight for this key (request-path or refresher) —
     /// the poller skips it this tick; the slot's owner will land the body.
-    fn inflight_contains(&self, key: &str) -> bool {
+    pub(crate) fn inflight_contains(&self, key: &str) -> bool {
         self.inner.guard().inflight.contains_key(key)
     }
-    fn on_cooldown(&self, key: &str) -> bool {
+    pub(crate) fn on_cooldown(&self, key: &str) -> bool {
         let e = self.inner.guard();
         match e.cooldown.get(key) {
             Some(t) => t.elapsed() < REFRESH_COOLDOWN,
             None => false,
         }
     }
-    fn refresh_failed(&self, key: &str) {
+    pub(crate) fn refresh_failed(&self, key: &str) {
         self.inner.guard().cooldown.insert(key.to_string(), Instant::now());
     }
     /// Observability for the single-flight test and ops dashboards.
     pub fn computes(&self) -> u64 {
         self.computes.load(Ordering::Relaxed)
     }
-    async fn build_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
+    pub(crate) async fn build_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
         // INFALLIBLE: acquire_owned only fails once the semaphore is
         // closed, and this cache-owned semaphore is never closed.
         Arc::clone(&self.builds).acquire_owned().await.expect("build semaphore")
@@ -1271,10 +1271,10 @@ mod stream_build {
         let gz = one_shot_gzip(&raw);
         let etag = body_etag(&raw);
         let e = cache.put_encoded(
-            "k1",
+            "k1".to_string(),
             5i64,
             EncodedBody { gz: gz.clone(), etag: etag.clone(), raw_len: raw.len() },
-            &StoreMeta { total: Some(9), cost: Duration::from_millis(10) },
+            StoreMeta { total: Some(9), cost: Duration::from_millis(10) },
         );
         assert!(e.raw.is_none(), "streamed large entry must not keep raw");
         assert_eq!(e.raw_len, raw.len());
@@ -1288,10 +1288,10 @@ mod stream_build {
         // entry ⇒ the second evicts the first.
         cache.max_bytes.store(gz.len() as u64 + 64, Ordering::Relaxed);
         let _e2 = cache.put_encoded(
-            "k2",
+            "k2".to_string(),
             5i64,
             EncodedBody { gz: gz.clone(), etag: etag.clone(), raw_len: raw.len() },
-            &StoreMeta { total: None, cost: Duration::from_millis(10) },
+            StoreMeta { total: None, cost: Duration::from_millis(10) },
         );
         let inner = cache.inner.guard();
         assert!(!inner.entries.contains_key("k1"), "gz bytes must count toward eviction");

@@ -11,6 +11,11 @@ use super::cache::CacheEntry;
 use super::cache::CollectionCache;
 use super::cache::RevPair;
 use super::cache::slot_key;
+use super::cache::DECK_MISSING;
+use super::cache::PREWARM_GEN_BUDGET_MS;
+use super::cache::REFRESH_ACTIVE;
+use super::cache::REFRESH_DEBOUNCE_TICKS;
+use super::cache::REFRESH_TICK;
 use super::params::CollectionParams;
 
 /// glibc holds freed multi-MB blocks in its arenas (dynamic mmap threshold
