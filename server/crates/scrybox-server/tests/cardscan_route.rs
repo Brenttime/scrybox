@@ -16,6 +16,7 @@ use std::sync::OnceLock;
 
 use axum::body::Body;
 use axum::extract::Request;
+use axum::http::request::Parts;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
@@ -106,7 +107,7 @@ fn reply_with(status: StatusCode, body: &'static str) -> Response {
         .into_response()
 }
 
-fn record_hit(parts: &axum::http::Parts, body_str: &str, path: &str) {
+fn record_hit(parts: &Parts, body_str: &str, path: &str) {
     let g = |n: &str| parts.headers.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
     hits_lock().push(Hit {
         method: parts.method.as_str().to_string(),
@@ -753,7 +754,7 @@ async fn res_json_echo_arms_ship_restringified_bytes() {
     assert_eq!(hd[header::ETAG], scrybox_server::collection::body_etag(mock_echo));
     // ETag len is HEX: 29 bytes → "1d", never "29".
     let etag = &hd[header::ETAG];
-    assert!(etag.to_str().is_some_and(|s| s.starts_with("W/\"1d-")), "{etag:?}");
+    assert!(etag.to_str().is_ok_and(|s| s.starts_with("W/\"1d-")), "{etag:?}");
     // upstreamError arm.
     let (st, hd, b) =
         call(&h.router, "POST", "/api/cardscan/detect", &JPEG_CT, Some(&format!("JUNK{}", img(210)))).await;
