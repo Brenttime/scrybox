@@ -169,7 +169,8 @@ def check_file(path: Path) -> list[Violation]:
             add(i, "SB003")
         if "#[allow(" in code or "#![allow(" in code:
             add(i, "SB004")
-        if re.search(r"#!?\[expect\(", code) and "reason" not in raw:
+        # rustfmt wraps long attributes, so look for `reason` up to the attribute's closing `)]`.
+        if re.search(r"#!?\[expect\(", code) and not expect_has_reason(lines, i):
             add(i, "SB005")
         if GLOB.search(code) and "use super::*" not in code:
             add(i, "SB006")
@@ -205,6 +206,15 @@ def check_file(path: Path) -> list[Violation]:
                 if fn_body_length(lines, brace) > FN_MAX_LINES:
                     add(i, "SB008")
     return out
+
+
+def expect_has_reason(lines: list[str], start: int) -> bool:
+    for line in lines[start : start + 12]:
+        if "reason" in line:
+            return True
+        if ")]" in line:
+            return False
+    return False
 
 
 def rust_files(only: list[str] | None) -> list[Path]:
