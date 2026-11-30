@@ -220,22 +220,6 @@
  "server/crates/scrybox-server/src/marketplace/orders.rs": {
   "clippy::doc_markdown": 11
  },
- "server/crates/scrybox-server/src/migrations.rs": {
-  "clippy::cognitive_complexity": 2,
-  "clippy::collapsible_if": 2,
-  "clippy::doc_markdown": 17,
-  "clippy::excessive_nesting": 1,
-  "clippy::float_cmp": 1,
-  "clippy::let_underscore_must_use": 2,
-  "clippy::map_unwrap_or": 2,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::type_complexity": 1,
-  "clippy::uninlined_format_args": 12,
-  "clippy::unnecessary_wraps": 1,
-  "clippy::unreadable_literal": 1,
-  "let_underscore_drop": 2,
-  "unused_qualifications": 1
- },
  "server/crates/scrybox-server/src/moxfield.rs": {
   "SB008": 7,
   "SB009": 1,
