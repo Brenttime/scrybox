@@ -30,7 +30,7 @@ fn main() -> ExitCode {
             // A failure to emit the diagnostic cannot change the exit code we
             // are already reporting, so the write error is not worth a second
             // error channel.
-            let _ = writeln!(std::io::stderr(), "scan-ocr-eval: {e}");
+            drop(writeln!(std::io::stderr(), "scan-ocr-eval: {e}"));
             ExitCode::FAILURE
         }
     }
@@ -49,7 +49,12 @@ fn run() -> EvalResult<()> {
     warm_engine(&eng)?;
     let mut strips = StripParity::default();
     let mut out: Vec<Value> = Vec::new();
-    let harness = Harness { corpus: &corpus, refdir: &refdir, eng: &eng, oracle };
+    let harness = Harness {
+        corpus: &corpus,
+        refdir: &refdir,
+        eng: &eng,
+        oracle,
+    };
     for (frame_idx, item) in manifest.iter().enumerate() {
         out.push(evaluate_frame(&harness, frame_idx, item, &mut strips)?);
     }
@@ -112,13 +117,13 @@ impl StripParity {
     fn report(self) {
         // Best-effort parity summary on stderr (stdout is the JSON contract);
         // a failed diagnostic cannot fail the harness.
-        let _ = writeln!(
+        drop(writeln!(
             std::io::stderr(),
             "strips byte-identical {}/{} (max channel diff {})",
             self.equal,
             self.compared,
             self.max_diff
-        );
+        ));
     }
 }
 
@@ -187,8 +192,9 @@ fn evaluate_frame(
         .collect::<Result<Vec<_>, String>>()
         .map_err(|e| format!("single recognize: {e}"))?;
     let t2 = Instant::now();
-    let titles = scan_ocr::batch_scene_titles(&crops, harness.oracle, &|x| harness.eng.recognize(x))
-        .map_err(|e| format!("batch_scene_titles: {e}"))?;
+    let titles =
+        scan_ocr::batch_scene_titles(&crops, harness.oracle, &|x| harness.eng.recognize(x))
+            .map_err(|e| format!("batch_scene_titles: {e}"))?;
     let t3 = Instant::now();
     Ok(json!({
         "frame": item["frame"],
@@ -241,19 +247,19 @@ impl ResizeParity {
             self.equal += 1;
         } else if self.compared - self.equal <= 3 {
             // Best-effort diff report on stderr (stdout is the JSON contract).
-            let _ = writeln!(std::io::stderr(), "cv diff {label} max {diff}");
+            drop(writeln!(std::io::stderr(), "cv diff {label} max {diff}"));
         }
     }
 
     fn report(self) {
         // Best-effort parity summary on stderr (stdout is the JSON contract).
-        let _ = writeln!(
+        drop(writeln!(
             std::io::stderr(),
             "cv2.resize byte-identical {}/{} (max channel diff {})",
             self.equal,
             self.compared,
             self.max_diff
-        );
+        ));
     }
 }
 

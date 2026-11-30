@@ -25,7 +25,7 @@ fn main() -> ExitCode {
             // A failure to emit the diagnostic cannot change the exit code we
             // are already reporting, so the write error is not worth a second
             // error channel.
-            let _ = writeln!(std::io::stderr(), "scan_engine_eval: {e}");
+            drop(writeln!(std::io::stderr(), "scan_engine_eval: {e}"));
             ExitCode::FAILURE
         }
     }
@@ -105,7 +105,7 @@ fn report_memory() {
         {
             // Best-effort memory report on stderr (stdout is the JSONL
             // contract); a failed diagnostic cannot fail the harness.
-            let _ = writeln!(std::io::stderr(), "{line}");
+            drop(writeln!(std::io::stderr(), "{line}"));
         }
     }
 }
