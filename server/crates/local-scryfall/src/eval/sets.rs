@@ -189,6 +189,16 @@ pub(super) fn eval_restricted(fi: usize, ix: &Index) -> RoaringBitmap {
     ix.format_restricted[fi].clone()
 }
 
+/// `char::is_ascii_digit` borrows its receiver, so a bare fn reference cannot be
+/// passed to `Iterator::all`/`filter` over `char`s; these keep call sites fn-ref clean.
+fn is_ascii_digit_char(c: char) -> bool {
+    c.is_ascii_digit()
+}
+
+fn is_ascii_alphanumeric_char(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+}
+
 /// Resolve a `released:`/`date:` query value to a YYYYMMDD threshold.
 fn released_threshold(q: &str, o: Cmp, ix: &Index) -> Option<u32> {
     if q == "now" || q == "today" {
@@ -199,7 +209,7 @@ fn released_threshold(q: &str, o: Cmp, ix: &Index) -> Option<u32> {
         let n: u32 = x.trim().parse().unwrap_or(0);
         let y = (ix.today / 10_000).saturating_sub(n);
         Some(y * 10_000 + ix.today % 10_000)
-    } else if q.len() == 4 && q.chars().all(char::is_ascii_digit) {
+    } else if q.len() == 4 && q.chars().all(is_ascii_digit_char) {
         // INFALLIBLE: q is exactly 4 ASCII digits (checked above), fits u32.
         let y: u32 = q.parse().expect("4 ascii digits");
         match o {
@@ -208,9 +218,11 @@ fn released_threshold(q: &str, o: Cmp, ix: &Index) -> Option<u32> {
             _ => Some(y * 10_000 + 6_15),
         }
     } else if q.matches('-').count() == 2 {
+        // `filter` hands the predicate `&char`, so the borrowing `char::is_ascii_digit`
+        // fn ref fits directly here (unlike `all`, which needs the by-value helpers).
         let digits: String = q.chars().filter(char::is_ascii_digit).collect();
         digits.parse().ok()
-    } else if (q.len() == 3 || q.len() == 4) && q.chars().all(char::is_alphanumeric) {
+    } else if (q.len() == 3 || q.len() == 4) && q.chars().all(is_ascii_alphanumeric_char) {
         ix.set_idx
             .get(q)
             .and_then(|b| b.iter().next())
