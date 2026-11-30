@@ -44,7 +44,7 @@ use axum::http::StatusCode;
 
 /// routes/collection.js:695/816/834/840 — PUT and DELETE share it.
 const ENTRY_NOT_FOUND: &str = "Collection entry not found";
-/// routes/collection.js:820 — ALLOCATION_CONFLICT.
+/// routes/collection.js:820 — `ALLOCATION_CONFLICT`.
 const ALLOCATION_CONFLICT: &str = "Check in the deck using this card before reducing the owned quantity.";
 
 /// `PUT`/`DELETE` `/collection/:id` — routes/collection.js:686 / :829.
@@ -85,7 +85,8 @@ pub async fn handle_entry(Path(id): Path<String>, State(st): State<AppState>, re
             // scryGet + cacheCards), then re-run the port; a still-missing
             // target is Node's `Card ID ${newCardId} not found.` 404.
             PutOutcome::Forward(nc) => {
-                let _ = crate::cvscan::fetch_card_by_id(&st.scry, &pool, &nc).await;
+                let fetch = crate::cvscan::fetch_card_by_id(&st.scry, &pool, &nc).await;
+                drop(fetch);
                 match put_entry(&pool, &id, user.id, &body).await {
                     PutOutcome::Response(r) => r,
                     PutOutcome::Forward(nc) => {
@@ -112,7 +113,7 @@ pub async fn handle_entry(Path(id): Path<String>, State(st): State<AppState>, re
 
 enum PutOutcome {
     Response(Response),
-    /// Target printing (`newCardId`) missing from card_cache.
+    /// Target printing (`newCardId`) missing from `card_cache`.
     Forward(String),
 }
 
@@ -128,7 +129,7 @@ async fn put_entry(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> 
 }
 
 /// `body.card_id !== undefined && !null` and different from the entry's
-/// current card_id — Node's newCardId derivation.
+/// current `card_id` — Node's `newCardId` derivation.
 fn requested_new_card_id(body: &Value, entry: &Map<String, Value>) -> Option<String> {
     match defined(body, "card_id") {
         Some(v) if !v.is_null() => {
@@ -143,12 +144,12 @@ fn requested_new_card_id(body: &Value, entry: &Map<String, Value>) -> Option<Str
     }
 }
 
-/// Outcome of validating a printing change against card_cache (Node runs this
+/// Outcome of validating a printing change against `card_cache` (Node runs this
 /// BEFORE the body-printing validation, exactly at collection.js:699-720).
 enum PrintingCheck {
     /// Target row exists and is the same canonical card; apply the change.
     Valid,
-    /// Target printing missing from card_cache — Node would hydrate it.
+    /// Target printing missing from `card_cache` — Node would hydrate it.
     Forward(String),
     /// Different game card: 400 "same card" error.
     NotSameCard,
@@ -194,12 +195,12 @@ struct StackIdentity {
 fn stack_identity(
     body: &Value,
     current_entry: &Map<String, Value>,
-    new_card_id: &Option<String>,
+    new_card_id: Option<&str>,
 ) -> StackIdentity {
     let fallback = |key: &str| current_entry.get(key).cloned().unwrap_or(Value::Null);
     StackIdentity {
         card_id: match new_card_id {
-            Some(s) => Value::String(s.clone()),
+            Some(s) => Value::String(s.to_string()),
             None => fallback("card_id"),
         },
         condition: defined(body, "condition").cloned().unwrap_or_else(|| fallback("condition")),
@@ -266,9 +267,10 @@ fn allocation_conflicts(
 }
 
 /// The body-driven half of Node's `updates` array, in Node's push order.
-/// card_id is pushed by the printing branch at the call site
-/// (collection.js:718). `Err(response)` is the invalid-printing 400.
-fn collect_put_updates(body: &Value) -> Result<Vec<(&'static str, Value)>, Response> {
+/// `card_id` is pushed by the printing branch at the call site
+/// (collection.js:718). `Err(boxed response)` is the invalid-printing 400
+/// (boxed to keep the Result narrow).
+fn collect_put_updates(body: &Value) -> Result<Vec<(&'static str, Value)>, Box<Response>> {
     let mut updates: Vec<(&'static str, Value)> = Vec::new();
     if let Some(v) = defined(body, "condition") {
         updates.push(("condition", v.clone()));
@@ -276,10 +278,10 @@ fn collect_put_updates(body: &Value) -> Result<Vec<(&'static str, Value)>, Respo
     if let Some(v) = defined(body, "printing") {
         let ok = PRINTING_VALUES.iter().any(|p| Some(*p) == v.as_str());
         if !ok {
-            return Err(json_error(
+            return Err(Box::new(json_error(
                 StatusCode::BAD_REQUEST,
                 &format!("Invalid printing: {}", js_to_string(Some(v))),
-            ));
+            )));
         }
         updates.push(("printing", v.clone()));
     }
@@ -306,14 +308,8 @@ async fn put_inner(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> 
 
     // Entry lookup — SELECT *, id bound as the raw TEXT route param exactly
     // like Node (INTEGER affinity does the numeric comparison).
-    let id_param = SqlValue::Text(id.to_string());
-    let entry = match get_row_map(
-        &conn,
-        "SELECT * FROM collection WHERE id = ?1 AND user_id = ?2",
-        &[id_param, SqlValue::Integer(user_id)],
-    )? {
-        Some(e) => e,
-        None => return Ok(PutOutcome::Response(json_error(StatusCode::NOT_FOUND, ENTRY_NOT_FOUND))),
+    let Some(entry) = load_collection_entry(&conn, id, user_id)? else {
+        return Ok(PutOutcome::Response(json_error(StatusCode::NOT_FOUND, ENTRY_NOT_FOUND)));
     };
 
     // Printing change: the new printing must be a different row of the same
@@ -337,31 +333,14 @@ async fn put_inner(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> 
         }
     }
 
-    // quantity !== undefined ? Math.max(1, parseInt(quantity, 10) || 1) : null
-    let requested_qty: Option<i64> = if defined(body, "quantity").is_some() {
-        let parsed = js_parse_int_v(defined(body, "quantity"));
-        let x = match parsed {
-            None | Some(0) => 1,
-            Some(p) => p,
-        };
-        Some(x.max(1))
-    } else {
-        None
-    };
+    let requested_qty = requested_quantity(body);
 
     match collect_put_updates(body) {
         Ok(rest) => updates.extend(rest),
-        Err(resp) => return Ok(PutOutcome::Response(resp)),
+        Err(resp) => return Ok(PutOutcome::Response(*resp)),
     }
 
-    let touches_physical_stack = defined(body, "quantity").is_some()
-        || new_card_id.is_some()
-        || defined(body, "condition").is_some()
-        || defined(body, "printing").is_some()
-        || defined(body, "language").is_some()
-        || defined(body, "is_proxy").is_some();
-
-    if !touches_physical_stack {
+    if !touches_physical_stack(body, new_card_id.as_deref()) {
         // Node: saveEntry() without the allocation lock — the entry read up
         // front, a plain UPDATE, no quantity reconciliation.
         run_collection_update(&conn, &entry, &updates, user_id)?;
@@ -381,29 +360,82 @@ async fn put_inner(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> 
     let conn = pool.get_async().await?;
     let mut tx = Tx::begin(&conn)?;
 
-    let current_entry = match get_row_map(
-        &conn,
-        "SELECT * FROM collection WHERE id = ?1 AND user_id = ?2",
-        &[SqlValue::Text(id.to_string()), SqlValue::Integer(user_id)],
-    )? {
-        Some(c) => c,
-        None => {
-            tx.rollback();
-            return Ok(PutOutcome::Response(json_error(
-                StatusCode::NOT_FOUND,
-                "Collection entry not found",
-            )));
-        }
+    let Some(current_entry) = load_collection_entry(&conn, id, user_id)? else {
+        tx.rollback();
+        return Ok(PutOutcome::Response(json_error(
+            StatusCode::NOT_FOUND,
+            "Collection entry not found",
+        )));
     };
 
-    if let Some(tq) = requested_qty {
-        let identity = stack_identity(body, &current_entry, &new_card_id);
-        let projected = js_to_number(current_entry.get("quantity")).max(0.0)
-            + stack_sibling_total(&conn, user_id, &identity, entry.get("id").unwrap_or(&Value::Null))?;
-        let reduction = (projected - tq as f64).max(0.0);
-        if reduction > 0.0
-            && allocation_conflicts(&conn, user_id, current_entry.get("card_id").unwrap_or(&Value::Null), reduction)?
-        {
+    run_guarded_put(
+        &conn,
+        &mut tx,
+        user_id,
+        &PutGuardedWrite {
+            body,
+            entry_id: entry.get("id").unwrap_or(&Value::Null),
+            current_entry: &current_entry,
+            new_card_id: new_card_id.as_deref(),
+            requested_qty,
+            updates: &updates,
+        },
+    )
+}
+
+/// The collection row owned by this user, by raw TEXT route id (Node binds
+/// the un-coerced `:id`; INTEGER affinity does the numeric comparison).
+fn load_collection_entry(
+    conn: &Connection,
+    id: &str,
+    user_id: i64,
+) -> Result<Option<Map<String, Value>>, WriteError> {
+    get_row_map(
+        conn,
+        "SELECT * FROM collection WHERE id = ?1 AND user_id = ?2",
+        &[SqlValue::Text(id.to_string()), SqlValue::Integer(user_id)],
+    )
+}
+
+/// `quantity !== undefined ? Math.max(1, parseInt(quantity, 10) || 1) : null`
+fn requested_quantity(body: &Value) -> Option<i64> {
+    defined(body, "quantity")
+        .map(|v| js_parse_int_v(Some(v)).unwrap_or(1).max(1))
+}
+
+/// Whether the update touches the physical stack, i.e. whether Node wraps
+/// saveEntry in withAllocationLock (collection.js:742-758).
+fn touches_physical_stack(body: &Value, new_card_id: Option<&str>) -> bool {
+    defined(body, "quantity").is_some()
+        || new_card_id.is_some()
+        || defined(body, "condition").is_some()
+        || defined(body, "printing").is_some()
+        || defined(body, "language").is_some()
+        || defined(body, "is_proxy").is_some()
+}
+
+/// Everything the guarded (allocation-locked) PUT leg needs from the
+/// unlocked planning leg.
+struct PutGuardedWrite<'a> {
+    body: &'a Value,
+    entry_id: &'a Value,
+    current_entry: &'a Map<String, Value>,
+    new_card_id: Option<&'a str>,
+    requested_qty: Option<i64>,
+    updates: &'a [(&'a str, Value)],
+}
+
+/// The `withAllocationLock` body: stack-projection guard, UPDATE, and
+/// stack reconciliation inside one IMMEDIATE transaction.
+fn run_guarded_put(
+    conn: &Connection,
+    tx: &mut Tx<'_>,
+    user_id: i64,
+    args: &PutGuardedWrite<'_>,
+) -> Result<PutOutcome, WriteError> {
+    if let Some(tq) = args.requested_qty {
+        let reduction_conflicts = stack_reduction_conflicts(conn, user_id, args, tq)?;
+        if reduction_conflicts {
             tx.rollback();
             return Ok(PutOutcome::Response(json_error(StatusCode::CONFLICT, ALLOCATION_CONFLICT)));
         }
@@ -411,9 +443,9 @@ async fn put_inner(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> 
 
     // run_update binds current_entry.id exactly like Node binds entry.id
     // (both are the same integer row id).
-    run_collection_update(&conn, &current_entry, &updates, user_id)?;
-    if let Some(tq) = requested_qty {
-        set_stack_quantity(&conn, user_id, entry.get("id").unwrap_or(&Value::Null), tq)?;
+    run_collection_update(conn, args.current_entry, args.updates, user_id)?;
+    if let Some(tq) = args.requested_qty {
+        set_stack_quantity(conn, user_id, args.entry_id, tq)?;
     }
     tx.commit()?;
 
@@ -421,6 +453,29 @@ async fn put_inner(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> 
         StatusCode::OK,
         &json!({ "message": "Collection entry updated successfully" }),
     )))
+}
+
+/// Node's stack projection (`current + siblings`) reduced to the requested
+/// quantity — does the leftover reduction break the allocation guard?
+fn stack_reduction_conflicts(
+    conn: &Connection,
+    user_id: i64,
+    args: &PutGuardedWrite<'_>,
+    target_qty: i64,
+) -> Result<bool, WriteError> {
+    let identity = stack_identity(args.body, args.current_entry, args.new_card_id);
+    let projected = js_to_number(args.current_entry.get("quantity")).max(0.0)
+        + stack_sibling_total(conn, user_id, &identity, args.entry_id)?;
+    let reduction = (projected - target_qty as f64).max(0.0);
+    if reduction <= 0.0 {
+        return Ok(false);
+    }
+    allocation_conflicts(
+        conn,
+        user_id,
+        args.current_entry.get("card_id").unwrap_or(&Value::Null),
+        reduction,
+    )
 }
 // ---------------------------------------------------------------------------
 // DELETE /collection/:id
@@ -466,16 +521,13 @@ async fn delete_inner(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Result<Resp
     let conn = pool.get_async().await?;
     let mut tx = Tx::begin(&conn)?;
 
-    let entry = match get_row_map(
+    let Some(entry) = get_row_map(
         &conn,
         "SELECT id, card_id, quantity FROM collection WHERE id = ?1 AND user_id = ?2",
         &[SqlValue::Text(id.to_string()), SqlValue::Integer(user_id)],
-    )? {
-        Some(e) => e,
-        None => {
-            tx.rollback();
-            return Ok(json_error(StatusCode::NOT_FOUND, ENTRY_NOT_FOUND));
-        }
+    )? else {
+        tx.rollback();
+        return Ok(json_error(StatusCode::NOT_FOUND, ENTRY_NOT_FOUND));
     };
 
     let status = logical_inventory_status(&conn, user_id, entry.get("card_id").unwrap_or(&Value::Null))?;
@@ -514,7 +566,7 @@ async fn delete_inner(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Result<Resp
 /// lines 134-174, ported exactly: grow by inserting single-copy rows that
 /// mirror the edited row; shrink the siblings (ORDER BY id DESC, newest
 /// first) before touching the edited row; finally pin the edited row to
-/// `target`. NOTE: the brief described a MIN_STACK_QTY/stackable variant —
+/// `target`. NOTE: the brief described a `MIN_STACK_QTY`/`stackable` variant —
 /// that does NOT exist in the Node source of this repo, which wins.
 fn set_stack_quantity(
     conn: &Connection,
@@ -522,13 +574,12 @@ fn set_stack_quantity(
     entry_id: &Value,
     target: i64,
 ) -> Result<(), WriteError> {
-    let row = match get_row_map(
+    let Some(row) = get_row_map(
         conn,
         "SELECT * FROM collection WHERE id = ? AND user_id = ?",
         &[json_to_sql_value(entry_id), SqlValue::Integer(user_id)],
-    )? {
-        Some(r) => r,
-        None => return Ok(()), // Node returns 0 (no-op)
+    )? else {
+        return Ok(()); // Node returns 0 (no-op)
     };
     let siblings = stack_siblings(conn, user_id, entry_id, &row)?;
 
