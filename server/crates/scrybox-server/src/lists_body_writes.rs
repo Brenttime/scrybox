@@ -11,11 +11,11 @@
 //! native path would need it the *whole untouched request* is forwarded to
 //! Node — before any local statement has written, never a half-applied
 //! replay. A non-string `card_id` that reaches the hydration leg is a Node
-//! TypeError: the single-add route dies with the generic 500 (Node's route
+//! `TypeError`: the single-add route dies with the generic 500 (Node's route
 //! catch), the bulk route's per-entry catch swallows it into `failed`.
 //!
 //! `withAllocationLock` + `db.withTransaction` (BEGIN IMMEDIATE) for
-//! remove-from-collection reuse the collection_writes twins: one in-process
+//! remove-from-collection reuse the `collection_writes` twins: one in-process
 //! FIFO mutex plus a real write transaction against the shared WAL file.
 
 use std::collections::HashMap;
@@ -115,14 +115,14 @@ pub(crate) async fn standalone_fetch(st: &AppState, card_id: &str) -> bool {
     crate::cvscan::fetch_card_by_id(&st.scry, pool, card_id).await.is_some()
 }
 
-/// `res.status(404).json({ error: `Card ${card_id} not found on any card provider.` })`.
+/// `res.status(404).json({ error: "Card ${card_id} not found on any card provider." })`.
 pub(crate) fn not_on_provider(card_id: &str) -> Response {
     json_error(StatusCode::NOT_FOUND, &format!("Card {card_id} not found on any card provider."))
 }
 
 enum AddOne {
     Response(Response),
-    /// card_cache miss for a string id: Node hydrates via Scryfall.
+    /// `card_cache` miss for a string id: Node hydrates via Scryfall.
     Forward,
 }
 
@@ -222,7 +222,7 @@ fn set_fold(
                      WHERE {ek} = {tk}
                    )"
             ),
-            rusqlite::params![eff_sql.clone(), qty_sql, SqlValue::Text(id.to_string()), eff_sql.clone()],
+            rusqlite::params![eff_sql, qty_sql, SqlValue::Text(id.to_string()), eff_sql],
         )?;
         conn.execute(
             "DELETE FROM list_cards WHERE list_id = ?1 AND quantity <= 0",
@@ -333,8 +333,8 @@ enum Pre {
     Skip,
     Cached,
     Hydrate,
-    /// Non-string card_id on a cache miss: Node's inner catch turns the
-    /// `getCardById` TypeError into `failed.push(cardId)`.
+    /// Non-string `card_id` on a cache miss: Node's inner catch turns the
+    /// `getCardById` `TypeError` into `failed.push(cardId)`.
     Failed,
     /// Probe errored (driver bind explosion etc.) — inner-catch failure.
     Error,
@@ -420,7 +420,7 @@ fn pre_pass_verdict(conn: &Connection, entry: &Value, fetched: Option<&HashMap<S
     }
 }
 
-/// Cache-miss verdict: a non-string id is Node's getCardById TypeError
+/// Cache-miss verdict: a non-string id is Node's `getCardById` `TypeError`
 /// (inner catch -> failed.push); a string id either needs hydration or, on
 /// the standalone replay, reads its recorded fetch verdict.
 fn pre_pass_miss_verdict(card_id: Option<&Value>, fetched: Option<&HashMap<String, bool>>) -> Pre {
@@ -887,53 +887,76 @@ async fn cheapest_printings(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Resul
          GROUP BY card_key"
     );
     let demands = rows_map(&conn, &demand_sql, &[SqlValue::Text(id.to_string())])?;
-    let mc_key = sql_card_key("mc_cc");
-    let sib_key = sql_card_key("sibling");
     let mut tx = Tx::begin(&conn)?;
     let mut moved: i64 = 0;
     for demand in &demands {
         let Some(Value::String(card_key)) = demand.get("card_key") else { continue };
         let Some(target) = cheapest.get(card_key) else { continue };
-        let misaligned = get_row_map(
-            &conn,
-            &format!(
-                "SELECT 1 FROM list_cards mc
-                 LEFT JOIN card_cache mc_cc ON mc_cc.id = mc.card_id
-                 WHERE mc.list_id = ?1 AND mc.quantity > 0 AND {mc_key} = ?2 AND mc.card_id != ?3
-                 LIMIT 1"
-            ),
-            &[SqlValue::Text(id.to_string()), SqlValue::Text(card_key.clone()), json_to_sql_value(&target.card_id)],
-        )?;
-        if misaligned.is_none() {
-            // Already the sole row and already the cheapest — Node's twin
-            // `if (!misaligned) continue;`, keeping reruns honest after a
-            // price refresh.
-            continue;
-        }
-        conn.execute(
-            "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (?1, ?2, ?3)
-             ON CONFLICT(list_id, card_id) DO UPDATE SET quantity = excluded.quantity",
-            rusqlite::params![
-                SqlValue::Text(id.to_string()),
-                json_to_sql_value(&target.card_id),
-                json_to_sql_value(demand.get("quantity").unwrap_or(&Value::Null))
-            ],
-        )?;
-        conn.execute(
-            &format!(
-                "DELETE FROM list_cards
-                 WHERE list_id = ?1 AND card_id != ?2
-                   AND card_id IN (SELECT sibling.id FROM card_cache sibling WHERE {sib_key} = ?3)"
-            ),
-            rusqlite::params![SqlValue::Text(id.to_string()), json_to_sql_value(&target.card_id), SqlValue::Text(card_key.clone())],
-        )?;
-        moved += 1;
+        let quantity = demand.get("quantity").cloned().unwrap_or(Value::Null);
+        moved += i64::from(move_demand_to_cheapest(&conn, id, card_key, &target.card_id, &quantity)?);
     }
     tx.commit()?;
     Ok(json_response(
         StatusCode::OK,
         &json!({ "message": "Cards moved to their cheapest printings", "moved": moved }),
     ))
+}
+
+/// Move one demand key's rows onto its cheapest printing (Node's
+/// per-demand block): skip when the list already holds only that printing,
+/// otherwise upsert the target row and delete the sibling printings.
+/// Returns true when rows actually moved.
+fn move_demand_to_cheapest(
+    conn: &Connection,
+    list_id: &str,
+    card_key: &str,
+    target_card_id: &Value,
+    demand_quantity: &Value,
+) -> Result<bool, WriteError> {
+    let mc_key = sql_card_key("mc_cc");
+    let misaligned = get_row_map(
+        conn,
+        &format!(
+            "SELECT 1 FROM list_cards mc
+             LEFT JOIN card_cache mc_cc ON mc_cc.id = mc.card_id
+             WHERE mc.list_id = ?1 AND mc.quantity > 0 AND {mc_key} = ?2 AND mc.card_id != ?3
+             LIMIT 1"
+        ),
+        &[
+            SqlValue::Text(list_id.to_string()),
+            SqlValue::Text(card_key.to_string()),
+            json_to_sql_value(target_card_id),
+        ],
+    )?;
+    if misaligned.is_none() {
+        // Already the sole row and already the cheapest — Node's twin
+        // `if (!misaligned) continue;`, keeping reruns honest after a
+        // price refresh.
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (?1, ?2, ?3)
+         ON CONFLICT(list_id, card_id) DO UPDATE SET quantity = excluded.quantity",
+        rusqlite::params![
+            SqlValue::Text(list_id.to_string()),
+            json_to_sql_value(target_card_id),
+            json_to_sql_value(demand_quantity)
+        ],
+    )?;
+    let sib_key = sql_card_key("sibling");
+    conn.execute(
+        &format!(
+            "DELETE FROM list_cards
+             WHERE list_id = ?1 AND card_id != ?2
+               AND card_id IN (SELECT sibling.id FROM card_cache sibling WHERE {sib_key} = ?3)"
+        ),
+        rusqlite::params![
+            SqlValue::Text(list_id.to_string()),
+            json_to_sql_value(target_card_id),
+            SqlValue::Text(card_key.to_string())
+        ],
+    )?;
+    Ok(true)
 }
 
 // ---------------------------------------------------------------------------
