@@ -137,33 +137,6 @@
  "server/crates/scrybox-server/src/card_sets.rs": {
   "SB010": 1
  },
- "server/crates/scrybox-server/src/catalog_build.rs": {
-  "clippy::allow_attributes": 1,
-  "clippy::allow_attributes_without_reason": 1,
-  "clippy::assigning_clones": 1,
-  "clippy::cast_lossless": 1,
-  "clippy::chunks_exact_to_as_chunks": 1,
-  "clippy::cognitive_complexity": 4,
-  "clippy::doc_markdown": 13,
-  "clippy::explicit_iter_loop": 1,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::if_not_else": 1,
-  "clippy::items_after_statements": 1,
-  "clippy::let_underscore_must_use": 2,
-  "clippy::manual_is_variant_and": 1,
-  "clippy::manual_let_else": 1,
-  "clippy::map_unwrap_or": 6,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::range_plus_one": 1,
-  "clippy::redundant_clone": 2,
-  "clippy::redundant_closure_for_method_calls": 5,
-  "clippy::single_match_else": 1,
-  "clippy::too_many_arguments": 2,
-  "clippy::too_many_lines": 3,
-  "let_underscore_drop": 2,
-  "trivial_casts": 1,
-  "unused_qualifications": 12
- },
  "server/crates/scrybox-server/src/collection.rs": {
   "SB009": 1,
   "clippy::assertions_on_constants": 3,
