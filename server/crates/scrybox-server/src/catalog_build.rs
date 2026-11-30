@@ -627,14 +627,68 @@ struct CacheSummary {
     failed: usize,
 }
 
-/// catalog.js `cachePhase` — provider fill of card_cache for every set.
+/// Open the build DB with the standard 5 s busy timeout for a synchronous
+/// write leg; None when the open fails (callers skip the write, matching
+/// Node's swallowed per-set errors).
+fn open_build_conn(db: &Path) -> Option<rusqlite::Connection> {
+    let conn = rusqlite::Connection::open(db).ok()?;
+    if let Err(e) = conn.busy_timeout(std::time::Duration::from_millis(5000)) {
+        tracing::debug!(error = %e, "catalog cache: busy_timeout rejected");
+    }
+    Some(conn)
+}
+
+/// Per-set outcome of the cache leg (drives the CacheSummary counters).
+enum SetOutcome {
+    Cached(usize),
+    Absent,
+    Failed,
+}
+
+/// One set through the cache leg: fetch via the provider, then either store
+/// the rows (and clear any recorded gap) or record the gap — the per-set
+/// try/catch of catalog.js `cachePhase`.
+async fn cache_one_set(db: &Path, ctx: &JobCtx, set: &str, ex: Exclusions) -> SetOutcome {
+    match crate::card_sets::fetch_set_cards(&ctx.scry, &ctx.memo, set, &ctx.lang, &ctx.langs, ex).await {
+        Ok((fetched, code)) => {
+            if let Some(conn) = open_build_conn(db) {
+                crate::card_sets::cache_set_rows(&conn, &fetched, &code);
+                if let Err(e) = conn.execute(
+                    "DELETE FROM set_data_gaps WHERE language = ?1 AND set_id = ?2",
+                    rusqlite::params![ctx.lang, set.to_lowercase()],
+                ) {
+                    tracing::debug!(error = %e, "catalog cache: gap-row delete failed");
+                }
+            }
+            SetOutcome::Cached(fetched.len())
+        }
+        Err(CacheErr::Absent(msg)) => {
+            record_cache_gap(db, &ctx.lang, set, &msg.chars().take(200).collect::<String>());
+            SetOutcome::Absent
+        }
+        Err(CacheErr::Failed(_)) => SetOutcome::Failed,
+    }
+}
+
+/// catalog.js `cachePhase` absent branch: note the set as gapped.
+fn record_cache_gap(db: &Path, lang: &str, set: &str, reason: &str) {
+    let Some(conn) = open_build_conn(db) else { return };
+    if let Err(e) = conn.execute(
+        "INSERT OR REPLACE INTO set_data_gaps (language, set_id, reason) VALUES (?1, ?2, ?3)",
+        rusqlite::params![lang, set.to_lowercase(), reason],
+    ) {
+        tracing::debug!(error = %e, "catalog cache: gap-row insert failed");
+    }
+}
+
+/// catalog.js `cachePhase` — provider fill of `card_cache` for every set.
 /// The Connection is opened per synchronous leg, never held across an
 /// await (rusqlite is !Send).
 async fn cache_phase(db: &Path, ctx: &JobCtx) -> CacheSummary {
-    let sets: Vec<String> = if !ctx.sets.is_empty() {
-        ctx.sets.clone()
-    } else {
+    let sets: Vec<String> = if ctx.sets.is_empty() {
         list_all_sets(&ctx.scry, &ctx.memo).await
+    } else {
+        ctx.sets.clone()
     };
     with_current(|j| {
         j.phase = "cache".into();
@@ -644,49 +698,19 @@ async fn cache_phase(db: &Path, ctx: &JobCtx) -> CacheSummary {
     let mut cards = 0usize;
     let mut gaps = 0usize;
     let mut failed = 0usize;
-    let ex: Exclusions = {
-        match rusqlite::Connection::open(db) {
-            Ok(c) => scan_exclusions(&c),
-            Err(_) => Exclusions { tokens: false, art_cards: false, jumpstart: false, promos: false },
-        }
+    let ex: Exclusions = match rusqlite::Connection::open(db) {
+        Ok(c) => scan_exclusions(&c),
+        Err(_) => Exclusions { tokens: false, art_cards: false, jumpstart: false, promos: false },
     };
     for set in &sets {
         if cancelled() {
             return CacheSummary { cards, gaps: Some(gaps), failed };
         }
-        with_current(|j| j.message = set.clone());
-        match crate::card_sets::fetch_set_cards(&ctx.scry, &ctx.memo, set, &ctx.lang, &ctx.langs, ex).await {
-            Ok((fetched, code)) => {
-                cards += fetched.len();
-                if let Ok(conn) = rusqlite::Connection::open(db) {
-                    if let Err(e) = conn.busy_timeout(std::time::Duration::from_millis(5000)) {
-                        tracing::debug!(error = %e, "catalog cache: busy_timeout rejected");
-                    }
-                    crate::card_sets::cache_set_rows(&conn, &fetched, &code);
-                    if let Err(e) = conn.execute(
-                        "DELETE FROM set_data_gaps WHERE language = ?1 AND set_id = ?2",
-                        rusqlite::params![ctx.lang, set.to_lowercase()],
-                    ) {
-                        tracing::debug!(error = %e, "catalog cache: gap-row delete failed");
-                    }
-                }
-            }
-            Err(CacheErr::Absent(msg)) => {
-                gaps += 1;
-                let reason: String = msg.chars().take(200).collect();
-                if let Ok(conn) = rusqlite::Connection::open(db) {
-                    if let Err(e) = conn.busy_timeout(std::time::Duration::from_millis(5000)) {
-                        tracing::debug!(error = %e, "catalog cache: busy_timeout rejected");
-                    }
-                    if let Err(e) = conn.execute(
-                        "INSERT OR REPLACE INTO set_data_gaps (language, set_id, reason) VALUES (?1, ?2, ?3)",
-                        rusqlite::params![ctx.lang, set.to_lowercase(), reason],
-                    ) {
-                        tracing::debug!(error = %e, "catalog cache: gap-row insert failed");
-                    }
-                }
-            }
-            Err(CacheErr::Failed(_)) => failed += 1,
+        with_current(|j| j.message.clone_from(set));
+        match cache_one_set(db, ctx, set, ex).await {
+            SetOutcome::Cached(n) => cards += n,
+            SetOutcome::Absent => gaps += 1,
+            SetOutcome::Failed => failed += 1,
         }
         with_current(|j| j.done += 1);
     }
@@ -713,60 +737,91 @@ struct ImgRow {
 /// catalog.js `embedPhase` — including the finally-reload placement: session
 /// creation sits OUTSIDE Node's try (builder failure skips the reload), the
 /// early empty-rows return sits before it (no reload either).
-async fn embed_phase(db: &Path, ctx: &JobCtx) -> Result<EmbedSummary, String> {
-    let scoped = !ctx.sets.is_empty();
-    let rows: Vec<ImgRow> = {
-        let conn = rusqlite::Connection::open(db).map_err(|e| e.to_string())?;
-        let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
-        let sql = if scoped {
-            let marks = ctx.sets.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-            format!("SELECT id, image_url FROM card_cache WHERE language = ?1 AND image_url IS NOT NULL AND image_url != '' AND LOWER(set_id) IN ({marks}) ORDER BY id")
-        } else {
-            "SELECT id, image_url FROM card_cache WHERE language = ?1 AND image_url IS NOT NULL AND image_url != '' ORDER BY id".to_string()
-        };
-        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
-        let binds: Vec<String> = if scoped {
-            let mut b = vec![ctx.lang.clone()];
-            b.extend(ctx.sets.iter().cloned());
-            b
-        } else {
-            vec![ctx.lang.clone()]
-        };
-        let refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-        let mapped = stmt
-            .query_map(refs.as_slice(), |r| {
-                Ok(ImgRow { id: r.get::<_, String>(0)?, image_url: r.get::<_, String>(1)? })
-            })
-            .map_err(|e| e.to_string())?;
-        let mut v = Vec::new();
-        for row in mapped {
-            v.push(row.map_err(|e| e.to_string())?);
+/// Accumulating state of one embed pass (catalog.js `embedPhase` locals:
+/// ids/vecs/srcs + the built/reused/failed counters), bundled so the queue
+/// pump and the scoped merge can share it without 10-parameter signatures.
+struct EmbedRun {
+    ids: Vec<String>,
+    vecs: Vec<Vec<f32>>,
+    srcs: Map<String, Value>,
+    built: usize,
+    reused: usize,
+    failed: usize,
+    total: usize,
+}
+
+impl EmbedRun {
+    fn new(prev: Option<&Prev>, total: usize) -> Self {
+        Self {
+            ids: Vec::new(),
+            vecs: Vec::new(),
+            srcs: prev.map(|p| p.srcs.clone()).unwrap_or_default(),
+            built: 0,
+            reused: 0,
+            failed: 0,
+            total,
         }
-        v
-    };
-    with_current(|j| {
-        j.phase = "embed".into();
-        j.total = rows.len();
-        j.done = 0;
-    });
-    if rows.is_empty() {
-        return Ok(EmbedSummary { built: 0, reused: 0, failed: 0, wrote: false, rows: None });
     }
 
-    let session = cvscan::build_milo_session()?;
+    /// The summary Node's embedPhase returns; `rows` is None whenever no
+    /// vectors made it into the bin (Node returns before writing).
+    fn summary(&self, wrote: bool) -> EmbedSummary {
+        EmbedSummary {
+            built: self.built,
+            reused: self.reused,
+            failed: self.failed,
+            wrote,
+            rows: if self.vecs.is_empty() { None } else { Some(self.ids.len()) },
+        }
+    }
+}
 
-    let reload_tail = || cvscan::reload(&ctx.game, &ctx.lang);
+/// The `card_cache` image rows for this pass (scoped = only the requested
+/// sets), opened fresh so no Connection is ever held across an await.
+fn load_image_rows(db: &Path, ctx: &JobCtx, scoped: bool) -> Result<Vec<ImgRow>, String> {
+    let conn = rusqlite::Connection::open(db).map_err(|e| e.to_string())?;
+    if let Err(e) = conn.busy_timeout(std::time::Duration::from_millis(5000)) {
+        tracing::debug!(error = %e, "catalog embed: busy_timeout rejected");
+    }
+    let sql = if scoped {
+        let marks = ctx.sets.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        format!("SELECT id, image_url FROM card_cache WHERE language = ?1 AND image_url IS NOT NULL AND image_url != '' AND LOWER(set_id) IN ({marks}) ORDER BY id")
+    } else {
+        "SELECT id, image_url FROM card_cache WHERE language = ?1 AND image_url IS NOT NULL AND image_url != '' ORDER BY id".to_string()
+    };
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut binds: Vec<String> = vec![ctx.lang.clone()];
+    if scoped {
+        binds.extend(ctx.sets.iter().cloned());
+    }
+    let refs: Vec<&dyn rusqlite::ToSql> = binds
+        .iter()
+        .map(|s| {
+            let r: &dyn rusqlite::ToSql = s;
+            r
+        })
+        .collect();
+    let mapped = stmt
+        .query_map(refs.as_slice(), |r| {
+            Ok(ImgRow { id: r.get::<_, String>(0)?, image_url: r.get::<_, String>(1)? })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in mapped {
+        out.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
 
-    let prev = load_prev(&ctx.model, &ctx.game, &ctx.lang);
-    let mut ids: Vec<String> = Vec::new();
-    let mut vecs: Vec<Vec<f32>> = Vec::new();
-    let mut srcs: Map<String, Value> = prev.as_ref().map(|p| p.srcs.clone()).unwrap_or_default();
-    let mut built = 0usize;
-    let mut reused = 0usize;
-    let mut failed = 0usize;
-    let total = rows.len();
-
-    // queue / inflight / pump — Node's 8-wide Promise.race.
+/// Drain the fetch queue 8-in-flight like catalog.js embedPhase's
+/// Promise.race: reuse hits settle inline, fetches settle in completion
+/// order, and every settle re-fills the pool (Node's pump loop).
+async fn drain_embed_queue(
+    session: &std::sync::Mutex<ort::session::Session>,
+    rows: &[ImgRow],
+    prev: Option<&Prev>,
+    run: &mut EmbedRun,
+) {
     let mut queue: VecDeque<ImgRow> = rows.iter().cloned().collect();
     let mut inflight: tokio::task::JoinSet<(String, String, Result<Vec<u8>, String>)> =
         tokio::task::JoinSet::new();
@@ -777,16 +832,21 @@ async fn embed_phase(db: &Path, ctx: &JobCtx) -> Result<EmbedSummary, String> {
                 let embed_url = row.image_url.clone();
                 let hit = prev.as_ref().and_then(|p| {
                     p.vecs.get(&row.id).and_then(Value::as_array).filter(|_| {
-                        p.srcs.get(&row.id).and_then(Value::as_str).map(|s| s == embed_url).unwrap_or(false)
+                        p.srcs
+                            .get(&row.id)
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s == embed_url)
                     })
                 });
                 if let Some(arr) = hit {
-                    ids.push(row.id.clone());
-                    vecs.push(arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect());
-                    srcs.insert(row.id.clone(), Value::String(embed_url));
-                    reused += 1;
-                    with_current(|j| j.done += 1);
-                    with_current(|j| j.message = format!("{}/{total}", built + reused));
+                    run.ids.push(row.id.clone());
+                    run.vecs.push(arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect());
+                    run.srcs.insert(row.id.clone(), Value::String(embed_url));
+                    run.reused += 1;
+                    with_current(|j| {
+                        j.done += 1;
+                        j.message = format!("{}/{}", run.built + run.reused, run.total);
+                    });
                     continue;
                 }
                 let id = row.id.clone();
@@ -802,66 +862,108 @@ async fn embed_phase(db: &Path, ctx: &JobCtx) -> Result<EmbedSummary, String> {
             Err(_) => (String::new(), String::new(), Err("join error".into())),
         };
         match res {
-            Err(_) => failed += 1,
-            Ok(buf) => match embed_one(&session, &buf) {
-                Err(_) => failed += 1,
+            Err(_) => run.failed += 1,
+            Ok(buf) => match embed_one(session, &buf) {
+                Err(_) => run.failed += 1,
                 Ok(v) => {
-                    ids.push(id.clone());
-                    vecs.push(v);
-                    srcs.insert(id, Value::String(url));
-                    built += 1;
+                    run.ids.push(id.clone());
+                    run.vecs.push(v);
+                    run.srcs.insert(id, Value::String(url));
+                    run.built += 1;
                 }
             },
         }
-        with_current(|j| j.done += 1);
-        with_current(|j| j.message = format!("{}/{total}", built + reused));
+        with_current(|j| {
+            j.done += 1;
+            j.message = format!("{}/{}", run.built + run.reused, run.total);
+        });
         pump!();
     }
+}
 
-    if scoped {
-        if let Some(p) = prev.as_ref() {
-            for (id, v, src) in kept_from_prev(p, &ids) {
-                ids.push(id.clone());
-                vecs.push(v);
-                if let Some(s) = src {
-                    srcs.insert(id, Value::String(s));
-                }
-                reused += 1;
-            }
+/// Scoped rebuild: untouched rows of the previous catalog ride along, in
+/// prev.vecs (meta.ids) order — embedPhase's kept-rows merge after the race.
+fn merge_kept_rows(prev: &Prev, run: &mut EmbedRun) {
+    for (id, v, src) in kept_from_prev(prev, &run.ids) {
+        run.ids.push(id.clone());
+        run.vecs.push(v);
+        if let Some(s) = src {
+            run.srcs.insert(id, Value::String(s));
         }
+        run.reused += 1;
     }
+}
 
-    if vecs.is_empty() {
-        reload_tail();
-        return Ok(EmbedSummary { built, reused, failed, wrote: false, rows: None });
-    }
-    let dim = vecs[0].len();
-    let mut bin = Vec::with_capacity(vecs.len() * dim * 4);
-    for v in &vecs {
+/// Little-endian f32 packing of the embedding rows (the bin file body).
+fn pack_f32_le(vecs: &[Vec<f32>]) -> Vec<u8> {
+    let mut bin = Vec::with_capacity(vecs.iter().map(|v| v.len() * 4).sum());
+    for v in vecs {
         for f in v {
             bin.extend_from_slice(&f.to_le_bytes());
         }
     }
-    if let Err(e) = std::fs::create_dir_all(&ctx.model) {
+    bin
+}
+
+/// Write the cvScan pair tmp-then-rename (meta JSON key order is the
+/// catalog.js literal's — see the byte-parity notes at the top).
+fn write_catalog_files(model: &Path, game: &str, lang: &str, run: &EmbedRun) -> Result<(), String> {
+    let dim = run.vecs[0].len();
+    let bin = pack_f32_le(&run.vecs);
+    if let Err(e) = std::fs::create_dir_all(model) {
         tracing::debug!(error = %e, "catalog embed: model dir create failed");
     }
     let mut meta = Map::new();
     meta.insert("dim".into(), (dim as u64).into());
-    meta.insert("ids".into(), ids.iter().map(|s| Value::String(s.clone())).collect::<Vec<_>>().into());
-    meta.insert("srcs".into(), Value::Object(srcs));
-    meta.insert("game".into(), ctx.game.clone().into());
-    meta.insert("lang".into(), ctx.lang.clone().into());
+    meta.insert("ids".into(), run.ids.iter().map(|s| Value::String(s.clone())).collect::<Vec<_>>().into());
+    meta.insert("srcs".into(), Value::Object(run.srcs.clone()));
+    meta.insert("game".into(), game.into());
+    meta.insert("lang".into(), lang.into());
     meta.insert("model".into(), "milo1".into());
     meta.insert("builtAt".into(), iso_now().into());
-    let bin_p = bin_path(&ctx.model, &ctx.game, &ctx.lang);
-    let meta_p = meta_path(&ctx.model, &ctx.game, &ctx.lang);
+    let bin_p = bin_path(model, game, lang);
+    let meta_p = meta_path(model, game, lang);
     std::fs::write(format!("{}.tmp", bin_p.display()), &bin).map_err(|e| e.to_string())?;
     let meta_bytes = serde_json::to_vec(&Value::Object(meta)).map_err(|e| format!("meta json: {e}"))?;
     std::fs::write(format!("{}.tmp", meta_p.display()), &meta_bytes).map_err(|e| e.to_string())?;
     std::fs::rename(format!("{}.tmp", bin_p.display()), &bin_p).map_err(|e| e.to_string())?;
     std::fs::rename(format!("{}.tmp", meta_p.display()), &meta_p).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+async fn embed_phase(db: &Path, ctx: &JobCtx) -> Result<EmbedSummary, String> {
+    let scoped = !ctx.sets.is_empty();
+    let rows = load_image_rows(db, ctx, scoped)?;
+    with_current(|j| {
+        j.phase = "embed".into();
+        j.total = rows.len();
+        j.done = 0;
+    });
+    if rows.is_empty() {
+        return Ok(EmbedRun::new(None, 0).summary(false));
+    }
+
+    let session = cvscan::build_milo_session()?;
+
+    let reload_tail = || cvscan::reload(&ctx.game, &ctx.lang);
+
+    let prev = load_prev(&ctx.model, &ctx.game, &ctx.lang);
+    let mut run = EmbedRun::new(prev.as_ref(), rows.len());
+    drain_embed_queue(&session, &rows, prev.as_ref(), &mut run).await;
+
+    if scoped {
+        if let Some(p) = prev.as_ref() {
+            merge_kept_rows(p, &mut run);
+        }
+    }
+
+    if run.vecs.is_empty() {
+        reload_tail();
+        return Ok(run.summary(false));
+    }
+    write_catalog_files(&ctx.model, &ctx.game, &ctx.lang, &run)?;
     reload_tail();
-    Ok(EmbedSummary { built, reused, failed, wrote: true, rows: Some(ids.len()) })
+    Ok(run.summary(true))
 }
 
 fn iso_now() -> String {
@@ -881,6 +983,10 @@ fn image_client() -> &'static ImgClient {
     use std::sync::OnceLock;
     static C: OnceLock<ImgClient> = OnceLock::new();
     C.get_or_init(|| {
+        // INFALLIBLE in practice: platform trust store roots are present on
+        // every supported target; a failure here would make ALL outbound TLS
+        // impossible, matching how every other rustls connector in this
+        // crate is built.
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_native_roots()
             .expect("native roots")
@@ -941,12 +1047,12 @@ pub(crate) fn join_uri(base: &str, loc: &str) -> String {
         return format!("{scheme}{auth}{loc}");
     }
     let path = &after[auth.len()..];
-    let dir = path.rfind('/').map_or("", |i| &path[..i + 1]);
+    let dir = path.rfind('/').map_or("", |i| &path[..=i]);
     format!("{scheme}{auth}{dir}{loc}")
 }
 
-/// sharp(buf).resize(448,448,{fit:'fill'}).removeAlpha().raw() → embed.
-fn embed_one(session: &std::sync::Mutex<ort::session::Session>, buf: &[u8]) -> Result<Vec<f32>, String> {
+/// `sharp(buf).resize(448,448,{fit:'fill'}).removeAlpha().raw()` → embed.
+fn embed_one(session: &Mutex<ort::session::Session>, buf: &[u8]) -> Result<Vec<f32>, String> {
     let rgb = cvscan::decode_rgb(buf)?;
     let filled = cvscan::resize_fill(&rgb, 448, 448);
     cvscan::embed_raw(session, &filled.px)
