@@ -50,10 +50,10 @@ async fn harness(url: &str) -> Harness {
         // INFALLIBLE: a bound listener always reports a local addr.
         let a = l.local_addr().expect("bound listener has a local addr");
         tokio::spawn(async move {
-            // INFALLIBLE: serving an in-memory router on a live listener has
-            // no failure mode short of an axum bug; task is detached.
             axum::serve(l, Router::new().fallback(any(|| async { (StatusCode::OK, "node") })))
                 .await
+                // INFALLIBLE: serving an in-memory router on a live listener
+                // has no failure mode short of an axum bug; task is detached.
                 .expect("fake-node serve task");
         });
         a
