@@ -7,19 +7,22 @@
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CollectionParams {
-    user_id: i64,
+    // Fields and shape helpers are pub(crate): the build/cache/refresher
+    // layers (and their tests) consume them; the route only ever constructs
+    // via parse_params.
+    pub(crate) user_id: i64,
     /// `req.query.is_trade !== undefined` + the 'true'/'1' coercion.
-    is_trade: Option<i64>,
+    pub(crate) is_trade: Option<i64>,
     /// `if (req.query.card_id)` — only when present and non-empty.
-    card_id: Option<String>,
-    paginated: bool,
-    limit: i64,
-    offset: i64,
-    alloc: bool,
-    count_zero: bool,
+    pub(crate) card_id: Option<String>,
+    pub(crate) paginated: bool,
+    pub(crate) limit: i64,
+    pub(crate) offset: i64,
+    pub(crate) alloc: bool,
+    pub(crate) count_zero: bool,
     /// Raw (percent-encoded) query string, as the client sent it — hashed for
-    /// the ETag exactly like Node hashes `req.originalUrl`.
-    qs: String,
+    /// the `ETag` exactly like Node hashes `req.originalUrl`.
+    pub(crate) qs: String,
 }
 
 /// JS `parseInt(x, 10)`: leading whitespace, optional sign, ASCII digits,
@@ -52,11 +55,11 @@ impl CollectionParams {
     /// shape always, the paginated shape only with `include_allocation=1`.
     /// These cache entries carry a second validity key
     /// (`deck_list_revision`) — review 2026-11-13 C1.
-    fn needs_alloc(&self) -> bool {
+    pub(crate) fn needs_alloc(&self) -> bool {
         !self.paginated || self.alloc
     }
 
-    fn cache_key(&self) -> String {
+    pub(crate) fn cache_key(&self) -> String {
         format!(
             "{}|{}|{}|{}|{}|{}|{}|{}",
             self.user_id,
@@ -87,7 +90,7 @@ const CARD_COLS: &[&str] = &[
     "price_currency", "price_source", "price_estimated", "tcgplayer_url", "cardmarket_url",
     "tcgplayer_product_id",
 ];
-const ALL_COLS: &[&str] = &{
+pub(crate) const ALL_COLS: &[&str] = &{
     let mut cols: [&str; COLLECT_COLS.len() + CARD_COLS.len()] = [""; COLLECT_COLS.len() + CARD_COLS.len()];
     let mut i = 0;
     while i < COLLECT_COLS.len() {
@@ -102,7 +105,7 @@ const ALL_COLS: &[&str] = &{
     cols
 };
 
-const SELECT_BODY: &str = "
+pub(crate) const SELECT_BODY: &str = "
       SELECT
         c.id as entry_id,
         c.card_id,
@@ -141,7 +144,7 @@ const SELECT_BODY: &str = "
       FROM collection c
       JOIN card_cache cc ON c.card_id = cc.id";
 
-fn filter_clause(p: &CollectionParams) -> (String, Vec<rusqlite::types::Value>) {
+pub(crate) fn filter_clause(p: &CollectionParams) -> (String, Vec<rusqlite::types::Value>) {
     let mut sql = String::from("WHERE c.user_id = ?");
     let mut params = vec![rusqlite::types::Value::Integer(p.user_id)];
     if let Some(t) = p.is_trade {

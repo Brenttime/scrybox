@@ -80,7 +80,7 @@ fn accumulate_allocation(
 
 /// `checkedOutAllocation` from `utils/collectionHelpers.js` (SQL expanded
 /// from `sqlCardKey`/`sqlIsBasicLand` verbatim).
-fn checked_out_allocation(conn: &rusqlite::Connection, user_id: i64) -> rusqlite::Result<HashMap<i64, f64>> {
+pub(crate) fn checked_out_allocation(conn: &rusqlite::Connection, user_id: i64) -> rusqlite::Result<HashMap<i64, f64>> {
     let required = query_required_quantities(conn, user_id)?;
     if required.is_empty() {
         return Ok(HashMap::new());
