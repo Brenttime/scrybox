@@ -21,7 +21,7 @@
 //!     interleaved with embed completions (Promise.race order →
 //!     `JoinSet` completion order) then the scoped-merge kept rows;
 //!   * images fetch with UA `Scrybox/1.8.5 (+github)` + `Accept: image/*`,
-//!     8 in flight, redirect-follow, 30 s AbortSignal twin;
+//!     8 in flight, redirect-follow, 30 s `AbortSignal` twin;
 //!   * the POST /build response is the pre-spawn snapshot, like Node's
 //!     synchronous `state()` return from `start()`;
 //!   * normalJson (express.json 1 mb, strict) runs BEFORE the admin auth
@@ -223,6 +223,7 @@ pub fn new_set_count(conn: &rusqlite::Connection, game: &str, lang: &str) -> Opt
 
 /// Per-language `card_cache` aggregates from `list()`'s grouping query
 /// (uncached sets derive `cached` from the join, so a missing row is 0).
+#[derive(Clone, Copy)]
 struct LangCacheCounts {
     cached: u64,
     with_art: u64,
@@ -393,7 +394,7 @@ fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().map_or(true, |f| f != 0.0 && !f.is_nan()),
+        Some(Value::Number(n)) => n.as_f64().is_none_or(|f| f != 0.0 && !f.is_nan()),
         Some(Value::String(s)) => !s.is_empty(),
         Some(_) => true,
     }
@@ -472,6 +473,10 @@ struct RunJobArgs {
 
 /// server.js `autoUpdateCatalogs` twin — runs at the weekly sets-refresh tick
 /// (`scry_jobs::weekly_loop`); one behind-catalog kick per tick.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "pub signature is the scry_jobs caller's contract (other lane's file); the Arc handles are cloned per kick, not consumed"
+)]
 pub fn auto_update_tick(db: &Path, scry: std::sync::Arc<Scry>, memo: ScryfallSetsMemo) {
     if std::env::var("CATALOG_AUTO_UPDATE").ok().as_deref() == Some("0") {
         return;
@@ -529,7 +534,7 @@ fn auto_update_rows(db: &Path) -> Option<Vec<Value>> {
 }
 
 /// Kick one behind catalog: the tick's single `start()` call. A start error
-/// (a build raced in since the state() check) is logged, not raised — the
+/// (a build raced in since the `state()` check) is logged, not raised — the
 /// next tick retries, matching the Node timer's swallow-and-continue.
 fn kick_auto_build(core: JobCore, langs: &[LangEntry], game: &str, lang: &str) {
     let game_v = Value::String(game.to_string());
@@ -638,7 +643,7 @@ fn open_build_conn(db: &Path) -> Option<rusqlite::Connection> {
     Some(conn)
 }
 
-/// Per-set outcome of the cache leg (drives the CacheSummary counters).
+/// Per-set outcome of the cache leg (drives the `CacheSummary` counters).
 enum SetOutcome {
     Cached(usize),
     Absent,
@@ -763,9 +768,23 @@ impl EmbedRun {
         }
     }
 
-    /// The summary Node's embedPhase returns; `rows` is None whenever no
-    /// vectors made it into the bin (Node returns before writing).
-    fn summary(&self, wrote: bool) -> EmbedSummary {
+    /// The summary Node's embedPhase returns when nothing was written;
+    /// `rows` is None whenever no vectors made it into the bin (Node
+    /// returns before writing).
+    fn summary_unwritten(&self) -> EmbedSummary {
+        self.summary_of(false)
+    }
+
+    /// The summary Node's embedPhase returns after a successful write.
+    fn summary_written(&self) -> EmbedSummary {
+        self.summary_of(true)
+    }
+
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "single private helper for the two named summary constructors below — a bool parameter here is the clearest form"
+    )]
+    fn summary_of(&self, wrote: bool) -> EmbedSummary {
         EmbedSummary {
             built: self.built,
             reused: self.reused,
@@ -777,8 +796,10 @@ impl EmbedRun {
 }
 
 /// The `card_cache` image rows for this pass (scoped = only the requested
-/// sets), opened fresh so no Connection is ever held across an await.
-fn load_image_rows(db: &Path, ctx: &JobCtx, scoped: bool) -> Result<Vec<ImgRow>, String> {
+/// sets, derived from `ctx.sets`), opened fresh so no Connection is ever
+/// held across an await.
+fn load_image_rows(db: &Path, ctx: &JobCtx) -> Result<Vec<ImgRow>, String> {
+    let scoped = !ctx.sets.is_empty();
     let conn = rusqlite::Connection::open(db).map_err(|e| e.to_string())?;
     if let Err(e) = conn.busy_timeout(std::time::Duration::from_millis(5000)) {
         tracing::debug!(error = %e, "catalog embed: busy_timeout rejected");
@@ -933,14 +954,14 @@ fn write_catalog_files(model: &Path, game: &str, lang: &str, run: &EmbedRun) -> 
 
 async fn embed_phase(db: &Path, ctx: &JobCtx) -> Result<EmbedSummary, String> {
     let scoped = !ctx.sets.is_empty();
-    let rows = load_image_rows(db, ctx, scoped)?;
+    let rows = load_image_rows(db, ctx)?;
     with_current(|j| {
         j.phase = "embed".into();
         j.total = rows.len();
         j.done = 0;
     });
     if rows.is_empty() {
-        return Ok(EmbedRun::new(None, 0).summary(false));
+        return Ok(EmbedRun::new(None, 0).summary_unwritten());
     }
 
     let session = cvscan::build_milo_session()?;
@@ -959,11 +980,11 @@ async fn embed_phase(db: &Path, ctx: &JobCtx) -> Result<EmbedSummary, String> {
 
     if run.vecs.is_empty() {
         reload_tail();
-        return Ok(run.summary(false));
+        return Ok(run.summary_unwritten());
     }
     write_catalog_files(&ctx.model, &ctx.game, &ctx.lang, &run)?;
     reload_tail();
-    Ok(run.summary(true))
+    Ok(run.summary_written())
 }
 
 fn iso_now() -> String {
@@ -1006,7 +1027,7 @@ async fn fetch_image(url: String) -> Result<Vec<u8>, String> {
         for _ in 0..10 {
             let uri = url.parse::<Uri>().map_err(|e| e.to_string())?;
             let req = hyper::Request::builder()
-                .method(hyper::Method::GET)
+                .method(Method::GET)
                 .uri(uri)
                 .header(header::USER_AGENT, HeaderValue::from_static(SCRYBOX_UA))
                 .header(header::ACCEPT, HeaderValue::from_static("image/*"))
@@ -1120,17 +1141,17 @@ async fn parse_body_like_node(st: &AppState, req: Request) -> Result<(Value, Req
 /// 403s stay in the caller so the invalidate-on-write keeps its Node
 /// position between the two middlewares).
 #[expect(clippy::result_large_err, reason = "route-edge error type: the Response is what the caller returns anyway")]
-fn authenticate_admin(st: &AppState, req: &Request, is_get: bool) -> Result<crate::auth::AuthUser, Response> {
+fn authenticate_admin(st: &AppState, req: &Request) -> Result<crate::auth::AuthUser, Response> {
     let Some(pool) = st.db.clone() else {
         // Route guard above required st.db.is_some(); unreachable.
         return Err(crate::collection_writes::internal_error());
     };
     let headers = req.headers().clone();
     let token = bearer_token(&headers).map(ToString::to_string);
-    authenticate(&pool, token.as_deref(), is_get)
+    authenticate(&pool, token.as_deref(), req.method() == Method::GET)
 }
 
-/// GET /api/admin/catalogs row payload: list() + progress + last.
+/// GET /api/admin/catalogs row payload: `list()` + progress + last.
 fn catalogs_list_response(st: &AppState) -> Response {
     let Ok(conn) = open_conn(st) else {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not list catalogs");
@@ -1237,7 +1258,7 @@ pub async fn handle_catalogs(State(st): State<AppState>, mut req: Request) -> Re
 
     // router.use(authenticateToken, requireAdmin) — 401/403 before route
     // matching, so before the method dispatch too.
-    let user = match authenticate_admin(&st, &req, is_get) {
+    let user = match authenticate_admin(&st, &req) {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
     };
