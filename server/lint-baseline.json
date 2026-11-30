@@ -174,27 +174,6 @@
   "clippy::too_many_lines": 2,
   "clippy::unnecessary_semicolon": 1
  },
- "server/crates/scrybox-server/src/lists_body_writes.rs": {
-  "clippy::doc_markdown": 7,
-  "clippy::redundant_clone": 1,
-  "clippy::too_many_lines": 1
- },
- "server/crates/scrybox-server/src/lists_writes.rs": {
-  "SB008": 1,
-  "clippy::bool_to_int_with_if": 1,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 15,
-  "clippy::excessive_nesting": 2,
-  "clippy::float_cmp": 1,
-  "clippy::many_single_char_names": 1,
-  "clippy::missing_assert_message": 1,
-  "clippy::redundant_clone": 2,
-  "clippy::redundant_closure": 1,
-  "clippy::redundant_closure_for_method_calls": 4,
-  "clippy::too_many_lines": 2,
-  "clippy::unreadable_literal": 1,
-  "unused_qualifications": 4
- },
  "server/crates/scrybox-server/src/lsf_data.rs": {
   "SB002": 1
  },
