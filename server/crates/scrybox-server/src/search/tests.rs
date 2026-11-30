@@ -51,7 +51,7 @@ mod cache_budget_tests {
         assert!(c.get("c", 1).is_some());
         let e = c.inner.guard();
         assert!(e.total_bytes <= 2560, "stored bytes must fit the budget");
-        assert!(e.bytes.values().sum::<u64>() == e.total_bytes);
+        assert_eq!(e.bytes.values().sum::<u64>(), e.total_bytes);
     }
 
     #[test]
@@ -193,9 +193,9 @@ mod poison_m2 {
 
 #[cfg(test)]
 mod headers_l2 {
-    //! REVIEW-errors-maint L2 (lane-A): respond_entry binds the four
-    //! catalog-derived header values through HeaderValue::from_str(..).ok().
-    //! Pre-fix these were .unwrap() — a control character in any of them
+    //! REVIEW-errors-maint L2 (lane-A): `respond_entry` binds the four
+    //! catalog-derived header values through `HeaderValue::from_str(..).ok()`.
+    //! Pre-fix these were `.unwrap()` — a control character in any of them
     //! panicked the search hot path. Red before the fix (the poisoning
     //! values panic the handler); green after (header skipped, response
     //! intact). Valid values must still produce the full header set — the
@@ -212,9 +212,9 @@ mod headers_l2 {
             source: "sidecar",
             x_source: true,
             catalog: Some(CatalogMeta {
-                total: total.map(|t| t.to_string()),
+                total: total.map(str::to_string),
                 complete: true,
-                upstream_total: upstream.map(|u| u.to_string()),
+                upstream_total: upstream.map(str::to_string),
                 status: "hit",
                 snapshot: snapshot.to_string(),
             }),
@@ -271,8 +271,8 @@ mod headers_l2 {
 /// M5 (iter-13 bench-freeze forensics): the per-request revision reads of
 /// `handle`/`serve_owned`/`serve_collq`/post-write stamps used to be an
 /// inline `pool.get()` on the runtime worker. The POOLDIAG capture from the
-/// frozen ALL_mixed run shows exactly that stack (`search::handle` parked
-/// at live=8/live_max=8 on the live-cap Condvar). This pin reproduces the
+/// frozen `ALL_mixed` run shows exactly that stack (`search::handle` parked
+/// at `live=8/live_max=8` on the live-cap Condvar). This pin reproduces the
 /// shape: one live slot, already held, single runtime worker.
 #[cfg(test)]
 mod revision_probe_park_tests {
@@ -326,7 +326,8 @@ mod revision_probe_park_tests {
         rt.block_on(async {
             tokio::time::timeout(std::time::Duration::from_millis(400), beat)
                 .await
-                .expect("probe_revision parked the runtime worker (heartbeat starved)");
+                .expect("probe_revision parked the runtime worker (heartbeat starved)")
+                .expect("heartbeat task failed to join");
         });
         let rev = rt.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(5), probe)

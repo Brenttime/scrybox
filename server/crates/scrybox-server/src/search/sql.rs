@@ -471,7 +471,7 @@ pub(super) fn name_index_probe(idx: &NameIndex, pool: &DbPool, now: Option<i64>,
 
 /// The queryLocal stale predicate (`scryfallApi.js`, `CACHE_AGE_LIMIT_MS` =
 /// 3 days): rows older than 3 days get re-fetched AFTER the cached answer
-/// is served. Unparseable/NULL last_updated is NaN in Node's comparison →
+/// is served. Unparseable/NULL `last_updated` is NaN in Node's comparison →
 /// never stale.
 pub(super) fn is_stale_row(now_ms: i64, row: &Map<String, Value>) -> bool {
     row.get("last_updated")
@@ -480,8 +480,8 @@ pub(super) fn is_stale_row(now_ms: i64, row: &Map<String, Value>) -> bool {
         .is_some_and(|at| now_ms - at.timestamp_millis() > 3 * 24 * 60 * 60 * 1000)
 }
 
-/// Node's identifier pick for one stale row: `scryfallUuid` → {id}, else
-/// `set_id`+`number` → {set, collector_number}, else {name}.
+/// Node's identifier pick for one stale row: `scryfallUuid` → `{id}`, else
+/// `set_id`+`number` → `{set, collector_number}`, else `{name}`.
 fn stale_identifier(row: &Value) -> Value {
     let id = row
         .get("id")
@@ -506,7 +506,8 @@ fn stale_identifier(row: &Value) -> Value {
 }
 
 /// `bulkFetchByIdentifier` (`scryfallApi.js`) as the queryLocal background
-/// refresh uses it: 75-identifier batches POSTed to `/cards/collection`
+/// refresh uses it: 75-identifier batches sent to `/cards/collection` via
+/// `POST`
 /// through the shared Scry client (sidecar swap, paced upstream), then
 /// `normalizeCard` + `cacheCards`. Identifier pick mirrors Node: `scryfallUuid`
 /// → `{id}`, else `set_id`+`number` → `{set, collector_number}`, else `{name}`.

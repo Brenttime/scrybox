@@ -653,8 +653,8 @@ enum LocalLeg {
 }
 
 impl StandaloneWindow {
-    /// The answerLocally shape over the parsed AST (outage_fallback stays
-    /// false on this leg — the parser already judged the query).
+    /// The `answerLocally` shape over the parsed AST (`outage_fallback`
+    /// stays false on this leg — the parser already judged the query).
     fn local_q(&self, user_id: i64, ast: &crate::scryq::Node, leg: LocalLeg) -> collq::LocalQ {
         collq::LocalQ {
             user_id,
@@ -676,8 +676,8 @@ impl StandaloneWindow {
 /// answers natively instead of falling back to a Node proxy:
 ///  * parse error → 400 `INVALID_QUERY` (upstream mode) / verbatim walk
 ///    (sidecar mode, the engine judges);
-///  * mode 'local' + upstream mode → answerLocally over the AST;
-///  * `supportsLocalCollectionQuery` → Oracle Tags leg (walk on NotReady);
+///  * mode 'local' + upstream mode → `answerLocally` over the AST;
+///  * `supportsLocalCollectionQuery` → Oracle Tags leg (walk on `NotReady`);
 ///  * else the engine walk on `toScryfall(stripDirectives(ast))`, by
 ///    printing id when `analyze().printing`.
 pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMode) -> Plan {
