@@ -21,7 +21,7 @@ use scrybox_server::{app, AppState, Config};
 
 const PW: &str = concat!("Mvp-", "fallback-", "q7z");
 
-/// Whether the SPA (SCRYBOX_STATIC_DIR) is mounted — the shipped image always
+/// Whether the SPA (`SCRYBOX_STATIC_DIR`) is mounted — the shipped image always
 /// has it, the bare-image regression runs without.
 #[derive(Clone, Copy)]
 enum Spa {
@@ -44,7 +44,7 @@ fn helmet_present(h: &axum::http::HeaderMap) {
     assert!(h.contains_key("content-security-policy-report-only"), "{h:?}");
 }
 
-/// `iters:salt:hex` stored hash for `PW` (Node's pbkdf2_sha512 format).
+/// `iters:salt:hex` stored hash for `PW` (Node's `pbkdf2_sha512` format).
 fn stored_password() -> String {
     let salt = "0123456789abcdef0123456789abcdef";
     let iters = 10_000u32;
@@ -96,11 +96,18 @@ async fn standalone_spa_api_miss_has_helmet_and_finalhandler_404() {
     run_case(Spa::Mounted).await;
 }
 
-async fn run_case(spa: Spa) {
-    let dir = tempfile::tempdir().unwrap();
+/// The SPA build dir the shipped image bakes in (index.html only — the
+/// unmatched-/api legs never read it, its mere presence mounts the wildcard).
+fn make_spa_tree(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let spa_dir = dir.path().join("dist");
     std::fs::create_dir_all(&spa_dir).unwrap();
     std::fs::write(spa_dir.join("index.html"), "<!doctype html><title>t</title>").unwrap();
+    spa_dir
+}
+
+async fn run_case(spa: Spa) {
+    let dir = tempfile::tempdir().unwrap();
+    let spa_dir = make_spa_tree(&dir);
     let db = dir.path().join("bindarr.db");
     seed_admin(&db);
 

@@ -317,9 +317,11 @@ async fn spawn_sidecar() -> SocketAddr {
     addr
 }
 
-/// Portals' express-redirect twin for the bare prefix (live-pinned 51-byte
-/// body, text/plain, Vary carries express's Accept leg).
+#[expect(clippy::missing_assert_message, reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm")]
 async fn assert_bare_prefix_redirect(r: &Router) {
+    // Portals' express-redirect twin for the bare prefix (live-pinned 51-byte
+    // body, text/plain, Vary carries express's Accept leg).
+
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal").body(Body::empty()).unwrap())
@@ -335,12 +337,14 @@ async fn assert_bare_prefix_redirect(r: &Router) {
     assert!(res.headers().get(header::ETAG).is_none());
 }
 
-/// Trailing-slash-only tail: express's app.get('/scryfall-portal/*')
-/// matches an EMPTY star tail; matchit's catch-all does not, so under
-/// static_spa the SPA wildcard used to swallow this exact path (found by
-/// the live :3312-vs-:3320 diff — parity pt_index). Pinned by an explicit
-/// "/scryfall-portal/" exact registration; must reach the sidecar's '/'.
+#[expect(clippy::missing_assert_message, reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm")]
 async fn assert_root_index_proxied(r: &Router) {
+    // Trailing-slash-only tail: express's app.get('/scryfall-portal/*')
+    // matches an EMPTY star tail; matchit's catch-all does not, so under
+    // static_spa the SPA wildcard used to swallow this exact path (found by
+    // the live :3312-vs-:3320 diff — parity pt_index). Pinned by an explicit
+    // "/scryfall-portal/" exact registration; must reach the sidecar's '/'.
+
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/").body(Body::empty()).unwrap())
@@ -351,9 +355,11 @@ async fn assert_root_index_proxied(r: &Router) {
     assert_eq!(body, "root-index");
 }
 
-/// Buffered text (html): CT copied + charset appended, rewrite, weak etag,
-/// CSP/CSP-RO/COEP trio stripped for proxied content only.
+#[expect(clippy::missing_assert_message, reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm")]
 async fn assert_index_html_rewritten(r: &Router) {
+    // Buffered text (html): CT copied + charset appended, rewrite, weak etag,
+    // CSP/CSP-RO/COEP trio stripped for proxied content only.
+
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/index.html").body(Body::empty()).unwrap())
@@ -377,8 +383,10 @@ async fn assert_index_html_rewritten(r: &Router) {
     );
 }
 
-/// JSON buffered VERBATIM (no rewrite), sidecar Cache-Control copied.
+#[expect(clippy::missing_assert_message, reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm")]
 async fn assert_json_buffered_verbatim(r: &Router) {
+    // JSON buffered VERBATIM (no rewrite), sidecar Cache-Control copied.
+
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/data.json").body(Body::empty()).unwrap())
@@ -391,8 +399,10 @@ async fn assert_json_buffered_verbatim(r: &Router) {
     assert_eq!(body, "{\"href\":\"/x\",\"src\":\"/y\"}");
 }
 
-/// Non-text: piped untouched — no ETag, no explicit CL (chunked).
+#[expect(clippy::missing_assert_message, reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm")]
 async fn assert_binary_piped_untouched(r: &Router) {
+    // Non-text: piped untouched — no ETag, no explicit CL (chunked).
+
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/font.bin").body(Body::empty()).unwrap())
@@ -404,8 +414,10 @@ async fn assert_binary_piped_untouched(r: &Router) {
     assert!(res.headers().get(header::CONTENT_LENGTH).is_none());
 }
 
-/// !ok streams through with sidecar status (no ETag stamp).
+#[expect(clippy::missing_assert_message, reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm")]
 async fn assert_missing_streams_sidecar_status(r: &Router) {
+    // !ok streams through with sidecar status (no ETag stamp).
+
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/missing").body(Body::empty()).unwrap())
@@ -417,8 +429,10 @@ async fn assert_missing_streams_sidecar_status(r: &Router) {
     assert_eq!(body, "nope");
 }
 
-/// 3xx Location rewritten under the prefix.
+#[expect(clippy::missing_assert_message, reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm")]
 async fn assert_3xx_location_rewritten(r: &Router) {
+    // 3xx Location rewritten under the prefix.
+
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/redir").body(Body::empty()).unwrap())
@@ -428,11 +442,13 @@ async fn assert_3xx_location_rewritten(r: &Router) {
     assert_eq!(res.headers()[header::LOCATION], "/scryfall-portal/sets.html");
 }
 
-/// HEAD on a mounted path: app.get matches, the handler's method gate
-/// answers 405 BEFORE the removeHeaders trio (twin headers retained).
-/// POST never matches app.get -> express default 404 (finalhandler twin,
-/// helmet trio retained).
+#[expect(clippy::missing_assert_message, reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm")]
 async fn assert_head_and_post_gates(r: &Router) {
+    // HEAD on a mounted path: app.get matches, the handler's method gate
+    // answers 405 BEFORE the removeHeaders trio (twin headers retained).
+    // POST never matches app.get -> express default 404 (finalhandler twin,
+    // helmet trio retained).
+
     let res = r
         .clone()
         .oneshot(Request::head("/scryfall-portal/index.html").body(Body::empty()).unwrap())
@@ -441,7 +457,7 @@ async fn assert_head_and_post_gates(r: &Router) {
     assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(res.headers()[header::CONTENT_TYPE], "application/json; charset=utf-8");
     assert_eq!(res.headers()[header::CONTENT_LENGTH], "63");
-    assert!(!res.headers()["cross-origin-embedder-policy"].to_str().unwrap().is_empty());
+    assert_ne!(res.headers()["cross-origin-embedder-policy"].to_str().unwrap(), "", "COEP twin header retained");
     assert!(res.headers().get("content-security-policy-report-only").is_some());
 
     let res = r

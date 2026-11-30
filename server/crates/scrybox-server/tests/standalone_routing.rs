@@ -15,7 +15,7 @@ use scrybox_server::{app, AppState, Config};
 
 const PW: &str = concat!("Mvp-", "routing-", "q7z");
 
-/// `iters:salt:hex` stored hash for `PW` (Node's pbkdf2_sha512 format).
+/// `iters:salt:hex` stored hash for `PW` (Node's `pbkdf2_sha512` format).
 fn stored_password() -> String {
     let salt = "0123456789abcdef0123456789abcdef";
     let iters = 10_000u32;
