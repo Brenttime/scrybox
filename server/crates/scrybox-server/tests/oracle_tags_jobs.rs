@@ -1,5 +1,5 @@
-//! Oracle Tags maintenance + session purge + `RUST_JOBS` parsing
-//! (`backend/src/oracleTags.js`, `server.js` daily timer). A local axum mock
+//! Oracle Tags maintenance + session purge + RUST_JOBS parsing
+//! (backend/src/oracleTags.js, server.js daily timer). A local axum mock
 //! serves /bulk-data/* metadata, the bulk files (gzip + plain JSONL), and
 //! /cards/collection for the residual exact-id fallback.
 #![expect(
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::{extract::Request, response::IntoResponse, routing::any, Router};
 use rusqlite::Connection;
-use scrybox_server::oracle_tags::{self, BulkHttp, Gating, TagsStatus};
+use scrybox_server::oracle_tags::{self, BulkHttp, TagsStatus};
 use scrybox_server::scry_jobs::{purge_sessions, JobSet};
 use scrybox_server::scryfall::{Scry, ScryEnv};
 use serde_json::json;
@@ -45,7 +45,7 @@ async fn mock(state: Arc<Mock>) -> String {
     let base = format!("http://{}", l.local_addr().unwrap());
     let b2 = base.clone();
     let app = Router::new().fallback(any(move |req: Request| {
-        let st = Arc::clone(&state);
+        let st = state.clone();
         let base = b2.clone();
         async move {
             let path = req.uri().path().to_string();
@@ -55,7 +55,7 @@ async fn mock(state: Arc<Mock>) -> String {
                 json!({"object":"tag","type":"oracle","id":"t-kid","slug":"creature-removal","parent_ids":["t-root"],"taggings":[{"oracle_id":"o-2"},{"oracle_id":"o-2"}]}),
                 json!({"object":"tag","type":"illustration","id":"t-art","slug":"art"}),
             ];
-            let jsonl = format!("{}\n", tags.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"));
+            let jsonl: String = tags.iter().map(|t| format!("{t}\n")).collect();
             match path.as_str() {
                 "/bulk-data/oracle_tags" => axum::Json(json!({
                     "object":"bulk_data","type":"oracle_tags",
@@ -99,7 +99,7 @@ async fn oracle_tags_refresh_import_gate_and_backfill() {
     .unwrap();
     let st = Arc::new(Mock::default());
     *st.tags_updated.lock().unwrap() = "2026-11-14T00:00:00Z".into();
-    let base = mock(Arc::clone(&st)).await;
+    let base = mock(st.clone()).await;
     let http = BulkHttp::new(&base);
     let scry = Scry::new(ScryEnv { local: false, local_url: base.clone(), base_url: base.clone(), gap_scale: 0.0 });
 
@@ -133,11 +133,11 @@ async fn oracle_tags_refresh_import_gate_and_backfill() {
     assert_eq!(st.hits.lock().unwrap().len(), before, "gated run is offline");
 
     // Forced re-check with the same updated_at: 'current', no download, one generation.
-    let r3 = oracle_tags::refresh_oracle_tags(&conn, &http, i64::MAX / 2, Gating::Force).await.unwrap();
+    let r3 = oracle_tags::refresh_oracle_tags(&conn, &http, i64::MAX / 2, true).await.unwrap();
     assert_eq!(r3, TagsStatus::Current);
     // New upstream stamp: swap generation, old one reaped.
     *st.tags_updated.lock().unwrap() = "2026-11-15T00:00:00Z".into();
-    let r4 = oracle_tags::refresh_oracle_tags(&conn, &http, i64::MAX / 2, Gating::Force).await.unwrap();
+    let r4 = oracle_tags::refresh_oracle_tags(&conn, &http, i64::MAX / 2, true).await.unwrap();
     assert!(matches!(r4, TagsStatus::Refreshed(_)));
     assert_eq!(q("SELECT COUNT(*) FROM oracle_tag_generations"), 1, "old generation reaped");
     assert_eq!(q("SELECT COUNT(*) FROM oracle_tags"), 2);
@@ -149,7 +149,7 @@ async fn oracle_tags_failed_download_keeps_gate_open() {
     let (_p, conn) = db(dir.path());
     conn.execute_batch("INSERT OR IGNORE INTO app_settings (id) VALUES (1)").unwrap();
     let http = BulkHttp::new("http://127.0.0.1:9"); // nothing listens
-    let err = oracle_tags::refresh_oracle_tags(&conn, &http, 1_000_000_000_000, Gating::Respect).await;
+    let err = oracle_tags::refresh_oracle_tags(&conn, &http, 1_000_000_000_000, false).await;
     assert!(err.is_err());
     let checked: Option<i64> =
         conn.query_row("SELECT oracle_tags_checked_at FROM app_settings WHERE id=1", [], |r| r.get(0)).unwrap();
