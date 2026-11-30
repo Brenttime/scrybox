@@ -97,9 +97,13 @@ fn sqlite_utc_parses_naive_and_offset() {
 // normalizeCard
 // ---------------------------------------------------------------------------
 
+fn bolt_raw() -> Value {
+    raw_card(UUID1, "Lightning Bolt", "m15", "123", Some(1.23))
+}
+
 #[test]
 fn normalize_card_field_mapping() {
-    let raw = raw_card(UUID1, "Lightning Bolt", "m15", "123", Some(1.23));
+    let raw = bolt_raw();
     let n = normalize_card(&raw, None).as_object().unwrap().clone();
     assert_eq!(n["id"], json!("mtg-00000000-0000-4000-8000-000000000001"));
     assert_eq!(n["name"], json!("Lightning Bolt"));
@@ -119,22 +123,31 @@ fn normalize_card_field_mapping() {
     assert_eq!(n["scryfall_search_eligible"], json!(1));
     assert_eq!(n["cmc"], json!(2.0));
     assert!(n.contains_key("oracle_text"));
+}
 
-    // Price-less response (sidecar bulk rows): no market statement at all.
-    let mut priceless = raw.clone();
+/// Price-less response (sidecar bulk rows): no market statement at all.
+#[test]
+fn normalize_card_priceless_response_has_no_market_statement() {
+    let mut priceless = bolt_raw();
     priceless.as_object_mut().unwrap().remove("prices");
     let n = normalize_card(&priceless, None).as_object().unwrap().clone();
     assert_eq!(n["price_source"], Value::Null);
     assert_eq!(n["price_trend"], Value::Null);
     assert_eq!(n["price_normal"], Value::Null);
+}
 
-    // Token layout hides from default searches.
-    let mut token = raw.clone();
+/// Token layout hides from default searches.
+#[test]
+fn normalize_card_token_layout_hidden_from_default_search() {
+    let mut token = bolt_raw();
     token.as_object_mut().unwrap()["layout"] = json!("token");
     assert_eq!(default_search_eligible(&token), Some(0));
+}
 
-    // Japanese printing keeps printed_name and maps the language.
-    let mut japan = raw.clone();
+/// Japanese printing keeps `printed_name` and maps the language.
+#[test]
+fn normalize_card_japanese_printing_keeps_printed_name() {
+    let mut japan = bolt_raw();
     {
         let o = japan.as_object_mut().unwrap();
         o.insert("lang".into(), json!("ja"));
@@ -143,9 +156,12 @@ fn normalize_card_field_mapping() {
     let n = normalize_card(&japan, None).as_object().unwrap().clone();
     assert_eq!(n["language"], json!("Japanese"));
     assert_eq!(n["printed_name"], json!("稲妻"));
+}
 
-    // MDFC: no top-level image_uris → front face carries art/type; shared
-    // face oracle_ids collapse to the card's oracle_id.
+/// MDFC: no top-level `image_uris` → front face carries art/type; shared
+/// face `oracle_ids` collapse to the card's `oracle_id`.
+#[test]
+fn normalize_card_mdfc_front_face_carries_art_and_oracle() {
     let dfc = json!({
         "id": UUID2, "set": "mid", "set_name": "Midnight Set", "collector_number": "44",
         "lang": "en", "layout": "double_morph", "rarity": "rare", "cmc": 3,
@@ -164,11 +180,14 @@ fn normalize_card_field_mapping() {
     assert_eq!(oracle_id_for_card(&dfc).as_deref(), Some("shared-1"));
     assert_eq!(n["oracle_faces"].as_array().unwrap().len(), 2);
     assert_eq!(n["oracle_text"], json!("day text\n\n//\n\nnight text"));
+}
 
-    // Transform DFC from /cards/collection: top-level `name` is the JOINED
-    // "A // B" and image_uris is absent → Node takes `face.name || raw.name`,
-    // the SHORT front-face name. A raw-first port writes "A // B" into
-    // card_cache and the DB-diff harness caught exactly that (iter 1).
+/// Transform DFC from /cards/collection: top-level `name` is the JOINED
+/// "A // B" and `image_uris` is absent → Node takes `face.name || raw.name`,
+/// the SHORT front-face name. A raw-first port writes "A // B" into
+/// `card_cache` and the DB-diff harness caught exactly that (iter 1).
+#[test]
+fn normalize_card_transform_prefers_face_name_over_joined() {
     let tdfc = json!({
         "id": UUID2, "set": "mk2", "set_name": "Set", "collector_number": "231",
         "name": "Balamb Garden, SeeD Academy // Balamb Garden, Airborne",
@@ -201,10 +220,16 @@ fn norm_card(id: &str, name: &str, usd: Option<f64>) -> serde_json::Map<String, 
 fn cache_write_price_preservation_rules() {
     let dir = tempfile::tempdir().unwrap();
     let conn = seeded_db(dir.path(), "cache.db");
+    first_write_lands_real_quote(&conn);
+    priceless_refresh_updates_metadata_but_keeps_quote(&conn);
+    price_less_source_on_estimated_row_touches_neither_price_nor_flag(&conn);
+    priced_write_clears_estimate_flag(&conn);
+}
 
-    // First write: real quote lands.
+/// First write: real quote lands.
+fn first_write_lands_real_quote(conn: &Connection) {
     cache_normalized_cards(
-        &conn,
+        conn,
         &[norm_card(&format!("mtg-{UUID1}"), "Sol Ring", Some(2.5))],
     )
     .unwrap();
@@ -215,17 +240,19 @@ fn cache_write_price_preservation_rules() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    assert_eq!(trend, Some(2.5));
-    assert_eq!(source.as_deref(), Some("scryfall"));
-    assert_eq!(est, 0);
+    assert_eq!(trend, Some(2.5), "first priced write lands the real quote");
+    assert_eq!(source.as_deref(), Some("scryfall"), "priced write is sourced scryfall");
+    assert_eq!(est, 0, "a real quote is never flagged as an estimate");
+}
 
-    // Price-less refresh of the SAME row: metadata updates, quote survives.
+/// Price-less refresh of the SAME row: metadata updates, quote survives.
+fn priceless_refresh_updates_metadata_but_keeps_quote(conn: &Connection) {
     let priceless = {
         let mut c = norm_card(&format!("mtg-{UUID1}"), "Sol Ring Renamed", None);
         c.insert("image_url".into(), json!("https://new.example/1.png"));
         c
     };
-    cache_normalized_cards(&conn, &[priceless]).unwrap();
+    cache_normalized_cards(conn, &[priceless]).unwrap();
     let (trend, name, image, est): (Option<f64>, String, String, i64) = conn
         .query_row(
             &format!("SELECT price_trend, name, image_url, price_estimated FROM card_cache WHERE id = 'mtg-{UUID1}'"),
@@ -235,15 +262,17 @@ fn cache_write_price_preservation_rules() {
         .unwrap();
     assert_eq!(trend, Some(2.5), "real quote must survive a price-less refresh");
     assert_eq!(name, "Sol Ring Renamed", "metadata must refresh");
-    assert_eq!(image, "https://new.example/1.png");
-    assert_eq!(est, 0);
+    assert_eq!(image, "https://new.example/1.png", "image metadata must refresh");
+    assert_eq!(est, 0, "price-less refresh never sets the estimate flag");
+}
 
-    // An ESTIMATED row has no real quote, but a price-less source touches
-    // NEITHER the price columns NOR the estimate flag (cardCache.js CASE) —
-    // proven here with a priced sibling keeping the estimate floor alive
-    // (cacheNormalizedCards re-estimates the touched key afterwards).
+/// An ESTIMATED row has no real quote, but a price-less source touches
+/// NEITHER the price columns NOR the estimate flag (cardCache.js CASE) —
+/// proven here with a priced sibling keeping the estimate floor alive
+/// (cacheNormalizedCards re-estimates the touched key afterwards).
+fn price_less_source_on_estimated_row_touches_neither_price_nor_flag(conn: &Connection) {
     cache_normalized_cards(
-        &conn,
+        conn,
         &[norm_card("mtg-sibling-1", "Sol Ring Renamed", Some(3.0))],
     )
     .unwrap();
@@ -252,7 +281,7 @@ fn cache_write_price_preservation_rules() {
         [],
     )
     .unwrap();
-    cache_normalized_cards(&conn, &[norm_card(&format!("mtg-{UUID1}"), "Sol Ring Renamed", None)]).unwrap();
+    cache_normalized_cards(conn, &[norm_card(&format!("mtg-{UUID1}"), "Sol Ring Renamed", None)]).unwrap();
     let (trend, est): (Option<f64>, i64) = conn
         .query_row(
             &format!("SELECT price_trend, price_estimated FROM card_cache WHERE id = 'mtg-{UUID1}'"),
@@ -264,10 +293,12 @@ fn cache_write_price_preservation_rules() {
     // the flag survived; refresh then re-pinned it to the sibling's floor.
     assert_eq!(trend, Some(3.0), "price-less source kept it priced, refresh re-pinned the floor");
     assert_eq!(est, 1, "price-less source keeps the estimate flag");
+}
 
-    // A priced write clears price_estimated (real quote wins).
+/// A priced write clears `price_estimated` (real quote wins).
+fn priced_write_clears_estimate_flag(conn: &Connection) {
     cache_normalized_cards(
-        &conn,
+        conn,
         &[norm_card(&format!("mtg-{UUID2}"), "Sol Ring", Some(4.0))],
     )
     .unwrap();
@@ -278,7 +309,7 @@ fn cache_write_price_preservation_rules() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(est, 0);
+    assert_eq!(est, 0, "priced write clears the estimate flag");
 }
 
 #[test]
@@ -493,7 +524,7 @@ async fn sweep_batches_identifiers_and_prices() {
     // Batch 1 answers the first ≤75, batch 2 the rest — with one id
     // deliberately absent so not_found is counted.
     let batch = |offset: usize| -> Value {
-        let mut data = Vec::new();
+        let mut priced = Vec::new();
         let mut not_found = Vec::new();
         for (i, row) in rows.iter().enumerate() {
             if i < offset {
@@ -501,10 +532,10 @@ async fn sweep_batches_identifiers_and_prices() {
             }
             match row.card_id.as_str() {
                 "mtg-plain-5" => not_found.push(json!("n:Plains")),
-                _ => data.push(raw_card(&row.card_id[4..], &row.name, &row.set_id, &row.number, Some(1.5))),
+                _ => priced.push(raw_card(&row.card_id[4..], &row.name, &row.set_id, &row.number, Some(1.5))),
             }
         }
-        json!({"data": data, "not_found": not_found})
+        json!({"data": priced, "not_found": not_found})
     };
     let n = rows.len();
     *mock.collection_batches.lock().unwrap() = vec![batch(0), batch(n.min(75))];
@@ -588,13 +619,13 @@ async fn sweep_survives_transient_429_via_retry_ladder() {
     let conn = seeded_db(dir.path(), "sweep429.db");
     seed_sweep_db(&conn);
     let rows = sweep_rows(&conn).unwrap();
-    let data: Vec<Value> = rows
+    let answered: Vec<Value> = rows
         .iter()
         .filter(|r| r.card_id != "mtg-plain-5")
         .map(|r| raw_card(&r.card_id[4..], &r.name, &r.set_id, &r.number, Some(0.5)))
         .collect();
     *mock.collection_batches.lock().unwrap() =
-        vec![json!({"data": data, "not_found": [json!("n:Plains")]})];
+        vec![json!({"data": answered, "not_found": [json!("n:Plains")]})];
     *mock.search.lock().unwrap() = json!({"data": [], "has_more": false});
     mock.statuses.lock().unwrap().insert("POST /cards/collection".into(), vec![429, 200]);
     *mock.retry_after.lock().unwrap() = Some("0".into());
@@ -686,8 +717,8 @@ async fn endpoint_gaps_pace_upstream() {
     // ...but upstream:true still does (prices must keep the limiter).
     let t = Instant::now();
     local.post("/cards/collection", json!({"identifiers": []}), &ScryOpts { upstream: true, ..Default::default() }).await.ok();
-    let _ = mock;
-    let _ = t.elapsed(); // pace check only: the breaker must have tripped without hanging
+    // Pace check only: the breaker must have tripped without hanging.
+    let _pace = t.elapsed();
 }
 
 #[tokio::test]
@@ -788,8 +819,6 @@ async fn sweep_tick_shared_memo_survives_ticks() {
 
 #[test]
 fn scry_is_cheap_clone() {
-    let dir = tempfile::tempdir().unwrap();
-    let _ = dir;
     let a = scry_for("127.0.0.1:1".parse().unwrap(), 1.0);
     let _b = a.clone();
     let _shared: Arc<_> = Arc::new(a);
@@ -822,7 +851,7 @@ fn seed_chunk_db(conn: &Connection, n: usize) {
 }
 
 fn chunk_answers(n: usize) -> Value {
-    let data: Vec<Value> = (0..n)
+    let cards: Vec<Value> = (0..n)
         .map(|i| {
             raw_card(
                 &format!("chunk-{i}"),
@@ -833,7 +862,7 @@ fn chunk_answers(n: usize) -> Value {
             )
         })
         .collect();
-    json!({"data": data, "not_found": []})
+    json!({"data": cards, "not_found": []})
 }
 
 /// Row-wise table dump for the DB-diff (volatile timestamp columns excluded;
@@ -938,7 +967,7 @@ async fn sweep_chunk_tx_rolls_back_whole_failed_subchunk() {
     };
     // Committed prefix: sub-chunk 1 (rows 0..4) survived…
     for i in 0..4 {
-        assert_eq!(trend(&format!("mtg-chunk-{i}")), Some(0.25 + i as f64 / 10.0), "row {i} committed");
+        assert_eq!(trend(&format!("mtg-chunk-{i}")), Some(0.25 + f64::from(i) / 10.0), "row {i} committed");
     }
     // …and the FAILED sub-chunk left NOTHING behind — including row 4's
     // UPSERT and price row, which executed before the poison inside it.
@@ -987,7 +1016,7 @@ async fn boot_catchup_refreshes_estimates_when_sweep_not_due() {
     let (sweep, est) = boot_price_catchup(&conn, &scry).await.unwrap();
     assert!(!sweep.swept);
     assert!(est.is_some(), "estimates leg must run on boot");
-    assert!(mock.hits_for("POST /cards/collection").is_empty());
+    assert_eq!(mock.hits_for("POST /cards/collection").len(), 0, "sweep not due: no upstream collection calls");
     let (trend, flag): (Option<f64>, i64) = conn
         .query_row("SELECT price_trend, price_estimated FROM card_cache WHERE id = 'mtg-noprice-1'", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
