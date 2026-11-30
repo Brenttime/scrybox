@@ -679,23 +679,6 @@
   "clippy::doc_markdown": 2,
   "clippy::many_single_char_names": 1
  },
- "server/crates/scrybox-server/tests/scryfall_jobs.rs": {
-  "clippy::assert_is_empty": 1,
-  "clippy::cast_lossless": 1,
-  "clippy::cognitive_complexity": 1,
-  "clippy::disallowed_names": 1,
-  "clippy::let_underscore_must_use": 1,
-  "clippy::redundant_clone": 1,
-  "clippy::too_many_lines": 2,
-  "let_underscore_drop": 2
- },
- "server/crates/scrybox-server/tests/scryq_differential.rs": {
-  "clippy::cast_lossless": 1,
-  "clippy::doc_markdown": 1,
-  "clippy::many_single_char_names": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_lines": 1
- },
  "server/crates/scrybox-server/tests/search_history_shared.rs": {
   "clippy::missing_assert_message": 45
  },
