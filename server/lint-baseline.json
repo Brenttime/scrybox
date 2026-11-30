@@ -270,15 +270,6 @@
  "server/crates/scrybox-server/src/scryfall.rs": {
   "SB010": 1
  },
- "server/crates/scrybox-server/src/search/cache.rs": {
-  "clippy::cast_lossless": 1,
-  "clippy::clone_on_ref_ptr": 2,
-  "clippy::doc_markdown": 8,
-  "clippy::excessive_nesting": 2,
-  "clippy::map_unwrap_or": 1,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::too_many_lines": 1
- },
  "server/crates/scrybox-server/src/search/handler.rs": {
   "SB002": 1,
   "SB008": 3,
@@ -320,9 +311,6 @@
   "clippy::too_many_arguments": 3,
   "clippy::too_many_lines": 3,
   "clippy::type_complexity": 2
- },
- "server/crates/scrybox-server/src/search/mod.rs": {
-  "clippy::doc_markdown": 1
  },
  "server/crates/scrybox-server/src/search/plan.rs": {
   "clippy::doc_markdown": 2
