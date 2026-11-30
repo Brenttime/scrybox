@@ -1,7 +1,7 @@
-//! Node-free (SCRYBOX_NODE_UPSTREAM empty) /api/search legs that used to
+//! Node-free (`SCRYBOX_NODE_UPSTREAM` empty) /api/search legs that used to
 //! forward to Node (and so answered the proxy's 404/502 with Node gone):
 //! POST bodies outside the field gate (q, image), `prints=1`, repeated
-//! query keys, the `is:<type>` → `t:` rewrite, the raw-q card_cache
+//! query keys, the `is:<type>` → `t:` rewrite, the raw-q `card_cache`
 //! fallback when Scryfall is down, and the field-search live-merge failure
 //! verdicts (429 / 503). Every expectation is Node's own answer.
 #![expect(
@@ -37,11 +37,11 @@ async fn mock_scryfall(hits: Hits, fail: Arc<AtomicU16>) -> String {
     let r = Router::new().route(
         "/cards/search",
         get(move |Query(qs): Query<std::collections::HashMap<String, String>>| {
-            let hits = hits.clone();
-            let fail = fail.clone();
+            let hits = Arc::clone(&hits);
+            let fail = Arc::clone(&fail);
             async move {
                 let q = qs.get("q").cloned().unwrap_or_default();
-                hits.lock().unwrap().push(q.clone());
+                hits.lock().unwrap().push(q);
                 let f = fail.load(Ordering::SeqCst);
                 if f != 0 {
                     return (StatusCode::from_u16(f).unwrap(), axum::Json(json!({"object":"error","status":f}))).into_response();
@@ -88,7 +88,7 @@ async fn harness() -> H {
     drop(conn);
     let hits: Hits = Arc::new(Mutex::new(Vec::new()));
     let fail = Arc::new(AtomicU16::new(0));
-    let base = mock_scryfall(hits.clone(), fail.clone()).await;
+    let base = mock_scryfall(Arc::clone(&hits), Arc::clone(&fail)).await;
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: String::new(),
@@ -132,7 +132,7 @@ async fn standalone_post_q_is_native() {
     let h = harness().await;
     let (st, hd, v) = call_from(&h.router, "127.0.0.77", "POST", "", Some(r#"{"q":"bolt","scope":"internet","limit":250}"#)).await;
     assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(v.as_array().map(|a| a.len()), Some(2), "{v}");
+    assert_eq!(v.as_array().map(Vec::len), Some(2), "{v}");
     assert_eq!(v[0]["owned_qty"], 0);
     assert_eq!(hd["x-source"], "scryfall");
     assert_eq!(hd["x-total-count"], "2");
@@ -165,7 +165,7 @@ async fn standalone_prints_leg_is_native() {
     let h = harness().await;
     let (st, hd, v) = call(&h.router, "GET", "name=Lightning+Bolt&prints=1&limit=250", None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(v.as_array().map(|a| a.len()), Some(2));
+    assert_eq!(v.as_array().map(Vec::len), Some(2));
     assert_eq!(hd["x-source"], "scryfall");
     assert_eq!(hd["x-total-count"], "2");
     assert!(hd.get("etag").is_some());
@@ -204,7 +204,7 @@ async fn standalone_raw_q_scryfall_down_falls_back_to_cache() {
     h.fail.store(500, Ordering::SeqCst);
     let (st, hd, v) = call(&h.router, "GET", "q=lightning&scope=internet", None).await;
     assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(v.as_array().map(|a| a.len()), Some(2), "{v}");
+    assert_eq!(v.as_array().map(Vec::len), Some(2), "{v}");
     assert_eq!(hd["x-source"], "cache");
     assert_eq!(hd["x-total-count"], "2");
     // ORDER BY LOWER(name), set_id, number, id

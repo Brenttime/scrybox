@@ -1,4 +1,4 @@
-//! Node-zero (no SCRYBOX_NODE_UPSTREAM) fallbacks for the decks + lists
+//! Node-zero (no `SCRYBOX_NODE_UPSTREAM`) fallbacks for the decks + lists
 //! groups. Each case used to reach `crate::proxy` and answer 502 "Upstream
 //! unavailable" (card_cache-miss hydration Forwards) or finalhandler's 404
 //! (HEAD on Express GET routes, GET|DELETE /api/lists/order which Express
@@ -36,7 +36,7 @@ async fn mock_scryfall(hits: Hits) -> String {
     let r = Router::new().route(
         "/cards/{id}",
         get(move |Path(id): Path<String>| {
-            let hits = hits.clone();
+            let hits = Arc::clone(&hits);
             async move {
                 hits.lock().unwrap().push(id.clone());
                 if id != GOOD && id != GOOD2 {
@@ -90,7 +90,7 @@ async fn harness() -> H {
     .unwrap();
     drop(conn);
     let hits: Hits = Arc::new(Mutex::new(Vec::new()));
-    let base = mock_scryfall(hits.clone()).await;
+    let base = mock_scryfall(Arc::clone(&hits)).await;
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: String::new(),
@@ -115,7 +115,8 @@ impl H {
         if body.is_some() {
             b = b.header("content-type", "application/json");
         }
-        let req = b.body(body.map(|v| Body::from(v.to_string())).unwrap_or_else(Body::empty)).unwrap();
+        let body = body.map_or_else(Body::empty, |v| Body::from(v.to_string()));
+        let req = b.body(body).unwrap();
         let res = self.router.clone().oneshot(req).await.unwrap();
         let s = res.status();
         let h = res.headers().clone();
