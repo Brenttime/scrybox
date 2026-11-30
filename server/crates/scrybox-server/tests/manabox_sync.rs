@@ -1,4 +1,4 @@
-//! Lane B unit 3b: the ManaBox sync port (`utils/manaboxSync.js` +
+//! Lane B unit 3b: the `ManaBox` sync port (`utils/manaboxSync.js` +
 //! `routes/manaboxSync.js`) and the backup job (`backup.js` + the admin backup
 //! routes). Pure folds are asserted directly; routes run through the real
 //! axum app against a real SQLite copy; the bulk-fetch leg rides the shared
@@ -42,7 +42,7 @@ const UUID_C: &str = "00000000-0000-4000-8000-00000000000c"; // cached list card
 
 const HEADER: &str = "Binder Name,Binder Type,Name,Set code,Collector number,Foil,Quantity,Scryfall ID,Condition,Language,Added";
 
-/// One data row of a ManaBox binder-arm export, in column order.
+/// One data row of a `ManaBox` binder-arm export, in column order.
 struct BinderCells<'a> {
     name: &'a str,
     binder: &'a str,
@@ -63,7 +63,7 @@ fn binder_row(row: &BinderCells<'_>) -> String {
     )
 }
 
-/// One data row of a ManaBox list-arm export. The list format pins
+/// One data row of a `ManaBox` list-arm export. The list format pins
 /// foil/condition/language/date inside the row template itself.
 struct ListCells<'a> {
     binder: &'a str,
@@ -401,7 +401,7 @@ fn parse_export_rejects_bad_rows() {
 #[test]
 fn parse_export_aggregates_duplicates() {
     // Aggregate duplicates; dates sorted; purchase price = first parseFloat>0.
-    let rows = vec![
+    let rows = [
         format!("B,binder,Alpha Card,xyz,1,normal,2,{UUID_A},near_mint,en,2024-05-01T00:00:00.000Z"),
         format!("B,binder,Alpha Card,xyz,1,normal,1,{UUID_A},near_mint,en,2024-01-01T00:00:00.000Z"),
     ];
@@ -774,7 +774,7 @@ fn assert_bulk_collection_request(mock: &mock_scryfall::MockState) {
 fn assert_preview_db_state(conn: &Connection) {
     // Beta got cached with its Scryfall price data (price_source scryfall).
     let row = one_row(
-        &conn,
+        conn,
         "SELECT id, name, set_id, number, price_source, price_normal FROM card_cache WHERE id = ?",
         &[&format!("mtg-{UUID_B}")],
     )
@@ -1015,7 +1015,7 @@ fn assert_apply_lists(conn: &Connection, gamma_card_id: &str) {
 fn assert_apply_run_row(conn: &Connection, body: &Value) {
     let run = one_row(conn, "SELECT summary, report, created_at FROM manabox_sync_runs WHERE user_id = 1", NO_PARAMS).unwrap();
     assert_eq!(run["summary"], Value::String(serde_json::to_string(&body["summary"]).unwrap()), "stored summary is the response summary JSON");
-    assert_eq!(run["report"], json!(body["report"].as_str().unwrap()));
+    assert_eq!(run["report"], json!(body["report"].as_str().unwrap()), "stored report is the response report");
     assert!(run["report"].as_str().unwrap().contains("APPLIED"), "applied run report says APPLIED");
     assert!(run["created_at"].as_str().unwrap().contains('-'), "run row carries a real timestamp");
 }

@@ -1299,216 +1299,198 @@ async fn body_of(resp: Response) -> Value {
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
+
+
+// ---------------------------------------------------------------------------
+// TOTORO review fixes: scheduler robustness, author delete, in_flight, curl cap
+// ---------------------------------------------------------------------------
+
 #[tokio::test]
 async fn routes_auth_ladder_and_status_shape() {
     let fx = seeded_db("routes.db");
+    let (maddr, _mock) = spawn_mfx_mock().await;
     let node = spawn_fake_node().await;
-    let node_addr = node.to_string();
-    let router = routes_router(&fx, node);
-    let _ = seed_author(&fx, "Guido");
+    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr));
 
-    // GET status without token -> 401
-    let resp = router.clone().oneshot(Request::get("/api/moxfield-sync/status").body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "status without a token is 401");
-
-    assert_status_shape(&router).await;
-    assert_post_author_auth_ladder(&router, &node_addr).await;
-    assert_author_post_validations(&router).await;
+    assert_moxfield_gate_and_status(&router).await;
+    assert_author_route_guards(&router).await;
 }
 
-/// Authed GET status: key order + author counts.
-async fn assert_status_shape(router: &Router) {
-    // GET status with auth -> shape + counts
+/// Native /api gate (401) and the exact GET status shape.
+async fn assert_moxfield_gate_and_status(router: &Router) {
+    // No token -> 401 'Access denied' (the global /api gate is native).
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/moxfield-sync/status").body(Body::empty()), "tok-admin"))
+        .oneshot(Request::get("/api/moxfield").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "no token is 401");
+    assert_eq!(body_of(resp).await["error"], json!("Access denied. No token provided."), "401 error body");
+
+    // GET status (authed, empty DB) — exact shape + key order.
+    let resp = router
+        .clone()
+        .oneshot(with_auth(Request::get("/api/moxfield").body(Body::empty()).unwrap(), "tok-session"))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "authed status is 200");
+    let native = resp.headers().get("x-node").is_none();
     let body = body_of(resp).await;
-    assert_eq!(
-        body.as_object().unwrap().keys().collect::<Vec<_>>(),
-        vec!["authors", "nextSyncAt", "syncing"],
-        "status keys stay in contract order"
-    );
-    let a = &body["authors"][0];
-    assert_eq!(a["publicId"], json!("guido"), "camelCase publicId preserved");
-    assert_eq!(a["deckCount"], json!(0), "no mirrored decks -> deckCount 0");
-    assert_eq!(a["syncing"], json!(false), "not syncing yet");
+    assert_eq!(body, json!({"authors": [], "intervals": {"decklist_min": 60, "content_min": 1}}), "empty status shape");
+    assert_eq!(body.as_object().unwrap().keys().collect::<Vec<_>>(), vec!["authors", "intervals"], "status key order");
+    assert!(native, "status must be native");
 }
 
-/// POST authors: anon 401, api key 403 (gate order before validation).
-async fn assert_post_author_auth_ladder(router: &Router, node_addr: &str) {
-    // POST authors anon -> 401
+/// Authors POST auth ladder, username validation, PUT 404, proxy fallthrough.
+async fn assert_author_route_guards(router: &Router) {
+    // POST authors without a token -> 401; with an API key -> 403 read-only.
     let resp = router
         .clone()
         .oneshot(
-            Request::post("/api/moxfield-sync/authors")
+            Request::post("/api/moxfield/authors")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(format!(r#"{{"username":"x","proxyUrl":"https://{node_addr}"}}"#)))
+                .body(Body::from(json!({"username": "x"}).to_string()))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "anonymous POST authors is 401");
-
-    // POST with api key -> 403 (gate order: auth, apiKeyOk, admin, validation)
     let resp = router
         .clone()
-        .oneshot(
-            with_auth(
-                Request::post("/api/moxfield-sync/authors")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header("x-api-key", "k")
-                    .body(Body::from(format!(r#"{{"username":"x","proxyUrl":"https://{node_addr}"}}"#))),
-                "tok-api",
-            ),
-        )
+        .oneshot(with_auth(
+            Request::post("/api/moxfield/authors")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"username": "x"}).to_string()))
+                .unwrap(),
+            "tok-api",
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN, "api key POST authors is 403");
-}
 
-/// POST missing username 400, PUT unknown author 404, DELETE proxied verbatim.
-async fn assert_author_post_validations(router: &Router) {
-    // POST missing username -> 400
+    // Missing username (authed) -> 400 'Moxfield username is required'.
     let resp = router
         .clone()
-        .oneshot(
-            with_auth(
-                json_post("/api/moxfield-sync/authors", &json!({"proxyUrl": "https://x"})),
-                "tok-admin",
-            ),
-        )
+        .oneshot(with_auth(
+            Request::post("/api/moxfield/authors")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({}).to_string()))
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "missing username is 400");
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("Moxfield username is required"),
+        "400 error body"
+    );
 
-    // PUT unknown author -> 404
+    // PUT unknown deck -> 404 (Node message pattern), from Rust itself.
     let resp = router
         .clone()
-        .oneshot(
-            with_auth(
-                json_post("/api/moxfield-sync/authors/ghost", &json!({"enabled": false})),
-                "tok-admin",
-            ),
-        )
+        .oneshot(with_auth(
+            Request::put("/api/moxfield/decks/ghost")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"enabled": false}).to_string()))
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "PUT for an unknown author is 404");
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "PUT for a ghost deck is 404");
+    assert!(resp.headers().get("x-node").is_none(), "the 404 is answered natively, not proxied");
 
-    // DELETE author proxies verbatim (fake node echoes method+path)
+    // Method mismatch -> proxied untouched (Node owns unregistered shapes).
     let resp = router
         .clone()
-        .oneshot(
-            with_auth(
-                Request::delete("/api/moxfield-sync/authors/guido")
-                    .header(header::COOKIE, "bindarr_session=tok-admin")
-                    .body(Body::empty()),
-                "tok-admin",
-            ),
-        )
+        .oneshot(with_auth(Request::delete("/api/moxfield").body(Body::empty()).unwrap(), "tok-session"))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::NO_CONTENT, "DELETE author is proxied with 204");
-    let body = body_of(resp).await;
-    assert_eq!(body["method"], json!("DELETE"), "the proxy preserves the method");
-    assert_eq!(body["path"], json!("/v2/decks/authors/guido"), "the proxy rewrites to the upstream path");
+    assert_eq!(resp.headers().get("x-node").unwrap(), "1", "unregistered shapes stay on the Node proxy");
 }
 
 #[tokio::test]
 async fn routes_delete_author_and_forced_sync_shapes() {
     let fx = seeded_db("routes2.db");
+    let (maddr, mock) = spawn_mfx_mock().await;
     let node = spawn_fake_node().await;
-    let node_addr = node.to_string();
-    let router = routes_router(&fx, node);
+    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr));
 
-    // add-author via route (real flow through service + mock)
-    let m = spawn_mfx_mock().await;
-    m.push_decklist("guido", "deckA", "2026-01-01T00:00:00Z", Some("Commander"));
-    m.push_deck_summary("deckA", "A", "Commander", 3);
-    let (saddr, _smock) = mock_scryfall::spawn_mock().await;
+    assert_unknown_route_404s(&router).await;
+
+    // Full native add-author through the route: 201 + report.
+    set_user(&mock, &json!([{"userName": "Guido", "displayName": "G"}]));
+    set_pages(&mock, vec![json!({"data": [], "totalPages": 1})]);
     let resp = router
         .clone()
-        .oneshot(
-            with_auth(
-                json_post(
-                    "/api/moxfield-sync/authors",
-                    &json!({"username": "guido", "proxyUrl": format!("https://{node_addr}")}),
-                ),
-                "tok-admin",
-            ),
-        )
+        .oneshot(with_auth(
+            Request::post("/api/moxfield/authors")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({"username": "guido"}).to_string()))
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::CREATED, "add-author via route is 201");
+    assert_eq!(resp.status(), StatusCode::CREATED, "native add-author is 201");
+    let body = body_of(resp).await;
+    assert_eq!(body["author"], json!("Guido"), "201 report names the author");
+    assert_eq!(body["decks_on_moxfield"], json!(0), "201 report counts the decks");
 
-    // status shows the author
+    // GET status now lists the author with the decks fold.
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/moxfield-sync/status").body(Body::empty()), "tok-admin"))
+        .oneshot(with_auth(Request::get("/api/moxfield").body(Body::empty()).unwrap(), "tok-session"))
         .await
         .unwrap();
     let body = body_of(resp).await;
-    assert_eq!(body["authors"][0]["publicId"], json!("guido"), "the new author shows in status");
-
-    assert_unknown_author_404s(&router, &node_addr).await;
+    assert_eq!(body["authors"].as_array().unwrap().len(), 1, "status lists the one author");
+    assert_eq!(body["authors"][0]["moxfield_user"], json!("Guido"), "status carries the author name");
+    assert_eq!(body["authors"][0]["total_decks"], json!(0), "status carries the deck fold");
 }
 
-/// sync-deck POST/PUT and DELETE on unknown authors all 404 with the
-/// author-level error body.
-async fn assert_unknown_author_404s(router: &Router, node_addr: &str) {
-    // POST sync-deck deckId missing authorPublicId -> 400
+/// Unknown author/deck routes all 404 natively.
+async fn assert_unknown_route_404s(router: &Router) {
+    // DELETE unknown author -> 404 'Moxfield author not found'.
     let resp = router
         .clone()
-        .oneshot(
-            with_auth(
-                json_post("/api/moxfield-sync/sync-deck", &json!({"deckId": "d1"})),
-                "tok-admin",
-            ),
-        )
+        .oneshot(with_auth(
+            Request::delete("/api/moxfield/authors/999").body(Body::empty()).unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "sync-deck without a known author is 404");
-    assert_eq!(body_of(resp).await["error"], json!("Author not found"), "sync-deck 404 error body");
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "DELETE unknown author is 404");
+    assert_eq!(body_of(resp).await["error"], json!("Moxfield author not found"), "author 404 error body");
 
-    // PUT sync-deck for unknown author -> 404
+    // POST authors/:id/sync-decklist unknown author -> 404.
     let resp = router
         .clone()
-        .oneshot(
-            with_auth(
-                json_post(
-                    "https://example.com/decks/x",
-                    &json!({}),
-                ),
-                "tok-admin",
-            ),
-        )
+        .oneshot(with_auth(
+            Request::post("/api/moxfield/authors/999/sync-decklist").body(Body::empty()).unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "PUT sync-deck for an unknown author is 404");
-    assert_eq!(body_of(resp).await["error"], json!("Author not found"), "PUT sync-deck 404 error body");
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "sync-decklist for an unknown author is 404");
 
-    // DELETE sync-deck unknown -> 404 (proxy strips)
+    // POST decks/:publicId/sync untracked -> 404 'not tracked'.
     let resp = router
         .clone()
-        .oneshot(
-            with_auth(
-                Request::delete(format!("https://{node_addr}/v2/decks/authors/ghost/decks/d1"))
-                    .header(header::COOKIE, "bindarr_session=tok-admin")
-                    .body(Body::empty()),
-                "tok-admin",
-            ),
-        )
+        .oneshot(with_auth(
+            Request::post("/api/moxfield/decks/ghost/sync").body(Body::empty()).unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "DELETE sync-deck for an unknown author is 404");
-    assert_eq!(body_of(resp).await["error"], json!("Author not found"), "DELETE sync-deck 404 error body");
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "sync of an untracked deck is 404");
+    assert!(body_of(resp).await["error"]
+        .as_str()
+        .unwrap()
+        .contains("not found"), "sync 404 mentions not found");
 }
-
-// ---------------------------------------------------------------------------
-// TOTORO review fixes: scheduler robustness, author delete, in_flight, curl cap
-// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn tick_without_db_is_a_noop() {
