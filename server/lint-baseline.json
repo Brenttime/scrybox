@@ -101,41 +101,6 @@
  "server/crates/scrybox-server/src/card_sets.rs": {
   "SB010": 1
  },
- "server/crates/scrybox-server/src/collection/cache.rs": {
-  "clippy::clone_on_ref_ptr": 1,
-  "clippy::doc_markdown": 6,
-  "clippy::needless_pass_by_value": 4,
-  "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "let_underscore_drop": 1
- },
- "server/crates/scrybox-server/src/collection/etag.rs": {
-  "SB002": 1,
-  "clippy::doc_markdown": 1
- },
- "server/crates/scrybox-server/src/collection/handler.rs": {
-  "SB008": 1,
-  "SB010": 1,
-  "SB015": 1,
-  "clippy::cognitive_complexity": 2,
-  "clippy::doc_markdown": 8,
-  "clippy::redundant_closure_for_method_calls": 4,
-  "clippy::ref_option": 1,
-  "clippy::too_many_arguments": 1,
-  "clippy::too_many_lines": 1
- },
- "server/crates/scrybox-server/src/collection/mod.rs": {
-  "clippy::doc_markdown": 5
- },
- "server/crates/scrybox-server/src/collection/refresher.rs": {
-  "SB003": 1,
-  "clippy::cast_lossless": 1,
-  "clippy::manual_let_else": 1,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::range_plus_one": 1,
-  "clippy::redundant_clone": 1,
-  "clippy::undocumented_unsafe_blocks": 1
- },
  "server/crates/scrybox-server/src/cvscan/match_pipeline.rs": {
   "SB010": 1
  },
