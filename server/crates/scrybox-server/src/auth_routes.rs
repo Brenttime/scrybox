@@ -1,11 +1,11 @@
 //! Native port of `backend/src/routes/auth.js` (+ middleware/auth.js
 //! authLimiter / authenticateToken, utils/authHelpers.js, utils/oidc.js).
-//! Mounted under the `auth` name in RUST_ROUTES; unmatched `methods/paths`
+//! Mounted under the `auth` name in `RUST_ROUTES`; unmatched `methods/paths`
 //! under /api/auth proxy to Node so its 404 pages stay canonical.
 //!
 //! Every route was written against the actual routes/auth.js source and
 //! probed against :3312 (iter 20):
-//! - every JSON response carries the Express default weak body ETag
+//! - every JSON response carries the Express default weak body `ETag`
 //!   (`collection::body_etag`) + `Content-Type` `application/json; charset=utf-8`;
 //! - the GLOBAL express.json (1 mb, strict) runs before every route, so an
 //!   unparseable `application/json` body answers the generic error
@@ -19,13 +19,13 @@
 //! - helmet/CORS headers are NOT emitted here, matching the already-merged
 //!   `collection/search/stats` ports — deferred "static/TLS/headers" group.
 //! - this is the FIRST Rust code that writes the shared DB (sessions/users/
-//!   settings). WAL + busy_timeout serialise against Node the same way two
+//!   settings). WAL + `busy_timeout` serialise against Node the same way two
 //!   Node writers would.
 
 use std::net::SocketAddr;
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, FromRequest, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use http_body_util::BodyExt;
@@ -300,19 +300,55 @@ async fn dispatch_route(pool: &std::sync::Arc<DbPool>, route: Route, req: &AuthR
     }
 }
 
-// axum Handler extractor list: the 6-arg shape is the framework's calling
-// convention; collapsing it into a struct would move work to every caller.
-// Known SB010 exception recorded in Brenttime/scrybox#194 (rust_lint.py does
-// not read expect attributes, so the flag stays until the baseline records it).
-#[expect(clippy::too_many_arguments, reason = "axum handler extractor list")]
-pub async fn handle(
+/// The raw request pieces `handle` reads off the wire, bundled into one
+/// axum extractor so the router entry point stays a single-argument
+/// handler (SB010). The lib.rs `any(auth_routes::handle)` mounts need no
+/// change: `Handler` is implemented for any async fn over one extractor.
+pub struct AuthIncoming {
     method: Method,
     uri: Uri,
-    State(st): State<AppState>,
     headers: HeaderMap,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    peer: SocketAddr,
     body: Body,
-) -> Response {
+}
+
+impl<S> FromRequest<S> for AuthIncoming
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let method = req.method().clone();
+        let uri = req.uri().clone();
+        let headers = req.headers().clone();
+        // Same requirement the plain `ConnectInfo` extractor carried: the
+        // server runs through `into_make_service_with_connect_info`
+        // (main.rs) and the parity tests attach a peer explicitly.
+        let peer = req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(addr)| *addr)
+            .ok_or_else(|| {
+                json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+            })?;
+        // Body's own rejection is `Infallible`; the empty match documents
+        // that instead of an unwrap.
+        let body = match Body::from_request(req, state).await {
+            Ok(body) => body,
+            Err(never) => match never {},
+        };
+        Ok(Self { method, uri, headers, peer, body })
+    }
+}
+
+// axum Handler entry point: one `State` plus the bundled `AuthIncoming`
+// extractor. Keeping the ladder (rate limit before dispatch, limiter
+// headers on every response) in one function rather than a middleware
+// chain keeps it observable; the known route table is a private `Route`
+// enum (enum over string comparison).
+pub async fn handle(State(st): State<AppState>, incoming: AuthIncoming) -> Response {
+    let AuthIncoming { method, uri, headers, peer, body } = incoming;
     let full_path = uri.path().to_string();
     let raw_query = uri.query().map(ToString::to_string);
     // Express 4 (strict:false) matches '/login' for '/login/' too.
@@ -421,8 +457,8 @@ async fn handle_config(pool: &std::sync::Arc<DbPool>) -> Response {
 }
 
 /// `res.json({ user: req.user })` — the middleware's req.user object,
-/// exact key order: id, username, role, share_token, share_enabled,
-/// api_key (|| ''), oidc_sub (|| null), via_api_key.
+/// exact key order: id, username, role, `share_token`, `share_enabled`,
+/// `api_key` (|| ''), `oidc_sub` (|| null), `via_api_key`.
 async fn handle_me(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap) -> Response {
     let token = bearer_token(headers).map(ToString::to_string);
     match crate::auth::authenticate_async(pool, token.as_deref(), true).await {
@@ -451,12 +487,18 @@ fn password_too_short(p: &str) -> bool {
 }
 
 /// Node's `!username || !password` guard on the JSON body.
-fn require_credentials(body: &Value) -> Result<(&str, &str), Response> {
+///
+/// The error `Response` is boxed (`clippy::result_large_err`): the hot Ok arm
+/// stays a small slice pair.
+fn require_credentials(body: &Value) -> Result<(&str, &str), Box<Response>> {
     let username = body_str(body, "username").filter(|s| !s.is_empty());
     let password = body_str(body, "password").filter(|s| !s.is_empty());
     match (username, password) {
         (Some(u), Some(p)) => Ok((u, p)),
-        _ => Err(json_error(StatusCode::BAD_REQUEST, "Username and password are required")),
+        _ => Err(Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "Username and password are required",
+        ))),
     }
 }
 
@@ -509,7 +551,7 @@ async fn handle_register(pool: &std::sync::Arc<DbPool>, body: &Value) -> Respons
     }
     let (u, p) = match require_credentials(body) {
         Ok(v) => v,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     // db.js lowercases before INSERT.
     let clean = u.trim().to_lowercase();
@@ -622,8 +664,8 @@ async fn handle_bootstrap(pool: &std::sync::Arc<DbPool>, body: &Value) -> Respon
     )
 }
 
-/// Login SELECT row: (id, username, role, password_hash, share_token,
-/// share_enabled, api_key). username/role may be NULL in a hand-edited DB.
+/// Login SELECT row: (id, username, role, `password_hash`, `share_token`,
+/// `share_enabled`, `api_key`). username/role may be NULL in a hand-edited DB.
 type LoginRow = (i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>);
 
 /// Node looks the user up by the trimmed-lowercased username.
@@ -661,7 +703,7 @@ fn login_500(ctx: &str, e: &dyn std::fmt::Display) -> Response {
 async fn handle_login(pool: &std::sync::Arc<DbPool>, body: &Value) -> Response {
     let (u, p) = match require_credentials(body) {
         Ok(v) => v,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     let clean = u.trim().to_lowercase();
     let row = match find_login_row(pool, &clean).await {
@@ -768,7 +810,7 @@ async fn handle_api_key_delete(pool: &std::sync::Arc<DbPool>, headers: &HeaderMa
     }
 }
 
-/// Settings SELECT row: (username, role, share_token, share_enabled, api_key).
+/// Settings SELECT row: (username, role, `share_token`, `share_enabled`, `api_key`).
 type SettingsRow = (Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>);
 
 fn settings_500(ctx: &str, e: &dyn std::fmt::Display) -> Response {
@@ -822,31 +864,32 @@ async fn current_password_hash(pool: &std::sync::Arc<DbPool>, user_id: i64) -> R
 }
 
 /// PUT /settings password branch: re-verify the current password, then
-/// replace the hash. `Err(Response)` is the fully-built failure response.
+/// replace the hash. `Err(Box<Response>)` is the fully-built failure
+/// response (boxed: `clippy::result_large_err`).
 async fn change_password(
     pool: &std::sync::Arc<DbPool>,
     user_id: i64,
     body: &Value,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     let newpw = body_str(body, "password");
     let too_short = match newpw {
         // `password: null` → `null.length` throws → catch → 500.
         None if body.get("password").is_some_and(Value::is_null) => {
-            return Err(settings_500("password-null", &"null.length"));
+            return Err(Box::new(settings_500("password-null", &"null.length")));
         }
         None => true,
         Some(p) => password_too_short(p),
     };
     if too_short {
-        return Err(json_error(
+        return Err(Box::new(json_error(
             StatusCode::BAD_REQUEST,
             "Password must be at least 8 characters",
-        ));
+        )));
     }
     let cur = match current_password_hash(pool, user_id).await {
         Ok(Some(c)) => c,
-        Ok(None) => return Err(settings_500("no-user", &"user row vanished")),
-        Err(e) => return Err(settings_500("query", &e)),
+        Ok(None) => return Err(Box::new(settings_500("no-user", &"user row vanished"))),
+        Err(e) => return Err(Box::new(settings_500("query", &e))),
     };
     let ok = match body_str(body, "current_password") {
         None | Some("") => Ok(false),
@@ -858,15 +901,21 @@ async fn change_password(
         }
     };
     let Ok(ok) = ok else {
-        return Err(settings_500("verify", &"pbkdf2 rejected stored iteration count"));
+        return Err(Box::new(settings_500(
+            "verify",
+            &"pbkdf2 rejected stored iteration count",
+        )));
     };
     if !ok {
-        return Err(json_error(StatusCode::UNAUTHORIZED, "Current password is incorrect"));
+        return Err(Box::new(json_error(
+            StatusCode::UNAUTHORIZED,
+            "Current password is incorrect",
+        )));
     }
     // INFALLIBLE: newpw None → too_short → 400 return above, so it is Some here
     let hash = match hash_password_blocking(newpw.expect("password presence validated above"), "settings").await {
         Ok(h) => h,
-        Err(e) => return Err(settings_500("hash", &e)),
+        Err(e) => return Err(Box::new(settings_500("hash", &e))),
     };
     if let Err(e) = execute_user_update(
         pool,
@@ -875,18 +924,19 @@ async fn change_password(
     )
     .await
     {
-        return Err(settings_500("update", &e));
+        return Err(Box::new(settings_500("update", &e)));
     }
     Ok(())
 }
 
 /// PUT /settings share flags: `share_enabled ? 1 : 0` and the optional
-/// share-token regeneration.
+/// share-token regeneration. `Err(Box<Response>)` is the fully-built failure
+/// response (boxed: `clippy::result_large_err`).
 async fn apply_share_updates(
     pool: &std::sync::Arc<DbPool>,
     user_id: i64,
     body: &Value,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     if body.get("share_enabled").is_some() {
         let on = i32::from(js_truthy(body.get("share_enabled")));
         if let Err(e) = execute_user_update(
@@ -896,7 +946,7 @@ async fn apply_share_updates(
         )
         .await
         {
-            return Err(settings_500("share", &e));
+            return Err(Box::new(settings_500("share", &e)));
         }
     }
     if js_truthy(body.get("regenerate_share_token")) {
@@ -908,7 +958,7 @@ async fn apply_share_updates(
         )
         .await
         {
-            return Err(settings_500("regen", &e));
+            return Err(Box::new(settings_500("regen", &e)));
         }
     }
     Ok(())
@@ -922,11 +972,11 @@ async fn handle_settings(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap, bod
     };
     if body.get("password").is_some() {
         if let Err(res) = change_password(pool, user.id, body).await {
-            return res;
+            return *res;
         }
     }
     if let Err(res) = apply_share_updates(pool, user.id, body).await {
-        return res;
+        return *res;
     }
     match find_settings_row(pool, user.id).await {
         Ok(Some((username, role, share_token, share_enabled, api_key))) => json_response(
@@ -1093,59 +1143,90 @@ async fn handle_oidc_callback(
     if !oidc::is_oidc_enabled() {
         return json_error(StatusCode::NOT_FOUND, "OIDC authentication is not enabled.");
     }
-    let qs: Vec<(String, String)> = raw_query
-        .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
-        .unwrap_or_default();
-    let base = {
-        let b = std::env::var("PUBLIC_BASE_URL").unwrap_or_default();
-        if b.is_empty() { String::new() } else { trim_trailing_slashes(&b) }
-    };
-    let frontend_redirect = |key: &str, value: String| -> Response {
-        let qs = format!("{}={}", form_urlencode(key), form_urlencode(&value));
-        redirect(StatusCode::FOUND, &format!("{base}/?{qs}"))
-    };
-    let missing_code_or_state = || {
-        frontend_redirect(
+    let qs = parse_oidc_query(raw_query);
+    let base = oidc_frontend_base();
+    if let Some(res) = oidc_idp_error_redirect(&qs, &base) {
+        return res;
+    }
+    let missing = || {
+        oidc_frontend_redirect(
+            &base,
             "oidc_error",
-            "Missing authorization code or state from identity provider.".to_string(),
+            "Missing authorization code or state from identity provider.",
         )
     };
-
-    if let Some(err) = query_str(&qs, "error") {
-        let desc = query_str(&qs, "error_description");
-        tracing::error!("OIDC IdP error: {err} - {}", desc.clone().unwrap_or_default());
-        let msg = desc.filter(|d| !d.is_empty()).unwrap_or(err);
-        return frontend_redirect("oidc_error", msg);
-    }
-    let code = match query_str(&qs, "code") {
-        Some(c) if !c.is_empty() => c,
-        _ => return missing_code_or_state(),
+    let Some(code) = query_str(&qs, "code").filter(|c| !c.is_empty()) else {
+        return missing();
     };
-    let state = match query_str(&qs, "state") {
-        Some(s) if !s.is_empty() => s,
-        _ => return missing_code_or_state(),
+    let Some(state) = query_str(&qs, "state").filter(|s| !s.is_empty()) else {
+        return missing();
     };
     let (proto, host) = forwarded_proto_host(headers);
 
-    let outcome: Result<i64, String> = async {
-        let ok = oidc::exchange_code(&code, &state, proto.as_deref(), host.as_deref()).await?;
-        resolve_oidc_user(pool, &ok.sub, &ok.username).await
-    }
-    .await;
-
+    let outcome = oidc_sign_in_user(pool, &code, &state, proto.as_deref(), host.as_deref()).await;
     match outcome {
         Err(msg) => {
             tracing::error!("OIDC callback processing failed: {msg}");
-            frontend_redirect("oidc_error", msg)
+            oidc_frontend_redirect(&base, "oidc_error", &msg)
         }
         Ok(uid) => match generate_session(pool, uid).await {
-            Ok(token) => frontend_redirect("oidc_token", token),
+            Ok(token) => oidc_frontend_redirect(&base, "oidc_token", &token),
             Err(e) => {
                 tracing::error!("OIDC callback session failed: {e}");
-                frontend_redirect("oidc_error", e.to_string())
+                oidc_frontend_redirect(&base, "oidc_error", &e.to_string())
             }
         },
     }
+}
+
+/// Parse the callback's raw query into owned (k, v) pairs (what Node's
+/// `URLSearchParams` hands the handler).
+fn parse_oidc_query(raw_query: Option<&str>) -> Vec<(String, String)> {
+    raw_query
+        .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
+        .unwrap_or_default()
+}
+
+/// `PUBLIC_BASE_URL` with trailing slashes trimmed; empty when unset.
+fn oidc_frontend_base() -> String {
+    let base = std::env::var("PUBLIC_BASE_URL").unwrap_or_default();
+    if base.is_empty() {
+        String::new()
+    } else {
+        trim_trailing_slashes(&base)
+    }
+}
+
+/// 302 to the frontend at `{base}/?{key}={urlencoded value}` (both halves
+/// encoded, matching the original `frontend_redirect` closure).
+fn oidc_frontend_redirect(base: &str, key: &str, value: &str) -> Response {
+    let qs = format!("{}={}", form_urlencode(key), form_urlencode(value));
+    redirect(StatusCode::FOUND, &format!("{base}/?{qs}"))
+}
+
+/// The identity provider's `?error=&error_description=` passthrough:
+/// `error_description` when non-empty, else the error code itself. `None`
+/// when the identity provider reported
+/// no error.
+fn oidc_idp_error_redirect(qs: &[(String, String)], base: &str) -> Option<Response> {
+    let err = query_str(qs, "error")?;
+    let desc = query_str(qs, "error_description");
+    tracing::error!("OIDC IdP error: {err} - {}", desc.clone().unwrap_or_default());
+    let msg = desc.filter(|d| !d.is_empty()).unwrap_or(err);
+    Some(oidc_frontend_redirect(base, "oidc_error", &msg))
+}
+
+/// Token exchange + user resolution for the callback (the former inline
+/// async block).
+async fn oidc_sign_in_user(
+    pool: &std::sync::Arc<DbPool>,
+    code: &str,
+    state: &str,
+    proto: Option<&str>,
+    host: Option<&str>,
+) -> Result<i64, String> {
+    let ok = oidc::exchange_code(code, state, proto, host).await?;
+    resolve_oidc_user(pool, &ok.sub, &ok.username).await
 }
 
 fn trim_trailing_slashes(s: &str) -> String {
