@@ -135,7 +135,7 @@ pub fn parse_order_payload(
     })
 }
 
-/// The order object a payload carries: a direct LINE_KEYS body, the
+/// The order object a payload carries: a direct `LINE_KEYS` body, the
 /// `body.order` object, or the list row matching the requested number (an
 /// empty number takes the first row).
 fn payload_order(body: &Value, want_number: &str) -> Option<Value> {
@@ -165,19 +165,19 @@ fn payload_order(body: &Value, want_number: &str) -> Option<Value> {
         .or_else(|| if num.is_empty() { list.first().cloned() } else { None })
 }
 
-/// Which `buildUniq` caller's cardKey shape is in force: the add path's key
+/// Which `buildUniq` caller's `cardKey` shape is in force: the add path's key
 /// builder calls `.toLowerCase()` directly on a truthy `scryfall_id` — a
-/// NUMBER id is a V8 TypeError in Node (500 through the route catch), so the
+/// NUMBER id is a V8 `TypeError` in Node (500 through the route catch), so the
 /// message is returned in `Err` and the route replays byte-exactly.
-/// `previewOrder` wraps String() first and never hits it.
+/// `previewOrder` wraps `String()` first and never hits it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UniqPath {
     Preview,
     Add,
 }
 
-/// The card-line uniq fold shared by previewOrder and addOrderToCollection:
-/// sealed/junk lines never enter, first cardKey wins, dups ADD quantity.
+/// The card-line uniq fold shared by previewOrder and `addOrderToCollection`:
+/// sealed/junk lines never enter, first `cardKey` wins, dups ADD quantity.
 fn build_uniq(lines: &OrderLines, path: UniqPath) -> Result<Vec<OrderLine>, String> {
     let mut uniq: Vec<OrderLine> = Vec::new();
     let mut keys: Vec<String> = Vec::new();
@@ -339,7 +339,7 @@ async fn fetch_preview_bulk(st: &AppState, uniq: &[OrderLine]) -> Result<BulkOut
     }
 }
 
-/// The `card_cache` put_many leg: a DB failure forwards the whole POST.
+/// The `card_cache` `put_many` leg: a DB failure forwards the whole POST.
 fn preview_cache_bulk(conn: &Connection, bulk: &BulkOut) -> Result<(), String> {
     if bulk.cards.is_empty() {
         return Ok(());
@@ -433,7 +433,7 @@ fn preview_row(
     r
 }
 
-/// ownedCountForCards: SUM(quantity) grouped per card_id, THIS user only;
+/// `ownedCountForCards`: `SUM(quantity)` grouped per `card_id`, THIS user only;
 /// case-insensitive key Map, Number(qty) || 0. A query failure forwards the
 /// whole POST.
 fn preview_attach_owned(
@@ -640,8 +640,8 @@ struct AddTally {
 }
 
 impl AddTally {
-    /// Node's copy-count: qtyById is keyed by the ENTRY card_id, but bulkAdd
-    /// reports the INSERTED card_id — which addCardToCollection may have
+    /// Node's copy-count: `qtyById` is keyed by the ENTRY `card_id`, but bulkAdd
+    /// reports the INSERTED `card_id` — which `addCardToCollection` may have
     /// swapped to the localized printing. Map miss => || 1, so a localized
     /// filing counts 1 copy per row, not qty. A non-TEXT bind (or the
     /// never-built non-Ready plan) could only be a JS number/null — never
@@ -734,7 +734,7 @@ struct AddOpts {
     language: Value,
 }
 
-/// The pre-hop inputs: uniq fold (its TypeError shape gate answers Boom)
+/// The pre-hop inputs: uniq fold (its `TypeError` shape gate answers Boom)
 /// then the scryfall bulk leg (its failure answers a Replay).
 async fn build_add_input(
     st: &AppState,
@@ -851,7 +851,7 @@ fn add_hop(
     }))
 }
 
-/// The `card_cache` put_many leg: a DB failure replays the whole POST.
+/// The `card_cache` `put_many` leg: a DB failure replays the whole POST.
 fn cache_bulk_cards_for_add(conn: &Connection, bulk: &BulkOut) -> Result<(), AddErr> {
     if bulk.cards.is_empty() {
         return Ok(());
@@ -936,7 +936,7 @@ fn group_shared(cond: &str, group: &str, language: &Value) -> Map<String, Value>
 }
 
 /// bulkAddToCollection perCard overrides: ride only when neither null nor
-/// '' (js_to_string rule, same convention as secret_lair).
+/// '' (`js_to_string` rule, same convention as `secret_lair`).
 fn merge_card_overrides(merged: &mut Map<String, Value>, p: &AddPlanEntry) {
     let overrides: [(&str, Option<Value>); 4] = [
         ("quantity", Some(js_num_json(p.quantity))),

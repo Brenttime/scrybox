@@ -86,8 +86,8 @@ fn get_col(
 // ---------------------------------------------------------------------------
 
 /// Optional Edit Deck fields for `PUT /:id`, each NULL unless valid:
-/// format/category are non-blank strings, accent_color is a `#` hex colour
-/// (it lands in inline CSS), target_size is an integer in 1..=300.
+/// `format`/`category` are non-blank strings, `accent_color` is a `#` hex
+/// colour (it lands in inline CSS), `target_size` is an integer in 1..=300.
 fn profile_binds(body: &Value) -> (SqlValue, SqlValue, SqlValue, SqlValue) {
     let text = |key: &str| match body.get(key).and_then(Value::as_str).map(str::trim) {
         Some(s) if !s.is_empty() => SqlValue::Text(s.to_string()),
@@ -193,29 +193,26 @@ async fn delete_deck(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
             tracing::debug!("decks delete: rollback after failed tx: {e:?}");
         }
     };
-    match outcome {
-        // Every guarded early return (404/409/500) still rolls the tx back,
-        // exactly like Node's withDedicatedTransaction catch.
-        Err(res) => {
-            rollback();
-            res
-        }
-        Ok(()) => {
-            if conn.execute_batch("COMMIT").is_err() {
-                rollback();
-                return fail();
-            }
-            json_response(StatusCode::OK, &json!({ "message": "Deck deleted successfully" }))
-        }
+    // Every guarded early return (404/409/500) still rolls the tx back,
+    // exactly like Node's withDedicatedTransaction catch.
+    if let Err(res) = outcome {
+        rollback();
+        return *res;
     }
+    if conn.execute_batch("COMMIT").is_err() {
+        rollback();
+        return fail();
+    }
+    json_response(StatusCode::OK, &json!({ "message": "Deck deleted successfully" }))
 }
 
 /// The delete transaction body: guard the deck row (404/409), clear the card
 /// and maybe-card rows, then remove the deck itself. DB errors propagate so
-/// the caller can ROLLBACK and 500.
-fn delete_deck_tx(conn: &Connection, idp: &SqlValue, uid: &SqlValue) -> Result<(), Response> {
+/// the caller can ROLLBACK and 500. The `Response` is boxed to keep the
+/// `Result` word small (clippy `result_large_err`).
+fn delete_deck_tx(conn: &Connection, idp: &SqlValue, uid: &SqlValue) -> Result<(), Box<Response>> {
     const FAILED: &str = "Failed to delete deck";
-    let fail = || json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED);
+    let fail = || Box::new(json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED));
     let Ok(deck) = get_col(
         conn,
         "SELECT id, checked_out FROM decks WHERE id = ?1 AND user_id = ?2",
@@ -225,13 +222,13 @@ fn delete_deck_tx(conn: &Connection, idp: &SqlValue, uid: &SqlValue) -> Result<(
         return Err(fail());
     };
     let Some(deck) = deck else {
-        return Err(json_error(StatusCode::NOT_FOUND, "Deck not found or unauthorized"));
+        return Err(Box::new(json_error(StatusCode::NOT_FOUND, "Deck not found or unauthorized")));
     };
     if truthy(&deck) {
-        return Err(json_error(
+        return Err(Box::new(json_error(
             StatusCode::CONFLICT,
             "Check this deck in before changing its cards.",
-        ));
+        )));
     }
     for sql in [
         "DELETE FROM deck_cards WHERE deck_id = ?1",
@@ -438,8 +435,9 @@ pub async fn handle_card(
 // ---------------------------------------------------------------------------
 
 /// `/api/decks` dispatcher used when BOTH `decks_reads` and `decks_writes`
-/// are on (one axum route per path): GET -> decks_reads list, POST -> create,
-/// anything else -> Node (never 405; Express falls through to its JSON 404).
+/// are on (one axum route per path): GET -> `decks_reads` list, POST ->
+/// create, anything else -> Node (never 405; Express falls through to its
+/// JSON 404).
 pub async fn route_collection(State(st): State<AppState>, req: Request) -> Response {
     let req = crate::decks_reads::head_as_get(&st, req);
     if req.method() == Method::GET && st.owns("decks_reads") {
@@ -452,7 +450,7 @@ pub async fn route_collection(State(st): State<AppState>, req: Request) -> Respo
 }
 
 /// POST /api/decks. express.json runs before the auth gate, so a malformed
-/// body outranks 401 (parse -> auth, same twin as handle_entry).
+/// body outranks 401 (parse -> auth, same twin as `handle_entry`).
 pub async fn handle_create(State(st): State<AppState>, req: Request) -> Response {
     if !st.owns("decks_writes") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
@@ -483,10 +481,7 @@ pub async fn handle_create(State(st): State<AppState>, req: Request) -> Response
 
 async fn create_deck(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Response {
     const FAILED: &str = "Failed to create deck";
-    let fail = |e: &dyn std::fmt::Debug| {
-        tracing::error!("decks create: {e:?}");
-        json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
-    };
+    let fail = |e: &dyn std::fmt::Debug| deck_write_fail("create", FAILED, e);
     let name = body.get("name");
     if js_falsy(name) {
         return json_error(StatusCode::BAD_REQUEST, "Deck name is required");
@@ -544,7 +539,7 @@ async fn create_deck(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Response
     )
 }
 
-/// The decklist_text import: one autocommitted upsert per matched line.
+/// The `decklist_text` import: one autocommitted upsert per matched line.
 /// Node autocommits every line, so a mid-import failure 500s with the deck
 /// (and earlier lines) already written — no rollback, matching the Node
 /// driver's half-applied state.
@@ -575,7 +570,7 @@ fn import_decklist(conn: &Connection, new_deck_id: i64, text: &str) -> Result<()
 }
 
 /// `/^(\d+)x?\s+(.+)$/i` over the JS-trimmed line. JS `\s` is the exact
-/// js_trim set; `.` excludes \n\r\u2028\u2029 and `$` anchors at the end of
+/// `js_trim` set; `.` excludes \n\r\u2028\u2029 and `$` anchors at the end of
 /// input, so a line-terminator anywhere in the tail kills the match. The
 /// greedy digit run and `x?` never backtrack to a successful alternative
 /// (a shortened run leaves a digit before \s+; refusing an available x
@@ -609,14 +604,14 @@ fn decklist_line_match(line: &str) -> Option<(SqlValue, String)> {
     {
         return None;
     }
-    let qty = digits
-        .parse::<i64>()
-        .map(SqlValue::Integer)
-        .unwrap_or_else(|_| SqlValue::Real(digits.parse::<f64>().unwrap_or(f64::INFINITY)));
+    let qty = digits.parse::<i64>().map_or_else(
+        |_| SqlValue::Real(digits.parse::<f64>().unwrap_or(f64::INFINITY)),
+        SqlValue::Integer,
+    );
     Some((qty, rest.into_iter().collect()))
 }
 
-/// JS regex `\s` class (identical set to decks_reads::js_trim).
+/// JS regex `\s` class (identical set to `decks_reads::js_trim`).
 fn js_regex_ws(c: char) -> bool {
     matches!(
         c,
@@ -639,20 +634,20 @@ fn js_regex_ws(c: char) -> bool {
 
 enum AddCard {
     Response(Response),
-    /// card_cache miss: Node would run cardApi.getCardById -> Scryfall
+    /// `card_cache` miss: Node would run `cardApi.getCardById` -> Scryfall
     /// (lane B's territory), so the untouched request goes to Node, exactly
-    /// like the collection_adds Forward policy.
+    /// like the `collection_adds` Forward policy.
     Forward,
 }
 
-/// Whether the card_id handed to add_card has already been hydrated from
+/// Whether the `card_id` handed to `add_card` has already been hydrated from
 /// Scryfall. Node's `add_card(req, res, { fetched })` option twin: on the
-/// normal route a card_cache miss forwards to Node (which fetches the
-/// card); after add_card's own decklist-import fetch a still-missing id
+/// normal route a `card_cache` miss forwards to Node (which fetches the
+/// card); after `add_card`'s own decklist-import fetch a still-missing id
 /// takes the plain-400 path instead.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CardHydration {
-    /// Route entry: a card_cache miss forwards to Node.
+    /// Route entry: a `card_cache` miss forwards to Node.
     Lookup,
     /// Scryfall hydration already attempted for this id: miss is a 400.
     Fetched,
@@ -714,10 +709,7 @@ async fn add_card(
     hydration: CardHydration,
 ) -> AddCard {
     const FAILED: &str = "Failed to add card to deck";
-    let fail = |e: &dyn std::fmt::Debug| {
-        tracing::error!("decks add-card: {e:?}");
-        json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
-    };
+    let fail = |e: &dyn std::fmt::Debug| deck_write_fail("add-card", FAILED, e);
     let card_id_v = body.get("card_id");
     if js_falsy(card_id_v) {
         return AddCard::Response(json_error(StatusCode::BAD_REQUEST, "card_id is required"));
@@ -732,10 +724,10 @@ async fn add_card(
         Err(e) => return AddCard::Response(fail(&e)),
     };
     if let Err(res) = ensure_deck_writable(&conn, id, user_id) {
-        return AddCard::Response(res);
+        return AddCard::Response(*res);
     }
     let card_probe = js_bind(card_id);
-    let resolved = match resolve_added_card(ResolveAddedCard {
+    let resolved = match resolve_added_card(&ResolveAddedCard {
         conn: &conn,
         card_probe: &card_probe,
         card_id_v,
@@ -744,21 +736,15 @@ async fn add_card(
         hydration,
     }) {
         Ok(resolved) => resolved,
-        Err(AddCard::Response(res)) => return AddCard::Response(res),
-        Err(AddCard::Forward) => return AddCard::Forward,
+        Err(add) => return *add,
     };
-    let effective = resolved.effective;
-    let collapsed = resolved.collapsed;
+    let ResolvedAddedCard { effective, collapsed } = resolved;
     // const { card_id, quantity = 1 } = req.body — destructuring default.
     let quantity = body.get("quantity").cloned().unwrap_or(Value::from(1));
-    match validate_added_quantity(&conn, user_id, &effective, &quantity) {
-        Ok(AddedQuantity::Ok) => {}
-        Ok(AddedQuantity::Invalid(msg)) => {
-            return AddCard::Response(json_error(StatusCode::BAD_REQUEST, &msg));
-        }
-        Err(e) => return AddCard::Response(fail(&e)),
+    let parsed_quantity = match gate_added_quantity(&conn, user_id, &effective, &quantity) {
+        Ok(q) => q,
+        Err(res) => return AddCard::Response(*res),
     };
-    let parsed_quantity = js_parse_int_v(Some(&quantity)).unwrap_or(1);
     let eff_sql = json_to_sql_value(&effective);
     let quantity_request = CardQuantityRequest {
         conn: &conn,
@@ -773,7 +759,7 @@ async fn add_card(
         user_id,
     };
     if let Err(res) = write_card_quantity(&quantity_request) {
-        return AddCard::Response(res);
+        return AddCard::Response(*res);
     }
     // Unlike register-collection this throw is NOT swallowed — Node's
     // outer catch turns it into the plain 500.
@@ -786,10 +772,45 @@ async fn add_card(
     ))
 }
 
+/// The quantity parse + `validateDeckAddition` gate with its route responses
+/// attached: 400 with the rejection message, plain 500 on SQL error (log line
+/// and body identical to the inline code). Returns the parsed quantity that
+/// `apply_card_quantity` binds. The `Response` is boxed to keep the `Result`
+/// word small (clippy `result_large_err`).
+fn gate_added_quantity(
+    conn: &Connection,
+    user_id: i64,
+    effective: &Value,
+    quantity: &Value,
+) -> Result<i64, Box<Response>> {
+    match validate_added_quantity(conn, user_id, effective, quantity) {
+        Ok(AddedQuantity::Ok) => {}
+        Ok(AddedQuantity::Invalid(msg)) => {
+            return Err(Box::new(json_error(StatusCode::BAD_REQUEST, &msg)));
+        }
+        Err(e) => return Err(Box::new(deck_write_fail(
+            "add-card",
+            "Failed to add card to deck",
+            &e,
+        ))),
+    }
+    Ok(js_parse_int_v(Some(quantity)).unwrap_or(1))
+}
+
+/// Shared 500-with-log fold for the deck write routes: logs the driver error
+/// under `decks {context}` and answers the plain 500 `body` — the exact log
+/// text and bodies the per-route `fail` closures produced.
+fn deck_write_fail(context: &str, body: &str, e: &dyn std::fmt::Debug) -> Response {
+    tracing::error!("decks {context}: {e:?}");
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, body)
+}
+
 /// The guarded quantity write with its route responses attached: 409 with
 /// the collapse/add-specific message on a lost checkout race, plain 500 on
-/// SQL error (log line and body identical to the inline code).
-fn write_card_quantity(req: &CardQuantityRequest<'_>) -> Result<(), Response> {
+/// SQL error (log line and body identical to the inline code). The
+/// `Response` is boxed to keep the `Result` word small (clippy
+/// `result_large_err`).
+fn write_card_quantity(req: &CardQuantityRequest<'_>) -> Result<(), Box<Response>> {
     let collapsed = matches!(req.mode, CardQuantityWrite::CollapseIntoEquivalent);
     match apply_card_quantity(req) {
         Ok(CardQuantityApplied::Applied) => Ok(()),
@@ -799,14 +820,14 @@ fn write_card_quantity(req: &CardQuantityRequest<'_>) -> Result<(), Response> {
             } else {
                 "The deck was checked out before the card could be added."
             };
-            Err(json_error(StatusCode::CONFLICT, message))
+            Err(Box::new(json_error(StatusCode::CONFLICT, message)))
         }
         Err(e) => {
             tracing::error!("decks add-card: {e:?}");
-            Err(json_error(
+            Err(Box::new(json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Failed to add card to deck",
-            ))
+            )))
         }
     }
 }
@@ -841,9 +862,9 @@ fn validate_added_quantity(
 enum DeckLoad {
     /// Row exists, is owned, and is checked in.
     Writable,
-    /// No row for (id, user_id) — route 404.
+    /// No row for (id, `user_id`) — route 404.
     NotFound,
-    /// checked_out truthy — route 409.
+    /// `checked_out` truthy — route 409.
     CheckedOut,
 }
 
@@ -870,34 +891,34 @@ fn load_deck_for_write(
 
 /// `add_card`'s deck guard as a ready-made route response: Ok(()) when the
 /// deck exists, is owned, and is checked in; otherwise the 404/409/500 the
-/// inline code produced (the 500 keeps the same log line and body).
-fn ensure_deck_writable(conn: &Connection, id: &str, user_id: i64) -> Result<(), Response> {
+/// inline code produced (the 500 keeps the same log line and body). The
+/// `Response` is boxed to keep the `Result` word small (clippy
+/// `result_large_err`).
+fn ensure_deck_writable(conn: &Connection, id: &str, user_id: i64) -> Result<(), Box<Response>> {
     match load_deck_for_write(conn, id, user_id) {
         Ok(DeckLoad::Writable) => Ok(()),
-        Ok(DeckLoad::NotFound) => Err(json_error(
+        Ok(DeckLoad::NotFound) => Err(Box::new(json_error(
             StatusCode::NOT_FOUND,
             "Deck not found or unauthorized",
-        )),
-        Ok(DeckLoad::CheckedOut) => Err(json_error(
+        ))),
+        Ok(DeckLoad::CheckedOut) => Err(Box::new(json_error(
             StatusCode::CONFLICT,
             "Check this deck in before changing its cards.",
-        )),
-        Err(e) => {
-            tracing::error!("decks add-card: {e:?}");
-            Err(json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to add card to deck",
-            ))
-        }
+        ))),
+        Err(e) => Err(Box::new(deck_write_fail(
+            "add-card",
+            "Failed to add card to deck",
+            &e,
+        ))),
     }
 }
 
-/// Outcome of the card_cache probe + equivalent-printing resolution that
+/// Outcome of the `card_cache` probe + equivalent-printing resolution that
 /// `add_card` performs before validating the quantity.
 struct ResolvedAddedCard {
-    /// The equivalent deck row's card_id when one exists, else the raw body
-    /// card_id (Node binds the raw value in the else branch — driver
-    /// coercion happens at bind time via json_to_sql_value).
+    /// The equivalent deck row's `card_id` when one exists, else the raw body
+    /// `card_id` (Node binds the raw value in the else branch — driver
+    /// coercion happens at bind time via `json_to_sql_value`).
     effective: Value,
     /// True when an equivalent-printing row was found (the collapse path).
     collapsed: bool,
@@ -908,20 +929,22 @@ struct ResolvedAddedCard {
 struct ResolveAddedCard<'a> {
     conn: &'a Connection,
     card_probe: &'a SqlValue,
-    /// Raw body value, for the getCardById TypeError / String check.
+    /// Raw body value, for the `getCardById` `TypeError` / String check.
     card_id_v: Option<&'a Value>,
-    /// Raw body card_id, bound when no equivalent row exists.
+    /// Raw body `card_id`, bound when no equivalent row exists.
     card_id: &'a Value,
     deck_id: &'a str,
     hydration: CardHydration,
 }
 
-/// card_cache existence probe (with the Node getCardById hydration
+/// `card_cache` existence probe (with the Node `getCardById` hydration
 /// fallbacks), then the equivalent-printing lookup. Error paths mirror
 /// `add_card`'s `fail` closure so the 500 body and log line are unchanged;
-/// a card_cache miss on the Lookup entry returns `AddCard::Forward`
-/// (TypeError 500 for non-string ids) exactly like the inline code did.
-fn resolve_added_card(args: ResolveAddedCard<'_>) -> Result<ResolvedAddedCard, AddCard> {
+/// a `card_cache` miss on the `CardHydration::Lookup` entry returns
+/// `AddCard::Forward` (`TypeError` 500 for non-string ids) exactly like the
+/// inline code did. The `AddCard` is boxed to keep the `Result` word small
+/// (clippy `result_large_err`).
+fn resolve_added_card(args: &ResolveAddedCard<'_>) -> Result<ResolvedAddedCard, Box<AddCard>> {
     let ResolveAddedCard {
         conn,
         card_probe,
@@ -929,13 +952,13 @@ fn resolve_added_card(args: ResolveAddedCard<'_>) -> Result<ResolvedAddedCard, A
         card_id,
         deck_id,
         hydration,
-    } = args;
-    let fail = |e: &dyn std::fmt::Debug| -> AddCard {
-        tracing::error!("decks add-card: {e:?}");
-        AddCard::Response(json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
+    } = *args;
+    let fail = |e: &dyn std::fmt::Debug| -> Box<AddCard> {
+        Box::new(AddCard::Response(deck_write_fail(
+            "add-card",
             "Failed to add card to deck",
-        ))
+            e,
+        )))
     };
     let cached = match get_row_map(
         conn,
@@ -951,7 +974,7 @@ fn resolve_added_card(args: ResolveAddedCard<'_>) -> Result<ResolvedAddedCard, A
             // throws TypeError on a non-string -> the route's generic 500.
             return Err(fail(&"card_id hydration TypeError (non-string)"));
         }
-        return Err(AddCard::Forward);
+        return Err(Box::new(AddCard::Forward));
     }
     let equivalent = match equivalent_deck_card(conn, card_probe, deck_id) {
         Ok(r) => r,
@@ -969,7 +992,7 @@ fn resolve_added_card(args: ResolveAddedCard<'_>) -> Result<ResolvedAddedCard, A
 
 /// The deck row whose cached name key equals the target card's — Node's
 /// "collapse alt printings into one representative" lookup, preferring the
-/// target row itself (ORDER BY card_id = target DESC).
+/// target row itself (ORDER BY `card_id` = target DESC).
 fn equivalent_deck_card(
     conn: &Connection,
     card_probe: &SqlValue,
@@ -1027,79 +1050,95 @@ struct CardQuantityRequest<'a> {
 
 /// The equivalent-printing collapse (CASE-zero the other rows, then delete
 /// the zeros) or the guarded insert — autocommit statements like the Node
-/// driver, never a tx. Both are guarded on checked_out = 0 so a racing
-/// checkout surfaces as CardQuantityApplied::CheckedOut.
-fn apply_card_quantity(req: &CardQuantityRequest<'_>) -> Result<CardQuantityApplied, rusqlite::Error> {
+/// driver, never a tx. Both are guarded on `checked_out` = 0 so a racing
+/// checkout surfaces as `CardQuantityApplied::CheckedOut`.
+fn apply_card_quantity(
+    req: &CardQuantityRequest<'_>,
+) -> Result<CardQuantityApplied, rusqlite::Error> {
+    match req.mode {
+        CardQuantityWrite::CollapseIntoEquivalent => apply_card_collapse(req),
+        CardQuantityWrite::GuardedInsert => apply_card_insert(req),
+    }
+}
+
+/// The collapse branch of [`apply_card_quantity`]: collapse alt-printing rows
+/// into one representative, then drop the zeros — two autocommit statements
+/// like the Node driver, never a tx.
+fn apply_card_collapse(
+    req: &CardQuantityRequest<'_>,
+) -> Result<CardQuantityApplied, rusqlite::Error> {
     let conn = req.conn;
     let id_sql = SqlValue::Text(req.deck_id.to_string());
     let uid = SqlValue::Integer(req.user_id);
     let eff_sql = req.eff_sql;
     let parsed_quantity = req.parsed_quantity;
-    if matches!(req.mode, CardQuantityWrite::CollapseIntoEquivalent) {
-        // Collapse alt-printing rows into one representative, then drop the
-        // zeros — two autocommit statements like the Node driver, never a tx.
-        let ek = sql_card_key("existing_cc");
-        let tk = sql_card_key("target_cc");
-        let updated = conn.execute(
-            &format!(
-                "UPDATE deck_cards
-                 SET quantity = CASE WHEN card_id = ?1 THEN ?2 ELSE 0 END
-                 WHERE deck_id = ?3
-                   AND EXISTS (
-                     SELECT 1 FROM decks guarded_deck
-                     WHERE guarded_deck.id = deck_cards.deck_id
-                       AND guarded_deck.user_id = ?4
-                       AND guarded_deck.checked_out = 0
-                   )
-                   AND card_id IN (
-                     SELECT existing_cc.id
-                     FROM card_cache existing_cc
-                     JOIN card_cache target_cc ON target_cc.id = ?5
-                     WHERE {ek} = {tk}
-                   )"
-            ),
-            rusqlite::params![
-                eff_sql.clone(),
-                parsed_quantity,
-                id_sql.clone(),
-                uid.clone(),
-                eff_sql.clone()
-            ],
-        )?;
-        if updated == 0 {
-            return Ok(CardQuantityApplied::CheckedOut);
-        }
-        conn.execute(
-            "DELETE FROM deck_cards WHERE deck_id = ?1 AND quantity <= 0",
-            rusqlite::params![id_sql],
-        )?;
-    } else {
-        let inserted = conn.execute(
-            "INSERT INTO deck_cards (deck_id, card_id, quantity)
-             SELECT ?1, ?2, ?3
-             WHERE EXISTS (
-               SELECT 1 FROM decks guarded_deck
-               WHERE guarded_deck.id = ?4
-                 AND guarded_deck.user_id = ?5
-                 AND guarded_deck.checked_out = 0
-             )",
-            rusqlite::params![
-                id_sql.clone(),
-                eff_sql.clone(),
-                parsed_quantity,
-                id_sql,
-                uid
-            ],
-        )?;
-        if inserted == 0 {
-            return Ok(CardQuantityApplied::CheckedOut);
-        }
+    let ek = sql_card_key("existing_cc");
+    let tk = sql_card_key("target_cc");
+    let updated = conn.execute(
+        &format!(
+            "UPDATE deck_cards
+             SET quantity = CASE WHEN card_id = ?1 THEN ?2 ELSE 0 END
+             WHERE deck_id = ?3
+               AND EXISTS (
+                 SELECT 1 FROM decks guarded_deck
+                 WHERE guarded_deck.id = deck_cards.deck_id
+                   AND guarded_deck.user_id = ?4
+                   AND guarded_deck.checked_out = 0
+               )
+               AND card_id IN (
+                 SELECT existing_cc.id
+                 FROM card_cache existing_cc
+                 JOIN card_cache target_cc ON target_cc.id = ?5
+                 WHERE {ek} = {tk}
+               )"
+        ),
+        rusqlite::params![
+            eff_sql.clone(),
+            parsed_quantity,
+            id_sql,
+            uid,
+            eff_sql.clone()
+        ],
+    )?;
+    if updated == 0 {
+        return Ok(CardQuantityApplied::CheckedOut);
+    }
+    conn.execute(
+        "DELETE FROM deck_cards WHERE deck_id = ?1 AND quantity <= 0",
+        rusqlite::params![id_sql],
+    )?;
+    Ok(CardQuantityApplied::Applied)
+}
+
+/// The guarded-insert branch of [`apply_card_quantity`]: insert the row only
+/// while the deck exists, is owned, and is checked in.
+fn apply_card_insert(
+    req: &CardQuantityRequest<'_>,
+) -> Result<CardQuantityApplied, rusqlite::Error> {
+    let conn = req.conn;
+    let id_sql = SqlValue::Text(req.deck_id.to_string());
+    let uid = SqlValue::Integer(req.user_id);
+    let eff_sql = req.eff_sql;
+    let parsed_quantity = req.parsed_quantity;
+    let inserted = conn.execute(
+        "INSERT INTO deck_cards (deck_id, card_id, quantity)
+         SELECT ?1, ?2, ?3
+         WHERE EXISTS (
+           SELECT 1 FROM decks guarded_deck
+           WHERE guarded_deck.id = ?4
+             AND guarded_deck.user_id = ?5
+             AND guarded_deck.checked_out = 0
+         )",
+        rusqlite::params![id_sql, eff_sql.clone(), parsed_quantity, id_sql, uid],
+    )?;
+    if inserted == 0 {
+        return Ok(CardQuantityApplied::CheckedOut);
     }
     Ok(CardQuantityApplied::Applied)
 }
 
-/// recordPrice for the effective card after an add, using its cached
-/// price_trend (Node reads the cache row again — a missing row is a no-op).
+/// `recordPrice` for the effective card after an add, using its cached
+/// `price_trend` (Node reads the cache row again — a missing row is a no-op).
 fn record_added_card_price(conn: &Connection, eff_sql: &SqlValue) -> Result<(), WriteError> {
     let cache_card = get_row_map(
         conn,
@@ -1187,10 +1226,7 @@ const REGISTER_COLLECTION_SQL: &str = "INSERT INTO collection (
 
 async fn register_deck(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
     const FAILED: &str = "Failed to register deck in collection";
-    let fail = |e: &dyn std::fmt::Debug| {
-        tracing::error!("decks register: {e:?}");
-        json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
-    };
+    let fail = |e: &dyn std::fmt::Debug| deck_write_fail("register", FAILED, e);
     let conn = match pool.get_async().await {
         Ok(c) => c,
         Err(e) => return fail(&e),
@@ -1246,10 +1282,7 @@ async fn register_deck(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
 /// INSERT wrote nothing, mirroring Node's post-check diagnostics.
 fn register_conflict_response(conn: &Connection, id: &str, user_id: i64) -> Response {
     const FAILED: &str = "Failed to register deck in collection";
-    let fail = |e: &dyn std::fmt::Debug| {
-        tracing::error!("decks register: {e:?}");
-        json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
-    };
+    let fail = |e: &dyn std::fmt::Debug| deck_write_fail("register", FAILED, e);
     let current = match get_row_map(
         conn,
         "SELECT checked_out FROM decks WHERE id = ?1 AND user_id = ?2",
@@ -1311,8 +1344,7 @@ fn sweep_registered_prices(
         .map(|r| {
             r.get("card_id")
                 .cloned()
-                .map(|v| json_to_sql_value(&v))
-                .unwrap_or(SqlValue::Null)
+                .map_or(SqlValue::Null, |v| json_to_sql_value(&v))
         })
         .collect();
     if price_ids.is_empty() {
@@ -1331,8 +1363,7 @@ fn sweep_registered_prices(
         let cid = row
             .get("id")
             .cloned()
-            .map(|v| json_to_sql_value(&v))
-            .unwrap_or(SqlValue::Null);
+            .map_or(SqlValue::Null, |v| json_to_sql_value(&v));
         let price = row.get("price_trend").cloned().unwrap_or(Value::Null);
         if let Err(e) = record_price(conn, &cid, &price) {
             tracing::error!("decks register price for {cid:?}: {e:?}");

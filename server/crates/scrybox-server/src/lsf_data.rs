@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Empty};
 use hyper::body::Bytes;
-use hyper_rustls::HttpsConnectorBuilder;
+use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
@@ -53,7 +53,7 @@ pub const BULK: [(&str, &str, &str); 2] = [
     ),
 ];
 
-pub(crate) type Https = Client<hyper_rustls::HttpsConnector<HttpConnector>, Empty<Bytes>>;
+pub(crate) type Https = Client<HttpsConnector<HttpConnector>, Empty<Bytes>>;
 
 /// TLS client with the platform root store, or the reason the store could
 /// not be read. `with_native_roots` touches the filesystem and environment
@@ -72,19 +72,39 @@ pub(crate) fn try_client() -> Result<Https, String> {
 
 /// [`try_client`] for callers that cannot absorb failure.
 ///
-/// DEBT (pre-existing panic path, kept deliberately): this panics when the
-/// platform root store cannot be read — a real runtime possibility outside
-/// the production image (tests, dev hosts, bad `SSL_CERT_FILE`). It stays only
-/// because the out-of-lane callers (`scan_engine/jobs.rs`,
-/// `scan_engine/nightly.rs`) take `Https` by value; they should migrate to
-/// [`try_client`] and warn-and-skip. This module's boot/refresh paths never
-/// call it.
+/// A native-roots failure (slim images, broken `ca-certificates`, bad
+/// `SSL_CERT_FILE`) must not panic the calling task, and these callers take
+/// `Https` by value, so it degrades to a client with an EMPTY trust store —
+/// same pattern as `marketplace::client::mp_client`: every TLS handshake
+/// then fails with a typed per-request error, which the callers
+/// (`scan_engine/jobs.rs`, `scan_engine/nightly.rs`) fold into their existing
+/// warn-and-skip arms. Production images always have native roots and never
+/// leave the `Ok` arm.
 pub(crate) fn client() -> Https {
-    try_client()
-        .inspect_err(|e| tracing::error!("lsf_data: TLS client unavailable for out-of-lane caller: {e}"))
-        // Tracked pre-existing debt (SB002 baseline): a real panic path, kept
-        // only for the by-value Https callers above — not infallible.
-        .expect("native roots")
+    match try_client() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(
+                "lsf_data: TLS client unavailable for out-of-lane caller: {e} — \
+                 falling back to an empty trust store; TLS requests will fail per-request"
+            );
+            zero_roots_client()
+        }
+    }
+}
+
+/// The zero-root fallback connector: same https-or-http http1 shape as
+/// [`try_client`], but trusting no roots so the client still builds and every
+/// handshake fails `UnknownIssuer` at request time.
+fn zero_roots_client() -> Https {
+    // INFALLIBLE: an empty trust store has nothing to parse and the default
+    // verifier accepts it — `ClientConfig::builder()` only fails on malformed
+    // roots/ciphers, neither of which is supplied here.
+    let config = tokio_rustls::rustls::ClientConfig::builder()
+        .with_root_certificates(tokio_rustls::rustls::RootCertStore::empty())
+        .with_no_client_auth();
+    let https = HttpsConnector::from((HttpConnector::new(), Arc::new(config)));
+    Client::builder(TokioExecutor::new()).build(https)
 }
 
 fn bulk_meta_base() -> String {
