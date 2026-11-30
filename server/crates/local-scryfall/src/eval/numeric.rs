@@ -66,79 +66,87 @@ pub(super) fn eval_compare_field(
         // 20,480, year>=2020 22,375 vs 22,094. Eq/Ne keep the legacy
         // own-row model (year=2000 799 vs 736 would inflate under ∃).
         NumField::Date | NumField::Year if matches!(o, Cmp::Gt | Cmp::Ge | Cmp::Lt | Cmp::Le) => {
-            let is_year = matches!(*field, NumField::Year);
-            let today = ix.today;
-            let mut bm = scan(ix, move |i| {
-                let c = &ix.cards[i as usize];
-                let pass = |rel: u32| -> bool {
-                    if rel == 0 {
-                        return false;
-                    }
-                    let x = if is_year {
-                        (rel / 10_000) as f32
-                    } else {
-                        rel as f32
-                    };
-                    cmp_f(x, o, v)
-                };
-                let own = pass(c.released);
-                own || prints::recs(ix, i).iter().any(|p| {
-                    // Side (all_cards) rows contribute only once
-                    // actually released: unreleased side prints are
-                    // preview-pending upstream even when the dump's
-                    // preview key lags. Released preview rows DO
-                    // count (sld 2840 rel 2026-10-12 evidence).
-                    p.released != 0 && p.released <= today && pass(p.released)
-                })
-            });
-            bm &= &ix.id_vis_bits;
-            bm
+            date_year_range_bitmap(ix, field, o, v)
         }
-        _ => {
-            let f = *field;
-            // Parity w6a: price comparisons are ∃-over-printings —
-            // own printing OR any all_cards side print (variant/
-            // promo/foreign rows carry prices the default dump
-            // lacks). Eq and Ne are deliberately NOT extended:
-            // goldens usd=5 (61 overshoot with ∃) and Ne trivially
-            // match everything once any print of any language is
-            // considered; own-value semantics stay closer upstream.
-            let rescue_high = matches!(o, Cmp::Gt | Cmp::Ge) && v >= 2.0;
-            let pk = if ix.side.loaded && !matches!(o, Cmp::Ne | Cmp::Eq) {
-                match price_kind(f) {
-                    // usd_etched has no own-row slot: always side.
-                    Some(5) => Some(5),
-                    // other kinds: side fallback is off unless
-                    // explicitly enabled (see prints::side_prices_enabled)
-                    // — EXCEPT high-band lower-bound queries (v>=2),
-                    // where genuine special-drop printings missing
-                    // from default-cards are real matches (w5 DRIFT
-                    // usd>5 6125→6264 vs 6229; low-band 0.25/1 rows
-                    // stay exactly w5 because v<2 never rescues).
-                    Some(k) if prints::side_prices_enabled() => Some(k),
-                    Some(k @ (0 | 1 | 3 | 4)) if rescue_high => Some(k),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            scan(ix, move |i| {
-                let x = num_field(ix, i as usize, f);
-                if !x.is_nan() {
-                    // Own printing carries the price field: it is
-                    // authoritative (w5 model). w6a calibration:
-                    // letting side prints rescue a FAILING own price
-                    // pushed usd>0.25 to 21365 vs upstream 21115 —
-                    // upstream prices the DISPLAYED printing.
-                    return cmp_f(x, o, v);
-                }
-                match pk {
-                    Some(k) => side_price_any(ix, i, k, |y| cmp_f(y, o, v)),
-                    None => false,
-                }
-            })
-        }
+        _ => price_compare_bitmap(ix, field, o, v),
     }
+}
+
+/// ∃-over-all-printings range scan for `date:`/`year:` (w7 model).
+fn date_year_range_bitmap(ix: &Index, field: &NumField, o: Cmp, v: f32) -> RoaringBitmap {
+    let is_year = matches!(*field, NumField::Year);
+    let today = ix.today;
+    let mut bm = scan(ix, move |i| {
+        let c = &ix.cards[i as usize];
+        let pass = |rel: u32| -> bool {
+            if rel == 0 {
+                return false;
+            }
+            let x = if is_year {
+                (rel / 10_000) as f32
+            } else {
+                rel as f32
+            };
+            cmp_f(x, o, v)
+        };
+        let own = pass(c.released);
+        own || prints::recs(ix, i).iter().any(|p| {
+            // Side (all_cards) rows contribute only once
+            // actually released: unreleased side prints are
+            // preview-pending upstream even when the dump's
+            // preview key lags. Released preview rows DO
+            // count (sld 2840 rel 2026-10-12 evidence).
+            p.released != 0 && p.released <= today && pass(p.released)
+        })
+    });
+    bm &= &ix.id_vis_bits;
+    bm
+}
+
+/// Own-value price/numeric scan with the side-print fallback (w6a model).
+fn price_compare_bitmap(ix: &Index, field: &NumField, o: Cmp, v: f32) -> RoaringBitmap {
+    let f = *field;
+    // Parity w6a: price comparisons are ∃-over-printings —
+    // own printing OR any all_cards side print (variant/
+    // promo/foreign rows carry prices the default dump
+    // lacks). Eq and Ne are deliberately NOT extended:
+    // goldens usd=5 (61 overshoot with ∃) and Ne trivially
+    // match everything once any print of any language is
+    // considered; own-value semantics stay closer upstream.
+    let rescue_high = matches!(o, Cmp::Gt | Cmp::Ge) && v >= 2.0;
+    let pk = if ix.side.loaded && !matches!(o, Cmp::Ne | Cmp::Eq) {
+        match price_kind(f) {
+            // usd_etched has no own-row slot: always side.
+            Some(5) => Some(5),
+            // other kinds: side fallback is off unless
+            // explicitly enabled (see prints::side_prices_enabled)
+            // — EXCEPT high-band lower-bound queries (v>=2),
+            // where genuine special-drop printings missing
+            // from default-cards are real matches (w5 DRIFT
+            // usd>5 6125→6264 vs 6229; low-band 0.25/1 rows
+            // stay exactly w5 because v<2 never rescues).
+            Some(k) if prints::side_prices_enabled() => Some(k),
+            Some(k @ (0 | 1 | 3 | 4)) if rescue_high => Some(k),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    scan(ix, move |i| {
+        let x = num_field(ix, i as usize, f);
+        if !x.is_nan() {
+            // Own printing carries the price field: it is
+            // authoritative (w5 model). w6a calibration:
+            // letting side prints rescue a FAILING own price
+            // pushed usd>0.25 to 21365 vs upstream 21115 —
+            // upstream prices the DISPLAYED printing.
+            return cmp_f(x, o, v);
+        }
+        match pk {
+            Some(k) => side_price_any(ix, i, k, |y| cmp_f(y, o, v)),
+            None => false,
+        }
+    })
 }
 
 pub(super) fn eval_compare_range(
