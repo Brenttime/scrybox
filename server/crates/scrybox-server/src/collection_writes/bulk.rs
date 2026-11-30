@@ -123,7 +123,7 @@ async fn bulk(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Result<Response
         "delete" => bulk_delete(pool, user_id, &id_params, &ph).await,
         "trade" | "untrade" => {
             let conn = pool.get_async().await?;
-            let set = if action == "trade" { 1 } else { 0 };
+            let set = i64::from(action == "trade");
             let mut params = vec![SqlValue::Integer(set)];
             params.extend(id_params.iter().cloned());
             params.push(SqlValue::Integer(user_id));
@@ -289,10 +289,7 @@ async fn bulk_purchase_split(
     // NaN-safe negation: parseFloat of a non-numeric total is NaN, and
     // !(NaN >= 0.0) is true while NaN < 0.0 is false — matching Node's
     // `!(total >= 0)` guard exactly.
-    #[expect(
-        clippy::neg_cmp_op_on_partial_ord,
-        reason = "NaN semantics: !(NaN >= 0) must be true, unlike NaN < 0"
-    )]
+    #[expect(clippy::neg_cmp_op_on_partial_ord, reason = "NaN semantics: !(NaN >= 0) must be true, unlike NaN < 0")]
     if !(total >= 0.0) {
         return Ok(json_error(
             StatusCode::BAD_REQUEST,
@@ -378,13 +375,12 @@ pub(crate) fn validate_deck_addition(
         Some(q) if q >= 0 => q,
         _ => return Ok(Err("Invalid quantity".to_string())),
     };
-    let card = match get_row_map(
+    let Some(card) = get_row_map(
         conn,
         "SELECT id, name, supertype, subtypes FROM card_cache WHERE id = ?1",
         &[json_to_sql_value(card_id)],
-    )? {
-        Some(c) => c,
-        None => return Ok(Err("Card not found".to_string())),
+    )? else {
+        return Ok(Err("Card not found".to_string()));
     };
     let name = card.get("name").cloned().unwrap_or(Value::Null);
     let owned_row = get_row_map(
@@ -416,6 +412,15 @@ pub(crate) fn validate_deck_addition(
         )));
     }
     Ok(Ok(()))
+}
+
+/// How `apply_quantity` lands the new deck quantity: collapse every
+/// identity-equivalent rows into one, or insert a fresh row for the exact
+/// printing (when the deck holds no equivalent yet).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuantityWrite {
+    CollapseEquivalents,
+    InsertFresh,
 }
 
 /// A deck row's identity-collapse context: the deck/user being rewritten
@@ -490,7 +495,7 @@ impl DeckRewrite {
         conn: &Connection,
         effective: &Value,
         new_qty: f64,
-        collapse_into_existing: bool,
+        mode: QuantityWrite,
     ) -> Result<Result<(), Response>, WriteError> {
         let conflict = json_error(
             StatusCode::CONFLICT,
@@ -501,7 +506,7 @@ impl DeckRewrite {
         // checked-out guard: a deck that already holds exactly one
         // equivalent row updates fine and deletes nothing, which would
         // otherwise look like a lost check-in race.
-        let guarded_write_applied = if collapse_into_existing {
+        let guarded_write_applied = if mode == QuantityWrite::CollapseEquivalents {
             self.collapse_into_single_row(conn, effective, new_qty)?
         } else {
             self.insert_guarded(conn, effective, new_qty)?
@@ -602,35 +607,10 @@ async fn bulk_add_to_deck(
         _ => return Ok(json_error(StatusCode::BAD_REQUEST, "Invalid deck_id")),
     };
     let conn = pool.get_async().await?;
-    let deck = get_row_map(
-        &conn,
-        "SELECT id, checked_out FROM decks WHERE id = ? AND user_id = ?",
-        &[SqlValue::Integer(deck_id), SqlValue::Integer(user_id)],
-    )?;
-    let Some(deck) = deck else {
-        return Ok(json_error(StatusCode::NOT_FOUND, "Deck not found"));
-    };
-    if tr(deck.get("checked_out")) {
-        return Ok(json_error(
-            StatusCode::CONFLICT,
-            "Check this deck in before changing its cards.",
-        ));
+    if let Some(reply) = guard_checked_in_deck(&conn, deck_id, user_id)? {
+        return Ok(reply);
     }
-
-    let mut params: Vec<SqlValue> = id_params.to_vec();
-    params.push(SqlValue::Integer(user_id));
-    let rows = get_rows_map(
-        &conn,
-        &format!(
-            "SELECT MIN(c.card_id) AS card_id, SUM(c.quantity) AS total_qty
-             FROM collection c
-             JOIN card_cache selected_cc ON selected_cc.id = c.card_id
-             WHERE c.id IN ({ph}) AND c.user_id = ? AND c.quantity > 0
-             GROUP BY {}",
-            sql_card_key("selected_cc")
-        ),
-        &params,
-    )?;
+    let rows = selected_collection_rows(&conn, id_params, ph, user_id)?;
 
     let ek = sql_card_key("existing_cc");
     let tk = sql_card_key("target_cc");
@@ -652,9 +632,11 @@ async fn bulk_add_to_deck(
             continue;
         }
 
-        if let Err(conflict) =
-            rewrite.apply_quantity(&conn, &effective, new_qty, equivalent.is_some())?
-        {
+        let mode = match equivalent {
+            Some(_) => QuantityWrite::CollapseEquivalents,
+            None => QuantityWrite::InsertFresh,
+        };
+        if let Err(conflict) = rewrite.apply_quantity(&conn, &effective, new_qty, mode)? {
             return Ok(conflict);
         }
         added += total_qty;
@@ -672,6 +654,52 @@ async fn bulk_add_to_deck(
         StatusCode::OK,
         &json!({ "message": msg, "affected": json_num(added), "rejected": rejected.len() }),
     ))
+}
+
+/// Node's deck-existence and check-in guards for bulk add-to-deck.
+/// `Ok(Some(reply))` is the 404/409 the caller must return.
+fn guard_checked_in_deck(
+    conn: &Connection,
+    deck_id: i64,
+    user_id: i64,
+) -> Result<Option<Response>, WriteError> {
+    let deck = get_row_map(
+        conn,
+        "SELECT id, checked_out FROM decks WHERE id = ? AND user_id = ?",
+        &[SqlValue::Integer(deck_id), SqlValue::Integer(user_id)],
+    )?;
+    Ok(match deck {
+        None => Some(json_error(StatusCode::NOT_FOUND, "Deck not found")),
+        Some(deck) if tr(deck.get("checked_out")) => Some(json_error(
+            StatusCode::CONFLICT,
+            "Check this deck in before changing its cards.",
+        )),
+        Some(_) => None,
+    })
+}
+
+/// The selected collection rows grouped by game-card identity (Node's
+/// `SELECT MIN(card_id), SUM(quantity) ... GROUP BY` on the card key).
+fn selected_collection_rows(
+    conn: &Connection,
+    id_params: &[SqlValue],
+    ph: &str,
+    user_id: i64,
+) -> Result<Vec<Map<String, Value>>, WriteError> {
+    let mut params: Vec<SqlValue> = id_params.to_vec();
+    params.push(SqlValue::Integer(user_id));
+    get_rows_map(
+        conn,
+        &format!(
+            "SELECT MIN(c.card_id) AS card_id, SUM(c.quantity) AS total_qty
+             FROM collection c
+             JOIN card_cache selected_cc ON selected_cc.id = c.card_id
+             WHERE c.id IN ({ph}) AND c.user_id = ? AND c.quantity > 0
+             GROUP BY {}",
+            sql_card_key("selected_cc")
+        ),
+        &params,
+    )
 }
 
 #[cfg(test)]
@@ -745,7 +773,7 @@ mod deck_rewrite_tests {
         conn.execute("INSERT INTO deck_cards VALUES (1, 10, 2)", [])
             .expect("seed row");
         let out = rewrite()
-            .apply_quantity(&conn, &json!(10), 5.0, true)
+            .apply_quantity(&conn, &json!(10), 5.0, QuantityWrite::CollapseEquivalents)
             .expect("no sql error");
         assert!(out.is_ok(), "single-row bulk add must succeed, got 409");
         assert_eq!(deck_rows(&conn, 1), vec![(10, 5.0)]);
@@ -759,7 +787,7 @@ mod deck_rewrite_tests {
         conn.execute("INSERT INTO deck_cards VALUES (1, 10, 2)", [])
             .expect("seed exact row");
         let out = rewrite()
-            .apply_quantity(&conn, &json!(10), 9.0, true)
+            .apply_quantity(&conn, &json!(10), 9.0, QuantityWrite::CollapseEquivalents)
             .expect("no sql error");
         assert!(out.is_ok(), "multi-row collapse must succeed");
         // The legacy row is zeroed then deleted; the exact row carries the
@@ -773,7 +801,7 @@ mod deck_rewrite_tests {
         conn.execute("INSERT INTO deck_cards VALUES (1, 10, 2)", [])
             .expect("seed row");
         let out = rewrite()
-            .apply_quantity(&conn, &json!(10), 5.0, true)
+            .apply_quantity(&conn, &json!(10), 5.0, QuantityWrite::CollapseEquivalents)
             .expect("no sql error");
         let conflict = out.expect_err("checked-out collapse must conflict");
         assert_eq!(conflict.status(), StatusCode::CONFLICT);
@@ -784,7 +812,7 @@ mod deck_rewrite_tests {
     fn insert_branch_on_checked_out_deck_conflicts() {
         let conn = setup_checked_out();
         let out = rewrite()
-            .apply_quantity(&conn, &json!(20), 4.0, false)
+            .apply_quantity(&conn, &json!(20), 4.0, QuantityWrite::InsertFresh)
             .expect("no sql error");
         let conflict = out.expect_err("checked-out insert must conflict");
         assert_eq!(conflict.status(), StatusCode::CONFLICT);
@@ -795,7 +823,7 @@ mod deck_rewrite_tests {
     fn insert_branch_adds_a_new_row() {
         let conn = setup();
         let out = rewrite()
-            .apply_quantity(&conn, &json!(20), 4.0, false)
+            .apply_quantity(&conn, &json!(20), 4.0, QuantityWrite::InsertFresh)
             .expect("no sql error");
         assert!(out.is_ok(), "fresh insert must succeed");
         assert_eq!(deck_rows(&conn, 1), vec![(20, 4.0)]);

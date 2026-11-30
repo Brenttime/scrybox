@@ -71,7 +71,8 @@ pub async fn handle_cardlist(State(st): State<AppState>, req: Request) -> Respon
     }
 }
 
-/// shared/cardListText.js `norm`: String(v == null ? '' : v).trim().
+/// shared/`cardListText.js` `norm`: `String(v == null ? "" : v).trim()`
+/// (JS `''` empty string for null/undefined).
 fn norm(v: Option<&Value>) -> String {
     match v {
         None | Some(Value::Null) => String::new(),
@@ -79,9 +80,16 @@ fn norm(v: Option<&Value>) -> String {
     }
 }
 
+/// Line style for the exported card list (Node's `?style=detailed` flag).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CardListFormat {
+    Summary,
+    Detailed,
+}
+
 /// `shared/cardListText.js` `buildCardListText`, over exactly the selected
-/// columns (no set_code/collector_number on these rows).
-fn card_list_lines(rows: &[Map<String, Value>], detailed: bool) -> Vec<String> {
+/// columns (no `set_code`/`collector_number` on these rows).
+fn card_list_lines(rows: &[Map<String, Value>], format: CardListFormat) -> Vec<String> {
     let mut lines: Vec<String> = Vec::with_capacity(rows.len());
     for r in rows {
         let qty = js_parse_int_v(r.get("quantity")).unwrap_or(1);
@@ -89,7 +97,7 @@ fn card_list_lines(rows: &[Map<String, Value>], detailed: bool) -> Vec<String> {
             continue;
         }
         let name = norm(r.get("name"));
-        let line = if detailed {
+        let line = if format == CardListFormat::Detailed {
             let set = r
                 .get("set_id")
                 .map_or(String::new(), |v| if tr(Some(v)) { js_to_string(Some(v)).trim().to_uppercase() } else { String::new() });
@@ -143,7 +151,7 @@ async fn cardlist(pool: &Arc<DbPool>, user_id: i64, uri: &Uri, headers: &HeaderM
                 .unwrap_or_default()
         })
         .unwrap_or_default();
-    let detailed = style == "detailed";
+    let detailed = if style == "detailed" { CardListFormat::Detailed } else { CardListFormat::Summary };
 
     let rows = get_rows_map(
         &conn,
@@ -190,9 +198,9 @@ mod worker_park_tests {
     //! LANE-A iter-14 (M5 family, audit follow-up to iter-13's search/health
     //! root-catch): the per-request checkouts on the collection WRITE
     //! handlers' hot paths — the `cardlist` probe below stands in for the
-    //! whole converted set (handle_cardlist/handle_entry/handle_bulk/
-    //! handle_add/handle_bulk_add and their helpers) — must not park the
-    //! runtime worker on the DbPool live cap. During the iter-78/81/82/83/12
+    //! whole converted set (`handle_cardlist`/`handle_entry`/`handle_bulk`/
+    //! `handle_add`/`handle_bulk_add` and their helpers) — must not park the
+    //! runtime worker on the `DbPool` live cap. During the iter-78/81/82/83/12
     //! bench freezes the workers themselves blocked in `pool.get()` while
     //! the multi-leg builds held every live slot. `cardlist` now checks out
     //! via `DbPool::get_async()` (idle-pop on the worker, blocking-pool hop
