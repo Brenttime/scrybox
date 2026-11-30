@@ -11,7 +11,7 @@
 //! - Only collection rows that came from `ManaBox` (collection.source =
 //!   'manabox') can be removed. Cards added in Scrybox itself are never
 //!   removed, and count as owned, so nothing is added twice.
-//! - `ManaBox`'s "Added" date becomes the row's added_at.
+//! - `ManaBox`'s "Added" date becomes the row's `added_at`.
 //! - Re-running the same file is a no-op.
 //!
 //! Apply re-plans from the same CSV against the collection as it is now, so a
