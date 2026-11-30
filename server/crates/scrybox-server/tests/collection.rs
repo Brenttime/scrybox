@@ -21,7 +21,6 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const TOKEN: &str = "tok-session";
-const API_KEY: &str = "tok-api";
 
 /// The 32 selected columns in Node's order, plus the appended keys.
 fn base_keys() -> Vec<&'static str> {
@@ -95,7 +94,7 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -191,7 +190,7 @@ async fn paginated_shape_headers_and_key_order() {
     let ids: Vec<i64> = rows.iter().map(|r| r["entry_id"].as_i64().unwrap()).collect();
     assert_eq!(ids, vec![1, 2, 3, 4, 5]);
     // Key order: 32 SELECT keys then appended base_rarity; no checked_out_qty.
-    let keys: Vec<&str> = rows[0].as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    let keys: Vec<&str> = rows[0].as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(keys, base_keys());
 }
 
@@ -242,7 +241,7 @@ async fn full_response_appends_checked_out_qty() {
     let rows = v.as_array().unwrap();
     assert_eq!(rows.len(), 5);
     for row in rows {
-        let mut keys: Vec<&str> = row.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        let mut keys: Vec<&str> = row.as_object().unwrap().keys().map(String::as_str).collect();
         let last = keys.pop().unwrap();
         assert_eq!(last, "checked_out_qty");
         keys.pop().unwrap();
@@ -337,9 +336,9 @@ async fn etag_304_and_revision_invalidates_cache() {
     let etag = h[header::ETAG].to_str().unwrap().to_string();
 
     // Replay -> 304 with empty body.
-    let (s, _, b) = get(&r, "/api/collection?limit=2&offset=0", &[("authorization", &format!("Bearer {TOKEN}")), ("if-none-match", &etag)]).await;
+    let (s, _, replay_body) = get(&r, "/api/collection?limit=2&offset=0", &[("authorization", &format!("Bearer {TOKEN}")), ("if-none-match", &etag)]).await;
     assert_eq!(s, StatusCode::NOT_MODIFIED);
-    assert!(b.is_empty());
+    assert_eq!(replay_body, Vec::<u8>::new());
 
     // Node-side write (via trigger-bumped revision) must invalidate both the
     // ETag and the cached bytes.
@@ -347,11 +346,11 @@ async fn etag_304_and_revision_invalidates_cache() {
         let conn = Connection::open(&path).unwrap();
         conn.execute("UPDATE collection SET notes = 'sold copy' WHERE id = 1", []).unwrap();
     }
-    let (s, h2, v) = get_json(&r, "/api/collection?limit=2&offset=0").await;
+    let (s, h2, value) = get_json(&r, "/api/collection?limit=2&offset=0").await;
     assert_eq!(s, StatusCode::OK);
     let etag2 = h2[header::ETAG].to_str().unwrap().to_string();
     assert_ne!(etag, etag2, "etag must follow the revision counter");
-    assert_eq!(v.as_array().unwrap()[0]["notes"], json!("sold copy"));
+    assert_eq!(value.as_array().unwrap()[0]["notes"], json!("sold copy"));
 
     // Old tag no longer matches.
     let (s, _, _) = get(&r, "/api/collection?limit=2&offset=0", &[("authorization", &format!("Bearer {TOKEN}")), ("if-none-match", &etag)]).await;
@@ -381,9 +380,9 @@ async fn card_cache_price_update_invalidates_full_cache() {
 
 // --- review 2026-11-13 C1: allocation shapes keyed on deck_list_revision ------
 
-/// The full and include_allocation=1 shapes embed checked_out_qty, which is
-/// computed from decks/deck_cards — tables whose triggers bump
-/// deck_list_revision, NOT collection_read_revision. The cache must key
+/// The full and `include_allocation=1` shapes embed `checked_out_qty`, which is
+/// computed from `decks`/`deck_cards` — tables whose triggers bump
+/// `deck_list_revision`, NOT `collection_read_revision`. The cache must key
 /// those shapes on BOTH counters or a deck edit serves stale allocations
 /// forever (Node computes them fresh every request).
 #[tokio::test]
@@ -473,7 +472,7 @@ async fn gzip_served_when_accepted_and_above_threshold() {
 
 /// Vectors from the `etag` npm package that Express's `res.json()` uses
 /// (`base64(sha1(body))` truncated to 27 chars, byte length in hex), verified
-/// against openssl and the copy installed in backend/node_modules/etag.
+/// against openssl and the copy installed in `backend/node_modules/etag`.
 #[test]
 fn body_etag_matches_the_etag_package() {
     assert_eq!(scrybox_server::collection::body_etag(b""), "W/\"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk\"");
@@ -551,6 +550,18 @@ async fn unowned_routes_and_non_get_still_proxy_to_node() {
 // single-flight.
 // ---------------------------------------------------------------------------
 
+/// Per-`i % 6` card_cache shape for the bulk INSERT: subtypes, types, rarity,
+/// price_trend, price_normal, price_holofoil, color_identity.
+type BulkCardShape<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<&'a str>,
+);
+
 /// Bulk variant of `seeded_db_named`: enough rows (and enough edge-case
 /// variety — unicode names, quotes, nulls, empty-string JSON columns,
 /// proxies, holofoil printings, float prices) to push the parallel shaper
@@ -560,7 +571,7 @@ fn seeded_bulk_db(dir: &std::path::Path, name: &str, rows: usize) -> PathBuf {
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch("BEGIN").unwrap();
     for i in 0..300 {
-        let (subtype, types, rarity, pt, pn, ph, ci): (&str, &str, &str, Option<f64>, Option<f64>, Option<f64>, Option<&str>) =
+        let (subtype, types, rarity, pt, pn, ph, ci): BulkCardShape =
             match i % 6 {
                 0 => ("[]", "[\"Artifact\"]", "Common", Some(2.5), Some(3.0), Some(4.5), Some("[]")),
                 1 => ("", "[]", "Uncommon", None, None, None, None),
@@ -577,7 +588,7 @@ fn seeded_bulk_db(dir: &std::path::Path, name: &str, rows: usize) -> PathBuf {
                 format!("bulk{i}"),
                 format!("Ünïcode & \"quoted\" <card> {i} — 東京"),
                 subtype, types, rarity, format!("{i}½"), pt, pn, ph,
-                rusqlite::types::Value::Real((i % 9) as f64 + 0.125), ci,
+                rusqlite::types::Value::Real(f64::from(i % 9) + 0.125), ci,
                 if i % 7 == 0 { None } else { Some(format!("https://img/{i}.jpg")) },
             ],
         )
@@ -598,7 +609,7 @@ fn seeded_bulk_db(dir: &std::path::Path, name: &str, rows: usize) -> PathBuf {
                 format!("2024-{:02}-{:02} 00:00:00", j % 12 + 1, j % 28 + 1),
                 if j % 11 == 0 { "ñotes \"x\"" } else { "" },
                 (j % 2) as i64,
-                (j % 9 == 0) as i64,
+                i64::from(j % 9 == 0),
             ],
         )
         .unwrap();
@@ -723,18 +734,18 @@ async fn build_and_store_serves_incompressible_full_shape_via_classic_fallback()
     // path — the route still answers byte-identical identity AND gzip.
     // Deterministic pseudo-random base64 names keep gzip at ~0.75 of raw.
     use scrybox_server::collection::{build_body, parse_params};
+    const ALPHA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let dir = tempfile::tempdir().unwrap();
     let path = seeded_db_named(dir.path(), "incompressible.db");
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        let mut state: u64 = 0x2545F4914F6CDD1D;
+        let conn = Connection::open(&path).unwrap();
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
         let mut rnd = move || {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
             state
         };
-        const ALPHA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         conn.execute_batch("BEGIN").unwrap();
         for c in 0..600u32 {
             let name: String = (0..800).map(|_| ALPHA[(rnd() % 64) as usize] as char).collect();
@@ -773,6 +784,7 @@ async fn build_and_store_serves_incompressible_full_shape_via_classic_fallback()
 
 #[tokio::test]
 async fn lazy_gzip_body_decompresses_to_the_raw_body() {
+    use std::io::Read;
     let dir = tempfile::tempdir().unwrap();
     let path = seeded_bulk_db(dir.path(), "lazy-gz.db", 4500);
     let r = router_for(path, &["collection"], "http://127.0.0.1:1");
@@ -781,7 +793,6 @@ async fn lazy_gzip_body_decompresses_to_the_raw_body() {
     let (s2, h2, gzipped) = get(&r, "/api/collection", &[("authorization", "Bearer tok-session"), ("accept-encoding", "gzip")]).await;
     assert_eq!(s2, StatusCode::OK);
     assert_eq!(h2[header::CONTENT_ENCODING], "gzip");
-    use std::io::Read;
     let mut dec = flate2::read::GzDecoder::new(&gzipped[..]);
     let mut out = Vec::new();
     dec.read_to_end(&mut out).unwrap();
