@@ -180,21 +180,21 @@ fn assess_candidate(image: &Rgb, number: usize, cand: &Cand, iw: i64, ih: i64) -
         None => crop(image, x, y, w, h),
     };
     let signals = card_signals(&card);
-    let clipped = candidate_clipped(cand.quad.as_ref(), [x, y, w, h], iw, ih);
-    let eligible = !clipped && signals.sharpness >= AUTO_SHARP_FLOOR;
-    let warnings = candidate_warnings(clipped, &signals);
-    let mut m = cand.json.clone();
-    m.insert("number".into(), json!(number));
-    m.insert("eligible".into(), json!(eligible));
-    m.insert("status".into(), json!(if eligible { "ready" } else { warnings[0] }));
-    m.insert("warnings".into(), json!(warnings));
-    m.insert("sharpness".into(), json!(py_round(signals.sharpness, 2)));
-    m.insert("title_contrast".into(), json!(py_round(signals.title_contrast, 1)));
-    m.insert("footer_contrast".into(), json!(py_round(signals.footer_contrast, 1)));
-    m.insert("title_glare".into(), json!(py_round(signals.title_glare, 3)));
-    m.insert("footer_glare".into(), json!(py_round(signals.footer_glare, 3)));
-    m.insert("signature".into(), json!(scene_signature(&card)));
-    Ok((m, card))
+    let clipping = candidate_clipping(cand.quad.as_ref(), [x, y, w, h], iw, ih);
+    let eligible = clipping == Clipping::Clear && signals.sharpness >= AUTO_SHARP_FLOOR;
+    let warnings = candidate_warnings(clipping, &signals);
+    let mut meta = cand.json.clone();
+    meta.insert("number".into(), json!(number));
+    meta.insert("eligible".into(), json!(eligible));
+    meta.insert("status".into(), json!(if eligible { "ready" } else { warnings[0] }));
+    meta.insert("warnings".into(), json!(warnings));
+    meta.insert("sharpness".into(), json!(py_round(signals.sharpness, 2)));
+    meta.insert("title_contrast".into(), json!(py_round(signals.title_contrast, 1)));
+    meta.insert("footer_contrast".into(), json!(py_round(signals.footer_contrast, 1)));
+    meta.insert("title_glare".into(), json!(py_round(signals.title_glare, 3)));
+    meta.insert("footer_glare".into(), json!(py_round(signals.footer_glare, 3)));
+    meta.insert("signature".into(), json!(scene_signature(&card)));
+    Ok((meta, card))
 }
 
 /// Quality measurements of one warped candidate card (the title/footer
@@ -222,28 +222,43 @@ fn card_signals(card: &Rgb) -> CardSignals {
     CardSignals { sharpness, title_contrast, footer_contrast, title_glare, footer_glare }
 }
 
-/// True when the candidate touches the frame-edge band: quad corners when the
+/// Whether a candidate's geometry runs into the frame-edge band (enum over
+/// the former `clipped: bool` threaded through assessment, SB011).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Clipping {
+    /// Touches the edge band: the card border may be cut off.
+    TouchesEdge,
+    /// Fully inside the frame.
+    Clear,
+}
+
+/// Whether the candidate touches the frame-edge band: quad corners when the
 /// detector returned one, the axis box otherwise.
-fn candidate_clipped(quad: Option<&[[f64; 2]; 4]>, [x, y, w, h]: [i64; 4], iw: i64, ih: i64) -> bool {
+fn candidate_clipping(quad: Option<&[[f64; 2]; 4]>, [x, y, w, h]: [i64; 4], iw: i64, ih: i64) -> Clipping {
     let ex = detect::EDGE_BAND_MIN_PX.max((detect::EDGE_BAND_FRACTION * iw as f64) as i64);
     let ey = detect::EDGE_BAND_MIN_PX.max((detect::EDGE_BAND_FRACTION * ih as f64) as i64);
-    match quad {
+    let touches = match quad {
         Some(q) => {
-            let xs = q.iter().map(|p| p[0]);
-            let ys = q.iter().map(|p| p[1]);
+            let xs = q.iter().map(|pt| pt[0]);
+            let ys = q.iter().map(|pt| pt[1]);
             xs.clone().fold(f64::INFINITY, f64::min) <= ex as f64
                 || ys.clone().fold(f64::INFINITY, f64::min) <= ey as f64
                 || xs.fold(f64::NEG_INFINITY, f64::max) >= (iw - ex) as f64
                 || ys.fold(f64::NEG_INFINITY, f64::max) >= (ih - ey) as f64
         }
         None => x <= ex || y <= ey || x + w >= iw - ex || y + h >= ih - ey,
+    };
+    if touches {
+        Clipping::TouchesEdge
+    } else {
+        Clipping::Clear
     }
 }
 
 /// The candidate's warning strings, in the client-visible order.
-fn candidate_warnings(clipped: bool, s: &CardSignals) -> Vec<&'static str> {
+fn candidate_warnings(clipping: Clipping, s: &CardSignals) -> Vec<&'static str> {
     let mut warnings: Vec<&'static str> = vec![];
-    if clipped {
+    if clipping == Clipping::TouchesEdge {
         warnings.push("touches frame edge");
     }
     if s.sharpness < AUTO_SHARP_FLOOR {
@@ -506,36 +521,36 @@ impl FooterStage<'_> {
     /// the unique printing into `hints[o]`. Returns false when the owner stays
     /// pending for the next stage.
     fn resolve_owner(&self, o: usize, evidence: &mut [Evidence], hints: &mut HintList) -> bool {
-        let FooterStage { printings: p, titles, raws, held } = *self;
+        let FooterStage { printings, titles, raws, held } = *self;
         let name = titles[o].name.clone().unwrap_or_default();
         let tn = norm_name(&name);
         let numbers = footer_numbers_padded(&raws[o]);
-        let codes = p.footer_codes(&raws[o]);
-        let mut group = p.resolve_footer_group(&tn, &codes, &numbers);
-        let mut e = Map::new();
-        e.insert("collector".into(), json!(raws[o]));
-        e.insert("set".into(), json!([]));
+        let codes = printings.footer_codes(&raws[o]);
+        let mut group = printings.resolve_footer_group(&tn, &codes, &numbers);
+        let mut fresh = Map::new();
+        fresh.insert("collector".into(), json!(raws[o]));
+        fresh.insert("set".into(), json!([]));
         for k in ["retro_extra", "retro_held"] {
             if let Some(v) = evidence[o].get(k).filter(|v| truthy(v)) {
-                e.insert(k.into(), v.clone());
+                fresh.insert(k.into(), v.clone());
             }
         }
-        evidence[o] = e;
-        let h = held.get(&o).cloned().unwrap_or_default();
+        evidence[o] = fresh;
+        let held_nums = held.get(&o).cloned().unwrap_or_default();
         if let Some(g) = &group {
-            if !h.is_empty() && p.strong_conflict(&tn, g[0], &raws[o], &h) {
+            if !held_nums.is_empty() && printings.strong_conflict(&tn, g[0], &raws[o], &held_nums) {
                 group = None;
             }
         }
         if let Some(g) = &group {
             if g.len() > 1 {
-                evidence[o].insert("choices".into(), p.choice_evidence(g));
+                evidence[o].insert("choices".into(), printings.choice_evidence(g));
                 return true;
             }
         }
         match group {
             Some(g) => {
-                let card = p.printing_face(g[0], &name);
+                let card = printings.printing_face(g[0], &name);
                 evidence[o].insert("set_code".into(), card.get("set").cloned().unwrap_or(Value::Null));
                 evidence[o].insert("collector_number".into(), json!(normalize_collector(&py_str(card.get("num").unwrap_or(&Value::Null)))));
                 evidence[o].insert("resolved_by".into(), json!("title+set+collector"));
@@ -720,28 +735,50 @@ pub struct History {
     entries: Vec<Map<String, Value>>,
 }
 
+/// The printing fields one accepted card contributes to its `History` entry:
+/// the match card's `image`, `set_name`, `rarity`, `id`, `set` and `num` JSON
+/// values plus the visible name (params struct for `History::record`, SB010;
+/// the former seven positional scanner arguments).
+pub struct AcceptedCard<'a> {
+    /// Identified display name (slug source for the entry id).
+    pub name: &'a str,
+    /// Card image URL/JSON.
+    pub image: &'a Value,
+    /// Printed set name.
+    pub set_name: &'a Value,
+    /// Card rarity.
+    pub rarity: &'a Value,
+    /// Scryfall printing id.
+    pub scryfall_id: &'a Value,
+    /// Set code.
+    pub set_code: &'a Value,
+    /// Collector number.
+    pub collector_number: &'a Value,
+}
+
 impl History {
     /// `ScanHistory.record(...)` (in memory; Scrybox never reads it back).
-    #[expect(clippy::too_many_arguments, reason = "mirrors the Python scanner signature; bundling would obscure parity")]
-    pub fn record(&mut self, name: &str, image: &Value, set_name: &Value, rarity: &Value, id: &Value, set_code: &Value, num: &Value) -> Option<(Map<String, Value>, bool)> {
+    pub fn record(&mut self, card: &AcceptedCard<'_>) -> Option<(Map<String, Value>, bool)> {
+        let AcceptedCard { name, image, set_name, rarity, scryfall_id, set_code, collector_number } = *card;
+        let (id, num) = (scryfall_id, collector_number);
         if name.is_empty() || !truthy(id) || !truthy(set_code) || !truthy(num) || !truthy(image) {
             return None;
         }
         let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         let slug = {
-            let l = name.to_lowercase();
-            let mut s = String::new();
+            let lowered = name.to_lowercase();
+            let mut slug = String::new();
             let mut dash = false;
-            for c in l.chars() {
+            for c in lowered.chars() {
                 if c.is_ascii_lowercase() || c.is_ascii_digit() {
-                    s.push(c);
+                    slug.push(c);
                     dash = false;
                 } else if !dash {
-                    s.push('-');
+                    slug.push('-');
                     dash = true;
                 }
             }
-            s.trim_matches('-').chars().take(50).collect::<String>()
+            slug.trim_matches('-').chars().take(50).collect::<String>()
         };
         let eid = format!("{slug}-{}-{}", py_str(set_code), py_str(num));
         if let Some(i) = self.entries.iter().position(|c| c.get("scryfall_id") == Some(id)) {
@@ -782,116 +819,182 @@ impl History {
 
 // ------------------------------------------------------------ scan_image
 
-/// `scan_image(image, source="scene-batch", box_hint=(0,0,w,h), title_hint=..)`.
-#[expect(clippy::too_many_arguments, reason = "mirrors the Python scanner signature; bundling would obscure parity")]
-fn scan_image_scene(
-    ctx: &Ctx,
-    image: &Rgb,
-    name: &str,
-    raw_title: Option<&str>,
+/// Whether the scene-batch footer pass already resolved this card's printing
+/// before `scan_image_scene` ran (enum over the former `checked: bool`,
+/// SB011 / clippy `fn_params_excessive_bools`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrintingChecked {
+    /// `batch_scene_printings` produced the hint/evidence: take them as-is.
+    ByBatch,
+    /// Nothing resolved upstream: identify via unique title or exact footer.
+    Pending,
+}
+
+/// One scene-batch card as prepared for `scan_image_scene`: the warped crop,
+/// the OCR title triple, and any printing the footer pass already resolved
+/// (params struct for the former eight positional scanner arguments, SB010).
+struct SceneCardScan<'a> {
+    /// Warped card crop.
+    image: &'a Rgb,
+    /// Oracle name the title matched ("" = no confident title).
+    name: &'a str,
+    /// Raw OCR text of the title strip.
+    raw_title: Option<&'a str>,
+    /// Oracle match score of the title.
     score: f64,
+    /// Printing hint from the batch footer pass (checked path).
+    hint: Option<Map<String, Value>>,
+    /// Footer evidence from the batch footer pass (checked path).
+    evidence: Evidence,
+    /// Whether the footer pass already resolved the printing.
+    checked: PrintingChecked,
+}
+
+/// `t0`-anchored stage marks of `scan_image_scene` (the Python
+/// `perf_counter()` marks, reported as truncated-ms stage timings), plus the
+/// geometry measurements both payloads report.
+#[derive(Clone, Copy)]
+struct StageMarks {
+    ready: Duration,
+    detect: Duration,
+    crop: Duration,
+    ocr_start: Duration,
+    ocr: Duration,
+    /// Laplacian sharpness of the candidate crop.
+    sharpness: f64,
+}
+
+/// Inputs of the exact-printing resolution step of `scan_image_scene`
+/// (params struct for `resolve_scene_printing`, SB010).
+struct ScenePrintingResolution<'a> {
+    checked: PrintingChecked,
+    oracle_card: bool,
+    name: &'a str,
+    raw_title: Option<&'a str>,
+    /// Skew-rectified card the footer strips are read from.
+    ocr_crop: &'a Rgb,
     hint: Option<Map<String, Value>>,
     evidence: Evidence,
-    checked: bool,
-) -> Result<Map<String, Value>, String> {
-    let t0 = Instant::now();
-    let bx = [0, 0, image.w as i64, image.h as i64];
-    let t_ready = t0.elapsed();
-    let t_detect = t0.elapsed();
-    let g = Gray::pil_of(image);
-    let sharpness = detect::box_sharpness(&g);
-    let skew = detect::estimate_card_skew(&g);
-    let t_crop = t0.elapsed();
-    let (rect_img, rectified) = detect::rectify_rotated_card(image, skew);
-    let ocr_crop = rect_img.as_ref().unwrap_or(image);
-    let t_ocr_start = t0.elapsed();
-    let p = ctx.printings;
-    let oracle_card = !name.is_empty() && ctx.oracle.names.contains(name);
-    let (exact, mut footer): (Option<Map<String, Value>>, Evidence) = if checked {
-        (hint, evidence)
-    } else {
-        let mut ex = None;
-        let mut by = "unique physical printing";
-        if oracle_card {
-            ex = p.unique_title(name).map(|id| p.printing_face(id, name));
-            if ex.is_none() {
-                ex = p.unique_ocr(raw_title, name).map(|id| p.printing_face(id, name));
-                by = "unique printed title";
-            }
-        }
-        match ex {
-            Some(card) => {
-                let e = ev_resolved(card.get("set").cloned().unwrap_or(Value::Null), &card.get("num").cloned().unwrap_or(Value::Null), by);
-                (Some(card), e)
-            }
-            None if oracle_card => {
-                let (c, mut e) = identify_exact_printing(ctx, ocr_crop, name)?;
-                // visual matching runs only for source == "scene-card"
-                if c.is_none() {
-                    e.insert("visual".into(), Value::Null);
-                }
-                // `footer_ocr["visual"] = visual_details` happens only when
-                // visual_budget; for scene-batch it never runs → drop it again.
-                e.remove("visual");
-                (c, e)
-            }
-            None => (None, Map::new()),
-        }
-    };
-    let printing_exact = exact.is_some();
-    let unresolved = oracle_card && exact.is_none();
-    let t_ocr = t0.elapsed();
-    let matched_via: Value = if printing_exact {
-        match footer.get("resolved_by").filter(|v| truthy(v)) {
-            Some(v) => v.clone(),
-            None => json!("title+set+collector"),
-        }
-    } else {
-        Value::Null
-    };
-    let deadline = t0.elapsed().as_secs_f64() > SCAN_DEADLINE_S;
-    let d = |x: std::time::Duration| (x.as_secs_f64() * 1000.0) as i64;
-    let mut out = Map::new();
-    if name.is_empty() || exact.is_none() || deadline {
-        let err = if deadline {
-            "scan exceeded 900 ms deadline"
-        } else if unresolved && footer.contains_key("choices") && truthy(&footer["choices"]) {
-            "printing needs a choice"
-        } else if unresolved {
-            "exact printing not resolved"
-        } else {
-            "no confident card match"
-        };
-        out.insert("ok".into(), json!(false));
-        out.insert("retry".into(), json!(true));
-        out.insert("error".into(), json!(err));
-        out.insert("printing_exact".into(), json!(false));
-        out.insert("footer_ocr".into(), Value::Object(std::mem::take(&mut footer)));
-        out.insert("ocr".into(), json!(raw_title));
-        out.insert("title".into(), json!(name));
-        out.insert("title_score".into(), json!(py_round(score, 3)));
-        out.insert("ocr_backend".into(), json!(OCR_BACKEND));
-        out.insert("ocr_profile".into(), Value::Null);
-        out.insert("box".into(), json!(bx));
-        out.insert("sharpness".into(), json!(py_round(sharpness, 2)));
-        out.insert(
-            "timings".into(),
-            json!({"pick_ms": 0, "prepare_ms": d(t_ready), "detect_ms": d(t_detect - t_ready), "crop_ms": d(t_crop - t_detect),
-                   "ocr_ms": d(t_ocr - t_ocr_start), "total_ms": ms(t0)}),
-        );
-        return Ok(out);
+}
+
+/// Resolve the card's exact printing: the batch-provided hint/evidence when
+/// the footer pass already checked it, otherwise the unique-title /
+/// unique-OCR / exact-footer path (the `checked` branch of the Python
+/// `scan_image` scene-batch body).
+fn resolve_scene_printing(ctx: &Ctx<'_>, req: ScenePrintingResolution<'_>) -> Result<(Option<Map<String, Value>>, Evidence), String> {
+    if req.checked == PrintingChecked::ByBatch {
+        return Ok((req.hint, req.evidence));
     }
-    // INFALLIBLE: exact.is_none() returned early above.
-    let card = exact.expect("exact resolved");
-    let canonical = card.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).unwrap_or(name).to_string();
+    let p = ctx.printings;
+    let mut ex = None;
+    let mut by = "unique physical printing";
+    if req.oracle_card {
+        ex = p.unique_title(req.name).map(|id| p.printing_face(id, req.name));
+        if ex.is_none() {
+            ex = p.unique_ocr(req.raw_title, req.name).map(|id| p.printing_face(id, req.name));
+            by = "unique printed title";
+        }
+    }
+    let resolved = match ex {
+        Some(card) => {
+            let e = ev_resolved(card.get("set").cloned().unwrap_or(Value::Null), &card.get("num").cloned().unwrap_or(Value::Null), by);
+            (Some(card), e)
+        }
+        None if req.oracle_card => {
+            let (c, mut e) = identify_exact_printing(ctx, req.ocr_crop, req.name)?;
+            // visual matching runs only for source == "scene-card"
+            if c.is_none() {
+                e.insert("visual".into(), Value::Null);
+            }
+            // `footer_ocr["visual"] = visual_details` happens only when
+            // visual_budget; for scene-batch it never runs → drop it again.
+            e.remove("visual");
+            (c, e)
+        }
+        None => (None, Map::new()),
+    };
+    Ok(resolved)
+}
+
+/// The retry payload's error string for a card that failed to match (the
+/// error ladder of the Python `scan_image` early return).
+fn scene_retry_error(deadline: bool, unresolved: bool, footer: &Evidence) -> &'static str {
+    if deadline {
+        "scan exceeded 900 ms deadline"
+    } else if unresolved && footer.get("choices").is_some_and(truthy) {
+        "printing needs a choice"
+    } else if unresolved {
+        "exact printing not resolved"
+    } else {
+        "no confident card match"
+    }
+}
+
+/// The retry payload for a card that failed to match: error wording, keys
+/// and key order identical to the Python `scan_image` early return.
+fn scene_retry_payload(card: &SceneCardScan<'_>, marks: &StageMarks, footer: &mut Evidence, err: &str, out: &mut Map<String, Value>) {
+    out.insert("ok".into(), json!(false));
+    out.insert("retry".into(), json!(true));
+    out.insert("error".into(), json!(err));
+    out.insert("printing_exact".into(), json!(false));
+    out.insert("footer_ocr".into(), Value::Object(std::mem::take(footer)));
+    out.insert("ocr".into(), json!(card.raw_title));
+    out.insert("title".into(), json!(card.name));
+    out.insert("title_score".into(), json!(py_round(card.score, 3)));
+    out.insert("ocr_backend".into(), json!(OCR_BACKEND));
+    out.insert("ocr_profile".into(), Value::Null);
+    out.insert("box".into(), json!([0, 0, card.image.w as i64, card.image.h as i64]));
+    out.insert("sharpness".into(), json!(py_round(marks.sharpness, 2)));
+}
+
+/// Inputs of the matched-card payload of `scan_image_scene` (params struct
+/// for `scene_matched_payload`, SB010).
+struct SceneMatched<'a> {
+    /// The resolved exact printing (guaranteed present by the caller).
+    exact: Map<String, Value>,
+    footer: Evidence,
+    name: &'a str,
+    raw_title: Option<&'a str>,
+    score: f64,
+    matched_via: Value,
+    bx: [i64; 4],
+    skew: f64,
+    rectified: bool,
+    sharpness: f64,
+    marks: StageMarks,
+    t0: Instant,
+}
+
+/// Assemble the success payload of a matched scene-batch card: identify the
+/// visible name, record the accepted card in the session history and build
+/// the response (Python key order preserved).
+///
+/// # Errors
+/// The history lock is poisoned, or the accepted card lacks the fields a
+/// physical printing must carry.
+fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneMatched<'_>) -> Result<Map<String, Value>, String> {
+    let SceneMatched { exact: card, footer, name, raw_title, score, matched_via, bx, skew, rectified, sharpness, marks, t0 } = req;
+    let canonical = card.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(name).to_string();
     let printed = [card.get("flavor_name"), card.get("printed_name")].into_iter().flatten().find(|v| truthy(v)).cloned().unwrap_or(Value::Null);
     let visible = match printed.as_str() {
         Some(pn) if norm_name(pn) != norm_name(&canonical) => format!("{pn} ({canonical})"),
-        _ => canonical.clone(),
+        _ => canonical,
     };
     let t_background = t0.elapsed();
     let g0 = |k: &str| card.get(k).cloned().unwrap_or(Value::Null);
-    let rec = ctx.history.lock().unwrap_or_else(|e| e.into_inner()).record(&visible, &g0("image"), &g0("set_name"), &g0("rarity"), &g0("id"), &g0("set"), &g0("num"));
+    let accepted = AcceptedCard {
+        name: &visible,
+        image: &g0("image"),
+        set_name: &g0("set_name"),
+        rarity: &g0("rarity"),
+        scryfall_id: &g0("id"),
+        set_code: &g0("set"),
+        collector_number: &g0("num"),
+    };
+    let rec = {
+        let history = ctx.history.lock().map_err(|poison| format!("scan history lock poisoned: {poison}"))?;
+        history.record(&accepted)
+    };
     let Some((entry, is_new)) = rec else {
         return Err("history accepts exact physical printings only".into());
     };
@@ -916,15 +1019,64 @@ fn scan_image_scene(
     out.insert("sharpness".into(), json!(py_round(sharpness, 2)));
     out.insert(
         "timings".into(),
-        json!({"pick_ms": 0, "prepare_ms": d(t_ready), "detect_ms": d(t_detect - t_ready), "crop_ms": d(t_crop - t_detect),
-               "ocr_ms": d(t_ocr - t_ocr_start), "background_ms": d(t_background - t_crop), "record_ms": d(t_record - t_background),
-               "total_ms": d(t_record)}),
+        json!({"pick_ms": 0, "prepare_ms": ms_of(marks.ready), "detect_ms": ms_between(marks.detect, marks.ready), "crop_ms": ms_between(marks.crop, marks.detect),
+               "ocr_ms": ms_between(marks.ocr, marks.ocr_start), "background_ms": ms_between(t_background, marks.crop), "record_ms": ms_between(t_record, t_background),
+               "total_ms": ms_of(t_record)}),
     );
     Ok(out)
 }
 
+/// `scan_image(image, source="scene-batch", box_hint=(0,0,w,h), title_hint=..)`.
+fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String, Value>, String> {
+    let t0 = Instant::now();
+    let bx = [0, 0, card.image.w as i64, card.image.h as i64];
+    let t_ready = t0.elapsed();
+    let t_detect = t0.elapsed();
+    let gray = Gray::pil_of(card.image);
+    let sharpness = detect::box_sharpness(&gray);
+    let skew = detect::estimate_card_skew(&gray);
+    let t_crop = t0.elapsed();
+    let (rect_img, rectified) = detect::rectify_rotated_card(card.image, skew);
+    let ocr_crop = rect_img.as_ref().unwrap_or(card.image);
+    let t_ocr_start = t0.elapsed();
+    let oracle_card = !card.name.is_empty() && ctx.oracle.names.contains(card.name);
+    let (exact, mut footer) = resolve_scene_printing(ctx, ScenePrintingResolution {
+        checked: card.checked,
+        oracle_card,
+        name: card.name,
+        raw_title: card.raw_title,
+        ocr_crop,
+        hint: card.hint,
+        evidence: card.evidence,
+    })?;
+    let printing_exact = exact.is_some();
+    let unresolved = oracle_card && exact.is_none();
+    let t_ocr = t0.elapsed();
+    let marks = StageMarks { ready: t_ready, detect: t_detect, crop: t_crop, ocr_start: t_ocr_start, ocr: t_ocr, sharpness };
+    let matched_via: Value = if printing_exact {
+        match footer.get("resolved_by").filter(|v| truthy(v)) {
+            Some(v) => v.clone(),
+            None => json!("title+set+collector"),
+        }
+    } else {
+        Value::Null
+    };
+    let deadline = t0.elapsed().as_secs_f64() > SCAN_DEADLINE_S;
+    let mut out = Map::new();
+    if card.name.is_empty() || exact.is_none() || deadline {
+        let err = scene_retry_error(deadline, unresolved, &footer);
+        scene_retry_payload(&card, &marks, &mut footer, &err, &mut out);
+        out.insert("timings".into(), json!({"pick_ms": 0, "prepare_ms": ms_of(marks.ready), "detect_ms": ms_between(marks.detect, marks.ready), "crop_ms": ms_between(marks.crop, marks.detect),
+               "ocr_ms": ms_between(marks.ocr, marks.ocr_start), "total_ms": ms(t0)}));
+        return Ok(out);
+    }
+    // INFALLIBLE: exact.is_none() returned early above.
+    let exact = exact.expect("exact resolved");
+    scene_matched_payload(ctx, out, SceneMatched { exact, footer, name: card.name, raw_title: card.raw_title, score: card.score, matched_via, bx, skew, rectified, sharpness, marks, t0 })
+}
+
 /// `_scan_prepared_scene(prepared, numbers, started)`.
-pub fn scan_prepared_scene(ctx: &Ctx, mut prepared: Vec<Rgb>, numbers: &[i64], started: Instant) -> Result<Map<String, Value>, String> {
+pub fn scan_prepared_scene(ctx: &Ctx<'_>, mut prepared: Vec<Rgb>, numbers: &[i64], started: Instant) -> Result<Map<String, Value>, String> {
     let decoded = started.elapsed();
     let titles = scan_ocr::batch_scene_titles(&prepared, ctx.oracle, ctx.rec)?;
     for (i, t) in titles.iter().enumerate() {
@@ -942,11 +1094,24 @@ pub fn scan_prepared_scene(ctx: &Ctx, mut prepared: Vec<Rgb>, numbers: &[i64], s
             results.push(json!({"ok": false, "retry": true, "error": "no confident card title", "scene_number": number, "timings": {"total_ms": 0}}));
             continue;
         };
-        let checked = hint.is_some()
+        let checked = if hint.is_some()
             || ev.get("choices").is_some_and(truthy)
             || ev.get("retro_held").is_some_and(truthy)
-            || fallback_off;
-        let mut r = scan_image_scene(ctx, image, name, t.raw.as_deref(), t.score, hint, ev, checked)?;
+            || fallback_off
+        {
+            PrintingChecked::ByBatch
+        } else {
+            PrintingChecked::Pending
+        };
+        let mut r = scan_image_scene(ctx, SceneCardScan {
+            image,
+            name,
+            raw_title: t.raw.as_deref(),
+            score: t.score,
+            hint,
+            evidence: ev,
+            checked,
+        })?;
         r.insert("scene_number".into(), json!(number));
         results.push(Value::Object(r));
     }
@@ -1076,10 +1241,11 @@ impl IdentityCache {
         self.session = s;
     }
 
-    fn refresh(&mut self, cards: &[Map<String, Value>], fw: f64, fh: f64, now: f64, gap: f64) {
+    fn refresh(&mut self, cards: &[Map<String, Value>], window: &RefreshWindow) {
         if self.entries.is_empty() {
             return;
         }
+        let RefreshWindow { frame_w: fw, frame_h: fh, now, gap_s: gap } = *window;
         let diag = (fw * fw + fh * fh).sqrt();
         let mut near: indexmap::IndexMap<usize, Vec<usize>> = indexmap::IndexMap::new();
         for (ei, e) in self.entries.iter().enumerate() {
@@ -1144,11 +1310,20 @@ impl IdentityCache {
 }
 
 fn now_s() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, Duration::as_secs_f64)
+}
+
+/// Frame geometry + freshness window for `IdentityCache::refresh` (params
+/// struct for clippy's `too_many_arguments`).
+struct RefreshWindow {
+    frame_w: f64,
+    frame_h: f64,
+    now: f64,
+    gap_s: f64,
 }
 
 /// `scan_frame(raw, max_cards=8, session)`.
-pub fn scan_frame(ctx: &Ctx, cache: &mut IdentityCache, raw: &[u8], session: Option<String>) -> Result<Map<String, Value>, String> {
+pub fn scan_frame(ctx: &Ctx<'_>, cache: &mut IdentityCache, raw: &[u8], session: Option<String>) -> Result<Map<String, Value>, String> {
     let started = Instant::now();
     if raw.is_empty() {
         // detect_uploaded_scene's {"ok": False, ...} has no candidates
@@ -1166,25 +1341,8 @@ pub fn scan_frame(ctx: &Ctx, cache: &mut IdentityCache, raw: &[u8], session: Opt
     let detected = now_s();
     let gap: f64 = env("CARDSCAN_IDENTITY_GAP_S", "2.5").parse().unwrap_or(2.5);
     cache.set_session(session.clone());
-    cache.refresh(&det.candidates, det.frame.0 as f64, det.frame.1 as f64, detected, gap);
-    let (mut todo, mut numbers) = (vec![], vec![]);
-    let mut cached: indexmap::IndexMap<i64, Value> = indexmap::IndexMap::new();
-    for (c, img) in det.candidates.iter().zip(&det.images) {
-        if !c.get("eligible").is_some_and(truthy) {
-            continue;
-        }
-        let num = c.get("number").and_then(Value::as_i64).unwrap_or(0);
-        if let Some(mut hit) = cache.lookup(&sig_of(c), c.get("box").unwrap_or(&Value::Null)) {
-            hit.insert("scene_number".into(), json!(num));
-            hit.insert("cached".into(), json!(true));
-            cached.insert(num, Value::Object(hit));
-            continue;
-        }
-        if todo.len() < 8 {
-            todo.push(img.clone());
-            numbers.push(num);
-        }
-    }
+    cache.refresh(&det.candidates, &RefreshWindow { frame_w: det.frame.0 as f64, frame_h: det.frame.1 as f64, now: detected, gap_s: gap });
+    let (todo, numbers, cached) = split_candidate_cache(cache, &det.candidates, &det.images);
     let read_cards = todo.len();
     let batch = if todo.is_empty() {
         let mut m = Map::new();
@@ -1196,28 +1354,14 @@ pub fn scan_frame(ctx: &Ctx, cache: &mut IdentityCache, raw: &[u8], session: Opt
         scan_prepared_scene(ctx, todo, &numbers, detected_i)?
     };
     let mut by_number: indexmap::IndexMap<Value, Value> = indexmap::IndexMap::new();
-    for r in batch.get("results").and_then(|r| r.as_array()).cloned().unwrap_or_default() {
+    for r in batch.get("results").and_then(Value::as_array).cloned().unwrap_or_default() {
         by_number.insert(r.get("scene_number").cloned().unwrap_or(Value::Null), r);
     }
-    for c in &det.candidates {
-        let Some(r) = by_number.get(&c["number"]) else { continue };
-        let proven = r.get("footer_ocr").and_then(|f| f.get("resolved_by")).and_then(|v| v.as_str());
-        if r.get("ok").is_some_and(truthy)
-            && session.as_deref().is_some_and(|s| !s.is_empty())
-            && matches!(proven, Some("unique physical printing") | Some("unique printed title"))
-        {
-            let mut res = Map::new();
-            for k in ["ok", "card", "identified", "title", "footer_ocr", "printing_exact"] {
-                res.insert(k.into(), r.get(k).cloned().unwrap_or(Value::Null));
-            }
-            cache.push(IdentityEntry { signature: sig_of(c), bx: c.get("box").cloned().unwrap_or(Value::Null), seen: detected, result: res });
-        }
-    }
+    cache_proven_results(cache, &det.candidates, &by_number, session.as_deref(), detected);
     let mut results: Vec<Value> = by_number.into_values().collect();
     results.extend(cached.values().cloned());
     let mut timings = Map::new();
-    let detect_ms = (detected_i - started).as_secs_f64() * 1000.0;
-    timings.insert("detect_ms".into(), json!(detect_ms as i64));
+    timings.insert("detect_ms".into(), json!(ms_of(detected_i.saturating_duration_since(started))));
     timings.insert("read_ms".into(), json!(ms(detected_i)));
     timings.insert("total_ms".into(), json!(ms(started)));
     timings.insert("read_cards".into(), json!(read_cards));
@@ -1234,4 +1378,47 @@ pub fn scan_frame(ctx: &Ctx, cache: &mut IdentityCache, raw: &[u8], session: Opt
     m.insert("results".into(), Value::Array(results));
     m.insert("timings".into(), Value::Object(timings));
     Ok(m)
+}
+
+/// Split the frame's eligible candidates into cache hits and the cards still
+/// to read (the `scan_frame` candidate walk; at most 8 cards go to the reader).
+fn split_candidate_cache(cache: &IdentityCache, candidates: &[Map<String, Value>], images: &[Rgb]) -> (Vec<Rgb>, Vec<i64>, indexmap::IndexMap<i64, Value>) {
+    let (mut todo, mut numbers) = (vec![], vec![]);
+    let mut cached: indexmap::IndexMap<i64, Value> = indexmap::IndexMap::new();
+    for (c, img) in candidates.iter().zip(images) {
+        if !c.get("eligible").is_some_and(truthy) {
+            continue;
+        }
+        let num = c.get("number").and_then(Value::as_i64).unwrap_or(0);
+        if let Some(mut hit) = cache.lookup(&sig_of(c), c.get("box").unwrap_or(&Value::Null)) {
+            hit.insert("scene_number".into(), json!(num));
+            hit.insert("cached".into(), json!(true));
+            cached.insert(num, Value::Object(hit));
+            continue;
+        }
+        if todo.len() < 8 {
+            todo.push(img.clone());
+            numbers.push(num);
+        }
+    }
+    (todo, numbers, cached)
+}
+
+/// Cache every batch result that resolved by a unique path while a session is
+/// active (the `scan_frame` result walk; the cached key list mirrors Python).
+fn cache_proven_results(cache: &mut IdentityCache, candidates: &[Map<String, Value>], by_number: &indexmap::IndexMap<Value, Value>, session: Option<&str>, seen: f64) {
+    for c in candidates {
+        let Some(r) = by_number.get(&c["number"]) else { continue };
+        let proven = r.get("footer_ocr").and_then(|f| f.get("resolved_by")).and_then(Value::as_str);
+        if r.get("ok").is_some_and(truthy)
+            && session.is_some_and(|s| !s.is_empty())
+            && matches!(proven, Some("unique physical printing" | "unique printed title"))
+        {
+            let mut res = Map::new();
+            for k in ["ok", "card", "identified", "title", "footer_ocr", "printing_exact"] {
+                res.insert(k.into(), r.get(k).cloned().unwrap_or(Value::Null));
+            }
+            cache.push(IdentityEntry { signature: sig_of(c), bx: c.get("box").cloned().unwrap_or(Value::Null), seen, result: res });
+        }
+    }
 }
