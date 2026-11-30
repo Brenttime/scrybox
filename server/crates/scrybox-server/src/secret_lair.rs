@@ -270,11 +270,12 @@ async fn resolve_foil_file_name(
 }
 
 /// search route output map — key order matches the Node res.json literal
-/// `{results, total, stale, mtgjsonDate}`.
+/// `{results, total, stale, mtgjsonDate}`. Takes the index by value so
+/// `mtgjson_date` moves into the response instead of cloning.
 fn search_out_map(
     results: Vec<Value>,
     total: usize,
-    index: &crate::precons::IndexOutcome,
+    index: crate::precons::IndexOutcome,
 ) -> Map<String, Value> {
     let mut out = Map::new();
     out.insert("results".into(), Value::Array(results));
@@ -283,7 +284,7 @@ fn search_out_map(
     out.insert(
         "mtgjsonDate".into(),
         if truthy(&index.mtgjson_date) {
-            index.mtgjson_date.clone()
+            index.mtgjson_date
         } else {
             Value::String(String::new())
         },
@@ -578,7 +579,53 @@ fn attach_owned_counts(
     Ok(())
 }
 
-#[expect(clippy::cognitive_complexity, reason = "linear transcription of previewSecretLairDrop's early-return ladder; each guard pins one Node response path")]
+/// Cache the fresh bulk-resolver cards (bulkAddToCollection's cacheCards
+/// leg). A failure forwards the WHOLE request to Node (precons-import
+/// policy), so Err is always a `Forward`.
+fn cache_fresh_cards(conn: &rusqlite::Connection, bulk: &crate::precons::BulkOut) -> Result<(), PreviewFail> {
+    if bulk.cards.is_empty() {
+        return Ok(());
+    }
+    let fresh: Vec<Map<String, Value>> =
+        bulk.cards.iter().filter_map(|c| c.as_object().cloned()).collect();
+    if let Err(e) = cache_normalized_cards(conn, &fresh) {
+        tracing::error!("secret-lair preview: cacheCards failed: {e}; forwarding to Node");
+        return Err(PreviewFail::Forward(e.to_string()));
+    }
+    Ok(())
+}
+
+/// The preview route's DB leg: checkout one read connection, cache the fresh
+/// bulk cards, fold the resolved rows (first pair per card id wins;
+/// count/isFoil come from the REQUEST row, everything else from the
+/// normalized card) and attach ownedCountForCards (case-insensitive key Map,
+/// Number(qty) || 0). Any DB failure forwards the WHOLE request to Node
+/// (precons-import policy), so Err is always a `Forward`.
+fn cache_and_attach_owned(
+    pool: &std::sync::Arc<crate::db::DbPool>,
+    bulk: &crate::precons::BulkOut,
+    uniq: &[Map<String, Value>],
+    user_id: i64,
+) -> Result<Vec<Map<String, Value>>, PreviewFail> {
+    let conn = match pool.get() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "secret-lair preview: cannot open read connection");
+            return Err(PreviewFail::Forward(e.to_string()));
+        }
+    };
+
+    cache_fresh_cards(&conn, bulk)?;
+
+    let mut resolved = fold_resolved_cards(&bulk.pairs, uniq);
+
+    if let Err(e) = attach_owned_counts(&conn, user_id, &mut resolved) {
+        tracing::error!("secret-lair preview: owned-count query failed: {e}; forwarding to Node");
+        return Err(PreviewFail::Forward(e));
+    }
+    Ok(resolved)
+}
+
 async fn preview_secret_lair_drop(
     st: &AppState,
     file_name: &str,
@@ -614,32 +661,8 @@ async fn preview_secret_lair_drop(
     };
 
     let pool = st.db.clone().ok_or_else(|| PreviewFail::Forward("database unavailable".into()))?;
-    let conn = match pool.get() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "secret-lair preview: cannot open read connection");
-            return Err(PreviewFail::Forward(e.to_string()));
-        }
-    };
 
-    if !bulk.cards.is_empty() {
-        let fresh: Vec<Map<String, Value>> =
-            bulk.cards.iter().filter_map(|c| c.as_object().cloned()).collect();
-        if let Err(e) = cache_normalized_cards(&conn, &fresh) {
-            tracing::error!("secret-lair preview: cacheCards failed: {e}; forwarding to Node");
-            return Err(PreviewFail::Forward(e.to_string()));
-        }
-    }
-
-    // resolved fold: first pair per card id wins; count/isFoil come from the
-    // REQUEST row (p.row), everything else from the normalized card.
-    let mut resolved = fold_resolved_cards(&bulk.pairs, &uniq);
-
-    // ownedCountForCards: case-insensitive key Map, Number(qty) || 0.
-    if let Err(e) = attach_owned_counts(&conn, user_id, &mut resolved) {
-        tracing::error!("secret-lair preview: owned-count query failed: {e}; forwarding to Node");
-        return Err(PreviewFail::Forward(e));
-    }
+    let resolved = cache_and_attach_owned(&pool, &bulk, &uniq, user_id)?;
 
     Ok(Preview {
         name: list.get("name").filter(|v| truthy(v)).cloned().unwrap_or_else(|| {
@@ -712,7 +735,7 @@ pub async fn route_search(State(st): State<AppState>, req: Request) -> Response 
                     Value::Object(obj)
                 })
                 .collect();
-            json_response(StatusCode::OK, &search_out_map(results, total, &index))
+            json_response(StatusCode::OK, &search_out_map(results, total, index))
         }
         Err(e) => {
             let status =
@@ -841,9 +864,6 @@ fn parse_add_params(body_obj: &Map<String, Value>) -> AddParams {
     AddParams { file_name, want_foil, mult, mode, condition, language }
 }
 
-/// The add route's `wantFoil` twin lives in `parse_add_params` (SB011: the
-/// route's bool flags are `WantFoil`/`mode`, never raw bools).
-///
 /// Node's two entry groups (Normal, then Holofoil) with per-card quantity and
 /// printing already folded (utils/secretLair.js addSecretLairToCollection).
 fn build_entry_groups(
@@ -904,7 +924,7 @@ enum Planned {
     Reject(String),
 }
 
-/// Plumbing for the add route's plan pass: state, pool and connection, plus
+/// Plumbing for the add route's plan pass: state and pool, plus
 /// the pieces needed to replay the whole untouched request to Node.
 struct AddCtx<'a> {
     st: &'a AppState,
@@ -976,73 +996,104 @@ fn add_no_cards_out(
     out
 }
 
+/// Per-entry outcome of the pure-read plan phase (pass 1, first sub-pass).
+enum PlanDecision {
+    Ready(Box<AddPlan>),
+    Reject(String),
+    /// Needs Node's hydration (or the Node-free standalone leg) — decided by
+    /// the async driver so no connection borrow spans the await.
+    Hydrate,
+}
+
+/// One entry's pre-write planning record (pass 1, read-only): its index
+/// within the group, the original entry, the merged add payload, and the
+/// pure-read decision.
+type DecidedEntry = (usize, Map<String, Value>, Map<String, Value>, PlanDecision);
+
+/// One entry's pass-1 outcome, ready for pass 2: index, entry, plan verdict.
+type PlannedEntry = (usize, Map<String, Value>, Planned);
+
+/// Merge shared defaults with the entry's per-card overrides, exactly as
+/// bulkAddToCollection does: quantity/printing ride when neither null nor '',
+/// `card_id` always comes from the entry.
+fn merge_add_entry(shared: &Map<String, Value>, entry: &Map<String, Value>) -> Map<String, Value> {
+    let mut merged = shared.clone();
+    for k in ["quantity", "printing"] {
+        if let Some(v) = entry
+            .get(k)
+            .filter(|v| !v.is_null() && !js_to_string(Some(v)).is_empty())
+        {
+            merged.insert(k.into(), v.clone());
+        }
+    }
+    merged.insert("card_id".into(), entry.get("card_id").cloned().unwrap_or(Value::Null));
+    merged
+}
+
 /// Pass 1 — pure reads over BOTH groups before any write (the same shape
 /// `handle_bulk_add` pinned): Node answers per-card failures INSIDE
 /// bulkAddToCollection, and a card Node would hydrate mid-add (a
 /// `plan_add` `Forward`) has no partial-write escape: the WHOLE request is
-/// replayed to Node while nothing local has been written yet. Err carries
-/// the Node replay response.
-#[expect(clippy::cognitive_complexity, reason = "faithful twin of Node's two-pass planner; splitting the match arms would scatter the plan/forward decision table")]
-async fn plan_add_groups(
-    ctx: &AddCtx<'_>,
+/// replayed to Node while nothing local has been written yet.
+///
+/// Pass 1, first sub-pass — the PURE-READ leg (`plan_add` is
+/// `collection_writes`' read-only twin, no writes, no awaits): decide every
+/// entry against the route's existing write connection, then release it
+/// before the driver's awaits. `rusqlite::Connection` is Send but NOT Sync,
+/// so no borrow of it (shared or reborrowed through the Deref-only
+/// `PooledConn`) may be held across an await in the handler future.
+/// Planning entries beyond a later Forward is behaviour-neutral: the replay
+/// branch writes nothing locally and discards these plans.
+fn plan_add_entries(
+    conn: &rusqlite::Connection,
     groups: [&[Map<String, Value>]; 2],
     shared: &Map<String, Value>,
-) -> Result<Vec<(usize, Map<String, Value>, Planned)>, Box<Response>> {
-    let mut planned: Vec<(usize, Map<String, Value>, Planned)> = Vec::new();
+) -> Vec<DecidedEntry> {
+    let mut decided = Vec::new();
     for group in groups {
         for (index, entry) in group.iter().enumerate() {
-            let mut merged = shared.clone();
-            // perCard overrides (bulkAddToCollection): quantity/printing ride
-            // when neither null nor ''.
-            for k in ["quantity", "printing"] {
-                if let Some(v) = entry
-                    .get(k)
-                    .filter(|v| !v.is_null() && !js_to_string(Some(v)).is_empty())
-                {
-                    merged.insert(k.into(), v.clone());
-                }
-            }
-            merged.insert("card_id".into(), entry.get("card_id").cloned().unwrap_or(Value::Null));
-            // Read-only checkout per entry: a &Connection must NOT live
-            // across the standalone-plan awaits below (Connection is Send,
-            // not Sync — the borrow would make the handler future !Send).
-            let plan_conn = match ctx.pool.get() {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::error!(error = %e, "secret-lair add: cannot open read connection");
-                    return Err(Box::new(json_error(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Internal server error",
-                    )));
-                }
-            };
-            match plan_add(&plan_conn, &merged) {
-                Ok(p @ AddPlan::Ready { .. }) => {
-                    planned.push((index, entry.clone(), Planned::Ready(Box::new(p))));
-                }
-                Ok(AddPlan::Reject(msg)) => {
-                    planned.push((index, entry.clone(), Planned::Reject(msg)));
-                }
-                Ok(AddPlan::Forward | AddPlan::FetchCard(_))
-                    if ctx.st.cfg.node_upstream.is_empty() =>
-                {
-                    let p = plan_standalone_entry(ctx, &merged).await;
-                    planned.push((index, entry.clone(), p));
-                }
-                Ok(AddPlan::Forward | AddPlan::FetchCard(_)) => {
-                    tracing::debug!("secret-lair add: hydration-needing card, forwarding to Node");
-                    return Err(Box::new(
-                        replay_post(ctx.st.clone(), ctx.headers, "/api/secret-lair/add", ctx.body)
-                            .await,
-                    ));
-                }
+            let merged = merge_add_entry(shared, entry);
+            let decision = match plan_add(conn, &merged) {
+                Ok(p @ AddPlan::Ready { .. }) => PlanDecision::Ready(Box::new(p)),
+                Ok(AddPlan::Reject(msg)) => PlanDecision::Reject(msg),
+                Ok(AddPlan::Forward | AddPlan::FetchCard(_)) => PlanDecision::Hydrate,
                 // Non-AddCardError: Node console.errors and reports the
                 // generic per-card message.
                 Err(e) => {
                     tracing::error!(error = ?e, "secret-lair add: plan failed");
-                    planned
-                        .push((index, entry.clone(), Planned::Reject("Failed to add card".into())));
+                    PlanDecision::Reject("Failed to add card".into())
                 }
+            };
+            decided.push((index, entry.clone(), merged, decision));
+        }
+    }
+    decided
+}
+
+/// Pass 1, driver — consumes the pure-read decisions in order: hydrate-needing
+/// cards take the Node-free standalone leg (no upstream configured) or replay
+/// the WHOLE request to Node (nothing written yet). Err carries the Node
+/// replay response. Takes the decisions (not the connection): no borrow of
+/// the `!Sync` `rusqlite::Connection` may cross an await in the handler future.
+async fn plan_add_groups(
+    ctx: &AddCtx<'_>,
+    decided: Vec<DecidedEntry>,
+) -> Result<Vec<PlannedEntry>, Box<Response>> {
+    let mut planned: Vec<PlannedEntry> = Vec::new();
+    for (index, entry, merged, decision) in decided {
+        match decision {
+            PlanDecision::Ready(p) => planned.push((index, entry, Planned::Ready(p))),
+            PlanDecision::Reject(msg) => planned.push((index, entry, Planned::Reject(msg))),
+            PlanDecision::Hydrate if ctx.st.cfg.node_upstream.is_empty() => {
+                let p = plan_standalone_entry(ctx, &merged).await;
+                planned.push((index, entry, p));
+            }
+            PlanDecision::Hydrate => {
+                tracing::debug!("secret-lair add: hydration-needing card, forwarding to Node");
+                return Err(Box::new(
+                    replay_post(ctx.st.clone(), ctx.headers, "/api/secret-lair/add", ctx.body)
+                        .await,
+                ));
             }
         }
     }
@@ -1071,7 +1122,7 @@ async fn plan_standalone_entry(ctx: &AddCtx<'_>, merged: &Map<String, Value>) ->
 fn execute_planned_adds(
     conn: &rusqlite::Connection,
     user_id: i64,
-    planned: Vec<(usize, Map<String, Value>, Planned)>,
+    planned: Vec<PlannedEntry>,
 ) -> (i64, Vec<Value>) {
     let mut added_count: i64 = 0;
     let mut failed: Vec<Value> = Vec::new();
@@ -1143,7 +1194,27 @@ fn add_out_map(
     (out, resolved_count)
 }
 
-#[expect(clippy::cognitive_complexity, reason = "route guard ladder mirrors Node middleware ordering; each early return pins one Node response path")]
+/// The add route's auth gate + body parse: bearer token -> authenticate
+/// (`authenticate_on` false, same as Node's add middleware) -> `parse_add_params`
+/// -> the `fileName is required` 400. Err carries the auth or 400 response
+/// verbatim. `body_req` must already be past normalJson (mounted ABOVE
+/// authenticateToken in server.js), which the route guarantees.
+async fn authenticate_add_request(
+    pool: &std::sync::Arc<crate::db::DbPool>,
+    headers: &HeaderMap,
+    body_req: &Value,
+) -> Result<(crate::auth::AuthUser, AddParams), Box<Response>> {
+    let token = bearer_token(headers).map(str::to_string);
+    let user = authenticate_async(pool, token.as_deref(), false)
+        .await
+        .map_err(Box::new)?;
+    let params = parse_add_params(&body_req.as_object().cloned().unwrap_or_default());
+    if params.file_name.is_empty() {
+        return Err(Box::new(json_error(StatusCode::BAD_REQUEST, "fileName is required")));
+    }
+    Ok((user, params))
+}
+
 pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
     if !st.owns("secret_lair") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
@@ -1156,15 +1227,10 @@ pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
     if let Some(res) = early {
         return res;
     }
-    let token = bearer_token(&headers).map(str::to_string);
-    let user = match authenticate_async(&pool, token.as_deref(), false).await {
-        Ok(u) => u,
-        Err(res) => return res,
+    let (user, params) = match authenticate_add_request(&pool, &headers, &body_req).await {
+        Ok(v) => v,
+        Err(res) => return *res,
     };
-    let params = parse_add_params(&body_req.as_object().cloned().unwrap_or_default());
-    if params.file_name.is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "fileName is required");
-    }
 
     let (preview, resolved_name, resolved_foil) =
         match resolve_and_preview(&st, &params, user.id, &headers, &body_req).await {
@@ -1190,7 +1256,10 @@ pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
     let (normal, holo) = build_entry_groups(&preview, params.mult, &params.mode);
     let shared = shared_template(params.condition, params.mode, params.language);
     let ctx = AddCtx { st: &st, pool: &pool, headers: &headers, body: &body_req };
-    let planned = match plan_add_groups(&ctx, [&normal[..], &holo[..]], &shared).await {
+    // Pure-read plan pass on the route's single write connection; the borrow
+    // ends here, before the driver's awaits (`Connection` is Send, not Sync).
+    let decided = plan_add_entries(&conn, [&normal[..], &holo[..]], &shared);
+    let planned = match plan_add_groups(&ctx, decided).await {
         Ok(p) => p,
         Err(res) => return *res,
     };
