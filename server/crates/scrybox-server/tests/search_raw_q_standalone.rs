@@ -3,15 +3,12 @@
 //! leg proxies to Node; with no Node upstream it used to answer 502
 //! "Upstream unavailable". It is now served natively (`search.rs` `RawQ`).
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
-)]
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 
 use axum::{
     body::Body,
@@ -28,6 +25,34 @@ use tower::ServiceExt;
 
 type Hits = Arc<Mutex<Vec<String>>>;
 
+/// A failed `Result` here means the harness built a broken fixture — the
+/// same programmer error `unwrap()` reports. Panicking aborts the running
+/// test; no production path ever reaches these helpers.
+#[track_caller]
+fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
+    result.expect("search-raw-q fixture")
+}
+
+/// An absent `Option` here means the harness asserted against a shape it
+/// just asked the server to produce — the same programmer error `unwrap()`.
+#[track_caller]
+fn given<T>(option: Option<T>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness asserting against a shape it just asked the server to produce.
+    option.expect("search-raw-q expectation")
+}
+
+/// Lock one of the mock's in-process mutexes. A poisoned mutex here means a
+/// previous test panicked while holding it — a red suite either way.
+#[track_caller]
+fn shared<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // INFALLIBLE: these mutexes guard in-process stub state only; nothing
+    // user-controlled runs while they are held, so they can never be poisoned.
+    mutex.lock().expect("search-raw-q stub lock")
+}
+
 async fn mock_scryfall(hits: Hits) -> String {
     let r = Router::new().route(
         "/cards/search",
@@ -35,7 +60,7 @@ async fn mock_scryfall(hits: Hits) -> String {
             let hits = Arc::clone(&hits);
             async move {
                 let q = qs.get("q").cloned().unwrap_or_default();
-                hits.lock().expect("test mutex never poisoned").push(q.clone());
+                shared(&hits).push(q.clone());
                 if q.contains("zzznomatch") {
                     return (StatusCode::NOT_FOUND, axum::Json(json!({"object":"error","status":404}))).into_response();
                 }
@@ -57,9 +82,9 @@ async fn mock_scryfall(hits: Hits) -> String {
             }
         }),
     );
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("ephemeral loopback bind");
-    let addr = l.local_addr().expect("listener has a local addr");
-    tokio::spawn(async move { axum::serve(l, r).await.expect("mock server serves") });
+    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
+    let addr = fixture(l.local_addr());
+    tokio::spawn(async move { fixture(axum::serve(l, r).await) });
     format!("http://{addr}")
 }
 
@@ -71,21 +96,22 @@ struct H {
 }
 
 async fn harness() -> H {
-    let dir = tempfile::tempdir().expect("tempdir sandbox");
+    let dir = fixture(tempfile::tempdir());
     let db = dir.path().join("t.db");
-    let conn = Connection::open(&db).expect("test db opens");
-    conn.execute_batch(include_str!("schema_fixture.sql")).expect("test SQL runs");
-    conn.execute_batch(
-        "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
+    let conn = fixture(Connection::open(&db));
+    fixture(conn.execute_batch(include_str!("schema_fixture.sql")));
+    fixture(
+        conn.execute_batch(
+            "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'u1','x','member','tok-1',1,NULL);
          INSERT INTO sessions (token, user_id, expires_at) VALUES ('sess-1', 1, '2099-01-01 00:00:00');",
-    )
-    .expect("test SQL runs");
+        ),
+    );
     drop(conn);
     let hits: Hits = Arc::new(Mutex::new(Vec::new()));
     let base = mock_scryfall(Arc::clone(&hits)).await;
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().expect("static test addr parses"),
+        bind: fixture("127.0.0.1:0".parse()),
         node_upstream: String::new(),
         static_dir: None,
         rust_routes: ["search".to_string()].into_iter().collect::<BTreeSet<_>>(),
@@ -103,16 +129,17 @@ async fn harness() -> H {
 }
 
 async fn get_search(r: &Router, qs: &str) -> (StatusCode, axum::http::HeaderMap, Value) {
-    let req = Request::builder()
-        .uri(format!("/api/search?{qs}"))
-        .header("authorization", "Bearer sess-1")
-        .extension(ConnectInfo(SocketAddr::new("127.0.0.9".parse::<IpAddr>().expect("static test addr parses"), 5555)))
-        .body(Body::empty())
-        .expect("test request builds");
-    let res = r.clone().oneshot(req).await.expect("router answers");
+    let req = fixture(
+        Request::builder()
+            .uri(format!("/api/search?{qs}"))
+            .header("authorization", "Bearer sess-1")
+            .extension(ConnectInfo(SocketAddr::new(fixture("127.0.0.9".parse::<IpAddr>()), 5555)))
+            .body(Body::empty()),
+    );
+    let res = fixture(r.clone().oneshot(req).await);
     let st = res.status();
     let h = res.headers().clone();
-    let b = axum::body::to_bytes(res.into_body(), usize::MAX).await.expect("response body collects");
+    let b = fixture(axum::body::to_bytes(res.into_body(), usize::MAX).await);
     (st, h, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
@@ -125,7 +152,7 @@ async fn standalone_raw_q_internet_search_is_native() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{v}");
-    let arr = v.as_array().expect("array");
+    let arr = given(v.as_array());
     assert_eq!(arr.len(), 2);
     assert_eq!(arr[0]["name"], "Lightning Bolt");
     assert_eq!(arr[0]["id"], "mtg-11111111-aaaa-4aaa-8aaa-111111111111");
@@ -133,12 +160,9 @@ async fn standalone_raw_q_internet_search_is_native() {
     assert_eq!(hd["x-total-count"], "2");
     assert_eq!(hd["x-source"], "scryfall");
     // Verbatim (parser-rejected subset) upstream query, English unscoped.
-    assert_eq!(h.hits.lock().expect("test mutex never poisoned")[0], "!\"lightning bolt\" unique:prints", "toScryfall(ast): Node lowercases name leaves");
+    assert_eq!(shared(&h.hits)[0], "!\"lightning bolt\" unique:prints", "toScryfall(ast): Node lowercases name leaves");
     // cacheCards wrote the printings.
-    let n: i64 = Connection::open(&h.db)
-        .expect("test db opens")
-        .query_row("SELECT COUNT(*) FROM card_cache WHERE name='Lightning Bolt'", [], |r| r.get(0))
-        .expect("test query runs");
+    let n: i64 = fixture(fixture(Connection::open(&h.db)).query_row("SELECT COUNT(*) FROM card_cache WHERE name='Lightning Bolt'", [], |r| r.get(0)));
     assert_eq!(n, 2);
 }
 
@@ -152,5 +176,5 @@ async fn standalone_raw_q_error_arms() {
     // Non-English: (q) scoping + lang:code + include_multilingual.
     let (st, _, _) = get_search(&h.router, "q=bolt&lang=ja").await;
     assert_eq!(st, StatusCode::OK);
-    assert!(h.hits.lock().expect("test mutex never poisoned").iter().any(|q| q == "(bolt) lang:ja"), "{:?}", h.hits.lock().expect("test mutex never poisoned"));
+    assert!(shared(&h.hits).iter().any(|q| q == "(bolt) lang:ja"), "{:?}", shared(&h.hits));
 }

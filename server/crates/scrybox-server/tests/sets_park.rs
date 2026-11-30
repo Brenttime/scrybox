@@ -37,12 +37,9 @@ fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
 /// red pin reads like the original `expect(&park_failure)`.
 #[track_caller]
 fn fixture_with<T, E: std::fmt::Debug>(result: Result<T, E>, message: &str) -> T {
-    match result {
-        Ok(value) => value,
-        // INFALLIBLE: harness-only; the pinned-request contract is asserted
-        // by the calling test (RUST-STANDARDS tests policy).
-        Err(_error) => panic!("{message}"),
-    }
+    // INFALLIBLE: harness-only; the pinned-request contract is asserted
+    // by the calling test (RUST-STANDARDS tests policy).
+    result.unwrap_or_else(|_error| panic!("{message}"))
 }
 
 /// An absent `Option` here means the harness asserted against a shape it
