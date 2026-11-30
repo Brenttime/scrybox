@@ -1,5 +1,5 @@
-//! Node-free (SCRYBOX_NODE_UPSTREAM empty): collection-scope `q` searches
-//! outside the old name/t:/c: subset used to return Plan::Proxy and answer
+//! Node-free (`SCRYBOX_NODE_UPSTREAM` empty): collection-scope `q` searches
+//! outside the old name/t:/c: subset used to return `Plan::Proxy` and answer
 //! 502 "Upstream unavailable" with no Node. They are now classified by the
 //! local-scryfall parser (via scryq.rs) and answered natively through
 //! Node's own legs: answerLocally (upstream mode), the local-scryfall walk
@@ -37,16 +37,16 @@ async fn mock_sidecar(hits: Hits) -> String {
     let r = Router::new().route(
         "/cards/search",
         get(move |Query(qs): Query<std::collections::HashMap<String, String>>| {
-            let hits = hits.clone();
+            let hits = Arc::clone(&hits);
             async move {
                 let q = qs.get("q").cloned().unwrap_or_default();
                 hits.lock().unwrap().push(q.clone());
-                let data = if q == "s:lea unique:prints" {
+                let payload = if q == "s:lea unique:prints" {
                     json!([{"id": LOTUS, "name": "Black Lotus"}, {"id": BOLT, "name": "Lightning Bolt"}])
                 } else {
                     json!([])
                 };
-                axum::Json(json!({"object":"list","total_cards": data.as_array().unwrap().len(),"has_more":false,"data":data}))
+                axum::Json(json!({"object":"list","total_cards": payload.as_array().unwrap().len(),"has_more":false,"data":payload}))
             }
         }),
     );
@@ -62,7 +62,7 @@ struct H {
     _dir: tempfile::TempDir,
 }
 
-/// `sidecar`: None = upstream mode (LOCAL_SCRYFALL off); Some(true) =
+/// `sidecar`: None = upstream mode (`LOCAL_SCRYFALL` off); Some(true) =
 /// sidecar mode with a live mock engine; Some(false) = sidecar mode with
 /// the engine down (connection refused).
 async fn harness(sidecar: Option<bool>) -> H {
@@ -96,7 +96,7 @@ async fn harness(sidecar: Option<bool>) -> H {
     let hits: Hits = Arc::new(Mutex::new(Vec::new()));
     let sidecar_url = match sidecar {
         None => None,
-        Some(true) => Some(mock_sidecar(hits.clone()).await),
+        Some(true) => Some(mock_sidecar(Arc::clone(&hits)).await),
         Some(false) => Some("http://127.0.0.1:1".to_string()),
     };
     let cfg = Config {
