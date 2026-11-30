@@ -23,7 +23,7 @@ export default function CardImageZoom({ card, onClose, onPrintings = null }) {
 
   return (
     <div
-      className="modal-overlay"
+      className="modal-overlay zoom-overlay"
       style={{
         position: 'fixed',
         top: 0, left: 0, right: 0, bottom: 0,
