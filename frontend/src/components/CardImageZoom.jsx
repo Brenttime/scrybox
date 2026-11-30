@@ -14,7 +14,10 @@ import { useT } from '../utils/i18n';
 // stopPropagation on every click: both callers sit inside an overlay whose own
 // click handler dismisses the popup, so without it, closing the zoom would
 // dismiss the popup underneath as well.
-export default function CardImageZoom({ card, onClose }) {
+//
+// `onPrintings` (card details only) swaps the Share pill for Printings, so a
+// copy's printing can be changed from the enlarged card too.
+export default function CardImageZoom({ card, onClose, onPrintings = null }) {
   const { t } = useT();
   const wrapRef = useRef(null);
 
@@ -69,7 +72,7 @@ export default function CardImageZoom({ card, onClose }) {
           filter: 'drop-shadow(0 20px 60px rgba(0,0,0,0.8))'
         }}
       />
-      <CardImageActions card={card} getSrc={() => wrapRef.current?.querySelector('img')?.currentSrc} />
+      <CardImageActions card={card} share={!onPrintings} onPrintings={onPrintings} getSrc={() => wrapRef.current?.querySelector('img')?.currentSrc} />
       </div>
     </div>
   );
