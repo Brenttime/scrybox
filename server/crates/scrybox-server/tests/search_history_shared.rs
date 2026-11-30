@@ -11,10 +11,6 @@
 //! key order / proxy-rarity / stats fold / qs quirks on a deterministic
 //! fixture.
 
-#![expect(
-    clippy::unwrap_used,
-    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
-)]
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -39,19 +35,44 @@ use serde_json::json;
 use serde_json::Value;
 use tower::ServiceExt;
 
+/// A failed `Result` here means the harness built a broken fixture — the
+/// same programmer error `unwrap()` reports. Panicking aborts the running
+/// test; no production path ever reaches these helpers.
+#[track_caller]
+fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
+    result.expect("search-history fixture")
+}
+
+/// An absent `Option` here means the harness asserted against a shape it
+/// just asked the server to produce — the same programmer error `unwrap()`.
+#[track_caller]
+fn given<T>(option: Option<T>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness asserting against a shape it just asked the server to produce.
+    option.expect("search-history expectation")
+}
+
+/// The `ETag` header as an owned String (route bodies are ASCII JSON).
+#[track_caller]
+fn etag_header(headers: &HeaderMap) -> String {
+    fixture(headers.get(header::ETAG).map(|value| fixture(value.to_str()))).to_string()
+}
+
 async fn spawn_fake_node() -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
-        let body = axum::body::to_bytes(body, usize::MAX).await.expect("response body collects");
+        let body = fixture(axum::body::to_bytes(body, usize::MAX).await);
         let mut out = HeaderMap::new();
         out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
-        let path_and_query = parts.uri.path_and_query().expect("test request has path_and_query");
+        let path_and_query = given(parts.uri.path_and_query()).as_str().to_string();
         (
             StatusCode::OK,
             out,
             axum::Json(json!({
                 "method": parts.method.as_str(),
-                "pq": path_and_query.as_str(),
+                "pq": path_and_query,
                 "body": String::from_utf8_lossy(&body),
             })),
         )
@@ -59,17 +80,17 @@ async fn spawn_fake_node() -> SocketAddr {
     });
     let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("ephemeral loopback bind");
-    let addr = l.local_addr().expect("listener has a local addr");
-    tokio::spawn(async move { axum::serve(l, r).await.expect("mock server serves") });
+    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
+    let addr = fixture(l.local_addr());
+    tokio::spawn(async move { fixture(axum::serve(l, r).await) });
     addr
 }
 
 fn seeded_db(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);
-    let conn = Connection::open(&path).expect("test db opens");
-    conn.execute_batch(include_str!("schema_fixture.sql")).expect("test SQL runs");
-    conn.execute_batch(
+    let conn = fixture(Connection::open(&path));
+    fixture(conn.execute_batch(include_str!("schema_fixture.sql")));
+    fixture(conn.execute_batch(
         "CREATE TABLE search_history (
             user_id INTEGER PRIMARY KEY,
             data BLOB NOT NULL,
@@ -93,14 +114,13 @@ fn seeded_db(dir: &Path, name: &str) -> PathBuf {
          INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
          INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);
          INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0);",
-    )
-    .expect("test SQL runs");
+    ));
     path
 }
 
 fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().expect("static test addr parses"),
+        bind: fixture("127.0.0.1:0".parse()),
         node_upstream: upstream.to_string(),
         static_dir: None,
         rust_routes: routes.iter().copied().map(str::to_string).collect::<BTreeSet<_>>(),
@@ -115,16 +135,16 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)],
     for &(name, value) in headers {
         rb = rb.header(name, value);
     }
-    let req = rb.body(Body::from(body.unwrap_or("").to_string())).expect("test request builds");
-    let resp = r.clone().oneshot(req).await.expect("router answers");
+    let req = fixture(rb.body(Body::from(body.unwrap_or("").to_string())));
+    let resp = fixture(r.clone().oneshot(req).await);
     let status = resp.status();
     let resp_headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("response body collects").to_vec();
+    let bytes = fixture(axum::body::to_bytes(resp.into_body(), usize::MAX).await).to_vec();
     (status, resp_headers, bytes)
 }
 
 fn json_body(b: &[u8]) -> Value {
-    serde_json::from_slice(b).expect("body is valid JSON")
+    fixture(serde_json::from_slice(b))
 }
 
 const AUTH: [(&str, &str); 1] = [("authorization", "Bearer sess-1")];
@@ -139,7 +159,9 @@ fn raw_inflate(blob: &[u8]) -> String {
     let mut pos = 0usize;
     loop {
         let (in0, out0) = (d.total_in() as usize, d.total_out() as usize);
-        let status = d.decompress(&blob[pos..], &mut buf, FlushDecompress::Finish).expect("decompress progresses");
+        // INFALLIBLE: the blob was produced by flate2's deflate encoder in
+        // the same process; a stalled/corrupt stream is a harness contract break.
+        let status = fixture(d.decompress(&blob[pos..], &mut buf, FlushDecompress::Finish));
         let (in1, out1) = (d.total_in() as usize, d.total_out() as usize);
         out.extend_from_slice(&buf[..out1 - out0]);
         pos += in1 - in0;
@@ -148,26 +170,28 @@ fn raw_inflate(blob: &[u8]) -> String {
         }
         assert!(!(in1 == in0 && out1 == out0), "stalled");
     }
-    String::from_utf8(out).expect("body is UTF-8")
+    // The route bodies are ASCII JSON; decode failure is a harness
+    // contract break surfaced as a red test (no production path reaches this).
+    fixture(String::from_utf8(out))
 }
 
 #[tokio::test]
 async fn kill_switch_proxies_everything_untouched() {
-    let dir = tempfile::tempdir().expect("tempdir sandbox");
+    let dir = fixture(tempfile::tempdir());
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_db(dir.path(), "ks.db"), &[], &format!("http://{upstream}"));
     let (status, headers, body) = request(&r, "GET", "/api/search-history", &AUTH, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get("x-node").expect("header present"), "1");
+    assert_eq!(fixture(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
     assert_eq!(json_body(&body)["pq"], "/api/search-history");
     let (status, headers, _) = request(&r, "GET", "/api/shared/tok-public", &[], None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get("x-node").expect("header present"), "1");
+    assert_eq!(fixture(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
 }
 
 #[tokio::test]
 async fn auth_gate_and_parse_order() {
-    let dir = tempfile::tempdir().expect("tempdir sandbox");
+    let dir = fixture(tempfile::tempdir());
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_db(dir.path(), "auth.db"), &["search_history"], &format!("http://{upstream}"));
 
@@ -197,20 +221,18 @@ async fn auth_gate_and_parse_order() {
     // Trailing slash is NOT owned -> proxied (Express loose-match policy).
     let (status, headers, _) = request(&r, "GET", "/api/search-history/", &AUTH, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get("x-node").expect("header present"), "1");
+    assert_eq!(fixture(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
 
     // PUT is not routed -> proxied.
     let (_status, headers, _) = request(&r, "PUT", "/api/search-history", &AUTH, None).await;
-    assert_eq!(headers.get("x-node").expect("header present"), "1");
+    assert_eq!(fixture(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
 }
 
 /// The persisted blob must be raw deflate (no zlib header) holding the
 /// [[q, at]] JSON, decodable independently — Node's inflateRaw twin.
 fn assert_persisted_blob_is_raw_deflate(db: &Path) {
-    let conn = Connection::open(db).expect("test db opens");
-    let blob: Vec<u8> = conn
-        .query_row("SELECT data FROM search_history WHERE user_id = 1", [], |row| row.get(0))
-        .expect("test query runs");
+    let conn = fixture(Connection::open(db));
+    let blob: Vec<u8> = fixture(conn.query_row("SELECT data FROM search_history WHERE user_id = 1", [], |row| row.get(0)));
     assert_ne!(blob[0], 0x78, "zlib header on a deflateRaw blob");
     assert_eq!(raw_inflate(&blob), r#"[["emoji 🧪",1760000002],["spaced",1760000001],["delta force",1760000000]]"#);
 }
@@ -222,12 +244,12 @@ async fn assert_get_mirrors_post_with_etag_replay(r: &Router) {
     let (status, headers, body) = request(r, "GET", "/api/search-history", &AUTH, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(String::from_utf8_lossy(&body), r#"[{"q":"emoji 🧪","at":1760000002000},{"q":"spaced","at":1760000001000},{"q":"delta force","at":1760000000000}]"#);
-    let tag = headers.get(header::ETAG).expect("header present").clone();
+    let tag = etag_header(&headers);
     let (status, _, body) = request(
         r,
         "GET",
         "/api/search-history",
-        &[("authorization", "Bearer sess-1"), ("if-none-match", tag.to_str().expect("header value is ASCII"))],
+        &[("authorization", "Bearer sess-1"), ("if-none-match", tag.as_str())],
         None,
     )
     .await;
@@ -239,7 +261,7 @@ async fn assert_get_mirrors_post_with_etag_replay(r: &Router) {
         "/api/search-history",
         &[
             ("authorization", "Bearer sess-1"),
-            ("if-none-match", tag.to_str().expect("header value is ASCII")),
+            ("if-none-match", tag.as_str()),
             ("cache-control", "no-cache, must-revalidate"),
         ],
         None,
@@ -253,7 +275,7 @@ async fn assert_get_mirrors_post_with_etag_replay(r: &Router) {
 async fn assert_delete_then_clear(r: &Router) {
     let (status, _, body) = request(r, "DELETE", "/api/search-history", &JSON_CT, Some("{\"q\":\"spaced\"}")).await;
     assert_eq!(status, StatusCode::OK);
-    let remaining: Vec<Value> = serde_json::from_slice(&body).expect("body is valid JSON");
+    let remaining: Vec<Value> = fixture(serde_json::from_slice(&body));
     assert_eq!(remaining.iter().filter(|entry| entry["q"] == "spaced").count(), 0);
     assert_eq!(remaining.len(), 2);
     let (status, _, body) = request(r, "DELETE", "/api/search-history", &JSON_CT, Some("{}")).await;
@@ -266,7 +288,7 @@ async fn assert_delete_then_clear(r: &Router) {
 
 #[tokio::test]
 async fn post_merge_persists_and_replays_via_get() {
-    let dir = tempfile::tempdir().expect("tempdir sandbox");
+    let dir = fixture(tempfile::tempdir());
     let upstream = spawn_fake_node().await;
     let db = seeded_db(dir.path(), "post.db");
     let r = router_for(db.clone(), &["search_history"], &format!("http://{upstream}"));
@@ -289,7 +311,7 @@ async fn post_merge_persists_and_replays_via_get() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(String::from_utf8_lossy(&body), r#"[{"q":"emoji 🧪","at":1760000002000},{"q":"spaced","at":1760000001000},{"q":"delta force","at":1760000000000}]"#);
     // Express default body ETag on the write response.
-    assert_eq!(headers.get(header::ETAG).expect("header present").to_str().expect("header value is ASCII"), body_etag(&body));
+    assert_eq!(etag_header(&headers), body_etag(&body));
 
     assert_persisted_blob_is_raw_deflate(&db);
     assert_get_mirrors_post_with_etag_replay(&r).await;
@@ -298,7 +320,7 @@ async fn post_merge_persists_and_replays_via_get() {
     // newer at; sort stays descending).
     let (status, _, body) = request(&r, "POST", "/api/search-history", &JSON_CT, Some("{\"q\":\" delta force \"}")).await;
     assert_eq!(status, StatusCode::OK);
-    let merged: Vec<Value> = serde_json::from_slice(&body).expect("body is valid JSON");
+    let merged: Vec<Value> = fixture(serde_json::from_slice(&body));
     assert_eq!(merged[0]["q"], "delta force"); // moved to top (at = now)
     assert_eq!(merged.len(), 3);
 
@@ -310,7 +332,7 @@ async fn post_merge_persists_and_replays_via_get() {
 fn assert_public_collection_shape(v: &Value) {
     // Key order on a formatted row: SELECT order, base_rarity appended at
     // apply time, color_identity last; price_trend overwritten in place.
-    let keys: Vec<&String> = v["collection"][0].as_object().expect("json field is an object").keys().collect();
+    let keys: Vec<&String> = given(v["collection"][0].as_object()).keys().collect();
     assert_eq!(keys, vec![
             "entry_id", "card_id", "quantity", "condition", "printing", "language", "added_at",
             "is_trade", "is_proxy", "name", "printed_name", "supertype", "subtypes", "types",
@@ -356,9 +378,8 @@ fn assert_public_stats_shape(v: &Value) {
 async fn assert_etag_replay_matrix(r: &Router) {
     let (status, headers, _) = request(r, "GET", "/api/shared/tok-empty", &[], None).await;
     assert_eq!(status, StatusCode::OK);
-    let tag = headers.get(header::ETAG).expect("header present").clone();
-    let tag_str = tag.to_str().expect("header value is ASCII");
-    let (status, _, body) = request(r, "GET", "/api/shared/tok-empty", &[("if-none-match", tag_str)], None).await;
+    let tag_str = etag_header(&headers);
+    let (status, _, body) = request(r, "GET", "/api/shared/tok-empty", &[("if-none-match", tag_str.as_str())], None).await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);
     assert_eq!(body.len(), 0);
     // no-cache on the request kills the 304 (npm-fresh parity, live-pinned).
@@ -366,7 +387,7 @@ async fn assert_etag_replay_matrix(r: &Router) {
         r,
         "GET",
         "/api/shared/tok-empty",
-        &[("if-none-match", tag_str), ("cache-control", "NO-CACHE")],
+        &[("if-none-match", tag_str.as_str()), ("cache-control", "NO-CACHE")],
         None,
     )
     .await;
@@ -377,7 +398,7 @@ async fn assert_etag_replay_matrix(r: &Router) {
         r,
         "GET",
         "/api/shared/tok-empty",
-        &[("if-none-match", tag_str), ("cache-control", "no-store")],
+        &[("if-none-match", tag_str.as_str()), ("cache-control", "no-store")],
         None,
     )
     .await;
@@ -386,7 +407,7 @@ async fn assert_etag_replay_matrix(r: &Router) {
         r,
         "GET",
         "/api/shared/tok-empty",
-        &[("if-none-match", tag_str), ("cache-control", "no-cache")],
+        &[("if-none-match", tag_str.as_str()), ("cache-control", "no-cache")],
         None,
     )
     .await;
@@ -395,7 +416,7 @@ async fn assert_etag_replay_matrix(r: &Router) {
 
 #[tokio::test]
 async fn shared_public_read() {
-    let dir = tempfile::tempdir().expect("tempdir sandbox");
+    let dir = fixture(tempfile::tempdir());
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_db(dir.path(), "sh.db"), &["shared"], &format!("http://{upstream}"));
 
@@ -408,7 +429,7 @@ async fn shared_public_read() {
 
     let (status, headers, body) = request(&r, "GET", "/api/shared/tok-public", &[], None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get(header::ETAG).expect("header present").to_str().expect("header value is ASCII"), body_etag(&body));
+    assert_eq!(etag_header(&headers), body_etag(&body));
     let payload = json_body(&body);
     assert_eq!(payload["owner"], "u1");
 
@@ -419,13 +440,13 @@ async fn shared_public_read() {
     let (status, _, body) = request(&r, "GET", "/api/shared/tok-public?list=trade", &[], None).await;
     assert_eq!(status, StatusCode::OK);
     let trade_view = json_body(&body);
-    assert_eq!(trade_view["collection"].as_array().expect("json field is an array").len(), 1);
+    assert_eq!(given(trade_view["collection"].as_array()).len(), 1);
     assert_eq!(trade_view["collection"][0]["card_id"], "c-norm");
     assert_eq!(trade_view["stats"]["summary"]["totalCards"], 1);
 
     // Repeated list= is an ARRAY in qs -> collection branch.
     let (_status, _, body) = request(&r, "GET", "/api/shared/tok-public?list=trade&list=trade", &[], None).await;
-    assert_eq!(json_body(&body)["collection"].as_array().expect("json field is an array").len(), 4);
+    assert_eq!(given(json_body(&body)["collection"].as_array()).len(), 4);
 
     // Percent-decoded token miss -> 404; invalid escape -> routing throw 500.
     let (status, _, _) = request(&r, "GET", "/api/shared/abc%2Fdef", &[], None).await;
@@ -441,7 +462,7 @@ async fn shared_public_read() {
 
     // HEAD and other methods are not owned -> proxied untouched.
     let (status, headers, _) = request(&r, "HEAD", "/api/shared/tok-public", &[], None).await;
-    assert_eq!(headers.get("x-node").expect("header present"), "1");
+    assert_eq!(fixture(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
     assert_eq!(status, StatusCode::OK);
 
     assert_etag_replay_matrix(&r).await;
@@ -449,12 +470,12 @@ async fn shared_public_read() {
 
 #[tokio::test]
 async fn shared_bad_array_column_is_500_with_route_body() {
-    let dir = tempfile::tempdir().expect("tempdir sandbox");
+    let dir = fixture(tempfile::tempdir());
     let upstream = spawn_fake_node().await;
     let db = seeded_db(dir.path(), "sh500.db");
     {
-        let conn = Connection::open(&db).expect("test db opens");
-        conn.execute("UPDATE card_cache SET types = 'oops' WHERE id = 'c-null'", []).expect("test SQL runs");
+        let conn = fixture(Connection::open(&db));
+        fixture(conn.execute("UPDATE card_cache SET types = 'oops' WHERE id = 'c-null'", []));
     }
     let r = router_for(db, &["shared"], &format!("http://{upstream}"));
     let (status, _, body) = request(&r, "GET", "/api/shared/tok-public", &[], None).await;
@@ -464,7 +485,7 @@ async fn shared_bad_array_column_is_500_with_route_body() {
 
 #[tokio::test]
 async fn oversized_body_answers_the_413_shape() {
-    let dir = tempfile::tempdir().expect("tempdir sandbox");
+    let dir = fixture(tempfile::tempdir());
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_db(dir.path(), "big.db"), &["search_history"], &format!("http://{upstream}"));
     let big = format!("{{\"q\":\"{}\"}}", "x".repeat(1024 * 1024 + 16));
@@ -491,7 +512,7 @@ struct ParkedRun {
 async fn run_parked_post(run: ParkedRun) {
     let ParkedRun { db_path, pool, release_rx, tx } = run;
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().expect("static test addr parses"),
+        bind: fixture("127.0.0.1:0".parse()),
         node_upstream: "http://127.0.0.1:9".to_string(),
         static_dir: None,
         rust_routes: ["search_history".to_string()].into_iter().collect(),
@@ -508,7 +529,7 @@ async fn run_parked_post(run: ParkedRun) {
     {
         let pool_for_holder = Arc::clone(&pool);
         tokio::spawn(async move {
-            let held = pool_for_holder.get().expect("pool checkout succeeds");
+            let held = fixture(pool_for_holder.get());
             held_tx.send(()).ok();
             // The parent releases after its 300 ms timer; the sender stays
             // alive until then, so this await only ends when the slot frees.
@@ -516,18 +537,19 @@ async fn run_parked_post(run: ParkedRun) {
             drop(held);
         });
     }
-    held_rx.await.expect("slot holder announced itself");
+    fixture(held_rx.await);
 
-    let req = Request::builder()
-        .method("POST")
-        .uri("/api/search-history")
-        .header("authorization", "Bearer sess-1")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"q":"park probe"}"#))
-        .expect("test request builds");
-    let resp = r.oneshot(req).await.expect("router answers");
+    let req = fixture(
+        Request::builder()
+            .method("POST")
+            .uri("/api/search-history")
+            .header("authorization", "Bearer sess-1")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"q":"park probe"}"#)),
+    );
+    let resp = fixture(r.oneshot(req).await);
     let status = resp.status().as_u16();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("response body collects").to_vec();
+    let bytes = fixture(axum::body::to_bytes(resp.into_body(), usize::MAX).await).to_vec();
     tx.send((status, bytes)).ok();
 }
 
@@ -549,15 +571,14 @@ async fn run_parked_post(run: ParkedRun) {
 /// runtime worker, so the release fires and the request answers.
 #[test]
 fn post_search_history_does_not_park_the_runtime_worker_at_the_live_cap() {
-    let dir = tempfile::tempdir().expect("tempdir sandbox");
+    let dir = fixture(tempfile::tempdir());
     let db_path = seeded_db(dir.path(), "park.db");
-    let pool = Arc::new(
+    let pool = Arc::new(fixture(
         scrybox_server::db::DbPool::open_with(
             &db_path,
             scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
-        )
-        .expect("pool with live cap opens"),
-    );
+        ),
+    ));
 
     let (tx, rx) = mpsc::channel::<(u16, Vec<u8>)>();
     // oneshot (not Notify): notify_waiters() stores no permit — a held task
@@ -568,7 +589,7 @@ fn post_search_history_does_not_park_the_runtime_worker_at_the_live_cap() {
     let db_for_rt = db_path;
 
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime builds");
+        let rt = fixture(tokio::runtime::Builder::new_current_thread().enable_all().build());
         rt.block_on(run_parked_post(ParkedRun {
             db_path: db_for_rt,
             pool: pool_for_rt,
@@ -583,9 +604,9 @@ fn post_search_history_does_not_park_the_runtime_worker_at_the_live_cap() {
     std::thread::sleep(std::time::Duration::from_millis(300));
     release_tx.send(()).ok();
 
-    let (status, body) = rx
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("POST /api/search-history never completed: the handler parked the runtime worker on the DbPool live cap (synchronous pool.get()/authenticate inline on the worker)");
+    // INFALLIBLE: a timeout here means the handler parked the worker on
+    // the live cap — the exact regression this pin kills (red test, no prod).
+    let (status, body) = fixture(rx.recv_timeout(std::time::Duration::from_secs(10)));
     assert_eq!(status, 200);
     let payload = json_body(&body);
     assert_eq!(payload.as_array().map(Vec::len), Some(1), "response must be the merged history array: {payload}");
