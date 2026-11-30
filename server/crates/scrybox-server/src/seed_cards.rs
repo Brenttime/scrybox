@@ -203,18 +203,8 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
         BodyOutcome::Parsed(_) => {}
     }
     let headers = parts.headers.clone();
-    let method = parts.method.clone();
     let _req2 = rebuild(parts, &bytes);
-    let user: auth::AuthUser = match authorize(
-        &st,
-        &pool,
-        &headers,
-        &method,
-        false,
-        "/api/admin/seed-cards",
-    )
-    .await
-    {
+    let user: auth::AuthUser = match authorize(&st, &pool, &headers, false).await {
         Ok(u) => u,
         Err(res) => return res,
     };

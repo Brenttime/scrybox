@@ -24,7 +24,7 @@ use crate::AppState;
 
 use super::catalog::{is_built, load_all};
 use super::engine::node_base64_decode;
-use super::match_pipeline::{match_scan, parse_set_list};
+use super::match_pipeline::{match_scan, parse_set_list, ScanJob as MatchJob};
 use super::TOP_K;
 
 /// `searchLimiter` cap: 300 requests per client IP per window. The 429
@@ -428,7 +428,15 @@ async fn run_match_scan(
     let cropped = job.cropped;
     let pool2 = Arc::clone(pool);
     let task = tokio::task::spawn_blocking(move || {
-        match_scan(&buf, "mtg", TOP_K, &sets, Some(&lang), cropped, &pool2)
+        match_scan(&MatchJob {
+            buf: &buf,
+            game: "mtg",
+            top_k: TOP_K,
+            sets: &sets,
+            lang: Some(&lang),
+            crop: cropped.into(),
+            pool: &pool2,
+        })
     });
     // Node's catch prints the message and answers the same 500 either way.
     let value = match task.await {

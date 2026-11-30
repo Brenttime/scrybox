@@ -54,8 +54,9 @@ fn shared<T>(mutex: &std::sync::Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[path = "./auth_common.rs"]
+#[expect(dead_code, reason = "shared #[path] helper module; this test binary uses only a subset of its helpers")]
 mod auth_common;
-use auth_common::{bearer, json_ct, merge, request};
+use auth_common::{TestRequest, bearer, json_ct, merge, request};
 
 #[path = "mock_scryfall.rs"]
 mod mock_scryfall;
@@ -145,7 +146,7 @@ fn admin() -> Vec<(&'static str, String)> {
 }
 
 async fn post(fix: &Fix, headers: Vec<(&'static str, String)>, body: Option<&str>) -> (StatusCode, HeaderMap, String) {
-    request(&fix.router, peer_n(11), "POST", PATH, &merge(&headers, &json_ct()), body.map(str::to_string)).await
+    request(&fix.router, TestRequest { peer: peer_n(11), method: "POST", uri: PATH, headers: &merge(&headers, &json_ct()), body: body.map(str::to_string) }).await
 }
 
 fn peer_n(n: u64) -> SocketAddr {
@@ -170,11 +171,11 @@ fn search_body() -> Value {
 #[tokio::test]
 async fn malformed_and_oversize_answer_before_auth() {
     let fix = build().await;
-    let (s, _, b) = request(&fix.router, peer_n(21), "POST", PATH, &json_ct(), Some("notjson".to_string())).await;
+    let (s, _, b) = request(&fix.router, TestRequest { peer: peer_n(21), method: "POST", uri: PATH, headers: &json_ct(), body: Some("notjson".to_string()) }).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(b, "{\"error\":\"Internal server error\"}");
     let huge = format!("{{\"x\":\"{}\"}}", "a".repeat(1024 * 1024));
-    let (s, _, b) = request(&fix.router, peer_n(22), "POST", PATH, &json_ct(), Some(huge)).await;
+    let (s, _, b) = request(&fix.router, TestRequest { peer: peer_n(22), method: "POST", uri: PATH, headers: &json_ct(), body: Some(huge) }).await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(b, "{\"error\":\"Upload too large. Try exporting/importing in smaller batches.\"}");
     // The mock was never touched: both answers precede the handler AND Scryfall.
@@ -184,7 +185,7 @@ async fn malformed_and_oversize_answer_before_auth() {
 #[tokio::test]
 async fn auth_and_admin_gates() {
     let fix = build().await;
-    let (s, _, b) = request(&fix.router, peer_n(31), "POST", PATH, &json_ct(), Some("{}".to_string())).await;
+    let (s, _, b) = request(&fix.router, TestRequest { peer: peer_n(31), method: "POST", uri: PATH, headers: &json_ct(), body: Some("{}".to_string()) }).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(b, "{\"error\":\"Access denied. No token provided.\"}");
     // Member session: requireAdmin twin.
@@ -201,7 +202,7 @@ async fn auth_and_admin_gates() {
 #[tokio::test]
 async fn non_post_rides_the_proxy() {
     let fix = build().await;
-    let (s, h, _) = request(&fix.router, peer_n(41), "GET", PATH, &bearer(ADMIN_TOK), None).await;
+    let (s, h, _) = request(&fix.router, TestRequest { peer: peer_n(41), method: "GET", uri: PATH, headers: &bearer(ADMIN_TOK), body: None }).await;
     assert_eq!(s, StatusCode::OK); // fake node echoes 200
     assert_eq!(given(h.get("x-node").map(|v| fixture(v.to_str()))), "1");
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 0);
@@ -409,14 +410,7 @@ async fn body_is_ignored_but_must_parse() {
     let (s, _, _) = post(&fix, admin(), Some("[1,2,3]")).await;
     assert_eq!(s, StatusCode::OK);
     // text/plain skips body-parser's typeIs (req.body undefined, unused) → 200.
-    let (s, _, _) = request(
-        &fix.router,
-        peer_n(51),
-        "POST",
-        PATH,
-        &merge(&admin(), &[("content-type", "text/plain".into())]),
-        Some("nonsense".to_string()),
-    )
+    let (s, _, _) = request(&fix.router, TestRequest { peer: peer_n(51), method: "POST", uri: PATH, headers: &merge(&admin(), &[("content-type", "text/plain".into())]), body: Some("nonsense".to_string()) })
     .await;
     assert_eq!(s, StatusCode::OK);
 }

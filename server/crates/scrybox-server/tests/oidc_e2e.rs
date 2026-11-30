@@ -26,8 +26,9 @@ use serde_json::{json, Value};
 use scrybox_server::auth_support::{b64url, b64url_decode, hmac_sha256, sha256};
 
 #[path = "./auth_common.rs"]
+#[expect(dead_code, reason = "shared #[path] helper module; this test binary uses only a subset of its helpers")]
 mod auth_common;
-use auth_common::{build_router, peer, request};
+use auth_common::{TestRequest, build_router, peer, request};
 
 const SECRET: &str = "e2e-state-secret";
 const CLIENT_ID: &str = "cid";
@@ -196,7 +197,7 @@ async fn start_flow(
         ("x-forwarded-proto", "http".to_string()),
         ("x-forwarded-host", "app.example".to_string()),
     ];
-    let (status, hdrs, _) = request(r, peer(), "GET", "/api/auth/oidc/login", &headers, None).await;
+    let (status, hdrs, _) = request(r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/oidc/login", headers: &headers, body: None }).await;
     assert_eq!(status, StatusCode::FOUND, "login must redirect to the IdP");
     let loc = hdrs["location"].to_str().unwrap().to_string();
     let (base, q) = loc.split_once('?').unwrap();
@@ -239,7 +240,7 @@ async fn start_flow(
 // GET /api/auth/oidc/callback and hand back (status, Location) — every
 // ladder branch ends in a redirect the assertions read.
 async fn callback(r: &Router, path_and_query: &str) -> (StatusCode, String) {
-    let (status, hdrs, _) = request(r, peer(), "GET", path_and_query, &[], None).await;
+    let (status, hdrs, _) = request(r, TestRequest { peer: peer(), method: "GET", uri: path_and_query, headers: &[], body: None }).await;
     (status, hdrs["location"].to_str().unwrap().to_string())
 }
 
@@ -333,7 +334,7 @@ async fn first_user_bootstraps_admin(cfg: &Arc<Mutex<IdpCfg>>) {
     assert_eq!(row.3, 0, "bootstrap admin must start with share disabled, got {}", row.3);
     // the issued token authenticates /me
     let (status, _, body) =
-        request(&r, peer(), "GET", "/api/auth/me", &auth_common::bearer(&token), None).await;
+        request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &auth_common::bearer(&token), body: None }).await;
     assert_eq!(status, StatusCode::OK, "issued token must authenticate /me, body {body}");
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["user"]["username"], "admin", "me must report the bootstrap admin, body {body}");
 }
@@ -469,13 +470,13 @@ async fn rate_limiter_covers_oidc_routes() {
     let (rl, _rp) = build_router(&["auth"]);
     for i in 1..=20usize {
         let (status, hdrs, _) =
-            request(&rl, peer(), "GET", "/api/auth/oidc/login", &[], None).await;
+            request(&rl, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/oidc/login", headers: &[], body: None }).await;
         assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "hit {i} must pass");
         assert_eq!(hdrs["ratelimit-limit"], "20", "hit {i} must report the 20/15min bucket size");
         assert_eq!(hdrs["ratelimit-remaining"], (20 - i).to_string(), "hit {i} must decrement the remaining quota");
     }
     let (status, hdrs, body) =
-        request(&rl, peer(), "GET", "/api/auth/oidc/login", &[], None).await;
+        request(&rl, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/oidc/login", headers: &[], body: None }).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "body {body}");
     assert_eq!(hdrs["ratelimit-limit"], "20", "the 429 must still report the bucket size");
     assert_eq!(body, "{\"error\":\"Too many attempts. Please try again later.\"}", "the 429 body must match the Node limiter message");

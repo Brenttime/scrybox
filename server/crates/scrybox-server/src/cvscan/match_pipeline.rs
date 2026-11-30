@@ -332,16 +332,15 @@ struct ScanOutcome<'a> {
 
 /// Everything one scan-match run reads: the encoded image bytes, the
 /// game/catalog selectors, the crop source, and the pool the set scoping
-/// joins against. The pipeline works on this struct; [`match_scan`] is only
-/// the positional compatibility shim for callers outside this module.
-pub(super) struct ScanJob<'a> {
-    pub(super) buf: &'a [u8],
-    pub(super) game: &'a str,
-    pub(super) top_k: usize,
-    pub(super) sets: &'a [String],
-    pub(super) lang: Option<&'a str>,
-    pub(super) crop: CropMode,
-    pub(super) pool: &'a crate::db::DbPool,
+/// joins against. Callers build one and hand it to [`match_scan`].
+pub struct ScanJob<'a> {
+    pub buf: &'a [u8],
+    pub game: &'a str,
+    pub top_k: usize,
+    pub sets: &'a [String],
+    pub lang: Option<&'a str>,
+    pub crop: CropMode,
+    pub pool: &'a crate::db::DbPool,
 }
 
 /// Full pipeline; returns the res.json body (pre-hydration) in Node's key order.
@@ -383,23 +382,13 @@ pub(super) fn run_scan_job(job: &ScanJob<'_>) -> Result<Value, MatchError> {
     Ok(build_reply(job.game, candidates, crop_jpeg, &scope, &outcome))
 }
 
-/// Node-parity positional entry point: the scan-match route and the
-/// `scanmatch` example call it positionally and live outside this lane, so
-/// their call sites cannot move to [`ScanJob`] from here. New callers should
-/// build a [`ScanJob`] and call [`run_scan_job`]; the `cropped` boolean
-/// converts to [`CropMode`] at this boundary and the pipeline only ever
-/// branches on the enum.
-#[expect(clippy::too_many_arguments, reason = "thin positional shim forwarding each argument to ScanJob; the out-of-lane callers (cvscan/route.rs, examples/scanmatch.rs) cannot be migrated from this lane")]
-pub fn match_scan(
-    buf: &[u8],
-    game: &str,
-    top_k: usize,
-    sets: &[String],
-    lang: Option<&str>,
-    cropped: impl Into<CropMode>,
-    pool: &crate::db::DbPool,
-) -> Result<Value, MatchError> {
-    run_scan_job(&ScanJob { buf, game, top_k, sets, lang, crop: cropped.into(), pool })
+/// Public scan-match entry point: runs the full pipeline for one [`ScanJob`].
+///
+/// # Errors
+/// [`MatchError`] on an undecodable image, an ONNX run failure or a broken
+/// catalog (the route maps every variant to its single 500).
+pub fn match_scan(job: &ScanJob<'_>) -> Result<Value, MatchError> {
+    run_scan_job(job)
 }
 
 /// Set scoping is a per-catalog FILTER (drop catalogs with no rows in scope;

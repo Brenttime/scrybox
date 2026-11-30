@@ -651,7 +651,8 @@ enum SetOutcome {
 /// the rows (and clear any recorded gap) or record the gap — the per-set
 /// try/catch of catalog.js `cachePhase`.
 async fn cache_one_set(db: &Path, ctx: &JobCtx, set: &str, ex: Exclusions) -> SetOutcome {
-    match crate::card_sets::fetch_set_cards(&ctx.scry, &ctx.memo, set, &ctx.lang, &ctx.langs, ex).await {
+    let req = crate::card_sets::SetFetchRequest { set, lang_display: &ctx.lang, langs: &ctx.langs, exclusions: ex };
+    match crate::card_sets::fetch_set_cards(&ctx.scry, &ctx.memo, req).await {
         Ok((fetched, code)) => {
             if let Some(conn) = open_build_conn(db) {
                 crate::card_sets::cache_set_rows(&conn, &fetched, &code);

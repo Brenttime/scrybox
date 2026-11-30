@@ -76,7 +76,7 @@ pub use engine::{
 };
 pub(crate) use engine::{build_milo_session, embed_raw};
 pub use image_twin::{decode_rgb, resize_fill, resize_lanczos3, resize_width, RawRgb};
-pub use match_pipeline::{match_scan, score_cards, CropMode, MatchError, MatchReq};
+pub use match_pipeline::{match_scan, score_cards, CropMode, MatchError, MatchReq, ScanJob};
 pub use route::{handle_scan_match, spawn_warm, warm_requested};
 pub(crate) use route::{fetch_card_by_id, now_ms, search_limiter};
 

@@ -261,8 +261,8 @@ async fn run_consumer_checks(diffs: &mut Vec<String>, queries: &[String], live: 
         }
     }
     for name in ["Lightning Bolt", "Shalai, Voice of Plenty", "Fire // Ice", "Black Lotus", "Opt", "Llanowar Elves", "Sol Ring", "Nonexistent Cardname Zz"] {
-        let a = scrybox_server::sidecar::walk_name(&st_in, lsf::INPROC_BASE, name, "English", 0, 200).await.ok().map(|o| (o.cards, o.total, o.source));
-        let b = scrybox_server::sidecar::walk_name(&st_live, live, name, "English", 0, 200).await.ok().map(|o| (o.cards, o.total, o.source));
+        let a = scrybox_server::sidecar::walk_name(&st_in, &scrybox_server::sidecar::NameWalkRequest { base: lsf::INPROC_BASE, clean_name: name, lang_name: "English", offset: 0, limit: 200 }).await.ok().map(|o| (o.cards, o.total, o.source));
+        let b = scrybox_server::sidecar::walk_name(&st_live, &scrybox_server::sidecar::NameWalkRequest { base: live, clean_name: name, lang_name: "English", offset: 0, limit: 200 }).await.ok().map(|o| (o.cards, o.total, o.source));
         consumer_checks += 1;
         if a != b {
             diffs.push(format!("walk_name {name:?} differs"));

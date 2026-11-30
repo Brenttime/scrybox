@@ -851,11 +851,23 @@ pub(crate) async fn walk_collection_names(st: &crate::AppState, spec: &NamesWalk
     run_names_walk(st, spec).await
 }
 
+/// What [`walk_name`] walks: the sidecar base URL, the cleaned card name,
+/// the display language, and Node's `fetchWindow` offset/limit.
+#[derive(Clone, Copy)]
+pub struct NameWalkRequest<'a> {
+    pub base: &'a str,
+    pub clean_name: &'a str,
+    pub lang_name: &'a str,
+    pub offset: i64,
+    pub limit: i64,
+}
+
 /// The field-filter walk for the name-only branch:
 /// `exact = []` (no number ⇒ specificQuery null), broad query, first-word
 /// fallback, dedup-by-id merge, printed-number stable sort. Empty merge →
 /// Node's `[] + X-Source: cache` with the broad query's total.
-pub async fn walk_name(st: &crate::AppState, base: &str, clean_name: &str, lang_name: &str, offset: i64, limit: i64) -> Result<WalkOutcome, WalkFailed> {
+pub async fn walk_name(st: &crate::AppState, req: &NameWalkRequest<'_>) -> Result<WalkOutcome, WalkFailed> {
+    let NameWalkRequest { base, clean_name, lang_name, offset, limit } = *req;
     let broad_query = format!("{clean_name}{PRINTS}");
     let fw = first_word(clean_name);
     let fallback_query =

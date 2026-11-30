@@ -199,7 +199,16 @@ async fn green_arm_scry_and_walk_answer_inprocess(state: &AppState) {
     assert!(search["total_cards"].as_u64().unwrap() >= 1, "{search}");
     assert!(search["data"].as_array().unwrap().iter().any(|card| card["name"] == "Lightning Bolt"), "expected search['data'].as_array().unwrap().iter().any(|card| card['name'] == 'Lightning Bolt')");
 
-    let walk = scrybox_server::sidecar::walk_name(state, lsf::INPROC_BASE, "Lightning Bolt", "English", 0, 50)
+    let walk = scrybox_server::sidecar::walk_name(
+        state,
+        &scrybox_server::sidecar::NameWalkRequest {
+            base: lsf::INPROC_BASE,
+            clean_name: "Lightning Bolt",
+            lang_name: "English",
+            offset: 0,
+            limit: 50,
+        },
+    )
         .await
         .ok()
         .expect("walk answered in-process");

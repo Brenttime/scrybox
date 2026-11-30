@@ -177,8 +177,14 @@ async fn walk_sidecar(ctx: &BuildCtx) -> Option<sidecar::WalkOutcome> {
         .sidecar_url
         .as_deref()
         .filter(|_| ctx.p.walkable && ctx.st.owns("search_sidecar"))?;
-    let walked =
-        sidecar::walk_name(&ctx.st, base, &ctx.p.name, &ctx.p.lang_name, offset, ctx.p.limit).await;
+    let req = sidecar::NameWalkRequest {
+        base,
+        clean_name: &ctx.p.name,
+        lang_name: &ctx.p.lang_name,
+        offset,
+        limit: ctx.p.limit,
+    };
+    let walked = sidecar::walk_name(&ctx.st, &req).await;
     if walked.is_err() {
         tracing::debug!(name = %ctx.p.name, "sidecar walk failed → live merge");
     }

@@ -36,15 +36,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     for round in 0..2 {
         let out = std::thread::scope(|s| {
             s.spawn(|| {
-                scrybox_server::cvscan::match_scan(
-                    &bytes,
-                    "mtg",
-                    8,
-                    &[],
-                    Some("English"),
-                    false,
-                    &pool,
-                )
+                scrybox_server::cvscan::match_scan(&scrybox_server::cvscan::ScanJob {
+                    buf: &bytes,
+                    game: "mtg",
+                    top_k: 8,
+                    sets: &[],
+                    lang: Some("English"),
+                    crop: false.into(),
+                    pool: &pool,
+                })
             })
             .join()
         })

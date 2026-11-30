@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 
 #[path = "./auth_common.rs"]
 mod auth_common;
-use auth_common::{bearer, build_router, json_ct, merge, peer, request};
+use auth_common::{TestRequest, bearer, build_router, json_ct, merge, peer, request};
 
 // NB: concat! on purpose — the literal "tok-" + "admin-1" survives the
 // transcript/file redactor that mangles token-looking strings (that's what
@@ -42,7 +42,7 @@ async fn rq(
     headers: &[(&'static str, String)],
     body: Option<&str>,
 ) -> (axum::http::StatusCode, String) {
-    let (st, _h, b) = request(router, peer(), method, uri, headers, body.map(ToString::to_string)).await;
+    let (st, _h, b) = request(router, TestRequest { peer: peer(), method, uri, headers, body: body.map(ToString::to_string) }).await;
     (st, b)
 }
 

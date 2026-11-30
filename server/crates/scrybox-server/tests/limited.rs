@@ -23,8 +23,9 @@ use serde_json::{json, Value};
 use scrybox_server::{auth_support::uuid_v4, AppState, Config};
 
 #[path = "./auth_common.rs"]
+#[expect(dead_code, reason = "shared #[path] helper module; this test binary uses only a subset of its helpers")]
 mod auth_common;
-use auth_common::{bearer, json_ct, merge, request};
+use auth_common::{TestRequest, bearer, json_ct, merge, request};
 
 #[path = "mock_scryfall.rs"]
 mod mock_scryfall;
@@ -105,7 +106,7 @@ fn auth() -> Vec<(&'static str, String)> {
 }
 
 async fn post_json(fix: &Fix, body: &str) -> (StatusCode, HeaderMap, String) {
-    request(&fix.router, peer_n(11), "POST", "/api/limited/analyze", &merge(&auth(), &json_ct()), Some(body.to_string())).await
+    request(&fix.router, TestRequest { peer: peer_n(11), method: "POST", uri: "/api/limited/analyze", headers: &merge(&auth(), &json_ct()), body: Some(body.to_string()) }).await
 }
 
 /// The raw decklist text the JSON `list` field carries: one
@@ -333,20 +334,13 @@ async fn malformed_json_and_oversize_answer_before_auth() {
     let fix = build().await;
     // Probe-verified: normalJson sits above authenticateToken — no token at
     // all still gets the global handler's 500 / 413.
-    let (s, _, b) = request(
-        &fix.router,
-        peer_n(21),
-        "POST",
-        "/api/limited/analyze",
-        &json_ct(),
-        Some("notjson".into()),
-    )
+    let (s, _, b) = request(&fix.router, TestRequest { peer: peer_n(21), method: "POST", uri: "/api/limited/analyze", headers: &json_ct(), body: Some("notjson".into()) })
     .await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(b, "{\"error\":\"Internal server error\"}");
     let huge = format!("{{\"list\":\"{}\"}}", "a".repeat(1024 * 1024));
     let (s, _, b) =
-        request(&fix.router, peer_n(22), "POST", "/api/limited/analyze", &json_ct(), Some(huge))
+        request(&fix.router, TestRequest { peer: peer_n(22), method: "POST", uri: "/api/limited/analyze", headers: &json_ct(), body: Some(huge) })
             .await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(b, "{\"error\":\"Upload too large. Try exporting/importing in smaller batches.\"}");
@@ -355,26 +349,12 @@ async fn malformed_json_and_oversize_answer_before_auth() {
 #[tokio::test]
 async fn auth_gates() {
     let fix = build().await;
-    let (s, _, b) = request(
-        &fix.router,
-        peer_n(31),
-        "POST",
-        "/api/limited/analyze",
-        &json_ct(),
-        Some("{\"list\":\"1 Island\"}".into()),
-    )
+    let (s, _, b) = request(&fix.router, TestRequest { peer: peer_n(31), method: "POST", uri: "/api/limited/analyze", headers: &json_ct(), body: Some("{\"list\":\"1 Island\"}".into()) })
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(b, "{\"error\":\"Access denied. No token provided.\"}");
     // API keys are GET-only reads: POST + Bearer 60-char key → 403.
-    let (s, _, _) = request(
-        &fix.router,
-        peer_n(32),
-        "POST",
-        "/api/limited/analyze",
-        &merge(&bearer(KEY), &json_ct()),
-        Some("{\"list\":\"1 Island\"}".into()),
-    )
+    let (s, _, _) = request(&fix.router, TestRequest { peer: peer_n(32), method: "POST", uri: "/api/limited/analyze", headers: &merge(&bearer(KEY), &json_ct()), body: Some("{\"list\":\"1 Island\"}".into()) })
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
@@ -393,7 +373,7 @@ async fn body_shape_gates() {
     ] {
         let headers = if ct { merge(&auth(), &json_ct()) } else { merge(&auth(), &[("content-type", "text/plain".into())]) };
         let (s, _, b) =
-            request(&fix.router, peer_n(41), "POST", "/api/limited/analyze", &headers, Some(body.into())).await;
+            request(&fix.router, TestRequest { peer: peer_n(41), method: "POST", uri: "/api/limited/analyze", headers: &headers, body: Some(body.into()) }).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{label}");
         assert_eq!(b, "{\"error\":\"No cards found in the list\"}", "{label}");
     }
@@ -515,7 +495,7 @@ async fn not_found_without_name_key_becomes_null() {
 #[tokio::test]
 async fn get_rides_the_proxy() {
     let fix = build().await;
-    let (s, h, b) = request(&fix.router, peer_n(51), "GET", "/api/limited/analyze", &auth(), None)
+    let (s, h, b) = request(&fix.router, TestRequest { peer: peer_n(51), method: "GET", uri: "/api/limited/analyze", headers: &auth(), body: None })
         .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h["x-node"], "1");

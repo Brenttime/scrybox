@@ -32,8 +32,9 @@ use scrybox_server::{AppState, Config};
 use serde_json::{json, Value};
 
 #[path = "./auth_common.rs"]
+#[expect(dead_code, reason = "shared #[path] helper module; this test binary uses only a subset of its helpers")]
 mod auth_common;
-use auth_common::{bearer, json_ct, merge, peer, request};
+use auth_common::{TestRequest, bearer, json_ct, merge, peer, request};
 
 // concat! on purpose — survives the transcript redactor (see admin_users).
 const MEMBER_TOK: &str = concat!("tok-", "mp-member-1");
@@ -176,7 +177,7 @@ async fn rq(
     headers: &[(&'static str, String)],
     body: Option<&str>,
 ) -> (axum::http::StatusCode, String) {
-    let (st, _h, b) = request(&f.router, peer(), method, uri, headers, body.map(str::to_string)).await;
+    let (st, _h, b) = request(&f.router, TestRequest { peer: peer(), method, uri, headers, body: body.map(str::to_string) }).await;
     (st, b)
 }
 

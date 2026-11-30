@@ -149,10 +149,6 @@ fn fail(context: &str, status: StatusCode, msg: &str) -> Response {
 /// routes touch the requester's collection, so it can never change a byte
 /// parity compares.
 ///
-/// The positional 6-argument shape (including the unused `_method`/`_path`
-/// parity-context arguments) is fixed by the out-of-lane caller
-/// `seed_cards::handle_seed` at its call site; TODO(#194) tracks moving all
-/// callers onto a shared params struct in one cross-lane diff.
 #[expect(
     clippy::result_large_err,
     reason = "Response is the shared route error shape callers return verbatim; boxing would force a deref at every call site"
@@ -161,9 +157,7 @@ pub(crate) async fn authorize(
     st: &AppState,
     pool: &std::sync::Arc<DbPool>,
     headers: &HeaderMap,
-    _method: &Method,
     api_key_policy: impl Into<auth::ApiKeyPolicy>,
-    _path: &str,
 ) -> Result<auth::AuthUser, Response> {
     let policy = api_key_policy.into();
     let api_key_allowed = policy.allows_api_key();
@@ -195,15 +189,12 @@ async fn handle_get(State(st): State<AppState>, req: Request) -> Response {
         return crate::proxy(State(st), req).await;
     };
     let headers = req.headers().clone();
-    let method = req.method().clone();
     drop(req);
     let user = match authorize(
         &st,
         &pool,
         &headers,
-        &method,
         auth::ApiKeyPolicy::Allowed,
-        "/api/admin/users",
     )
     .await
     {
@@ -441,9 +432,8 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
         BodyOutcome::Invalid => internal_error(),
         BodyOutcome::Parsed(body) => {
             let headers = parts.headers.clone();
-            let method = parts.method.clone();
             let _req2 = rebuild(parts, &bytes);
-            create_user(&st, &pool, &headers, &method, &body).await
+            create_user(&st, &pool, &headers, &body).await
         }
     }
 }
@@ -469,18 +459,9 @@ async fn create_user(
     st: &AppState,
     pool: &std::sync::Arc<DbPool>,
     headers: &HeaderMap,
-    method: &Method,
     body: &Value,
 ) -> Response {
-    let gate = authorize(
-        st,
-        pool,
-        headers,
-        method,
-        auth::ApiKeyPolicy::Forbidden,
-        "/api/admin/users",
-    )
-    .await;
+    let gate = authorize(st, pool, headers, auth::ApiKeyPolicy::Forbidden).await;
     if let Err(res) = gate {
         return res;
     }
@@ -654,11 +635,8 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
         BodyOutcome::Invalid => internal_error(),
         BodyOutcome::Parsed(body) => {
             let headers = parts.headers.clone();
-            let method = parts.method.clone();
             let _req2 = rebuild(parts, &bytes);
-            let user = match authorize(&st, &pool, &headers, &method, auth::ApiKeyPolicy::Forbidden, "/api/admin/users/:id")
-                .await
-            {
+            let user = match authorize(&st, &pool, &headers, auth::ApiKeyPolicy::Forbidden).await {
                 Ok(u) => u,
                 Err(res) => return res,
             };
@@ -828,15 +806,12 @@ async fn handle_delete(State(st): State<AppState>, id: String, req: Request) -> 
         return crate::proxy(State(st), req).await;
     };
     let headers = req.headers().clone();
-    let method = req.method().clone();
     drop(req);
     let user = match authorize(
         &st,
         &pool,
         &headers,
-        &method,
         auth::ApiKeyPolicy::Forbidden,
-        "/api/admin/users/:id",
     )
     .await
     {

@@ -68,19 +68,6 @@ pub fn title_strip_in(img: &Rgb, strip: &TitleStrip) -> Option<Rgb> {
     Some(s.resize_lanczos(tw, strip.target_h))
 }
 
-/// Six-positional-argument form of [`title_strip_in`].
-///
-/// FOLLOW-UP (SB010 bridge, mirrors the `Force`/`KeepImages` bridges): the
-/// only remaining caller of the positional form is outside this lane
-/// (`src/bin/scan_ocr_eval.rs`, `scan_ocr::title_strip(crop, 0.030, 0.82,
-/// 0.025, 0.100, 96)`). Migrate that call site to
-/// `title_strip_in(crop, &TitleStrip { x0: 0.030, x1: 0.82, y0: 0.025, y1: 0.100, target_h: 96 })`
-/// and delete this shim.
-#[expect(clippy::too_many_arguments, reason = "positional compatibility shim for the out-of-lane caller src/bin/scan_ocr_eval.rs:172; delete when it migrates to title_strip_in(&TitleStrip)")]
-pub fn title_strip(img: &Rgb, x0: f64, x1: f64, y0: f64, y1: f64, target_h: usize) -> Option<Rgb> {
-    title_strip_in(img, &TitleStrip { x0, x1, y0, y1, target_h })
-}
-
 /// One scanned title strip: best oracle match (None = unnamed), its score,
 /// the raw OCR text, and the rotation angle that produced the winner.
 #[derive(Clone, Debug, PartialEq)]

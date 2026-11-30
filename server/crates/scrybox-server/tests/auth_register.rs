@@ -6,9 +6,10 @@ use scrybox_server::db::DbPool;
 use serde_json::Value;
 
 #[path = "./auth_common.rs"]
+#[expect(dead_code, reason = "shared #[path] helper module; this test binary uses only a subset of its helpers")]
 mod auth_common;
 
-use auth_common::{build_router, json_ct, peer, request};
+use auth_common::{TestRequest, build_router, json_ct, peer, request};
 
 fn enable() {
     static ON: std::sync::Once = std::sync::Once::new();
@@ -19,14 +20,7 @@ async fn post_register(
     r: &axum::Router,
     body_json: &str,
 ) -> (StatusCode, HeaderMap, String) {
-    request(
-        r,
-        peer(),
-        "POST",
-        "/api/auth/register",
-        &json_ct(),
-        Some(body_json.to_string()),
-    )
+    request(r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/register", headers: &json_ct(), body: Some(body_json.to_string()) })
     .await
 }
 
@@ -95,7 +89,7 @@ async fn register_success_flow() {
 
     // the returned session immediately authenticates
     let (status, _, body) =
-        request(&r, peer(), "GET", "/api/auth/me", &auth_common::bearer(token), None).await;
+        request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &auth_common::bearer(token), body: None }).await;
     assert_eq!(status, StatusCode::OK);
     let me: Value = serde_json::from_str(&body).expect("me body is JSON");
     assert_eq!(me["user"]["username"], "newuser");
@@ -112,14 +106,7 @@ async fn register_success_flow() {
     assert_pbkdf2_stored_hash(&pool);
 
     // the new member can log in
-    let (status, _, _) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"newuser\",\"password\":\"goodpass123\"}".into()),
-    )
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/login", headers: &json_ct(), body: Some("{\"username\":\"newuser\",\"password\":\"goodpass123\"}".into()) })
     .await;
     assert_eq!(status, StatusCode::OK);
 }

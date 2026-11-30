@@ -38,25 +38,22 @@ pub fn build_router(routes: &[&str]) -> (axum::Router, Arc<scrybox_server::db::D
     (scrybox_server::app(st), pool)
 }
 
+/// One request for [`request`]: the peer address injected as
+/// `ConnectInfo`, the HTTP method/URI, request headers and optional body.
+pub struct TestRequest<'a> {
+    pub peer: SocketAddr,
+    pub method: &'a str,
+    pub uri: &'a str,
+    pub headers: &'a [(&'a str, String)],
+    pub body: Option<String>,
+}
+
 /// Shared HTTP entry point for the auth-parity test binaries.
-///
-/// The 6-argument shape is currently pinned by callers in test binaries
-/// owned by other lanes (`admin_users`, `marketplace`, `limited`,
-/// `oidc_e2e`, `seed_cards`), so the `clippy::too_many_arguments`
-/// warning stays recorded in `server/lint-baseline.json` instead of
-/// being suppressed here. Tracked follow-up: once those lanes migrate
-/// their call sites to a `TestRequest { method, uri, headers, body }`
-/// parameter struct (the pattern already used by `StreamRequest` in
-/// `body_limits.rs` and `ParkedProbe` in `authsweep_park.rs`), collapse
-/// this signature and clear the baseline entry.
 pub async fn request(
     router: &axum::Router,
-    peer: SocketAddr,
-    method: &str,
-    uri: &str,
-    headers: &[(&str, String)],
-    body: Option<String>,
+    req: TestRequest<'_>,
 ) -> (axum::http::StatusCode, HeaderMap, String) {
+    let TestRequest { peer, method, uri, headers, body } = req;
     let mut rb = Request::builder()
         .method(
             Method::from_bytes(method.as_bytes())

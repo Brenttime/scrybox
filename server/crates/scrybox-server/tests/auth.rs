@@ -21,7 +21,7 @@ use scrybox_server::{
 
 #[path = "./auth_common.rs"]
 mod auth_common;
-use auth_common::{build_router, bearer, json_ct, merge, peer, request};
+use auth_common::{TestRequest, bearer, build_router, json_ct, merge, peer, request};
 
 /// POST /api/auth/login with the standard JSON payload shape.
 async fn login(
@@ -29,14 +29,7 @@ async fn login(
     username: &str,
     password: &str,
 ) -> (StatusCode, HeaderMap, String) {
-    request(
-        r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some(format!("{{\"username\":\"{username}\",\"password\":\"{password}\"}}")),
-    )
+    request(r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/login", headers: &json_ct(), body: Some(format!("{{\"username\":\"{username}\",\"password\":\"{password}\"}}")) })
     .await
 }
 
@@ -46,14 +39,7 @@ async fn post_bootstrap(
     r: &axum::Router,
     body_json: &str,
 ) -> (StatusCode, HeaderMap, String) {
-    request(
-        r,
-        peer(),
-        "POST",
-        "/api/auth/bootstrap",
-        &json_ct(),
-        Some(body_json.to_string()),
-    )
+    request(r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/bootstrap", headers: &json_ct(), body: Some(body_json.to_string()) })
     .await
 }
 
@@ -63,14 +49,7 @@ async fn put_settings(
     token: &str,
     body_json: &str,
 ) -> (StatusCode, HeaderMap, String) {
-    request(
-        r,
-        peer(),
-        "PUT",
-        "/api/auth/settings",
-        &merge(&bearer(token), &json_ct()),
-        Some(body_json.to_string()),
-    )
+    request(r, TestRequest { peer: peer(), method: "PUT", uri: "/api/auth/settings", headers: &merge(&bearer(token), &json_ct()), body: Some(body_json.to_string()) })
     .await
 }
 
@@ -365,7 +344,7 @@ fn oidc_username_extraction_matches_node_ladder() {
 #[tokio::test]
 async fn config_reports_flags_with_weak_etag() {
     let (r, _p) = build_router(&["auth"]);
-    let (status, headers, body) = request(&r, peer(), "GET", "/api/auth/config", &[], None).await;
+    let (status, headers, body) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/config", headers: &[], body: None }).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "application/json; charset=utf-8");
     assert!(headers["etag"].to_str().unwrap().starts_with("W/\""));
@@ -376,7 +355,7 @@ async fn config_reports_flags_with_weak_etag() {
     // Express conditional-GET: matching weak ETag → 304, empty body.
     let etag = headers["etag"].to_str().unwrap().to_string();
     let (status, _, body) =
-        request(&r, peer(), "GET", "/api/auth/config", &[("if-none-match", etag.clone())], None)
+        request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/config", headers: &[("if-none-match", etag.clone())], body: None })
             .await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);
     assert_eq!(body, String::new());
@@ -392,16 +371,16 @@ async fn me_requires_token_and_serialises_req_user() {
              INSERT INTO sessions (token, user_id, expires_at) VALUES ('tok-u1',1,'2999-01-01 00:00:00');")
         .unwrap();
 
-    let (status, _, body) = request(&r, peer(), "GET", "/api/auth/me", &[], None).await;
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &[], body: None }).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body, "{\"error\":\"Access denied. No token provided.\"}");
 
-    let (status, _, body) = request(&r, peer(), "GET", "/api/auth/me", &bearer("nope"), None).await;
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &bearer("nope"), body: None }).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body, "{\"error\":\"Invalid or expired session token.\"}");
 
     // req.user serialisation: exact middleware key order and defaults
-    let (status, _, body) = request(&r, peer(), "GET", "/api/auth/me", &bearer("tok-u1"), None).await;
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &bearer("tok-u1"), body: None }).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
@@ -409,7 +388,7 @@ async fn me_requires_token_and_serialises_req_user() {
     );
 
     // API-key bearer authenticates reads with via_api_key=true
-    let (status, _, body) = request(&r, peer(), "GET", "/api/auth/me", &bearer("tok-api"), None).await;
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &bearer("tok-api"), body: None }).await;
     assert_eq!(status, StatusCode::OK);
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["user"]["via_api_key"], true);
@@ -417,10 +396,10 @@ async fn me_requires_token_and_serialises_req_user() {
     // Node splits the header on single spaces: 'xyz' (no Bearer) has no [1]
     // segment → treated as missing.
     let mut h = vec![("authorization", "xyz".to_string())];
-    let (status, _, _) = request(&r, peer(), "GET", "/api/auth/me", &h, None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &h, body: None }).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     h[0] = ("authorization", "Bearer".to_string());
-    let (status, _, _) = request(&r, peer(), "GET", "/api/auth/me", &h, None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &h, body: None }).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
@@ -456,26 +435,19 @@ async fn login_success_legacy_and_parser_quirks() {
     assert_eq!(body, "{\"error\":\"Invalid username or password\"}");
 
     // missing fields → 400
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"user2\"}".into()),
-    )
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/login", headers: &json_ct(), body: Some("{\"username\":\"user2\"}".into()) })
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, "{\"error\":\"Username and password are required\"}");
 
     // the fresh session authenticates immediately
-    let (status, _, _) = request(&r, peer(), "GET", "/api/auth/me", &bearer(&token), None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &bearer(&token), body: None }).await;
     assert_eq!(status, StatusCode::OK);
 
     // express.json({strict:true}): scalar bodies are parse failures → generic 500
     for bad in ["5", "\"str\"", "true", "{bad"] {
         let (status, _, body) =
-            request(&r, peer(), "POST", "/api/auth/login", &json_ct(), Some(bad.into())).await;
+            request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/login", headers: &json_ct(), body: Some(bad.into()) }).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "body {bad}");
         assert_eq!(body, "{\"error\":\"Internal server error\"}");
     }
@@ -483,7 +455,7 @@ async fn login_success_legacy_and_parser_quirks() {
     // oversized body → 413 with the export/import text
     let big = format!("{{\"username\":\"a\",\"password\":\"{}\"}}", "x".repeat(1024 * 1024));
     let (status, _, body) =
-        request(&r, peer(), "POST", "/api/auth/login", &json_ct(), Some(big)).await;
+        request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/login", headers: &json_ct(), body: Some(big) }).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(body, "{\"error\":\"Upload too large. Try exporting/importing in smaller batches.\"}");
 }
@@ -491,14 +463,7 @@ async fn login_success_legacy_and_parser_quirks() {
 #[tokio::test]
 async fn register_is_disabled_by_default() {
     let (r, _p) = build_router(&["auth"]);
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/register",
-        &json_ct(),
-        Some("{\"username\":\"someone\",\"password\":\"goodpass123\"}".into()),
-    )
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/register", headers: &json_ct(), body: Some("{\"username\":\"someone\",\"password\":\"goodpass123\"}".into()) })
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(
@@ -564,7 +529,7 @@ async fn bootstrap_creates_owner_and_adopts_orphans() {
     // the owner can log in and read /me
     let (status, _, _) = login(&r, "ADMIN", "ownerpass123").await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _, _) = request(&r, peer(), "GET", "/api/auth/me", &bearer(&token), None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &bearer(&token), body: None }).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -577,18 +542,18 @@ async fn logout_and_api_key_round_trip() {
     let token = serde_json::from_str::<Value>(&body).unwrap()["token"].as_str().unwrap().to_string();
 
     // authenticateToken precedes the logout handler
-    let (status, _, body) = request(&r, peer(), "POST", "/api/auth/logout", &[], None).await;
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/logout", headers: &[], body: None }).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body, "{\"error\":\"Access denied. No token provided.\"}");
 
     // API keys are read-only for writes
-    let (status, _, body) = request(&r, peer(), "POST", "/api/auth/logout", &bearer("tok-api"), None).await;
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/logout", headers: &bearer("tok-api"), body: None }).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body, "{\"error\":\"API keys are read-only. Use a login session for this request.\"}");
 
     // mint an API key (no limiter on this route in Node)
     let (status, headers, body) =
-        request(&r, peer(), "POST", "/api/auth/api-key", &bearer(&token), None).await;
+        request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/api-key", headers: &bearer(&token), body: None }).await;
     assert_eq!(status, StatusCode::OK);
     assert!(headers.get("ratelimit-limit").is_none());
     let key = serde_json::from_str::<Value>(&body).unwrap()["api_key"].as_str().unwrap().to_string();
@@ -596,24 +561,24 @@ async fn logout_and_api_key_round_trip() {
     assert_eq!(key.len(), 4 + 48);
 
     // the key works for reads
-    let (status, _, body) = request(&r, peer(), "GET", "/api/auth/me", &bearer(&key), None).await;
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &bearer(&key), body: None }).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["user"]["via_api_key"], true);
 
     // revoke → key dead
     let (status, _, body) =
-        request(&r, peer(), "DELETE", "/api/auth/api-key", &bearer(&token), None).await;
+        request(&r, TestRequest { peer: peer(), method: "DELETE", uri: "/api/auth/api-key", headers: &bearer(&token), body: None }).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "{\"message\":\"API key revoked\"}");
-    let (status, _, _) = request(&r, peer(), "GET", "/api/auth/me", &bearer(&key), None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &bearer(&key), body: None }).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // logout kills the session (token taken from the Authorization header)
     let (status, _, body) =
-        request(&r, peer(), "POST", "/api/auth/logout", &bearer(&token), None).await;
+        request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/logout", headers: &bearer(&token), body: None }).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "{\"message\":\"Logged out successfully\"}");
-    let (status, _, _) = request(&r, peer(), "GET", "/api/auth/me", &bearer(&token), None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &bearer(&token), body: None }).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
@@ -657,7 +622,7 @@ async fn settings_password_share_and_readonly_gating() {
     assert_eq!(v["user"]["username"], "user2");
 
     // the OLD session survives (Node does not invalidate sessions)
-    let (status, _, _) = request(&r, peer(), "GET", "/api/auth/me", &bearer(&token), None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &bearer(&token), body: None }).await;
     assert_eq!(status, StatusCode::OK);
     // new password works, old one does not
     let (status, _, _) = login(&r, "user2", "brandnewpass1").await;
@@ -684,27 +649,13 @@ async fn settings_password_share_and_readonly_gating() {
 async fn rate_limit_shared_bucket_per_ip() {
     let (r, _p) = build_router(&["auth"]);
     for i in 0..20 {
-        let (status, headers, _) = request(
-            &r,
-            peer(),
-            "POST",
-            "/api/auth/login",
-            &json_ct(),
-            Some("{\"username\":\"x\",\"password\":\"y\"}".into()),
-        )
+        let (status, headers, _) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/login", headers: &json_ct(), body: Some("{\"username\":\"x\",\"password\":\"y\"}".into()) })
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "attempt {i}");
         assert_eq!(headers["ratelimit-remaining"].to_str().unwrap(), (19 - i).to_string());
         assert_eq!(headers["ratelimit-policy"], "20;w=900");
     }
-    let (status, headers, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"x\",\"password\":\"y\"}".into()),
-    )
+    let (status, headers, body) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/login", headers: &json_ct(), body: Some("{\"username\":\"x\",\"password\":\"y\"}".into()) })
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(body, "{\"error\":\"Too many attempts. Please try again later.\"}");
@@ -712,32 +663,18 @@ async fn rate_limit_shared_bucket_per_ip() {
     assert_eq!(headers["retry-after"], headers["ratelimit-reset"]);
 
     // one shared bucket per IP: register is spent too
-    let (status, _, _) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/register",
-        &json_ct(),
-        Some("{\"username\":\"zzz\",\"password\":\"goodpass123\"}".into()),
-    )
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/register", headers: &json_ct(), body: Some("{\"username\":\"zzz\",\"password\":\"goodpass123\"}".into()) })
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
     // a different socket IP is unaffected
     let other: SocketAddr = "198.51.100.7:1234".parse().unwrap();
-    let (status, _, _) = request(
-        &r,
-        other,
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"x\",\"password\":\"y\"}".into()),
-    )
+    let (status, _, _) = request(&r, TestRequest { peer: other, method: "POST", uri: "/api/auth/login", headers: &json_ct(), body: Some("{\"username\":\"x\",\"password\":\"y\"}".into()) })
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // unlimited routes keep working even with the peer's bucket burned
-    let (status, _, _) = request(&r, peer(), "GET", "/api/auth/config", &[], None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/config", headers: &[], body: None }).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -749,36 +686,15 @@ async fn trust_proxy_changes_bucket_key() {
     let mut headers = json_ct();
     headers.push(("x-forwarded-for", "198.51.100.55".into()));
     for _ in 0..20 {
-        let (status, _, _) = request(
-            &r,
-            peer(),
-            "POST",
-            "/api/auth/login",
-            &headers,
-            Some("{\"username\":\"x\",\"password\":\"y\"}".into()),
-        )
+        let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/login", headers: &headers, body: Some("{\"username\":\"x\",\"password\":\"y\"}".into()) })
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
-    let (status, _, _) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &headers,
-        Some("{\"username\":\"x\",\"password\":\"y\"}".into()),
-    )
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/login", headers: &headers, body: Some("{\"username\":\"x\",\"password\":\"y\"}".into()) })
     .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     // same socket, no XFF → different key (the socket IP)
-    let (status, _, _) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"x\",\"password\":\"y\"}".into()),
-    )
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/login", headers: &json_ct(), body: Some("{\"username\":\"x\",\"password\":\"y\"}".into()) })
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
@@ -787,19 +703,12 @@ async fn trust_proxy_changes_bucket_key() {
 async fn unknown_auth_paths_still_run_the_global_parser_then_proxy() {
     let (r, _p) = build_router(&["auth"]);
     // unknown path/method → proxy to Node (unreachable here → 502, no panic)
-    let (status, _, _) = request(&r, peer(), "GET", "/api/auth/whatever", &[], None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/whatever", headers: &[], body: None }).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
-    let (status, _, _) = request(&r, peer(), "PUT", "/api/auth/login", &[], None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "PUT", uri: "/api/auth/login", headers: &[], body: None }).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     // but express.json ran first, so parser errors outrank the proxy hop
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/whatever",
-        &json_ct(),
-        Some("{bad".into()),
-    )
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/whatever", headers: &json_ct(), body: Some("{bad".into()) })
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, "{\"error\":\"Internal server error\"}");
@@ -808,7 +717,7 @@ async fn unknown_auth_paths_still_run_the_global_parser_then_proxy() {
 #[tokio::test]
 async fn trailing_slash_matches_like_express4() {
     let (r, _p) = build_router(&["auth"]);
-    let (status, _, _) = request(&r, peer(), "GET", "/api/auth/config/", &[], None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/config/", headers: &[], body: None }).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -816,7 +725,7 @@ async fn trailing_slash_matches_like_express4() {
 async fn oidc_disabled_answers_like_node() {
     let (r, _p) = build_router(&["auth"]);
     for path in ["/api/auth/oidc/login", "/api/auth/oidc/callback"] {
-        let (status, _, body) = request(&r, peer(), "GET", path, &[], None).await;
+        let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "GET", uri: path, headers: &[], body: None }).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
         assert_eq!(body, "{\"error\":\"OIDC authentication is not enabled.\"}");
     }
@@ -839,13 +748,13 @@ async fn bearer_requires_exact_prefix_like_node() {
         .unwrap();
     for hv in ["Token tok-u1", "bearer tok-u1", "Basic tok-u1", "BEARER tok-u1", "Bearer  tok-u1"] {
         let h = vec![("authorization", hv.to_string())];
-        let (status, _, body) = request(&r, peer(), "GET", "/api/auth/me", &h, None).await;
+        let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &h, body: None }).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{hv}");
         assert_eq!(body, "{\"error\":\"Access denied. No token provided.\"}", "{hv}");
     }
     // split(' ')[1] after the prefix: trailing segments ignored.
     let h = vec![("authorization", "Bearer tok-u1 extra".to_string())];
-    let (status, _, _) = request(&r, peer(), "GET", "/api/auth/me", &h, None).await;
+    let (status, _, _) = request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &h, body: None }).await;
     assert_eq!(status, StatusCode::OK);
 }
 
@@ -893,14 +802,7 @@ async fn login_with_corrupted_hash_iterations_is_500_fast() {
         .unwrap();
     for u in ["bad2", "bad1"] {
         let t0 = std::time::Instant::now();
-        let (status, _, body) = request(
-            &r,
-            peer(),
-            "POST",
-            "/api/auth/login",
-            &json_ct(),
-            Some(format!("{{\"username\":\"{u}\",\"password\":\"whatever1\"}}")),
-        )
+        let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "POST", uri: "/api/auth/login", headers: &json_ct(), body: Some(format!("{{\"username\":\"{u}\",\"password\":\"whatever1\"}}")) })
         .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{u}");
         assert_eq!(body, "{\"error\":\"Login failed\"}");
@@ -924,25 +826,11 @@ async fn settings_password_length_is_utf16_and_null_is_500() {
         .unwrap()
         .execute_batch("INSERT INTO sessions (token, user_id, expires_at) VALUES ('tok-u2',2,'2999-01-01 00:00:00');")
         .unwrap();
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "PUT",
-        "/api/auth/settings",
-        &merge(&bearer("tok-u2"), &json_ct()),
-        Some("{\"password\":\"\u{1F600}\u{1F600}\u{1F600}\u{1F600}\",\"current_password\":\"nope\"}".into()),
-    )
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "PUT", uri: "/api/auth/settings", headers: &merge(&bearer("tok-u2"), &json_ct()), body: Some("{\"password\":\"\u{1F600}\u{1F600}\u{1F600}\u{1F600}\",\"current_password\":\"nope\"}".into()) })
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body, "{\"error\":\"Current password is incorrect\"}");
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "PUT",
-        "/api/auth/settings",
-        &merge(&bearer("tok-u2"), &json_ct()),
-        Some("{\"password\":null}".into()),
-    )
+    let (status, _, body) = request(&r, TestRequest { peer: peer(), method: "PUT", uri: "/api/auth/settings", headers: &merge(&bearer("tok-u2"), &json_ct()), body: Some("{\"password\":null}".into()) })
     .await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body, "{\"error\":\"Failed to update settings\"}");

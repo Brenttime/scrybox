@@ -158,7 +158,7 @@ fn is_spell_permanent_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
 }
 
 /// ∃-over-printings finish test: the card's own finish bits OR the
-/// all_cards side finish-OR mask for its oracle (when the side index is
+/// `all_cards` side finish-OR mask for its oracle (when the side index is
 /// loaded). Shared by `is:etched`/`is:foil` (mirrors the has: arms).
 fn finish_or_side(ix: &Index, bit: u8) -> RoaringBitmap {
     scan(ix, move |i| {

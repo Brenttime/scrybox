@@ -267,22 +267,28 @@ pub async fn fetch_mtg_set_with_ex(
     Ok(cards)
 }
 
+/// What [`fetch_set_cards`] fetches: one set code in one display language,
+/// resolved against the configured language table, with the given exclusions.
+pub struct SetFetchRequest<'a> {
+    pub set: &'a str,
+    pub lang_display: &'a str,
+    pub langs: &'a [LangEntry],
+    pub exclusions: Exclusions,
+}
+
 /// cardSets.js `cacheSetCards(set, lang)` (excludeChildCodes is always the
 /// default [] from catalog.js) split in two so the job never holds a
 /// rusqlite Connection across an await: fetch (async, absent-flag on empty)
 /// then the sync cache write. Returns the fetched cards so the caller can
 /// count them.
-#[expect(clippy::too_many_arguments, reason = "signature pinned by catalog_build.rs (not in this lane); SB010 noted for the baseline owner")]
 pub async fn fetch_set_cards(
     scry: &Scry,
     memo: &ScryfallSetsMemo,
-    set: &str,
-    lang_display: &str,
-    langs: &[LangEntry],
-    ex: Exclusions,
+    req: SetFetchRequest<'_>,
 ) -> Result<(Vec<FetchedCard>, String), CacheErr> {
+    let SetFetchRequest { set, lang_display, langs, exclusions } = req;
     let code = to_code(langs, lang_display);
-    let opts = SetFamilyOpts { exclusions: ex, exclude_child_codes: &[], langs };
+    let opts = SetFamilyOpts { exclusions, exclude_child_codes: &[], langs };
     let cards = fetch_mtg_set_with_ex(scry, memo, set, &code, &opts)
         .await
         .map_err(CacheErr::Failed)?;

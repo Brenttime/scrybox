@@ -6,8 +6,6 @@ use crate::index::{Index, STAR};
 use crate::prints;
 use crate::prints::eff_price;
 use crate::query::{Cmp, Filter, Node, NumField, HAS_ARTSERIES};
-use color::ColorBasis;
-use mana::XRequirement;
 use nodes::eval_node;
 use print_attrs::CmcParity;
 use rayon::iter::IntoParallelIterator;
@@ -217,7 +215,7 @@ fn cn_match(op: Cmp, num: u32, full: Option<&str>, raw: &str, cn_val: u32) -> bo
 
 /// True if the AST contains any otag: filter. otag queries are reported
 /// oracle-deduplicated (one representative printing per oracle), matching
-/// scryfall.com's default-search total_cards semantics.
+/// scryfall.com's default-search `total_cards` semantics.
 pub fn uses_otag(nodes: &[Node]) -> bool {
     nodes.iter().any(node_has_otag)
 }
@@ -246,7 +244,7 @@ fn node_has_otag(n: &Node) -> bool {
 }
 
 /// True if the AST contains any id: filter. Scryfall counts id: results as
-/// DISTINCT ORACLES (verified: total_cards("`id:wubrg`") == total_cards("*") ==
+/// DISTINCT ORACLES (verified: `total_cards("id:wubrg") == total_cards("*")` ==
 /// 33816 == unique-card pool), so these queries report oracle-deduplicated
 /// totals with one representative printing per oracle, like otag: queries.
 pub fn uses_id(nodes: &[Node]) -> bool {
@@ -291,8 +289,8 @@ fn node_wants_extras(n: &Node, ctx: NotContext) -> bool {
     }
 }
 
-/// parity w5 §9 (borrow report): NEGATIVE print-attribute terms (-is:fnm,
-/// -is:judge_gift, …) are oracle predicates over the VISIBLE pool upstream
+/// parity w5 §9 (borrow report): NEGATIVE print-attribute terms (`-is:fnm`,
+/// `-is:judge_gift`, …) are oracle predicates over the VISIBLE pool upstream
 /// (`−is:fnm` 33,827 = pool), unlike the positives which search the hidden
 /// promo printings themselves (extras semantics, no dedup). Inside `NOT()`,
 /// these tags therefore do NOT unlock extras.
@@ -416,13 +414,16 @@ fn filter_wants_extras(f: &Filter, ctx: NotContext) -> bool {
         Filter::IncludeVal(v) => v == "extras" || v == "all",
         // explicit set/collection targeting shows the printings searched
         // (live-probed: promo/expansion-hidden sets still return results).
-        Filter::Set(_) | Filter::InVal(_) | Filter::SetType(_) => true,
+        //
         // printing-attribute targeting (artist, collector number, release
         // date, grouping, name/name-regex): upstream searches the printings
         // themselves and surfaces hidden-set work (probed: a:"proce" 134,
         // g:fin 779, t:creature cn>=400, name:/\bizzet\b/ 21 all match the
         // UNGATED totals; gating them regresses green rows).
-        Filter::Artist(_)
+        Filter::Set(_)
+        | Filter::InVal(_)
+        | Filter::SetType(_)
+        | Filter::Artist(_)
         | Filter::Group(_)
         | Filter::Name(_)
         | Filter::NameExact(_)
@@ -454,19 +455,13 @@ fn num_field(ix: &Index, i: usize, f: NumField) -> f32 {
         NumField::Toughness => c.toughness,
         NumField::Loyalty => c.loyalty,
         NumField::Defense => c.defense,
-        NumField::Pt => f32::NAN, // handled by the Cmp arm directly
         NumField::Colors => c.colors.count_ones() as f32,
         NumField::PriceUsd => {
             // TCGplayer unified listings: when a printing has no non-foil
             // price, Scryfall's usd filter uses the foil price (verified on
             // live diffs: e.g. 7ED Abyssal Specter usd=null foil=17.88 still
             // matches usd>5). Without this, usd>5 lands ~24% below upstream.
-            let u = c.prices[0];
-            if u.is_nan() {
-                c.prices[1]
-            } else {
-                u
-            }
+            own_or_foil(c.prices[0], c.prices[1])
         }
         NumField::PriceUsdFoil => c.prices[1],
         NumField::PriceTix => c.prices[2],
@@ -476,17 +471,13 @@ fn num_field(ix: &Index, i: usize, f: NumField) -> f32 {
             // mirroring the usd fallback above (golden eur>=5 4,689; our
             // own-value-only count was 3,478). tix has no *_foil field in
             // the bulk dump, so PriceTix keeps own-value semantics.
-            let e = c.prices[3];
-            if e.is_nan() {
-                c.prices[4]
-            } else {
-                e
-            }
+            own_or_foil(c.prices[3], c.prices[4])
         }
         NumField::PriceEurFoil => c.prices[4],
         // Parity w6a: the slim dump has no etched price; usd_etched compares
         // resolve exclusively via the all_cards side index (see price_kind).
-        NumField::PriceUsdEtched => f32::NAN,
+        // Pt is handled by the Cmp arm directly.
+        NumField::PriceUsdEtched | NumField::Pt => f32::NAN,
         NumField::Edhrec => {
             if c.edhrec == u32::MAX {
                 f32::NAN
@@ -494,12 +485,12 @@ fn num_field(ix: &Index, i: usize, f: NumField) -> f32 {
                 c.edhrec as f32
             }
         }
-        NumField::Prints => ix.oracle_stats[ix.card_oracle[i] as usize].n_prints as f32,
-        NumField::Sets => ix.oracle_stats[ix.card_oracle[i] as usize].n_sets as f32,
-        NumField::PaperPrints => ix.oracle_stats[ix.card_oracle[i] as usize].n_paper as f32,
-        NumField::PaperSets => ix.oracle_stats[ix.card_oracle[i] as usize].n_paper_sets as f32,
-        NumField::Artists => ix.oracle_stats[ix.card_oracle[i] as usize].n_artists as f32,
-        NumField::Illustrations => ix.oracle_stats[ix.card_oracle[i] as usize].n_illus as f32,
+        NumField::Prints => f32::from(ix.oracle_stats[ix.card_oracle[i] as usize].n_prints),
+        NumField::Sets => f32::from(ix.oracle_stats[ix.card_oracle[i] as usize].n_sets),
+        NumField::PaperPrints => f32::from(ix.oracle_stats[ix.card_oracle[i] as usize].n_paper),
+        NumField::PaperSets => f32::from(ix.oracle_stats[ix.card_oracle[i] as usize].n_paper_sets),
+        NumField::Artists => f32::from(ix.oracle_stats[ix.card_oracle[i] as usize].n_artists),
+        NumField::Illustrations => f32::from(ix.oracle_stats[ix.card_oracle[i] as usize].n_illus),
         NumField::Year => {
             if c.released == 0 {
                 f32::NAN
@@ -521,6 +512,17 @@ fn num_field(ix: &Index, i: usize, f: NumField) -> f32 {
                 c.cn_val as f32
             }
         }
+    }
+}
+
+/// Price with unified-listing fallback: the own (non-foil) price, or the
+/// foil price when the own price is missing (NaN).
+#[inline]
+fn own_or_foil(own: f32, foil: f32) -> f32 {
+    if own.is_nan() {
+        foil
+    } else {
+        own
     }
 }
 
@@ -548,9 +550,9 @@ fn mana_pips(cost: &str) -> (u8, [u8; 5]) {
             }
         }
         if mask != 0 {
-            for b in 0..5 {
+            for (b, p) in pip.iter_mut().enumerate() {
                 if mask & (1 << b) != 0 {
-                    pip[b] += 1;
+                    *p += 1;
                 }
             }
         }
@@ -606,7 +608,7 @@ fn face_pack_any(pack: u64, op: Cmp, v: f32) -> bool {
             }
             continue;
         }
-        if cmp_f((code - 1) as f32, op, v) {
+        if cmp_f(f32::from(code - 1), op, v) {
             return true;
         }
     }
@@ -626,6 +628,10 @@ fn num_any(top: f32, pack: u64, op: Cmp, v: f32) -> bool {
     face_pack_any(pack, op, v)
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "`=`/`!=` search operators are exact IEEE comparisons by contract (NaN never equal, -0.0 == 0.0); values are parsed query literals vs stored card numbers, not computed results"
+)]
 fn cmp_f(x: f32, op: Cmp, v: f32) -> bool {
     match op {
         Cmp::Eq => x == v,
@@ -663,12 +669,8 @@ fn eval_filter(f: &Filter, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
         Filter::Mana(v) => text::eval_filter_mana(v, ix, w),
         Filter::Artist(v) => text::eval_filter_artist(v, ix, w),
         Filter::Regex { field, pat } => text::eval_filter_regex(field, pat, ix, w),
-        Filter::Colors { mask, op, identity } => {
-            color::eval_colors(*mask, *op, ColorBasis::from(*identity), ix)
-        }
-        Filter::ColorSpecial { identity, kind } => {
-            color::eval_color_special(ColorBasis::from(*identity), *kind, ix)
-        }
+        Filter::Colors { mask, op, identity } => color::eval_colors(*mask, *op, (*identity).into(), ix),
+        Filter::ColorSpecial { identity, kind } => color::eval_color_special((*identity).into(), *kind, ix),
         Filter::Id(v) => color::eval_card_id(v, ix, w),
         Filter::Cmp { field, op, val } => numeric::eval_compare_field(*field, *op, *val, ix, w),
         Filter::CmpRange { field, lo, hi } => numeric::eval_compare_range(*field, *lo, *hi, ix),
@@ -676,9 +678,7 @@ fn eval_filter(f: &Filter, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
         Filter::Rarity(r) => numeric::eval_rarity(*r, ix),
         Filter::ManaSyms(parts) => mana::eval_symbols(parts, ix),
         Filter::Mana2 { need, gc, op } => mana::eval_mana_total(need, *gc, *op, ix),
-        Filter::ManaExact { syms, need_x } => {
-            mana::eval_mana_exact(syms, XRequirement::from(*need_x), ix)
-        }
+        Filter::ManaExact { syms, need_x } => mana::eval_mana_exact(syms, (*need_x).into(), ix),
         Filter::ManaCover { need, gc, op } => mana::eval_mana_cover(need, *gc, *op, ix),
         Filter::Devotion { reqs, total } => mana::eval_devotion(reqs, total.as_ref(), ix),
         Filter::CnCmp { op, num, full } => {
