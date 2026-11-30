@@ -428,38 +428,26 @@
   "clippy::unwrap_in_result": 1
  },
  "server/crates/scrybox-server/src/scan_engine/scene.rs": {
-  "SB008": 4,
-  "SB010": 4,
+  "SB008": 2,
+  "SB010": 2,
   "SB011": 2,
   "SB017": 1,
-  "clippy::cast_lossless": 7,
-  "clippy::cognitive_complexity": 1,
-  "clippy::default_trait_access": 1,
+  "clippy::cast_lossless": 2,
   "clippy::doc_markdown": 2,
-  "clippy::explicit_iter_loop": 1,
   "clippy::fn_params_excessive_bools": 2,
   "clippy::many_single_char_names": 3,
   "clippy::map_unwrap_or": 2,
-  "clippy::needless_pass_by_value": 1,
   "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 5,
-  "clippy::too_many_arguments": 2,
-  "clippy::too_many_lines": 5,
-  "clippy::unchecked_time_subtraction": 12,
+  "clippy::redundant_closure_for_method_calls": 4,
+  "clippy::too_many_arguments": 1,
+  "clippy::too_many_lines": 2,
+  "clippy::unchecked_time_subtraction": 8,
   "clippy::unnested_or_patterns": 1,
-  "elided_lifetimes_in_paths": 9
- },
- "server/crates/scrybox-server/src/scan_ocr/cvresize.rs": {
-  "clippy::cast_lossless": 2,
-  "clippy::doc_markdown": 2
+  "elided_lifetimes_in_paths": 4,
+  "unused_qualifications": 1
  },
  "server/crates/scrybox-server/src/scan_ocr/mod.rs": {
-  "SB010": 1,
-  "clippy::doc_markdown": 3,
-  "clippy::needless_pass_by_value": 1
- },
- "server/crates/scrybox-server/src/scan_ocr/pil.rs": {
-  "clippy::explicit_iter_loop": 1
+  "SB010": 1
  },
  "server/crates/scrybox-server/src/scry_jobs.rs": {
   "clippy::cognitive_complexity": 2
