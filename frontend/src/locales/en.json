@@ -1651,6 +1651,7 @@
   "printings.current": "Current printing",
   "printings.prev": "Previous printing",
   "printings.next": "Next printing",
+  "printings.swipeHint": "Swipe to see other printings",
   "lists.printingChanged": "Printing changed",
   "lists.containsCards": "Contains: {names}",
   "addDest.label": "Add to",
