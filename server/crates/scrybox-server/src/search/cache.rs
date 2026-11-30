@@ -20,7 +20,7 @@ use crate::AppState;
 /// The q-leg's X-Catalog-* surface (route lines 142–165 of
 /// backend/src/routes/collection.js), frozen at build time.
 pub(crate) struct CatalogMeta {
-    /// X-Total-Count when include_total; None omits the header.
+    /// `X-Total-Count` when `include_total`; None omits the header.
     pub(super) total: Option<String>,
     pub(super) complete: bool,
     pub(super) upstream_total: Option<String>,
@@ -40,7 +40,7 @@ pub struct SearchEntry {
     /// False on the collection field-filter leg: Node's route sets NEITHER
     /// X-Source NOR Access-Control-Expose-Headers there (runSearch leaves
     /// meta.source unset and meta.total null), so the response carries only
-    /// the Express-default ETag + Content-Type.
+    /// the Express default `ETag` + `Content-Type`.
     pub(super) x_source: bool,
     /// Set only on the collection-scope q leg (collq.rs): switches the
     /// response to the resolveCollectionQuery header contract.
@@ -79,7 +79,7 @@ pub(super) struct Inner {
 /// Default byte budget for the serialized search bodies. The count cap
 /// alone (>64 → clear) never bounded BYTES: an entry is raw+gz body plus
 /// stale identifier rows, and the realistic bench (64 varied queries)
-/// ratcheted the process VmHWM +694 MB through this one cache
+/// ratcheted the process `VmHWM` +694 MB through this one cache
 /// (lane-B iter-22 per-leg attribution). Default 128 MiB at iter-22;
 /// memory queue item 7 (MEMORY.md #10) lowers it to 32 MiB — 32 MiB holds
 /// the realistic 64-query varied working set gz-dominant shapes with
@@ -88,13 +88,16 @@ pub(super) struct Inner {
 pub(super) const SEARCH_STORE_MAX_BYTES_DEFAULT: u64 = 32 << 20; // 32 MiB
 /// Heap estimate per stale identifier row (small objects; errs generous).
 pub(super) const STALE_ROW_BYTES: u64 = 1024;
+/// Count cap: more entries than this and the store is wholesale obsolete
+/// (>64 → clear). The byte budget is the normal binding bound; this only
+/// fires on pathological key churn.
+const COUNT_CAP_ENTRIES: usize = 64;
 
 pub(super) fn search_store_max_bytes() -> u64 {
     std::env::var("SCRYBOX_SEARCH_CACHE_MAX_MB").ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|v| *v > 0)
-        .map(|mb| mb << 20)
-        .unwrap_or(SEARCH_STORE_MAX_BYTES_DEFAULT)
+        .map_or(SEARCH_STORE_MAX_BYTES_DEFAULT, |mb| mb << 20)
 }
 
 /// Serialized native search responses keyed by (params, revision). Bounded
@@ -111,14 +114,14 @@ pub struct SearchCache {
     /// asked to return heap to the OS — same shape as the collection cache's
     /// `trim_dirty` (Gate D iter-24: the search legs were the only big
     /// churning caches without a trim path; iter-22 held RSS ~312 MB above
-    /// the retained store after the search_db leg).
+    /// the retained store after the `search_db` leg).
     pub(super) trim_dirty_bytes: AtomicU64,
     pub(super) trim_dirty: AtomicBool,
     /// Gate D iter-25: cold-recompute budget, twin of the collection
     /// cache's `builds` (iter 15). Single-flight coalesces ONE compute per
     /// key, but N distinct cold keys (boot warm, rev-bump fan-out, varied
     /// realistic mix) each spawned an unbounded blocking build. The permit
-    /// is acquired INSIDE the OnceCell init, around the heavy leg only —
+    /// is acquired INSIDE the `OnceCell` init, around the heavy leg only —
     /// same-key waiters never consume one, and the sidecar-walk leg
     /// (network-bound) stays ungated so walks never queue behind CPU.
     pub(super) builds: Arc<Semaphore>,
@@ -167,57 +170,25 @@ impl SearchCache {
         let mut freed: u64 = 0;
         {
             let mut e = self.inner.guard();
-            if e.entries.len() > 64 {
-                freed += e.total_bytes;
-                e.entries.clear();
-                e.seen.clear();
-                e.bytes.clear();
-                e.total_bytes = 0;
-            }
-            // Superseded-generation entries are never served (get filters by
-            // exact rev) — drop their bodies instead of counting them.
+            freed += e.clear_if_over_cap();
             if entry.rev > e.max_rev {
                 e.max_rev = entry.rev;
             }
             e.total_bytes += bytes;
             e.bytes.insert(key.clone(), bytes);
             e.seen.insert(key.clone(), seen);
-            e.entries.insert(key.clone(), entry.clone());
+            // The new entry joins the map BEFORE the prune passes (they must
+            // see it); `key` itself moves into the map so callers pay two
+            // clones plus the kept-name copy instead of three clones.
+            let keep = key.clone();
+            e.entries.insert(key, Arc::clone(&entry));
             if e.entries.len() > 1 {
-                let live = e.max_rev;
-                let dead: Vec<String> = e.entries.iter()
-                    .filter(|(_, v)| v.rev != live)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                for k in dead {
-                    e.entries.remove(&k);
-                    if let Some(b) = e.bytes.remove(&k) {
-                        freed += b;
-                        e.total_bytes = e.total_bytes.saturating_sub(b);
-                    }
-                    e.seen.remove(&k);
-                }
+                freed += e.prune_dead_generations();
             }
             // Byte budget: evict least-recently-served until under budget,
             // always keeping the entry just inserted.
             let max = self.max_bytes.load(Ordering::Relaxed);
-            while e.total_bytes > max && e.entries.len() > 1 {
-                let victim = e.seen.iter()
-                    .filter(|(k, _)| e.entries.contains_key(*k) && **k != key)
-                    .min_by_key(|(_, s)| **s)
-                    .map(|(k, _)| k.clone());
-                match victim {
-                    Some(k) => {
-                        e.entries.remove(&k);
-                        if let Some(b) = e.bytes.remove(&k) {
-                            freed += b;
-                            e.total_bytes = e.total_bytes.saturating_sub(b);
-                        }
-                        e.seen.remove(&k);
-                    }
-                    None => break,
-                }
-            }
+            freed += e.evict_to_byte_budget(&keep, max);
         }
         // Big drops (generation prune, budget eviction, count-cap clear)
         // leave multi-MB blocks free in glibc's arenas; arm the deferred
@@ -229,9 +200,78 @@ impl SearchCache {
         self.computes.fetch_add(1, Ordering::Relaxed);
         entry
     }
+}
+
+impl Inner {
+    /// Count cap: past this many entries the store is treated as wholesale
+    /// obsolete (pathological key churn) — clear every map and report the
+    /// bytes freed.
+    fn clear_if_over_cap(&mut self) -> u64 {
+        if self.entries.len() <= COUNT_CAP_ENTRIES {
+            return 0;
+        }
+        let freed = self.total_bytes;
+        self.entries.clear();
+        self.seen.clear();
+        self.bytes.clear();
+        self.total_bytes = 0;
+        freed
+    }
+
+    /// Superseded-generation entries are never served (`get` filters by
+    /// exact rev) — drop their bodies instead of counting them; reports the
+    /// bytes freed.
+    fn prune_dead_generations(&mut self) -> u64 {
+        let live = self.max_rev;
+        let dead: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, v)| v.rev != live)
+            .map(|(k, _)| k.clone())
+            .collect();
+        dead.iter().map(|k| self.evict_key(k)).sum()
+    }
+
+    /// Byte budget: evict least-recently-served until under budget, always
+    /// keeping `keep` (the entry just inserted). Reports the bytes freed.
+    fn evict_to_byte_budget(&mut self, keep: &str, max: u64) -> u64 {
+        let mut freed = 0;
+        while self.total_bytes > max && self.entries.len() > 1 {
+            let victim = self
+                .seen
+                .iter()
+                .filter(|(k, _)| self.entries.contains_key(*k) && **k != keep)
+                .min_by_key(|(_, s)| **s)
+                .map(|(k, _)| k.clone());
+            match victim {
+                Some(k) => freed += self.evict_key(&k),
+                None => break,
+            }
+        }
+        freed
+    }
+
+    /// Remove one key from all three maps, un-counting its stored bytes and
+    /// returning them.
+    fn evict_key(&mut self, k: &str) -> u64 {
+        self.entries.remove(k);
+        let freed = match self.bytes.remove(k) {
+            Some(b) => {
+                self.total_bytes = self.total_bytes.saturating_sub(b);
+                b
+            }
+            None => 0,
+        };
+        self.seen.remove(k);
+        freed
+    }
+}
+
+impl SearchCache {
     /// The coalescing slot for a key (created on first miss).
     pub(super) fn slot(&self, key: &str) -> Arc<ComputeSlot> {
-        self.inner.guard().inflight.entry(key.to_string()).or_default().clone()
+        let mut e = self.inner.guard();
+        Arc::clone(e.inflight.entry(key.to_string()).or_default())
     }
     /// Drop a finished slot so the NEXT miss starts a fresh computation.
     pub(super) fn finish(&self, key: &str) {
@@ -241,11 +281,11 @@ impl SearchCache {
     pub fn computes(&self) -> u64 {
         self.computes.load(Ordering::Relaxed)
     }
-    /// Swap off the "big heap drop happened" flag (trim timer → malloc_trim).
+    /// Swap off the "big heap drop happened" flag (trim timer → `malloc_trim`).
     pub(super) fn take_trim(&self) -> bool {
         self.trim_dirty.swap(false, Ordering::Relaxed)
     }
-    /// One compute slot (Gate D iter-25). Held INSIDE the OnceCell init,
+    /// One compute slot (Gate D iter-25). Held INSIDE the `OnceCell` init,
     /// around the heavy leg — waiters on the same key never take one.
     pub async fn build_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
         // acquire() only fails on close(), which never happens here.
@@ -275,7 +315,7 @@ impl crate::flight::FlightCache for SearchCache {
     }
     #[cfg(test)]
     fn flight_len(&self, key: &str) -> usize {
-        self.inner.lock().unwrap().inflight.contains_key(key) as usize
+        usize::from(self.inner.lock().unwrap().inflight.contains_key(key))
     }
 }
 
@@ -283,7 +323,7 @@ impl crate::flight::FlightCache for SearchCache {
 /// got its deferred `malloc_trim` on the refresher tick in iter 15; the
 /// search caches (iter-22 byte budget + rev pruning) churn the same
 /// multi-MB bodies with no trim path, and iter-22 measured ~180 MB of freed
-/// heap retained above the live store after the search_db leg. This timer
+/// heap retained above the live store after the `search_db` leg. This timer
 /// consumes the same arm-flag shape: `insert` arms it on a big drop, the
 /// tick (never a serving thread) trims. 2 s cadence — a full trim costs
 /// well under a ms at these heap sizes, and the flag gates it when idle.

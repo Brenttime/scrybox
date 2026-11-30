@@ -204,30 +204,6 @@ pub fn wait_for(snap: &PacingSnapshot) -> i64 {
     .unwrap_or(0)
 }
 
-/// Positional compatibility shim over [`wait_for`], kept only because
-/// `tests/scryfall_jobs.rs::limiter_wait_math` (outside this lane) calls
-/// it positionally as a pure pacing fixture. New callers pass a
-/// [`PacingSnapshot`]; once that test moves, delete this shim (the
-/// review-round-2 follow-up).
-#[expect(clippy::too_many_arguments, reason = "tests/scryfall_jobs.rs (outside this lane) calls this positionally as a pure pacing fixture; the params-struct form is wait_for(&PacingSnapshot)")]
-pub fn wait_ms(
-    now: i64,
-    last_all: i64,
-    last_endpoint: i64,
-    cooldown_until: i64,
-    gap: u64,
-    floor: u64,
-) -> i64 {
-    wait_for(&PacingSnapshot {
-        now,
-        last_all,
-        last_endpoint,
-        cooldown_until,
-        gap_ms: gap,
-        floor_ms: floor,
-    })
-}
-
 #[derive(Debug, Clone)]
 pub struct ScryError {
     pub status: Option<u16>,

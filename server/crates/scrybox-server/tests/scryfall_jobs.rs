@@ -22,7 +22,7 @@ use scrybox_server::{
         refresh_all_estimates, should_sweep_prices,
     },
     card_norm::{default_search_eligible, normalize_card, oracle_id_for_card, scryfall_uuid},
-    scryfall::{wait_ms, ScryOpts},
+    scryfall::{wait_for, PacingSnapshot, ScryOpts},
     scry_jobs::{boot_price_catchup, fetch_and_cache_sets, refresh_price_estimates, sweep_rows, update_collection_prices, update_collection_prices_chunked},
 };
 
@@ -49,16 +49,26 @@ const UUID2: &str = "00000000-0000-4000-8000-000000000002";
 
 #[test]
 fn limiter_wait_math() {
+    // Same inputs as the old positional `wait_ms(now, last_all,
+    // last_endpoint, cooldown_until, gap, floor)` fixture, named.
+    let snap = |now: i64, last_all: i64, last_endpoint: i64, cooldown_until: i64| PacingSnapshot {
+        now,
+        last_all,
+        last_endpoint,
+        cooldown_until,
+        gap_ms: 500,
+        floor_ms: 100,
+    };
     // No history: no wait.
-    assert_eq!(wait_ms(1000, 0, 0, 0, 500, 100), 0);
+    assert_eq!(wait_for(&snap(1000, 0, 0, 0)), 0);
     // Endpoint gap dominates: last search 200 ms ago, 500 ms gap.
-    assert_eq!(wait_ms(1000, 900, 800, 0, 500, 100), 300);
+    assert_eq!(wait_for(&snap(1000, 900, 800, 0)), 300);
     // Global floor: another endpoint just fired 20 ms ago (100 ms floor).
-    assert_eq!(wait_ms(1000, 980, 500, 0, 500, 100), 80);
+    assert_eq!(wait_for(&snap(1000, 980, 500, 0)), 80);
     // Cooldown wins over everything.
-    assert_eq!(wait_ms(1000, 999, 999, 3000, 500, 100), 2000);
+    assert_eq!(wait_for(&snap(1000, 999, 999, 3000)), 2000);
     // All constraints already satisfied → never negative.
-    assert_eq!(wait_ms(5000, 4400, 4400, 0, 500, 100), 0);
+    assert_eq!(wait_for(&snap(5000, 4400, 4400, 0)), 0);
 }
 
 #[test]
