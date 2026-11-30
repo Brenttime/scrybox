@@ -46,14 +46,16 @@ fn seeded_stats_db(dir: &std::path::Path, name: &str) -> PathBuf {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS collection_snapshot (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
-    ).unwrap();
+    )
+    .unwrap();
     conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
     conn.execute_batch(include_str!("stats_seed.sql")).unwrap();
     conn.execute_batch(
         "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
          INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);
          INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0);",
-    ).unwrap();
+    )
+    .unwrap();
     path
 }
 
@@ -1029,6 +1031,10 @@ fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
             let resp = r.oneshot(req).await.unwrap();
             let status = resp.status().as_u16();
             let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+            // The main test thread blocks on recv_timeout with this channel's
+            // receiver alive by construction; the send cannot fail before the
+            // response lands, so ignore the result without a non-binding
+            // `let _`.
             tx.send((status, bytes)).ok();
         });
     });

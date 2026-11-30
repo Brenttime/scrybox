@@ -15,9 +15,9 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::MutexGuard;
-use std::sync::OnceLock;
+
+use tokio::sync::Mutex;
+use tokio::sync::MutexGuard;
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -32,21 +32,15 @@ use tower::ServiceExt;
 
 /// Env is process-global and cargo runs test fns in parallel threads — the
 /// `scan_match_route.rs` convention: hold this across set + call + remove.
-/// Poison-tolerant: a failing assertion must not cascade into lock errors
-/// for the sibling tests (the env is still safe to mutate after a panic).
+/// A `tokio::sync::Mutex` cannot be poisoned (its guard is held across the
+/// awaits without a `std::sync` poison flag), so a sibling test panicking
+/// while holding the guard cannot cascade lock errors into the other tests.
 fn env_lock() -> &'static Mutex<()> {
-    static L: OnceLock<Mutex<()>> = OnceLock::new();
-    L.get_or_init(|| Mutex::new(()))
+    static L: Mutex<()> = Mutex::const_new(());
+    &L
 }
-fn env_guard() -> MutexGuard<'static, ()> {
-    match env_lock().lock() {
-        Ok(guard) => guard,
-        // Reaching this arm means a sibling test panicked while holding the
-        // guard. The guarded value is a plain unit — no invariant was broken
-        // — so continuing is safe and keeps the red pin local to the test
-        // that actually failed.
-        Err(poisoned) => poisoned.into_inner(),
-    }
+async fn env_guard() -> MutexGuard<'static, ()> {
+    env_lock().lock().await
 }
 
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
@@ -100,9 +94,8 @@ async fn wait_store_len(cache: &scrybox_server::stats::StatsCache, want: usize, 
 /// Default mode: boot = no warm; first /api/health = still no warm; first
 /// real native request = warm runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[expect(clippy::await_holding_lock, reason = "SCRYBOX_STATS_PREWARM is process-global; the env lock must span the awaits so a sibling test cannot flip the mode mid-pin")]
 async fn boot_warm_defers_until_first_real_request() {
-    let _g = env_guard();
+    let _g = env_guard().await;
     std::env::remove_var("SCRYBOX_STATS_PREWARM");
     assert_eq!(boot_warm_mode(), BootWarmMode::Traffic);
     let dir = tempfile::tempdir().unwrap();
@@ -146,9 +139,8 @@ async fn boot_warm_defers_until_first_real_request() {
 /// Eager restore (`SCRYBOX_STATS_PREWARM=boot`): the iter-58 shape still
 /// works — warm runs with no traffic at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[expect(clippy::await_holding_lock, reason = "SCRYBOX_STATS_PREWARM is process-global; the env lock must span the awaits so a sibling test cannot flip the mode mid-pin")]
 async fn boot_warm_boot_mode_warms_without_traffic() {
-    let _g = env_guard();
+    let _g = env_guard().await;
     std::env::set_var("SCRYBOX_STATS_PREWARM", "boot");
     let dir = tempfile::tempdir().unwrap();
     let st = state_for(seeded_db(dir.path(), "gate-eager.db"));
@@ -165,9 +157,8 @@ async fn boot_warm_boot_mode_warms_without_traffic() {
 
 /// Kill switch stays pure lazy (`=0`): no traffic + no warm ever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[expect(clippy::await_holding_lock, reason = "SCRYBOX_STATS_PREWARM is process-global; the env lock must span the awaits so a sibling test cannot flip the mode mid-pin")]
 async fn boot_warm_off_mode_never_warms() {
-    let _g = env_guard();
+    let _g = env_guard().await;
     std::env::set_var("SCRYBOX_STATS_PREWARM", "0");
     let dir = tempfile::tempdir().unwrap();
     let st = state_for(seeded_db(dir.path(), "gate-off.db"));

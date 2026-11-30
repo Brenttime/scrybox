@@ -17,13 +17,13 @@
 #[path = "mock_scryfall.rs"]
 mod mock_scryfall;
 
-use std::io::Write as _;
 use std::sync::Arc;
 
 use rusqlite::params;
 use rusqlite::Connection;
 use serde_json::json;
 use serde_json::Value;
+use tracing::info;
 
 use mock_scryfall::spawn_mock;
 use mock_scryfall::{scry_for, MockState};
@@ -185,16 +185,35 @@ fn plain_raw(i: usize) -> Value {
     })
 }
 
-/// The measured numbers reach `cargo test` output the same way the old
-/// `println!` did: the cargo harness has no tracing subscriber wired, so the
-/// diagnostic line is written straight to stderr.
-fn report_sweep_memory(n: usize, before_rss: u64, before_hwm: u64, after_hwm: u64, delta_mb: u64) {
-    let report = format!(
-        "SWEEP-MEMORY n={n} rss_before={before_rss}kB hwm_before={before_hwm}kB hwm_after={after_hwm}kB delta={delta_mb}MB\n"
-    );
-    // The measurement line is a diagnostic only; stderr being unwritable
-    // (e.g. closed pipe under CI capture) must not fail the regression test.
-    let _stderr_write = std::io::stderr().write_all(report.as_bytes());
+/// The RSS/HWM samples around one price sweep, kept together so the
+/// regression assertion and the diagnostic emit read from one source.
+struct SweepMemory {
+    n: usize,
+    before_rss_kb: u64,
+    before_hwm_kb: u64,
+    after_hwm_kb: u64,
+}
+
+impl SweepMemory {
+    /// Peak growth across the sweep, in MB (`VmHWM` after minus before).
+    fn delta_mb(&self) -> u64 {
+        self.after_hwm_kb.saturating_sub(self.before_hwm_kb) / 1024
+    }
+
+    /// Surface the measured numbers to `cargo test` output via `tracing`
+    /// (the same diagnostic the original `println!` produced; the cargo
+    /// harness captures both, and neither prints unless a subscriber or
+    /// `--nocapture` shows it).
+    fn report(&self) {
+        info!(
+            n = self.n,
+            rss_before_kb = self.before_rss_kb,
+            hwm_before_kb = self.before_hwm_kb,
+            hwm_after_kb = self.after_hwm_kb,
+            delta_mb = self.delta_mb(),
+            "SWEEP-MEMORY"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -217,18 +236,31 @@ async fn sweep_peak_rss_stays_in_budget() {
     assert_eq!(out.priced, N, "every card priced");
 
     let after_hwm = vmhwb_kb();
-    let delta_mb = after_hwm.saturating_sub(before_hwm) / 1024;
-    report_sweep_memory(N, before_rss, before_hwm, after_hwm, delta_mb);
+    let measured = SweepMemory {
+        n: N,
+        before_rss_kb: before_rss,
+        before_hwm_kb: before_hwm,
+        after_hwm_kb: after_hwm,
+    };
+    measured.report();
 
     // Final-state checks: the compact representation must write exactly what
     // the old Value-tree accumulation wrote.
-    let priced: i64 = conn.query_row("SELECT COUNT(*) FROM card_cache WHERE price_trend IS NOT NULL", [], |r| r.get(0)).unwrap();
+    let priced: i64 = conn
+        .query_row("SELECT COUNT(*) FROM card_cache WHERE price_trend IS NOT NULL", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(priced as usize, N, "card_cache fully priced");
-    let ph: i64 = conn.query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0)).unwrap();
+    let ph: i64 = conn
+        .query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(ph as usize, N, "price_history movement rows");
-    let img: Option<String> = conn.query_row("SELECT image_url FROM card_cache WHERE id = 'mtg-card-1'", [], |r| r.get(0)).unwrap();
+    let img: Option<String> = conn
+        .query_row("SELECT image_url FROM card_cache WHERE id = 'mtg-card-1'", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(img.as_deref(), Some("https://cards.example/1.png"));
-    let faces: Option<String> = conn.query_row("SELECT oracle_faces FROM card_cache WHERE id = 'mtg-card-5'", [], |r| r.get(0)).unwrap();
+    let faces: Option<String> = conn
+        .query_row("SELECT oracle_faces FROM card_cache WHERE id = 'mtg-card-5'", [], |r| r.get(0))
+        .unwrap();
     assert!(faces.unwrap().contains("The Spark of 5"), "oracle_faces persisted");
 
     // Budget: streaming must keep the sweep's whole working set (parsed
@@ -236,8 +268,11 @@ async fn sweep_peak_rss_stays_in_budget() {
     // two-Value-trees-per-card accumulation needs well over this at N=20k —
     // see PROGRESS-B iter-20 for the before/after numbers.
     assert!(
-        delta_mb < 200,
-        "sweep peak grew {delta_mb} MB over the {before_rss} kB baseline — JSON retention regression?"
+        measured.delta_mb() < 200,
+        "sweep peak grew {} MB over the {before_rss} kB baseline — JSON retention regression?",
+        measured.delta_mb(),
     );
-    assert!(Arc::strong_count(&mock) >= 1, "the scripted mock must stay alive through the sweep");
+    // The mock must outlive the sweep (its server served every card fetch);
+    // dropping it here marks the end of that requirement.
+    drop(mock);
 }

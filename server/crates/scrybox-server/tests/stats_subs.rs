@@ -52,14 +52,16 @@ fn seeded_stats_db(dir: &std::path::Path, name: &str) -> PathBuf {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS collection_snapshot (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
-    ).unwrap();
+    )
+    .unwrap();
     conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
     conn.execute_batch(include_str!("stats_seed.sql")).unwrap();
     conn.execute_batch(
         "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
          INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);
          INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0);",
-    ).unwrap();
+    )
+    .unwrap();
     path
 }
 
@@ -372,12 +374,15 @@ async fn price_history_write_bumps_aux_trigger_and_freshens_named_entries() {
 
     let conn = Connection::open(&db_path).unwrap();
     let aux_before: i64 = conn
-        .query_row("SELECT revision FROM stats_aux_revision WHERE id = 1", [], |r| r.get(0)).unwrap();
+        .query_row("SELECT revision FROM stats_aux_revision WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
     conn.execute_batch(
         "INSERT INTO price_history (card_id, price, recorded_at) VALUES ('c-falcon', 30.0, '2099-01-01 00:00:00');",
-    ).unwrap();
+    )
+    .unwrap();
     let aux_after: i64 = conn
-        .query_row("SELECT revision FROM stats_aux_revision WHERE id = 1", [], |r| r.get(0)).unwrap();
+        .query_row("SELECT revision FROM stats_aux_revision WHERE id = 1", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(aux_after - aux_before, 1, "one committed write bumps stats_aux_revision exactly once");
     drop(conn);
 
