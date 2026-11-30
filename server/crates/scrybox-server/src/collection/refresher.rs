@@ -279,7 +279,7 @@ fn prewarm_shape(
         let init = move || async move {
             let _permit = init_cache.build_permit().await;
             let r = tokio::task::spawn_blocking(move || -> Result<Arc<CacheEntry>, String> {
-                init_cache.build_and_store(&init_pool, &p, init_key, rp)
+                init_cache.build_and_store(&init_pool, &p, &init_key, rp)
             })
             .await
             .map_err(|e| format!("collection refresh join: {e}"))?;
