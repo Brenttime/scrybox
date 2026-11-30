@@ -17,14 +17,6 @@
     clippy::expect_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
-// Clippy's suggested empty-literal form (`[] as [u8; 0]`) for the
-// `assert!(x.is_empty())` sites trips trivial_casts; the is_empty! assert is
-// the canonical shape here, so the lint is silenced once for the crate.
-#![expect(
-    clippy::assert_is_empty,
-    reason = "clippy's suggested empty-literal form (`[] as [u8; 0]`) trips trivial_casts; the is_empty! assert is the canonical shape here"
-)]
-
 mod harness;
 mod stubs;
 

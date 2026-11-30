@@ -60,7 +60,7 @@ async fn collection_scope_shape_headers_and_cross_language() {
     assert_eq!(s304, StatusCode::NOT_MODIFIED);
     assert!(h304.get("x-source").is_none());
     assert!(h304.get("access-control-expose-headers").is_none());
-    assert!(b304.is_empty());
+    assert_eq!(b304.len(), 0, "304 replay must carry an empty body");
 }
 
 #[tokio::test]

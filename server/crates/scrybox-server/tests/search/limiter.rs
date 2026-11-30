@@ -33,10 +33,6 @@ async fn search_hit_from(r: &Router, client: SocketAddr) -> (StatusCode, HeaderM
 /// express-rate-limit's response headers (middleware/auth.js: 300/15min
 /// window) — present on EVERY authenticated search response, with the
 /// bucket decremented `i` times.
-#[expect(
-    clippy::missing_assert_message,
-    reason = "test assertion helper outside a #[test] fn; the ratelimit-policy header name is the message"
-)]
 fn assert_limiter_headers(h: &HeaderMap, i: u32) {
     assert_eq!(
         h.get("ratelimit-limit").map(|v| v.to_str().unwrap()),
@@ -50,7 +46,8 @@ fn assert_limiter_headers(h: &HeaderMap, i: u32) {
     );
     assert_eq!(
         h.get("ratelimit-policy").map(|v| v.to_str().unwrap()),
-        Some("300;w=900")
+        Some("300;w=900"),
+        "limiter policy header must be 300/window=900s (request {i})"
     );
 }
 

@@ -165,7 +165,7 @@ async fn etag_is_express_body_tag_and_replays_304() {
     )
     .await;
     assert_eq!(s, StatusCode::NOT_MODIFIED);
-    assert!(b.is_empty());
+    assert_eq!(b.len(), 0, "304 replay must carry an empty body");
     assert_eq!(h.get(header::ETAG).unwrap().to_str().unwrap(), tag);
 }
 
