@@ -767,51 +767,6 @@
   "clippy::many_single_char_names": 2,
   "clippy::redundant_closure_for_method_calls": 1
  },
- "server/crates/scrybox-server/tests/cards_tags_route.rs": {
-  "clippy::clone_on_ref_ptr": 4,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::too_many_lines": 7,
-  "clippy::unused_async": 2
- },
- "server/crates/scrybox-server/tests/cardscan_dns_down.rs": {
-  "clippy::doc_markdown": 2,
-  "clippy::semicolon_if_nothing_returned": 1
- },
- "server/crates/scrybox-server/tests/cardscan_park.rs": {
-  "clippy::allow_attributes": 1,
-  "clippy::allow_attributes_without_reason": 1,
-  "clippy::clone_on_ref_ptr": 3,
-  "clippy::doc_markdown": 16,
-  "clippy::excessive_nesting": 1,
-  "clippy::let_underscore_must_use": 4,
-  "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 4,
-  "clippy::too_many_lines": 1,
-  "let_underscore_drop": 1
- },
- "server/crates/scrybox-server/tests/cardscan_route.rs": {
-  "clippy::doc_markdown": 6,
-  "clippy::excessive_nesting": 3,
-  "clippy::let_underscore_must_use": 1,
-  "clippy::partialeq_to_none": 1,
-  "clippy::redundant_closure_for_method_calls": 3,
-  "clippy::semicolon_if_nothing_returned": 1,
-  "clippy::single_char_pattern": 1,
-  "clippy::too_many_lines": 1,
-  "dead_code": 1,
-  "let_underscore_drop": 1
- },
- "server/crates/scrybox-server/tests/cardscan_sidecar_down.rs": {
-  "clippy::borrow_as_ptr": 3,
-  "clippy::doc_markdown": 6,
-  "clippy::multiple_unsafe_ops_per_block": 1,
-  "clippy::ptr_as_ptr": 2,
-  "clippy::semicolon_if_nothing_returned": 1,
-  "clippy::undocumented_unsafe_blocks": 1,
-  "trivial_casts": 2,
-  "unused_qualifications": 2
- },
  "server/crates/scrybox-server/tests/catalog_art_route.rs": {
   "clippy::cast_lossless": 3,
   "clippy::items_after_statements": 1,
