@@ -1,42 +1,5 @@
 {
- "server/crates/local-scryfall/src/eval/is_tags.rs": {
-  "clippy::doc_markdown": 1
- },
- "server/crates/local-scryfall/src/eval/mod.rs": {
-  "clippy::cast_lossless": 7,
-  "clippy::doc_markdown": 4,
-  "clippy::float_cmp": 2,
-  "clippy::match_same_arms": 2,
-  "clippy::needless_range_loop": 1,
-  "clippy::too_many_lines": 2
- },
- "server/crates/scrybox-server/src/admin_users.rs": {
-  "clippy::too_many_arguments": 1
- },
- "server/crates/scrybox-server/src/card_sets.rs": {
-  "SB010": 1
- },
- "server/crates/scrybox-server/src/cvscan/match_pipeline.rs": {
-  "SB010": 1
- },
  "server/crates/scrybox-server/src/poison.rs": {
   "SB017": 3
- },
- "server/crates/scrybox-server/src/scan_ocr/mod.rs": {
-  "SB010": 1
- },
- "server/crates/scrybox-server/src/scryfall.rs": {
-  "SB010": 1
- },
- "server/crates/scrybox-server/src/sidecar.rs": {
-  "SB010": 1,
-  "clippy::too_many_arguments": 1
- },
- "server/crates/scrybox-server/tests/./auth_common.rs": {
-  "clippy::too_many_arguments": 1,
-  "dead_code": 4
- },
- "server/crates/scrybox-server/tests/auth_common.rs": {
-  "clippy::too_many_arguments": 1
  }
 }
