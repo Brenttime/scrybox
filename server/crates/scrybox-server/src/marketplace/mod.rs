@@ -1,10 +1,10 @@
 //! Port of the MARKETPLACE group from `backend/src/routes/marketplaceOrders.js`
-//! + `backend/src/utils/marketplaceOrders.js` (Lane A iter-41,
-//! `RUST_ROUTES`=`marketplace`:
+//! and `backend/src/utils/marketplaceOrders.js` (Lane A iter-41,
+//! `RUST_ROUTES`=`marketplace` route group):
 //!
-//!   GET  /api/marketplace/accounts        -> masked per-provider status
-//!   PUT  /api/marketplace/accounts        -> save/clear one provider's credentials
-//!   GET  /api/marketplace/recent/:source  -> picker list (`ManaPool`)
+//! - GET `/api/marketplace/accounts` -> masked per-provider status
+//! - PUT `/api/marketplace/accounts` -> save/clear one provider's credentials
+//! - GET `/api/marketplace/recent/:source` -> picker list (`ManaPool`)
 //!
 //! POST /preview and POST /add (slice 2, iter-43): `orderFromRequest` (source
 //! → shape → row → creds gate → provider fetch → `parseOrderPayload`) then
