@@ -90,6 +90,10 @@ pub struct FetchResp {
 /// Raw fetch both provider legs share: Node uses global fetch (undici) for
 /// both; Err(()) == the fetch/timeout threw (axios-style network failure).
 pub trait DecksProviders: Send + Sync {
+    // Self counts toward the threshold (6/5). A params-struct refactor is the
+    // real fix but needs coordinated edits in the out-of-lane StubProv
+    // implementor (tests/decks_combos.rs), tracked for a follow-up lane.
+    #[expect(clippy::too_many_arguments, reason = "implemented by out-of-lane tests/decks_combos.rs StubProv; params struct would break that implementor without coordinated edits")]
     fn fetch(
         &self,
         method: &'static str,
