@@ -69,7 +69,7 @@ use crate::collection_writes::{
     alloc_lock, get_row_map, internal_error, js_falsy, js_parse_int_v, js_to_string, json_error,
     json_response, parse_body, rebuild, too_large, BodyOutcome,
 };
-use crate::db::DbPool;
+use crate::db::{DbPool, PooledConn};
 use crate::decks_reads::{js_trim, rows_map};
 use crate::settings::{admin_gate, authenticate_async};
 use crate::stats::js_fixed_parsed;
@@ -448,6 +448,19 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
     }
 }
 
+/// Acquire a pooled connection for the POST flow, answering the route-catch
+/// 500 ('Failed to create user') on pool failure.
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is the shared route error shape callers return verbatim; boxing would force a deref at every call site"
+)]
+fn post_conn(pool: &DbPool) -> Result<PooledConn<'_>, Response> {
+    pool.get().map_err(|e| {
+        tracing::error!(error = %e, "admin_users POST pool");
+        json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create user")
+    })
+}
+
 /// The POST create flow once the body parsed: authorize → validate gates →
 /// existence SELECT → PBKDF2 → INSERT → 201. Kept out of [`handle_post`] so
 /// each function stays under the size/complexity ceilings; statement order
@@ -475,12 +488,9 @@ async fn create_user(
         Ok(s) => s,
         Err(res) => return res,
     };
-    let conn = match pool.get() {
+    let conn = match post_conn(pool) {
         Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "admin_users POST pool");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create user");
-        }
+        Err(res) => return res,
     };
     // --- route try { } catch → 'Failed to create user' ---
     if let Err(res) = username_available(&conn, &spec.username) {
@@ -494,12 +504,9 @@ async fn create_user(
         Ok(h) => h,
         Err(res) => return res,
     };
-    let conn = match pool.get() {
+    let conn = match post_conn(pool) {
         Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "admin_users POST pool");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create user");
-        }
+        Err(res) => return res,
     };
     if let Err(res) = insert_user_row(&conn, &spec, &hashed) {
         return res;
@@ -850,10 +857,6 @@ async fn handle_delete(State(st): State<AppState>, id: String, req: Request) -> 
 /// The DELETE transaction section of [`handle_delete`]: dedicated pooled
 /// connection with FK pragma, the cascade-safe tx, the defensive ROLLBACK
 /// and the pragma restore, then the success/500 answer.
-#[expect(
-    clippy::result_large_err,
-    reason = "Response is the shared route error shape callers return verbatim; boxing would force a deref at every call site"
-)]
 fn execute_delete_transaction(pool: &std::sync::Arc<DbPool>, id: &str) -> Response {
     const FAILED: &str = "Failed to delete user";
     let conn = match pool.get() {
@@ -871,15 +874,25 @@ fn execute_delete_transaction(pool: &std::sync::Arc<DbPool>, id: &str) -> Respon
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED);
     }
     let result = delete_user_tx(&conn, id);
-    // The three DELETE executes inside the tx propagate with `?` and cannot
-    // call rollback() at the site. A RAISE(ABORT) trigger (or any statement
-    // error) aborts just THAT statement — the BEGIN IMMEDIATE transaction
-    // stays open — and returning that pooled connection to the r2d2 pool
-    // while it still holds the WAL write lock deadlocks every later writer
-    // (the printing-identity e2e "SQLITE_BUSY flake" was this, not a race).
-    // Node's withDedicatedSqliteTransaction always ROLLBACKs in its catch;
-    // mirror that here. An extra ROLLBACK when a path already rolled back
-    // is a harmless no-op error, swallowed like the others.
+    restore_after_delete_tx(&conn, result)
+}
+
+/// Post-transaction hygiene for [`execute_delete_transaction`] (kept separate
+/// to keep each function small): the defensive ROLLBACK Node's
+/// withDedicatedSqliteTransaction runs in its catch, then the pragma
+/// restore.
+// The three DELETE executes inside the tx propagate with `?` and cannot
+// call rollback() at the site. A RAISE(ABORT) trigger (or any statement
+// error) aborts just THAT statement — the BEGIN IMMEDIATE transaction
+// stays open — and returning that pooled connection to the r2d2 pool
+// while it still holds the WAL write lock deadlocks every later writer
+// (the printing-identity e2e "SQLITE_BUSY flake" was this, not a race).
+// An extra ROLLBACK when a path already rolled back is a harmless no-op
+// error, swallowed like the others.
+fn restore_after_delete_tx(
+    conn: &rusqlite::Connection,
+    result: Result<String, rusqlite::Error>,
+) -> Response {
     if result.is_err() && conn.execute_batch("ROLLBACK").is_err() {
         tracing::debug!("admin_users DELETE: post-tx rollback no-op (tx already closed)");
     }
