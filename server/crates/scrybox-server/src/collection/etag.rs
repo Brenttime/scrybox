@@ -1,4 +1,4 @@
-//! Express-default ETag computation and the gzip codecs the cache stores.
+//! Express-default `ETag` computation and the gzip codecs the cache stores.
 
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -114,6 +114,9 @@ pub(crate) fn gzip_members(raw: &[u8], level: u32) -> Vec<u8> {
     };
     let members: Vec<Vec<u8>> = std::thread::scope(|s| {
         let handles: Vec<_> = chunks.iter().map(|c| s.spawn(move || gzip_at(c, level))).collect();
+        // INFALLIBLE: member threads run only `gzip_at`, whose fallible steps
+        // are already-justified infallible writes into in-memory Vecs; a join
+        // error would mean OOM-killed workers, a no-recoverable-path state.
         handles.into_iter().map(|h| h.join().expect("gzip member thread")).collect()
     });
     let total: usize = members.iter().map(Vec::len).sum();
