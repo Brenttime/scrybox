@@ -1,7 +1,7 @@
 //! ONE-PARSER rule: every Scryfall-syntax decision in Scrybox goes through
 //! local-scryfall's parser (`local_scryfall::query::parse_syntax`). The
-//! hybrid-mode gates in collq.rs (walk_base / local_plan /
-//! definitely_invalid) used to run their own token scanners; these pin the
+//! hybrid-mode gates in collq.rs (`walk_base` / `local_plan` /
+//! `definitely_invalid`) used to run their own token scanners; these pin the
 //! verdicts that changed when they moved onto the parser — each one now
 //! agrees with Node's shared/scryfallQuery.js.
 
