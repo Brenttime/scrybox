@@ -38,7 +38,7 @@ pub const CSP_REPORT_ONLY: &str = "default-src 'self';script-src 'self' 'wasm-un
 
 /// Marker for replies whose body must NOT earn the compression Vary leg:
 /// `piped/streamed` bodies (compression sees len===0 + chunkedish and
-/// returns early). Inserted by static_assets' portal stream arm.
+/// returns early). Inserted by `static_assets`' portal stream arm.
 #[derive(Clone, Copy)]
 pub struct NoCompressionVary;
 
@@ -221,7 +221,7 @@ pub fn url_origin(raw: &str) -> Option<String> {
 /// since the container env is immutable. REVIEW-auth H3: verbatim Node
 /// semantics — explicit entries are compared RAW (no scheme added) and the
 /// reverse-proxy allowance comes from `PUBLIC_BASE_URL`'s URL origin, not
-/// `PUBLIC_URL`; the iOS WebView's literal `capacitor://localhost` is allowed.
+/// `PUBLIC_URL`; the `iOS` `WebView` literal `capacitor://localhost` is allowed.
 pub fn origin_allowed(origin: &str) -> bool {
     let explicit: Vec<String> = std::env::var("CORS_ORIGIN")
         .unwrap_or_default()
@@ -406,7 +406,7 @@ pub async fn guard(req: Request, next: Next) -> Response<Body> {
         .headers()
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+        .map(ToString::to_string);
     let preflight = req.method() == axum::http::Method::OPTIONS
         && req.headers().contains_key("access-control-request-method");
     let coep = coep_for(&ua);
@@ -468,7 +468,7 @@ pub async fn guard(req: Request, next: Next) -> Response<Body> {
 /// Vary:User-Agent and the full helmet set are already on the reply
 /// (they run before cors); NO vary:Origin — the throw happens before
 /// cors adds it (verified against the Node instance).
-fn cors_reject_response(coep: Option<&str>, hsts: Hsts) -> Response {
+fn cors_reject_response(coep: Option<&str>, hsts: Hsts) -> Response<Body> {
     let (mut parts, body) = {
         let mut p = default_parts();
         p.status = StatusCode::FORBIDDEN;
@@ -494,7 +494,7 @@ fn cors_reject_response(coep: Option<&str>, hsts: Hsts) -> Response {
 /// Vary: User-Agent, Origin, Access-Control-Request-Headers. A preflight
 /// with NO Origin header still gets 204 but no ACAO (cors never calls the
 /// origin callback — verified: 204 on the Node instance).
-fn cors_preflight_response(coep: Option<&str>, hsts: Hsts, origin: Option<&str>) -> Response {
+fn cors_preflight_response(coep: Option<&str>, hsts: Hsts, origin: Option<&str>) -> Response<Body> {
     let mut parts = default_parts();
     parts.status = StatusCode::NO_CONTENT;
     parts.headers = compose_headers(
@@ -522,12 +522,12 @@ fn cors_preflight_response(coep: Option<&str>, hsts: Hsts, origin: Option<&str>)
 /// (COEP mw), Origin (cors, unconditional for non-rejected requests), then
 /// anything else the response already carried (e.g. Accept-Encoding).
 ///
-/// compression() runs downstream of cors on Node and appends its own
+/// `compression()` runs downstream of cors on Node and appends its own
 /// Vary: Accept-Encoding — but compression@1.8.1's res.end override only
 /// does it when the reply actually reaches the compressor: an explicit
 /// zero-length body, a 204/304, a non-compressible Content-Type (the
 /// compressible package; missing CT counts as compressible) and piped
-/// bodies (NoCompressionVary marker: no Content-Length is set, Node saw
+/// bodies (`NoCompressionVary` marker: no Content-Length is set, Node saw
 /// len===0 && chunkedish) all skip it. Live-pinned on :3312: static 405
 /// (CL 0) and 304 answer with plain "User-Agent, Origin", portal streamed
 /// json likewise, while native 401 JSON keeps the Accept-Encoding leg.

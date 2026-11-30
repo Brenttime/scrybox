@@ -1,10 +1,10 @@
-//! LANE A — iter-37: secret_lair group (route switch `secret_lair`).
+//! LANE A — iter-37: `secret_lair` group (route switch `secret_lair`).
 //! Port of `backend/src/routes/secretLair.js` + `backend/src/utils/secretLair.js`.
 //!
 //!   GET  /api/secret-lair?q=...          ranked search over the (cached)
 //!                                        MTGJSON Secret Lair drop index
 //!   GET  /api/secret-lair/preview        resolve one product file's card
-//!        ?fileName=<file>                  list to real, ownable card_cache rows
+//!        `?fileName=<file>`                list to real, ownable `card_cache` rows
 //!   POST /api/secret-lair/add            file the whole product into the
 //!                                        collection at the chosen printing
 //!
@@ -13,8 +13,8 @@
 //! precons.rs (getPreconIndex / getPreconCardList / rankPrecons — the same
 //! mirror file, the same 24 h freshness window), the Scryfall resolver is
 //! precons' bulkFetchByIdentifier twin on the shared Scry client, the card
-//! cache is card_cache::cache_normalized_cards, and the writes reuse
-//! collection_writes' plan_add/execute_add pair — exactly the shape the
+//! cache is `card_cache::cache_normalized_cards`, and the writes reuse
+//! `collection_writes`' `plan_add`/`execute_add` pair — exactly the shape the
 //! bulk-add route pinned, mirroring the Node service (`bulkAddToCollection`)
 //! the Secret Lair importer injects.
 //!
@@ -41,11 +41,11 @@
 //!
 //! Forward policy (mirrors precons import): any state where Node's answer
 //! cannot be byte-guaranteed locally — a Scryfall client error, or a card
-//! cache/owned-count DB failure, or a plan_add `Forward` (a card the Node
+//! cache/owned-count DB failure, or a `plan_add` `Forward` (a card the Node
 //! twin would hydrate from Scryfall mid-add) — replays the WHOLE untouched
 //! request to Node BEFORE any local collection write, so Node itself
 //! performs the writes and produces the response. MTGJSON-side errors are
-//! answered natively because fetch_json already pins the axios error shape.
+//! answered natively because `fetch_json` already pins the axios error shape.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -72,10 +72,10 @@ use crate::precons::{
 use crate::stats;
 use crate::AppState;
 
-/// secretLair.js SL_TYPE.
+/// `secretLair.js` `SL_TYPE`.
 const SL_TYPE: &str = "Secret Lair Drop";
 
-/// secretLair.js VALID_CONDITIONS — the util's OWN grade whitelist, applied
+/// `secretLair.js` `VALID_CONDITIONS` — the util's OWN grade whitelist, applied
 /// BEFORE the collection core's defaults.
 const VALID_CONDITIONS: [&str; 5] = [
     "Near Mint",
@@ -97,7 +97,7 @@ fn foil_tail_re() -> &'static regex::Regex {
 
 /// `Boolean(v)` on a possibly-missing key.
 fn truthy_opt(v: Option<&Value>) -> bool {
-    v.map(truthy).unwrap_or(false)
+    v.is_some_and(truthy)
 }
 
 /// secretLair.js `rep.code || ''` / `rep.setName || ''`: falsy
@@ -151,13 +151,16 @@ fn is_foil_row(row: &Value) -> bool {
 
 /// secretLair.js `isFoilFileName` (route twin): /foiledition/i on
 /// String(fileName || '') — the contiguous MTGJSON file-name convention.
-#[expect(non_snake_case, reason = "parameter mirrors the JS fileName argument")]
-fn is_foil_file_name(fileName: Option<&Value>) -> bool {
-    let s = js_str_or_empty(fileName);
+fn foil_contains_re() -> &'static regex::Regex {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     // INFALLIBLE: static regex literal, compiled once and exercised by unit tests
     RE.get_or_init(|| regex::Regex::new(r"(?i)foiledition").expect("static regex"))
-        .is_match(&s)
+}
+
+#[expect(non_snake_case, reason = "parameter mirrors the JS fileName argument")]
+fn is_foil_file_name(fileName: Option<&Value>) -> bool {
+    let s = js_str_or_empty(fileName);
+    foil_contains_re().is_match(&s)
 }
 
 // ---------------------------------------------------------------------------
@@ -195,6 +198,23 @@ fn secret_lair_drops(decks: &[Value]) -> Vec<Value> {
 // resolveFoilFileName (routes/secretLair.js)
 // ---------------------------------------------------------------------------
 
+/// The route's `foil` request flag (SB011: enum over bool).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WantFoil {
+    /// Prefer the foil twin file when the drop has one.
+    Yes,
+    /// Use the file name as given.
+    No,
+}
+
+/// Whether the add resolved to the drop's foil twin (SB011: enum over bool
+/// on the response-shaping helpers).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResolvedFoil {
+    Foil,
+    Plain,
+}
+
 /// Returns the resolved fileName plus the `resolvedFoil` flag
 /// (`wantFoil && r.fileName !== fileName`, exact JS !==). The twin-missing
 /// 422 is a ROUTE-level answer (`{error}` verbatim, no catch prefix), while a
@@ -208,9 +228,11 @@ enum FoilErr {
 async fn resolve_foil_file_name(
     st: &AppState,
     file_name: &str,
-    want_foil: bool,
+    want_foil: WantFoil,
 ) -> Result<(String, bool), FoilErr> {
-    if !want_foil || is_foil_file_name(Some(&Value::String(file_name.to_string()))) {
+    if want_foil == WantFoil::No
+        || is_foil_file_name(Some(&Value::String(file_name.to_string())))
+    {
         return Ok((file_name.to_string(), false));
     }
     let index = match secret_lair_index(st).await {
@@ -247,6 +269,135 @@ async fn resolve_foil_file_name(
     }
 }
 
+/// search route output map — key order matches the Node res.json literal
+/// `{results, total, stale, mtgjsonDate}`.
+fn search_out_map(
+    results: Vec<Value>,
+    total: usize,
+    index: &crate::precons::IndexOutcome,
+) -> Map<String, Value> {
+    let mut out = Map::new();
+    out.insert("results".into(), Value::Array(results));
+    out.insert("total".into(), Value::from(total as i64));
+    out.insert("stale".into(), Value::Bool(index.source == "stale"));
+    out.insert(
+        "mtgjsonDate".into(),
+        if truthy(&index.mtgjson_date) {
+            index.mtgjson_date.clone()
+        } else {
+            Value::String(String::new())
+        },
+    );
+    out
+}
+
+/// One `searchSecretLair` byKey slot: first base row and first foil row seen
+/// for a single nameKey (each first-wins; slots keep Map insertion order).
+#[derive(Default)]
+struct DropPair {
+    base: Option<Value>,
+    foil: Option<Value>,
+}
+
+/// searchSecretLair byKey fold: slot keyed by nameKey(NAME), empty key skips
+/// the row; isFoilRow (isFoil===true || trailing " Foil Edition" on NAME)
+/// fills the foil slot, else the base slot — each first-wins.
+fn fold_drop_slots(drops: &[Value]) -> Vec<(String, DropPair)> {
+    let mut slots: Vec<(String, DropPair)> = Vec::new();
+    let mut key_at: HashMap<String, usize> = HashMap::new();
+    for d in drops {
+        let key = name_key(d.get("name"));
+        if key.is_empty() {
+            continue;
+        }
+        let at = if let Some(&i) = key_at.get(&key) {
+            i
+        } else {
+            key_at.insert(key.clone(), slots.len());
+            slots.push((key, DropPair::default()));
+            slots.len() - 1
+        };
+        let slot = &mut slots[at].1;
+        if is_foil_row(d) {
+            if slot.foil.is_none() {
+                slot.foil = Some(d.clone());
+            }
+        } else if slot.base.is_none() {
+            slot.base = Some(d.clone());
+        }
+    }
+    slots
+}
+
+/// `releaseDate || null` (the util's gate: only a truthy date rides through).
+fn release_date_or_null(v: Option<&Value>) -> Value {
+    match v {
+        Some(d) if truthy(d) => d.clone(),
+        _ => Value::Null,
+    }
+}
+
+/// Merged row shape is the util's own literal — key, name, fileName, code,
+/// setName, releaseDate, hasFoil, foilOnly, foil — NOT the index row's keys.
+/// Node prefers the non-foil row when both exist.
+fn merged_drop_row(key: String, pair: DropPair) -> Option<Value> {
+    let DropPair { base, foil } = pair;
+    let rep = match (base.as_ref(), foil.as_ref()) {
+        // binding it by match removes the checked-then-unwrapped edge
+        // (errors-maint L1).
+        (Some(b), _) => b,
+        (None, Some(f)) => f,
+        (None, None) => return None,
+    };
+    let stripped = base_name(rep.get("name"));
+    let mut m = Map::new();
+    m.insert("key".into(), Value::String(key));
+    m.insert(
+        "name".into(),
+        if stripped.is_empty() {
+            rep.get("name").cloned().unwrap_or(Value::String(String::new()))
+        } else {
+            Value::String(stripped)
+        },
+    );
+    m.insert(
+        "fileName".into(),
+        base.as_ref()
+            .or(foil.as_ref())
+            .and_then(|v| v.get("fileName"))
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    m.insert("code".into(), nonnull_or_empty(rep.get("code")));
+    m.insert("setName".into(), nonnull_or_empty(rep.get("setName")));
+    m.insert(
+        "releaseDate".into(),
+        release_date_or_null(rep.get("releaseDate")),
+    );
+    m.insert("hasFoil".into(), Value::Bool(foil.is_some()));
+    m.insert("foilOnly".into(), Value::Bool(base.is_none() && foil.is_some()));
+    m.insert(
+        "foil".into(),
+        match &foil {
+            Some(f) => {
+                let mut fo = Map::new();
+                fo.insert(
+                    "fileName".into(),
+                    f.get("fileName").cloned().unwrap_or(Value::Null),
+                );
+                fo.insert(
+                    "name".into(),
+                    f.get("name").cloned().unwrap_or(Value::Null),
+                );
+                fo.insert("releaseDate".into(), release_date_or_null(f.get("releaseDate")));
+                Value::Object(fo)
+            }
+            None => Value::Null,
+        },
+    );
+    Some(Value::Object(m))
+}
+
 // ---------------------------------------------------------------------------
 // previewSecretLairDrop (utils/secretLair.js)
 // ---------------------------------------------------------------------------
@@ -271,23 +422,11 @@ enum PreviewFail {
     Forward(String),
 }
 
-async fn preview_secret_lair_drop(
-    st: &AppState,
-    file_name: &str,
-    user_id: i64,
-) -> Result<Preview, PreviewFail> {
-    if file_name.is_empty() {
-        return Err(PreviewFail::Answer(PreconError {
-            status: 400,
-            message: "fileName required".into(),
-        }));
-    }
-    let list = match get_precon_card_list(&st.mtgjson_base, file_name).await {
-        Ok(v) => v,
-        Err(e) => return Err(PreviewFail::Answer(e)),
-    };
-
-    // entries fold (utils/secretLair.js, verbatim).
+/// The entries fold of previewSecretLairDrop (utils/secretLair.js, verbatim):
+/// dedupe by scryfallId (name|set|num fallback), clamp count to
+/// `Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1`, carry the request-side
+/// count/isFoil as private `_count`/`_isFoil` fields.
+fn fold_list_cards(list: &Value) -> Vec<Map<String, Value>> {
     let mut uniq: Vec<Map<String, Value>> = Vec::new();
     let mut seen_keys: HashSet<String> = HashSet::new();
     for c in list.get("cards").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
@@ -326,11 +465,13 @@ async fn preview_secret_lair_drop(
         row.insert("_isFoil".into(), Value::Bool(truthy_opt(c.get("isFoil"))));
         uniq.push(row);
     }
+    uniq
+}
 
-    // Bulk resolver rows: {id, set_id, number, name} (the _count/_isFoil
-    // fields ride on the uniq rows, NOT the request rows).
-    let rows: Vec<Map<String, Value>> = uniq
-        .iter()
+/// Bulk resolver rows: `{id, set_id, number, name}` (the `_count`/`_isFoil`
+/// fields ride on the uniq rows, NOT the request rows).
+fn resolver_rows(uniq: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
+    uniq.iter()
         .map(|r| {
             let mut m = Map::new();
             m.insert("id".into(), r.get("id").cloned().unwrap_or(Value::Null));
@@ -345,42 +486,18 @@ async fn preview_secret_lair_drop(
             m.insert("name".into(), Value::String(js_str_or_empty(r.get("name"))));
             m
         })
-        .collect();
+        .collect()
+}
 
-    let bulk = match bulk_fetch_by_identifier(st, &rows).await {
-        Ok(b) => b,
-        Err(e) => {
-            // Node lets the axios client error bubble to the route catch;
-            // Rust replays the WHOLE request so Node produces the exact
-            // axios-shaped message (precons-import policy).
-            tracing::warn!("secret-lair preview: scryfall bulk fetch failed ({e}); forwarding to Node");
-            return Err(PreviewFail::Forward(e));
-        }
-    };
-
-    let pool = st.db.clone().ok_or_else(|| PreviewFail::Forward("database unavailable".into()))?;
-    let conn = match pool.get() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "secret-lair preview: cannot open read connection");
-            return Err(PreviewFail::Forward(e.to_string()));
-        }
-    };
-
-    if !bulk.cards.is_empty() {
-        let fresh: Vec<Map<String, Value>> =
-            bulk.cards.iter().filter_map(|c| c.as_object().cloned()).collect();
-        if let Err(e) = cache_normalized_cards(&conn, &fresh) {
-            tracing::error!("secret-lair preview: cacheCards failed: {e}; forwarding to Node");
-            return Err(PreviewFail::Forward(e.to_string()));
-        }
-    }
-
-    // resolved fold: first pair per card id wins; count/isFoil come from the
-    // REQUEST row (p.row), everything else from the normalized card.
+/// The resolved fold: first pair per card id wins; count/isFoil come from the
+/// REQUEST row (p.row), everything else from the normalized card.
+fn fold_resolved_cards(
+    pairs: &[(usize, Map<String, Value>)],
+    uniq: &[Map<String, Value>],
+) -> Vec<Map<String, Value>> {
     let mut seen_id: HashSet<String> = HashSet::new();
     let mut resolved: Vec<Map<String, Value>> = Vec::new();
-    for (i, card) in &bulk.pairs {
+    for (i, card) in pairs {
         let cid = js_string(card.get("id").unwrap_or(&Value::Null));
         if !seen_id.insert(cid.clone()) {
             continue;
@@ -421,37 +538,107 @@ async fn preview_secret_lair_drop(
         r.insert("isFoil".into(), Value::Bool(truthy_opt(src.get("_isFoil"))));
         resolved.push(r);
     }
+    resolved
+}
+
+/// ownedCountForCards: case-insensitive key Map, Number(qty) || 0. Fills the
+/// `owned` field on every resolved row; Err carries the SQL error message
+/// (the caller logs it and forwards the whole request to Node).
+fn attach_owned_counts(
+    conn: &rusqlite::Connection,
+    user_id: i64,
+    resolved: &mut [Map<String, Value>],
+) -> Result<(), String> {
+    if resolved.is_empty() {
+        return Ok(());
+    }
+    let card_ids: Vec<String> = resolved
+        .iter()
+        .map(|r| js_string(r.get("card_id").unwrap_or(&Value::Null)))
+        .collect();
+    let placeholders: Vec<String> = (1..=card_ids.len()).map(|i| format!("?{}", i + 1)).collect();
+    let sql = format!(
+        "SELECT card_id, SUM(quantity) qty FROM collection WHERE user_id = ?1 AND card_id IN ({}) GROUP BY card_id",
+        placeholders.join(",")
+    );
+    let mut params: Vec<SqlValue> = vec![SqlValue::Integer(user_id)];
+    params.extend(card_ids.iter().map(|s| SqlValue::Text(s.clone())));
+    let rows = rows_map(conn, &sql, &params).map_err(|e| e.to_string())?;
+    let mut owned_lower: HashMap<String, f64> = HashMap::new();
+    for row in rows {
+        let key = js_string(row.get("card_id").unwrap_or(&Value::Null)).to_lowercase();
+        let qty = js_number(row.get("qty").unwrap_or(&Value::Null)).unwrap_or(f64::NAN);
+        owned_lower.insert(key, if truthy(&Value::from(qty)) { qty } else { 0.0 });
+    }
+    for r in &mut *resolved {
+        let k = js_string(r.get("card_id").unwrap_or(&Value::Null)).to_lowercase();
+        let owned = owned_lower.get(&k).copied().unwrap_or(0.0);
+        r.insert("owned".into(), num_out(owned));
+    }
+    Ok(())
+}
+
+#[expect(clippy::cognitive_complexity, reason = "linear transcription of previewSecretLairDrop's early-return ladder; each guard pins one Node response path")]
+async fn preview_secret_lair_drop(
+    st: &AppState,
+    file_name: &str,
+    user_id: i64,
+) -> Result<Preview, PreviewFail> {
+    if file_name.is_empty() {
+        return Err(PreviewFail::Answer(PreconError {
+            status: 400,
+            message: "fileName required".into(),
+        }));
+    }
+    let list = match get_precon_card_list(&st.mtgjson_base, file_name).await {
+        Ok(v) => v,
+        Err(e) => return Err(PreviewFail::Answer(e)),
+    };
+
+    // entries fold (utils/secretLair.js, verbatim).
+    let uniq = fold_list_cards(&list);
+
+    // Bulk resolver rows: {id, set_id, number, name} (the _count/_isFoil
+    // fields ride on the uniq rows, NOT the request rows).
+    let rows = resolver_rows(&uniq);
+
+    let bulk = match bulk_fetch_by_identifier(st, &rows).await {
+        Ok(b) => b,
+        Err(e) => {
+            // Node lets the axios client error bubble to the route catch;
+            // Rust replays the WHOLE request so Node produces the exact
+            // axios-shaped message (precons-import policy).
+            tracing::warn!("secret-lair preview: scryfall bulk fetch failed ({e}); forwarding to Node");
+            return Err(PreviewFail::Forward(e));
+        }
+    };
+
+    let pool = st.db.clone().ok_or_else(|| PreviewFail::Forward("database unavailable".into()))?;
+    let conn = match pool.get() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "secret-lair preview: cannot open read connection");
+            return Err(PreviewFail::Forward(e.to_string()));
+        }
+    };
+
+    if !bulk.cards.is_empty() {
+        let fresh: Vec<Map<String, Value>> =
+            bulk.cards.iter().filter_map(|c| c.as_object().cloned()).collect();
+        if let Err(e) = cache_normalized_cards(&conn, &fresh) {
+            tracing::error!("secret-lair preview: cacheCards failed: {e}; forwarding to Node");
+            return Err(PreviewFail::Forward(e.to_string()));
+        }
+    }
+
+    // resolved fold: first pair per card id wins; count/isFoil come from the
+    // REQUEST row (p.row), everything else from the normalized card.
+    let mut resolved = fold_resolved_cards(&bulk.pairs, &uniq);
 
     // ownedCountForCards: case-insensitive key Map, Number(qty) || 0.
-    if !resolved.is_empty() {
-        let card_ids: Vec<String> =
-            resolved.iter().map(|r| js_string(r.get("card_id").unwrap_or(&Value::Null))).collect();
-        let placeholders: Vec<String> =
-            (1..=card_ids.len()).map(|i| format!("?{}", i + 1)).collect();
-        let sql = format!(
-            "SELECT card_id, SUM(quantity) qty FROM collection WHERE user_id = ?1 AND card_id IN ({}) GROUP BY card_id",
-            placeholders.join(",")
-        );
-        let mut params: Vec<SqlValue> = vec![SqlValue::Integer(user_id)];
-        params.extend(card_ids.iter().map(|s| SqlValue::Text(s.clone())));
-        let rows = match rows_map(&conn, &sql, &params) {
-            Ok(rows) => rows,
-            Err(e) => {
-                tracing::error!("secret-lair preview: owned-count query failed: {e}; forwarding to Node");
-                return Err(PreviewFail::Forward(e.to_string()));
-            }
-        };
-        let mut owned_lower: HashMap<String, f64> = HashMap::new();
-        for row in rows {
-            let key = js_string(row.get("card_id").unwrap_or(&Value::Null)).to_lowercase();
-            let qty = js_number(row.get("qty").unwrap_or(&Value::Null)).unwrap_or(f64::NAN);
-            owned_lower.insert(key, if truthy(&Value::from(qty)) { qty } else { 0.0 });
-        }
-        for r in resolved.iter_mut() {
-            let k = js_string(r.get("card_id").unwrap_or(&Value::Null)).to_lowercase();
-            let owned = owned_lower.get(&k).copied().unwrap_or(0.0);
-            r.insert("owned".into(), num_out(owned));
-        }
+    if let Err(e) = attach_owned_counts(&conn, user_id, &mut resolved) {
+        tracing::error!("secret-lair preview: owned-count query failed: {e}; forwarding to Node");
+        return Err(PreviewFail::Forward(e));
     }
 
     Ok(Preview {
@@ -500,116 +687,20 @@ pub async fn route_search(State(st): State<AppState>, req: Request) -> Response 
     // Math.min(Math.max(Number(opts.limit) || 25, 1), 100), sliced as an
     // integer (Array.prototype.slice truncates).
     let route_limit = qs_number(query.as_deref(), "limit").filter(|n| *n != 0.0);
+    // f64::max/min ignore NaN exactly like JS Math.max/Math.min (a
+    // ?limit=NaN-ish value parses to f64::NAN here); f64::clamp would
+    // PROPAGATE the NaN and change the effective limit, so the clamp-like
+    // max/min chain is deliberate.
+    #[expect(clippy::manual_clamp, reason = "NaN-ignoring max/min mirror JS Math.max/Math.min; f64::clamp propagates NaN and changes behaviour")]
     let limit_f = route_limit.unwrap_or(25.0).max(1.0).min(100.0);
     let limit = limit_f.max(0.0) as usize;
 
     match secret_lair_index(&st).await {
         Ok(index) => {
-            let drops = secret_lair_drops(&index.decks);
-            // searchSecretLair byKey fold: slot keyed by nameKey(NAME), empty
-            // key skips the row; isFoilRow (isFoil===true || trailing
-            // " Foil Edition" on NAME) fills the foil slot, else the base
-            // slot — each first-wins. Slots keep Map insertion order.
-            let mut slots: Vec<(String, (Option<Value>, Option<Value>))> = Vec::new();
-            let mut key_at: HashMap<String, usize> = HashMap::new();
-            for d in &drops {
-                let key = name_key(d.get("name"));
-                if key.is_empty() {
-                    continue;
-                }
-                let at = match key_at.get(&key) {
-                    Some(&i) => i,
-                    None => {
-                        key_at.insert(key.clone(), slots.len());
-                        slots.push((key, (None, None)));
-                        slots.len() - 1
-                    }
-                };
-                let slot = &mut slots[at].1;
-                if is_foil_row(d) {
-                    if slot.1.is_none() {
-                        slot.1 = Some(d.clone());
-                    }
-                } else if slot.0.is_none() {
-                    slot.0 = Some(d.clone());
-                }
-            }
-            // merged row shape is the util's own literal — key, name,
-            // fileName, code, setName, releaseDate, hasFoil, foilOnly, foil —
-            // NOT the index row's keys.
-            let mut merged: Vec<Value> = Vec::new();
-            for (key, (base, foil)) in slots {
-                let rep = match (base.as_ref(), foil.as_ref()) {
-                    // Node prefers the non-foil row when both exist; binding
-                    // it by match removes the checked-then-unwrapped edge
-                    // (errors-maint L1).
-                    (Some(b), _) => b,
-                    (None, Some(f)) => f,
-                    (None, None) => continue,
-                };
-                let stripped = base_name(rep.get("name"));
-                let mut m = Map::new();
-                m.insert("key".into(), Value::String(key));
-                m.insert(
-                    "name".into(),
-                    if stripped.is_empty() {
-                        rep.get("name").cloned().unwrap_or(Value::String(String::new()))
-                    } else {
-                        Value::String(stripped)
-                    },
-                );
-                m.insert(
-                    "fileName".into(),
-                    base.as_ref()
-                        .or(foil.as_ref())
-                        .and_then(|v| v.get("fileName"))
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                );
-                m.insert(
-                    "code".into(),
-                    nonnull_or_empty(rep.get("code")),
-                );
-                m.insert(
-                    "setName".into(),
-                    nonnull_or_empty(rep.get("setName")),
-                );
-                m.insert(
-                    "releaseDate".into(),
-                    match rep.get("releaseDate") {
-                        Some(v) if truthy(v) => v.clone(),
-                        _ => Value::Null,
-                    },
-                );
-                m.insert("hasFoil".into(), Value::Bool(foil.is_some()));
-                m.insert("foilOnly".into(), Value::Bool(base.is_none() && foil.is_some()));
-                m.insert(
-                    "foil".into(),
-                    match &foil {
-                        Some(f) => {
-                            let mut fo = Map::new();
-                            fo.insert(
-                                "fileName".into(),
-                                f.get("fileName").cloned().unwrap_or(Value::Null),
-                            );
-                            fo.insert(
-                                "name".into(),
-                                f.get("name").cloned().unwrap_or(Value::Null),
-                            );
-                            fo.insert(
-                                "releaseDate".into(),
-                                match f.get("releaseDate") {
-                                    Some(v) if truthy(v) => v.clone(),
-                                    _ => Value::Null,
-                                },
-                            );
-                            Value::Object(fo)
-                        }
-                        None => Value::Null,
-                    },
-                );
-                merged.push(Value::Object(m));
-            }
+            let merged: Vec<Value> = fold_drop_slots(&secret_lair_drops(&index.decks))
+                .into_iter()
+                .filter_map(|(key, pair)| merged_drop_row(key, pair))
+                .collect();
             let total = merged.len();
             let results: Vec<Value> = rank_precons(&merged, &q)
                 .into_iter()
@@ -621,15 +712,7 @@ pub async fn route_search(State(st): State<AppState>, req: Request) -> Response 
                     Value::Object(obj)
                 })
                 .collect();
-            let mut out = Map::new();
-            out.insert("results".into(), Value::Array(results));
-            out.insert("total".into(), Value::from(total as i64));
-            out.insert("stale".into(), Value::Bool(index.source == "stale"));
-            out.insert(
-                "mtgjsonDate".into(),
-                if truthy(&index.mtgjson_date) { index.mtgjson_date } else { Value::String(String::new()) },
-            );
-            json_response(StatusCode::OK, &out)
+            json_response(StatusCode::OK, &search_out_map(results, total, &index))
         }
         Err(e) => {
             let status =
@@ -656,8 +739,13 @@ pub async fn route_preview(State(st): State<AppState>, req: Request) -> Response
     if file_name.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "fileName is required");
     }
-    let want_foil = qs_equals(query.as_deref(), "foil", "1")
-        || qs_equals(query.as_deref(), "foil", "true");
+    let want_foil = if qs_equals(query.as_deref(), "foil", "1")
+        || qs_equals(query.as_deref(), "foil", "true")
+    {
+        WantFoil::Yes
+    } else {
+        WantFoil::No
+    };
 
     let (resolved_name, resolved_foil) = match resolve_foil_file_name(&st, &file_name, want_foil)
         .await
@@ -694,90 +782,37 @@ pub async fn route_preview(State(st): State<AppState>, req: Request) -> Response
 
 /// POST /api/secret-lair/add — routes/secretLair.js POST /add +
 /// addSecretLairToCollection.
-pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
-    if !st.owns("secret_lair") || req.method() != Method::POST {
-        return crate::proxy(State(st), req).await;
-    }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
-    let headers: HeaderMap = req.headers().clone();
-    // normalJson is mounted above authenticateToken (server.js), so
-    // malformed/oversized bodies answer BEFORE the auth gate.
-    let (body_req, early) = crate::precons::read_json_body(req, BODY_LIMIT).await;
-    if let Some(res) = early {
-        return res;
-    }
-    let token = bearer_token(&headers).map(str::to_string);
-    let user = match authenticate_async(&pool, token.as_deref(), false).await {
-        Ok(u) => u,
-        Err(res) => return res,
-    };
-    let body_obj = body_req.as_object().cloned().unwrap_or_default();
+/// The add route's body-derived plan parameters (arguments Node's
+/// addSecretLairToCollection receives, defaults applied verbatim).
+struct AddParams {
+    file_name: String,
+    want_foil: WantFoil,
+    mult: f64,
+    mode: String,
+    condition: Value,
+    language: Value,
+}
 
+/// Parse the add body exactly like the Node route + util pair.
+fn parse_add_params(body_obj: &Map<String, Value>) -> AddParams {
     // const fileName = String(body.fileName || '').trim();
-    let file_name =
-        js_trim(&js_str_or_empty(body_obj.get("fileName"))).to_string();
-    if file_name.is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "fileName is required");
-    }
+    let file_name = js_trim(&js_str_or_empty(body_obj.get("fileName"))).to_string();
     // const wantFoil = body.foil === true || body.foil === 'true' || body.foil === 1;
     let want_foil = match body_obj.get("foil") {
-        Some(Value::Bool(true)) => true,
-        Some(Value::String(s)) if s == "true" => true,
-        Some(Value::Number(n)) => n.as_i64() == Some(1) || n.as_f64() == Some(1.0),
-        _ => false,
+        Some(Value::Bool(true)) => WantFoil::Yes,
+        Some(Value::String(s)) if s == "true" => WantFoil::Yes,
+        Some(Value::Number(n)) if n.as_i64() == Some(1) || n.as_f64() == Some(1.0) => {
+            WantFoil::Yes
+        }
+        _ => WantFoil::No,
     };
-
-    let (resolved_name, resolved_foil) =
-        match resolve_foil_file_name(&st, &file_name, want_foil).await {
-            Ok(r) => r,
-            Err(FoilErr::TwinMissing(m)) => {
-                return json_error(StatusCode::UNPROCESSABLE_ENTITY, &m);
-            }
-            Err(FoilErr::Index(e)) => {
-                let status = StatusCode::from_u16(e.status)
-                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                return json_error(status, &format!("Secret Lair add failed: {}", e.message));
-            }
-        };
-
-    let preview = match preview_secret_lair_drop(&st, &resolved_name, user.id).await {
-        Ok(p) => p,
-        Err(PreviewFail::Answer(e)) => {
-            let status =
-                StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            return json_error(status, &format!("Secret Lair add failed: {}", e.message));
-        }
-        Err(PreviewFail::Forward(msg)) if st.cfg.node_upstream.is_empty() => {
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("Secret Lair add failed: {msg}"));
-        }
-        Err(PreviewFail::Forward(_)) => {
-            return replay_post(st, &headers, "/api/secret-lair/add", &body_req).await;
-        }
-    };
-
-    // Early shape: nothing resolved is a bad answer, not a server fault.
-    // Key order follows the Node object literal — `message` sits THIRD here
-    // and the route spread does not move it.
-    if preview.cards.is_empty() {
-        let mut out = Map::new();
-        out.insert("added".into(), Value::from(0));
-        out.insert("failed".into(), Value::Array(vec![]));
-        out.insert("message".into(), Value::String("No cards to add".into()));
-        out.insert("name".into(), preview.name.clone());
-        out.insert("totalCards".into(), preview.total_listed.clone());
-        out.insert("unresolved".into(), preview.unresolved.clone());
-        out.insert("fileName".into(), Value::String(resolved_name));
-        out.insert("resolvedFoil".into(), Value::Bool(resolved_foil));
-        return json_response(StatusCode::UNPROCESSABLE_ENTITY, &out);
-    }
-
-    // Plan (utils/secretLair.js addSecretLairToCollection).
     // const mult = Math.max(1, Math.min(Number(copies) || 1, 500));
-    // '2x' → Number = NaN → falsy → 1 (NOT parseInt's 2).
-    let mult_raw = js_number(body_obj.get("copies").unwrap_or(&Value::Null))
+    // '2x' → Number = NaN → falsy → 1 (NOT parseInt's 2). The value is
+    // finite-filtered above, so clamp == Math.min then Math.max.
+    let mult = js_number(body_obj.get("copies").unwrap_or(&Value::Null))
         .filter(|n| n.is_finite() && *n != 0.0)
-        .unwrap_or(1.0);
-    let mult = mult_raw.min(500.0).max(1.0);
+        .unwrap_or(1.0)
+        .clamp(1.0, 500.0);
     // const mode = ['auto','foil','nonfoil'].includes(String(printingMode).toLowerCase())
     //   ? String(printingMode).toLowerCase() : 'auto';  (route passes body.printingMode || 'auto')
     let mode_raw = match body_obj.get("printingMode").filter(|v| truthy(v)) {
@@ -803,7 +838,19 @@ pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
         .get("language")
         .cloned()
         .unwrap_or(Value::String("English".into()));
+    AddParams { file_name, want_foil, mult, mode, condition, language }
+}
 
+/// The add route's `wantFoil` twin lives in `parse_add_params` (SB011: the
+/// route's bool flags are `WantFoil`/`mode`, never raw bools).
+///
+/// Node's two entry groups (Normal, then Holofoil) with per-card quantity and
+/// printing already folded (utils/secretLair.js addSecretLairToCollection).
+fn build_entry_groups(
+    preview: &Preview,
+    mult: f64,
+    mode: &str,
+) -> EntryGroups {
     let mut normal: Vec<Map<String, Value>> = Vec::new();
     let mut holo: Vec<Map<String, Value>> = Vec::new();
     for card in &preview.cards {
@@ -813,7 +860,7 @@ pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
             .unwrap_or(1.0);
         let total = (base * mult).round().max(1.0);
         // printing: mode forces; 'auto' honours the product's own isFoil flag.
-        let printing = match mode.as_str() {
+        let printing = match mode {
             "foil" => "Holofoil",
             "nonfoil" => "Normal",
             _ => {
@@ -835,32 +882,112 @@ pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
             normal.push(entry);
         }
     }
+    (normal, holo)
+}
 
-    // shared = { condition: condition2, printing: <group>, language, stackable: true }
+/// shared = { condition: condition2, printing: <group>, language, stackable: true }
+fn shared_template(condition: Value, mode: String, language: Value) -> Map<String, Value> {
     let mut shared = Map::new();
     shared.insert("condition".into(), condition);
     shared.insert("printing".into(), Value::String(mode));
     shared.insert("language".into(), language);
     shared.insert("stackable".into(), Value::Bool(true));
+    shared
+}
 
-    let conn = match pool.get() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, "secret-lair add: cannot open write connection");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
+/// Node's two add groups: Normal entries, then Holofoil entries.
+type EntryGroups = (Vec<Map<String, Value>>, Vec<Map<String, Value>>);
+
+/// Pass-1 outcome for one add entry, kept for the write pass.
+enum Planned {
+    Ready(Box<AddPlan>),
+    Reject(String),
+}
+
+/// Plumbing for the add route's plan pass: state, pool and connection, plus
+/// the pieces needed to replay the whole untouched request to Node.
+struct AddCtx<'a> {
+    st: &'a AppState,
+    pool: &'a std::sync::Arc<crate::db::DbPool>,
+    headers: &'a HeaderMap,
+    body: &'a Value,
+}
+
+/// Resolve the product file and preview the drop. Err is the route's early
+/// response (422 twin-missing, catch-shaped error, or the Node replay).
+async fn resolve_and_preview(
+    st: &AppState,
+    params: &AddParams,
+    user_id: i64,
+    headers: &HeaderMap,
+    body_req: &Value,
+) -> Result<(Preview, String, bool), Box<Response>> {
+    let (resolved_name, resolved_foil) =
+        match resolve_foil_file_name(st, &params.file_name, params.want_foil).await {
+            Ok(r) => r,
+            Err(FoilErr::TwinMissing(m)) => {
+                return Err(Box::new(json_error(StatusCode::UNPROCESSABLE_ENTITY, &m)));
+            }
+            Err(FoilErr::Index(e)) => {
+                let status =
+                    StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                return Err(Box::new(json_error(
+                    status,
+                    &format!("Secret Lair add failed: {}", e.message),
+                )));
+            }
+        };
+    match preview_secret_lair_drop(st, &resolved_name, user_id).await {
+        Ok(p) => Ok((p, resolved_name, resolved_foil)),
+        Err(PreviewFail::Answer(e)) => {
+            let status =
+                StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            Err(Box::new(json_error(
+                status,
+                &format!("Secret Lair add failed: {}", e.message),
+            )))
         }
-    };
-
-    // Pass 1 — pure reads over BOTH groups before any write (the same shape
-    // handle_bulk_add pinned): Node answers per-card failures INSIDE
-    // bulkAddToCollection, and a card Node would hydrate mid-add (a
-    // plan_add `Forward`) has no partial-write escape: the WHOLE request is
-    // replayed to Node while nothing local has been written yet.
-    enum Planned {
-        Ready(AddPlan),
-        Reject(String),
+        Err(PreviewFail::Forward(msg)) if st.cfg.node_upstream.is_empty() => Err(Box::new(
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("Secret Lair add failed: {msg}")),
+        )),
+        Err(PreviewFail::Forward(_)) => Err(Box::new(
+            replay_post(st.clone(), headers, "/api/secret-lair/add", body_req).await,
+        )),
     }
-    let groups: [&Vec<Map<String, Value>>; 2] = [&normal, &holo];
+}
+
+/// The "nothing resolved" early answer: a bad answer, not a server fault.
+/// Key order follows the Node object literal — `message` sits THIRD here and
+/// the route spread does not move it.
+fn add_no_cards_out(
+    preview: &Preview,
+    resolved_name: String,
+    resolved_foil: ResolvedFoil,
+) -> Map<String, Value> {
+    let mut out = Map::new();
+    out.insert("added".into(), Value::from(0));
+    out.insert("failed".into(), Value::Array(vec![]));
+    out.insert("message".into(), Value::String("No cards to add".into()));
+    out.insert("name".into(), preview.name.clone());
+    out.insert("totalCards".into(), preview.total_listed.clone());
+    out.insert("unresolved".into(), preview.unresolved.clone());
+    out.insert("fileName".into(), Value::String(resolved_name));
+    out.insert("resolvedFoil".into(), Value::Bool(resolved_foil == ResolvedFoil::Foil));
+    out
+}
+
+/// Pass 1 — pure reads over BOTH groups before any write (the same shape
+/// `handle_bulk_add` pinned): Node answers per-card failures INSIDE
+/// bulkAddToCollection, and a card Node would hydrate mid-add (a
+/// `plan_add` `Forward`) has no partial-write escape: the WHOLE request is
+/// replayed to Node while nothing local has been written yet. Err carries
+/// the Node replay response.
+#[expect(clippy::cognitive_complexity, reason = "faithful twin of Node's two-pass planner; splitting the match arms would scatter the plan/forward decision table")]
+async fn plan_add_groups(
+    ctx: &AddCtx<'_>,
+    groups: [&[Map<String, Value>]; 2],
+    shared: &Map<String, Value>,
+) -> Result<Vec<(usize, Map<String, Value>, Planned)>, Box<Response>> {
     let mut planned: Vec<(usize, Map<String, Value>, Planned)> = Vec::new();
     for group in groups {
         for (index, entry) in group.iter().enumerate() {
@@ -868,52 +995,84 @@ pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
             // perCard overrides (bulkAddToCollection): quantity/printing ride
             // when neither null nor ''.
             for k in ["quantity", "printing"] {
-                if let Some(v) = entry.get(k) {
-                    if !v.is_null() && js_to_string(Some(v)) != "" {
-                        merged.insert(k.into(), v.clone());
-                    }
+                if let Some(v) = entry
+                    .get(k)
+                    .filter(|v| !v.is_null() && !js_to_string(Some(v)).is_empty())
+                {
+                    merged.insert(k.into(), v.clone());
                 }
             }
             merged.insert("card_id".into(), entry.get("card_id").cloned().unwrap_or(Value::Null));
-            match plan_add(&conn, &merged) {
+            // Read-only checkout per entry: a &Connection must NOT live
+            // across the standalone-plan awaits below (Connection is Send,
+            // not Sync — the borrow would make the handler future !Send).
+            let plan_conn = match ctx.pool.get() {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::error!(error = %e, "secret-lair add: cannot open read connection");
+                    return Err(Box::new(json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Internal server error",
+                    )));
+                }
+            };
+            match plan_add(&plan_conn, &merged) {
                 Ok(p @ AddPlan::Ready { .. }) => {
-                    planned.push((index, entry.clone(), Planned::Ready(p)));
+                    planned.push((index, entry.clone(), Planned::Ready(Box::new(p))));
                 }
                 Ok(AddPlan::Reject(msg)) => {
                     planned.push((index, entry.clone(), Planned::Reject(msg)));
                 }
-                Ok(AddPlan::Forward) | Ok(AddPlan::FetchCard(_)) if st.cfg.node_upstream.is_empty() => {
-                    // Node-free: addCardToCollection's own hydration legs
-                    // (getCardById / getPrintingInLang) run natively —
-                    // still before any write, so pass 1 stays read-only.
-                    use crate::collection_writes::{plan_add_standalone, StandalonePlan};
-                    let p = match plan_add_standalone(&st, &pool, &merged).await {
-                        Ok(StandalonePlan::Plan(AddPlan::Reject(msg))) => Planned::Reject(msg),
-                        Ok(StandalonePlan::Plan(p)) => Planned::Ready(p),
-                        Ok(StandalonePlan::NotFound(cid)) => Planned::Reject(format!("Card ID {cid} not found.")),
-                        Err(e) => {
-                            tracing::error!(error = ?e, "secret-lair add: plan failed");
-                            Planned::Reject("Failed to add card".into())
-                        }
-                    };
+                Ok(AddPlan::Forward | AddPlan::FetchCard(_))
+                    if ctx.st.cfg.node_upstream.is_empty() =>
+                {
+                    let p = plan_standalone_entry(ctx, &merged).await;
                     planned.push((index, entry.clone(), p));
                 }
-                Ok(AddPlan::Forward) | Ok(AddPlan::FetchCard(_)) => {
+                Ok(AddPlan::Forward | AddPlan::FetchCard(_)) => {
                     tracing::debug!("secret-lair add: hydration-needing card, forwarding to Node");
-                    return replay_post(st, &headers, "/api/secret-lair/add", &body_req).await;
+                    return Err(Box::new(
+                        replay_post(ctx.st.clone(), ctx.headers, "/api/secret-lair/add", ctx.body)
+                            .await,
+                    ));
                 }
                 // Non-AddCardError: Node console.errors and reports the
                 // generic per-card message.
                 Err(e) => {
                     tracing::error!(error = ?e, "secret-lair add: plan failed");
-                    planned.push((index, entry.clone(), Planned::Reject("Failed to add card".into())));
+                    planned
+                        .push((index, entry.clone(), Planned::Reject("Failed to add card".into())));
                 }
             }
         }
     }
+    Ok(planned)
+}
 
-    // Pass 2 — sequential writes in group order (Normal, then Holofoil);
-    // `index` restarts per bulkAddToCollection call, exactly like Node.
+/// Node-free hydration leg of the plan pass: addCardToCollection's own
+/// `getCardById` / `getPrintingInLang` legs run natively — still before any
+/// write, so pass 1 stays read-only.
+async fn plan_standalone_entry(ctx: &AddCtx<'_>, merged: &Map<String, Value>) -> Planned {
+    use crate::collection_writes::plan_add_standalone;
+    use crate::collection_writes::StandalonePlan;
+    match plan_add_standalone(ctx.st, ctx.pool, merged).await {
+        Ok(StandalonePlan::Plan(AddPlan::Reject(msg))) => Planned::Reject(msg),
+        Ok(StandalonePlan::Plan(p)) => Planned::Ready(Box::new(p)),
+        Ok(StandalonePlan::NotFound(cid)) => Planned::Reject(format!("Card ID {cid} not found.")),
+        Err(e) => {
+            tracing::error!(error = ?e, "secret-lair add: plan failed");
+            Planned::Reject("Failed to add card".into())
+        }
+    }
+}
+
+/// Pass 2 — sequential writes in group order (Normal, then Holofoil);
+/// `index` restarts per bulkAddToCollection call, exactly like Node.
+fn execute_planned_adds(
+    conn: &rusqlite::Connection,
+    user_id: i64,
+    planned: Vec<(usize, Map<String, Value>, Planned)>,
+) -> (i64, Vec<Value>) {
     let mut added_count: i64 = 0;
     let mut failed: Vec<Value> = Vec::new();
     for (index, entry, plan) in planned {
@@ -926,7 +1085,7 @@ pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
             failed.push(Value::Object(m));
         };
         match plan {
-            Planned::Ready(p) => match execute_add(&conn, user.id, &p) {
+            Planned::Ready(p) => match execute_add(conn, user_id, &p) {
                 Ok(_) => added_count += 1,
                 Err(e) => {
                     tracing::error!(error = ?e, "secret-lair add: card failed");
@@ -936,7 +1095,18 @@ pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
             Planned::Reject(msg) => fail(msg, &mut failed),
         }
     }
+    (added_count, failed)
+}
 
+/// The add response body plus the `resolved_count` status gate; key order
+/// matches the Node object literal.
+fn add_out_map(
+    preview: &Preview,
+    added_count: i64,
+    failed: Vec<Value>,
+    resolved_name: String,
+    resolved_foil: ResolvedFoil,
+) -> (Map<String, Value>, bool) {
     let mut out = Map::new();
     out.insert("added".into(), Value::from(added_count));
     out.insert("failed".into(), Value::Array(failed));
@@ -945,7 +1115,10 @@ pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
     out.insert("resolvedCount".into(), preview.resolved_count.clone());
     out.insert("unresolved".into(), preview.unresolved.clone());
     out.insert("fileName".into(), Value::String(resolved_name));
-    out.insert("resolvedFoil".into(), Value::Bool(resolved_foil));
+    out.insert(
+        "resolvedFoil".into(),
+        Value::Bool(resolved_foil == ResolvedFoil::Foil),
+    );
 
     let resolved_count =
         js_number(&preview.resolved_count).unwrap_or(0.0) > 0.0 || added_count > 0;
@@ -967,7 +1140,63 @@ pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
         "No cards could be read from this product.".to_string()
     };
     out.insert("message".into(), Value::String(message));
+    (out, resolved_count)
+}
 
+#[expect(clippy::cognitive_complexity, reason = "route guard ladder mirrors Node middleware ordering; each early return pins one Node response path")]
+pub async fn route_add(State(st): State<AppState>, req: Request) -> Response {
+    if !st.owns("secret_lair") || req.method() != Method::POST {
+        return crate::proxy(State(st), req).await;
+    }
+    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let headers: HeaderMap = req.headers().clone();
+    // normalJson is mounted above authenticateToken (server.js), so
+    // malformed/oversized bodies answer BEFORE the auth gate.
+    let (body_req, early) = crate::precons::read_json_body(req, BODY_LIMIT).await;
+    if let Some(res) = early {
+        return res;
+    }
+    let token = bearer_token(&headers).map(str::to_string);
+    let user = match authenticate_async(&pool, token.as_deref(), false).await {
+        Ok(u) => u,
+        Err(res) => return res,
+    };
+    let params = parse_add_params(&body_req.as_object().cloned().unwrap_or_default());
+    if params.file_name.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "fileName is required");
+    }
+
+    let (preview, resolved_name, resolved_foil) =
+        match resolve_and_preview(&st, &params, user.id, &headers, &body_req).await {
+            Ok(v) => v,
+            Err(res) => return *res,
+        };
+    let resolved_foil = if resolved_foil { ResolvedFoil::Foil } else { ResolvedFoil::Plain };
+
+    if preview.cards.is_empty() {
+        return json_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            &add_no_cards_out(&preview, resolved_name, resolved_foil),
+        );
+    }
+
+    let conn = match pool.get() {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!(error = %e, "secret-lair add: cannot open write connection");
+            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
+        }
+    };
+    let (normal, holo) = build_entry_groups(&preview, params.mult, &params.mode);
+    let shared = shared_template(params.condition, params.mode, params.language);
+    let ctx = AddCtx { st: &st, pool: &pool, headers: &headers, body: &body_req };
+    let planned = match plan_add_groups(&ctx, [&normal[..], &holo[..]], &shared).await {
+        Ok(p) => p,
+        Err(res) => return *res,
+    };
+    let (added_count, failed) = execute_planned_adds(&conn, user.id, planned);
+    let (out, resolved_count) =
+        add_out_map(&preview, added_count, failed, resolved_name, resolved_foil);
     let resp = json_response(
         if resolved_count { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY },
         &out,
@@ -988,7 +1217,7 @@ async fn replay_get(st: AppState, headers: &HeaderMap, path: &str, query: Option
         _ => path.to_string(),
     };
     let mut rb = Request::builder().method(Method::GET).uri(uri);
-    for (k, v) in headers.iter() {
+    for (k, v) in headers {
         rb = rb.header(k, v);
     }
     let req = rb.body(Body::empty()).unwrap_or_else(|_| Request::new(Body::empty()));
@@ -997,7 +1226,7 @@ async fn replay_get(st: AppState, headers: &HeaderMap, path: &str, query: Option
 
 async fn replay_post(st: AppState, headers: &HeaderMap, path: &str, body: &Value) -> Response {
     let mut rb = Request::builder().method(Method::POST).uri(path);
-    for (k, v) in headers.iter() {
+    for (k, v) in headers {
         if k != axum::http::header::CONTENT_LENGTH {
             rb = rb.header(k, v);
         }
