@@ -3,8 +3,8 @@
 //! /stats/* routes stay on Node).
 //!
 //! Parity contract (BRIEF rule 1): byte-identical body for the same DB
-//! state, so the Express default ETag matches and If-None-Match replays 304.
-//! The body is assembled as an insertion-ordered serde_json Map mirroring
+//! state, so the Express default ETag matches and `If-None-Match` replays 304.
+//! The body is assembled as an insertion-ordered `serde_json` Map mirroring
 //! stats.js's object-literal key order, and every JS numeric step
 //! (`Number.prototype.toFixed` → `parseFloat`, `Math.round`, `Math.min`,
 //! integer-valued serialization) is reproduced with JS semantics, not Rust's
@@ -99,10 +99,10 @@ pub fn on_proxied_write(st: &AppState, method: &Method, path: &str, headers: &He
     tokio::spawn(async move {
         // REVIEW M5: async checkout — this task runs on a runtime worker,
         // so the lookup must never park it (idle pop / blocking-pool hop).
-        match crate::auth::authenticate_async(&pool, token.as_deref(), false).await {
-            Ok(user) => cache.bump(user.id),
-            Err(_) => {} // unauth / API-key write: Node never bumps either
+        if let Ok(user) = crate::auth::authenticate_async(&pool, token.as_deref(), false).await {
+            cache.bump(user.id);
         }
+        // unauth / API-key write: Node never bumps either
     });
 }
 

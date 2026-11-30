@@ -60,7 +60,7 @@ struct Inner {
     /// Most recently COMPUTED body per user (any key/rev). Backs the
     /// stale-while-revalidate path: a rev churn (write) never leaves the
     /// request path waiting on the ~0.6 s aggregate as long as a recent
-    /// body exists. Insertion time drives the STALE_GRACE bound.
+    /// body exists. Insertion time drives the `STALE_GRACE` bound.
     latest: HashMap<i64, (Arc<StatsEntry>, Instant)>,
     seq: u64,
     inflight: HashMap<String, Arc<ComputeSlot>>,
@@ -112,13 +112,13 @@ pub struct StatsCache {
     /// fresh boot, refresher sweep) each spawned their own blocking build
     /// with no bound — the realistic peak-write-mix suspect. Same shape as
     /// the collection cache's `builds` (iter 15): the permit is held for
-    /// the duration of ONE compute, acquired INSIDE the OnceCell init so
+    /// the duration of ONE compute, acquired INSIDE the `OnceCell` init so
     /// same-key waiters never consume a permit.
     builds: Arc<Semaphore>,
 }
 
 /// Concurrent cold computes allowed across every stats key (request path,
-/// SWR background rebuild, refresher, and the stats_subs legs share the
+/// SWR background rebuild, refresher, and the `stats_subs` legs share the
 /// store AND this budget). Matches the collection cache's build budget.
 const BUILD_BUDGET: usize = 2;
 
@@ -149,7 +149,7 @@ impl crate::flight::FlightCache for StatsCache {
     }
     #[cfg(test)]
     fn flight_len(&self, key: &str) -> usize {
-        self.inner.lock().unwrap().inflight.contains_key(key) as usize
+        usize::from(self.inner.lock().unwrap().inflight.contains_key(key))
     }
 }
 
@@ -160,7 +160,8 @@ impl StatsCache {
 
     /// The coalescing slot for a key (created on first miss).
     fn slot(&self, key: &str) -> Arc<ComputeSlot> {
-        self.inner.guard().inflight.entry(key.to_string()).or_default().clone()
+        let mut inner = self.inner.guard();
+        Arc::clone(inner.inflight.entry(key.to_string()).or_default())
     }
 
     /// Drop a finished slot so the NEXT miss starts a fresh computation
@@ -180,7 +181,7 @@ impl StatsCache {
         self.inner.guard().store.len()
     }
 
-    /// One compute slot (Gate D iter-25). Held INSIDE the OnceCell init,
+    /// One compute slot (Gate D iter-25). Held INSIDE the `OnceCell` init,
     /// around the blocking build — waiters on the same key never take one.
     pub async fn build_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
         // acquire() only fails on close(), which never happens here.
@@ -245,7 +246,7 @@ impl StatsCache {
         pool.get().ok().and_then(|c| StatsCache::db_revision(&c))
     }
 
-    /// db_revision on an already-held connection.
+    /// `db_revision` on an already-held connection.
     pub(crate) fn revision_of(conn: &Connection) -> Option<String> {
         StatsCache::db_revision(conn)
     }
@@ -277,7 +278,7 @@ impl StatsCache {
     /// Decide whether `user_id` needs a background pre-build for the CURRENT
     /// (gen, rev), applying the stability debounce. Returns the cache key to
     /// build when it is due. The debounce requires the same (gen, rev) on
-    /// REFRESH_DEBOUNCE_TICKS consecutive observations, so a request that
+    /// `REFRESH_DEBOUNCE_TICKS` consecutive observations, so a request that
     /// follows a write immediately still sees `miss` (Node answers `miss`
     /// in that window too) and edit+revert pairs do not fan out builds.
     pub(super) fn refresh_due(&self, user_id: i64, rev: Option<&str>) -> Option<String> {
@@ -299,7 +300,7 @@ impl StatsCache {
             inner.observed.remove(&user_id);
             return None;
         }
-        let cur = (gen, rev.map(|s| s.to_string()));
+        let cur = (gen, rev.map(str::to_string));
         // The SWR slot already holds the CURRENT body and is inside the
         // grace: request-path SWR (with its slot-shared background build)
         // covers this case; pre-building would duplicate the work.
@@ -339,7 +340,7 @@ impl StatsCache {
             inner.store.remove(key);
             return None;
         }
-        Some(hit.entry.clone())
+        Some(Arc::clone(&hit.entry))
     }
 
     /// statsCache.set: evict the oldest-inserted entry when full. Re-setting
@@ -364,13 +365,13 @@ impl StatsCache {
     }
 
     /// Stale-while-revalidate lookup (iter 12): the user's most recently
-    /// computed body, if computed within STALE_GRACE. Returned while a
+    /// computed body, if computed within `STALE_GRACE`. Returned while a
     /// background rebuild of the current key is in flight, so writes never
     /// put the ~0.6 s aggregate on a request's critical path.
     pub(crate) fn stale_for(&self, user_id: i64) -> Option<Arc<StatsEntry>> {
         let inner = self.inner.guard();
         let (entry, at) = inner.latest.get(&user_id)?;
-        (at.elapsed() <= STALE_GRACE).then(|| entry.clone())
+        (at.elapsed() <= STALE_GRACE).then(|| Arc::clone(entry))
     }
 
     /// statsCache.dbRevision: one read of the three counters, rendered
@@ -395,7 +396,7 @@ impl StatsCache {
     }
 }
 
-/// Inverse of key_for: the (gen, rev) encoded in a cache key. The rev
+/// Inverse of `key_for`: the (gen, rev) encoded in a cache key. The rev
 /// itself contains '|' (it is the `c|d|a` triple), so only the leading
 /// fields and the trailing route name are fixed-position.
 fn parse_key_parts(key: &str) -> (u64, Option<String>) {
@@ -452,7 +453,12 @@ mod store_tests {
         // servable (Node would never be staler than its own rebuild).
         cache.inner.guard().latest.insert(
             2,
-            (entry("b1"), Instant::now() - STALE_GRACE - Duration::from_secs(1)),
+            (
+                entry("b1"),
+                Instant::now()
+                    .checked_sub(STALE_GRACE + Duration::from_secs(1))
+                    .expect("test instant is far enough past the clock base"),
+            ),
         );
         assert!(cache.stale_for(2).is_none());
     }

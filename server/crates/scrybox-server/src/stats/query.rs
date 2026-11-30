@@ -400,6 +400,42 @@ mod starvation_tests {
     use super::*;
     use crate::db::{DbPool, PoolConfig};
 
+    /// Wave driver for the starvation test: watch the hold-set grow while
+    /// legs pile up, release them, and record the peak simultaneous holds.
+    /// Four waves; the early returns surface a frozen state as a low count
+    /// so the red assertion at the end of the test fires.
+    fn drive_leg_waves(
+        holding: &std::sync::Arc<std::sync::Mutex<usize>>,
+        released: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> usize {
+        let mut worst = 0usize;
+        let mut waves = 0;
+        while waves < 4 {
+            // wait for a wave of legs to check in
+            let waited = std::time::Instant::now();
+            while *holding.lock().unwrap() == 0 {
+                if waited.elapsed() > std::time::Duration::from_secs(10) {
+                    return worst; // nobody checks in; test times out
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // settle so all concurrently-admitted legs have checked in
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            worst = worst.max(*holding.lock().unwrap());
+            released.store(true, std::sync::atomic::Ordering::SeqCst);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while *holding.lock().unwrap() > 0 {
+                if std::time::Instant::now() > deadline {
+                    return worst; // legs never drained despite release
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            released.store(false, std::sync::atomic::Ordering::SeqCst);
+            waves += 1;
+        }
+        worst
+    }
+
     fn seed_starve_db(dir: &std::path::Path) -> std::path::PathBuf {
         let path = dir.join("starve.db");
         let conn = rusqlite::Connection::open(&path).unwrap();

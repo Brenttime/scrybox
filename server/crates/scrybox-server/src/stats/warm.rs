@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 use bytes::Bytes;
 use tokio::sync::OnceCell;
@@ -21,9 +20,9 @@ use super::REFRESH_ACTIVE;
 use super::REFRESH_TICK;
 
 /// One cache entry computed on a blocking thread: run the five queries,
-/// render the body, stamp the ETag, pre-gzip for the Accept-Encoding branch
+/// render the body, stamp the ETag, pre-gzip for the `Accept-Encoding` branch
 /// (the compression middleware's 1024-byte threshold lives in
-/// wants_encoding), store under `key` + record as the user's newest body.
+/// `wants_encoding`), store under `key` + record as the user's newest body.
 pub(super) fn compute_and_store(
     cache: &Arc<StatsCache>,
     pool: &DbPool,
@@ -52,11 +51,11 @@ pub(super) fn compute_and_store(
 /// untouched, staleness is never widened.
 ///
 /// Costs are bounded the way Node's own work is: only users who requested
-/// stats within REFRESH_ACTIVE get a build, only after the (gen, rev) has
-/// been observed stable for REFRESH_DEBOUNCE_TICKS ticks (so in-flight edit
+/// stats within `REFRESH_ACTIVE` get a build, only after the (gen, rev) has
+/// been observed stable for `REFRESH_DEBOUNCE_TICKS` ticks (so in-flight edit
 /// +revert pairs do not fan out builds and the immediate post-write request
 /// stays a deterministic `miss`, matching what Node answers in that window),
-/// and a failed pre-build backs off for REFRESH_COOLDOWN. The build runs
+/// and a failed pre-build backs off for `REFRESH_COOLDOWN`. The build runs
 /// through the SAME single-flight slot as the request path, so a bump that
 /// is already being rebuilt by a request never double-computes.
 pub fn spawn_refresher(state: &AppState) {
@@ -73,59 +72,68 @@ pub fn spawn_refresher(state: &AppState) {
             }
             // One revision read per tick, kept off the runtime workers.
             let pool2 = Arc::clone(&pool);
-            let rev = match tokio::task::spawn_blocking(move || {
+            // runtime shutting down: skip the tick.
+            let Ok(rev) = tokio::task::spawn_blocking(move || {
                 pool2.get().ok().and_then(|c| StatsCache::db_revision(&c))
             })
-            .await
-            {
-                Ok(r) => r,
-                Err(_) => continue, // runtime shutting down
+            .await else {
+                continue;
             };
             for user_id in users {
                 let Some(key) = cache.refresh_due(user_id, rev.as_deref()) else { continue };
                 let (slot, guard) = crate::flight::slot_guarded(&cache, &key);
-                let cache2 = Arc::clone(&cache);
-                let pool3 = Arc::clone(&pool);
-                let key2 = key.clone();
-                tokio::spawn(async move {
-                    let init_key = key2.clone();
-                    let init_cache = Arc::clone(&cache2);
-                    let init_pool = Arc::clone(&pool3);
-                    let init = move || async move {
-                        let c = Arc::clone(&init_cache);
-                        let p = Arc::clone(&init_pool);
-                        let k = init_key.clone();
-                        // Budget-gated compute (iter 25): the refresher
-                        // sweep shares the request path's build budget.
-                        let _permit = c.build_permit().await;
-                        // get_or_try_init nests: the stored value is the
-                        // compute Result; the outer Err carries a JoinError
-                        // (same shape as the request-path init below).
-                        tokio::task::spawn_blocking(move || {
-                            compute_and_store(&c, &p, user_id, k)
-                        })
-                        .await
-                        .map_err(|e| format!("refresh join: {e}"))
-                    };
-                    // A compute failure lands as Ok(Err(..)) (the error is
-                    // the stored value) or Err(JoinError); both must engage
-                    // the backoff or the poller retries every tick.
-                    match slot.get_or_try_init(init).await {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(e)) => {
-                            tracing::warn!(user_id, error = %e, "stats refresher build failed");
-                            cache2.refresh_failed(user_id);
-                        }
-                        Err(e) => {
-                            tracing::warn!(user_id, error = %e, "stats refresher build failed");
-                            cache2.refresh_failed(user_id);
-                        }
-                    }
-                    drop(guard);
-                });
+                tokio::spawn(run_refresher_build(
+                    Arc::clone(&cache),
+                    Arc::clone(&pool),
+                    slot,
+                    guard,
+                    user_id,
+                    key,
+                ));
             }
         }
     });
+}
+
+/// One debounced pre-build for a single user: join the request-path
+/// single-flight slot for `key`, then settle the backoff on failure. The
+/// build runs on the blocking pool through the same budget as requests.
+async fn run_refresher_build(
+    cache: Arc<StatsCache>,
+    pool: Arc<DbPool>,
+    slot: Arc<OnceCell<Result<Arc<StatsEntry>, String>>>,
+    guard: crate::flight::SlotGuard<StatsCache>,
+    user_id: i64,
+    key: String,
+) {
+    let init_key = key.clone();
+    let init_cache = Arc::clone(&cache);
+    let init_pool = Arc::clone(&pool);
+    let init = move || async move {
+        let c = Arc::clone(&init_cache);
+        let p = Arc::clone(&init_pool);
+        let k = init_key.clone();
+        // Budget-gated compute (iter 25): the refresher
+        // sweep shares the request path's build budget.
+        let _permit = c.build_permit().await;
+        // get_or_try_init nests: the stored value is the
+        // compute Result; the outer Err carries a JoinError
+        // (same shape as the request-path init below).
+        tokio::task::spawn_blocking(move || compute_and_store(&c, &p, user_id, k))
+            .await
+            .map_err(|e| format!("refresh join: {e}"))
+    };
+    // A compute failure lands as Ok(Err(..)) (the error is
+    // the stored value) or Err(JoinError); both must engage
+    // the backoff or the poller retries every tick.
+    match slot.get_or_try_init(init).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) | Err(e) => {
+            tracing::warn!(user_id, error = %e, "stats refresher build failed");
+            cache.refresh_failed(user_id);
+        }
+    }
+    drop(guard);
 }
 
 /// Boot warm (iter-58 cold-start attribution): pre-build the `/stats` body
@@ -136,7 +144,7 @@ pub fn spawn_refresher(state: &AppState) {
 /// the 27MB collection_full response alone pins a gzip thread). A body built
 /// at boot takes the first real client off the compute path entirely, exactly
 /// like the collection prewarm this complements. Costs are bounded the same
-/// way: at most BOOT_WARM_MAX_USERS serial builds on blocking threads, keys
+/// way: at most `BOOT_WARM_MAX_USERS` serial builds on blocking threads, keys
 /// exact-for-current-rev (a write that lands mid-warm bumps gen/rev and the
 /// request simply recomputes), builds go through the request-path
 /// single-flight slot (a request already building the key is joined, never
@@ -158,16 +166,16 @@ pub enum BootWarmMode {
     /// process never pays the HWM. First-hit cost: the first client is
     /// served by the normal request path (single-flight shared with the
     /// warm), later requests hit the warmed store — bounded by
-    /// BOOT_WARM_MAX_USERS serial builds either way.
+    /// `BOOT_WARM_MAX_USERS` serial builds either way.
     Traffic,
-    /// Pure lazy (the old `0`/`false` kill switch).
+    /// Pure lazy: no warm at all (the old kill-switch off values).
     Off,
 }
 
 /// Kill-switch + gate, mirrors cvscan's warm_requested shape:
 /// `SCRYBOX_STATS_PREWARM` = `0|false|off|none` -> Off;
 /// `boot|eager|1|true` -> Eager (iter-58 restore);
-/// unset/anything-else -> Traffic (deferred until first real request).
+/// `unset/anything-else` -> Traffic (deferred until first real request).
 pub fn boot_warm_mode() -> BootWarmMode {
     match std::env::var("SCRYBOX_STATS_PREWARM")
         .map(|v| v.trim().to_ascii_lowercase())
@@ -203,78 +211,99 @@ pub fn spawn_boot_warm(state: &AppState) {
     let traffic = (mode == BootWarmMode::Traffic).then(|| {
         (Arc::clone(&state.traffic_seen), Arc::clone(&state.traffic_notify))
     });
-    tokio::spawn(async move {
-        if let Some((seen, notify)) = &traffic {
-            // Park until the first real request. The scratch pool is opened
-            // AFTER this: an idle process never touches the DB at all on the
-            // warm path.
-            crate::wait_traffic(seen, notify).await;
-        }
-        let Ok(scratch) = pool.scratch() else {
-            return; // best-effort warm: a scratch-open failure leaves pure lazy
-        };
-        let pool = Arc::new(scratch);
-        let pool2 = Arc::clone(&pool);
-        let users = match tokio::task::spawn_blocking(move || {
-            let conn = pool2.get().ok()?;
-            // Users WITH collection rows first, id order within tiers: /stats
-            // is meaningful for collectors (the storm/bench token belongs to
-            // the 25k-row user), while a zero-collection user's body is
-            // near-empty and cheap-but-pointless as a warm target. Same
-            // BOOT_WARM_MAX_USERS cap; parity untouched (bodies identical).
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id FROM users ORDER BY
-                        EXISTS(SELECT 1 FROM collection c WHERE c.user_id = users.id) DESC,
-                        id
-                     LIMIT 4",
-                )
-                .ok()?;
-            let ids: Vec<i64> = stmt.query_map([], |r| r.get::<_, i64>(0)).ok()?.filter_map(|r| r.ok()).collect();
-            Some(ids)
-        })
+    tokio::spawn(run_boot_warm(pool, cache, traffic));
+}
+
+/// Background half of `spawn_boot_warm`: optionally park on the traffic
+/// gate, open the scratch twin, then build at most BOOT_WARM_MAX_USERS
+/// bodies serially.
+async fn run_boot_warm(
+    pool: Arc<DbPool>,
+    cache: Arc<StatsCache>,
+    traffic: Option<(Arc<std::sync::atomic::AtomicBool>, Arc<tokio::sync::Notify>)>,
+) {
+    if let Some((seen, notify)) = &traffic {
+        // Park until the first real request. The scratch pool is opened
+        // AFTER this: an idle process never touches the DB at all on the
+        // warm path.
+        crate::wait_traffic(seen, notify).await;
+    }
+    let Ok(scratch) = pool.scratch() else {
+        return; // best-effort warm: a scratch-open failure leaves pure lazy
+    };
+    let pool = Arc::new(scratch);
+    let Some(users) = warm_targets(Arc::clone(&pool)).await else {
+        return; // runtime-shutdown join failure or query failure: no warm targets
+    };
+    for user_id in users.into_iter().take(BOOT_WARM_MAX_USERS) {
+        warm_one_user(&cache, &pool, user_id).await;
+    }
+}
+
+/// Warm-target selection on a blocking thread: users WITH collection rows
+/// first, id order within tiers — /stats is meaningful for collectors (the
+/// storm/bench token belongs to the 25k-row user), while a zero-collection
+/// user's body is near-empty and cheap-but-pointless as a warm target.
+/// Same BOOT_WARM_MAX_USERS cap; parity untouched (bodies identical).
+async fn warm_targets(pool: Arc<DbPool>) -> Option<Vec<i64>> {
+    tokio::task::spawn_blocking(move || {
+        let conn = pool.get().ok()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM users ORDER BY
+                    EXISTS(SELECT 1 FROM collection c WHERE c.user_id = users.id) DESC,
+                    id
+                 LIMIT 4",
+            )
+            .ok()?;
+        let ids: Vec<i64> = stmt
+            .query_map([], |r| r.get::<_, i64>(0))
+            .ok()?
+            .filter_map(Result::ok)
+            .collect();
+        Some(ids)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Build one warm body, joining through the SAME single-flight slot as the
+/// request path (a request already building the key is joined, never
+/// double-computed); a warm failure is silently left for the request path
+/// to retry (no backoff needed — this runs once).
+async fn warm_one_user(cache: &Arc<StatsCache>, pool: &Arc<DbPool>, user_id: i64) {
+    let p = Arc::clone(pool);
+    let rev = tokio::task::spawn_blocking(move || p.get().ok().and_then(|c| StatsCache::db_revision(&c)))
         .await
-        {
-            Ok(Some(u)) => u,
-            // Runtime-shutdown join failure or query failure: no warm targets.
-            Ok(None) | Err(_) => return,
-        };
-        for user_id in users.into_iter().take(BOOT_WARM_MAX_USERS) {
-            let p = Arc::clone(&pool);
-            let rev = tokio::task::spawn_blocking(move || p.get().ok().and_then(|c| StatsCache::db_revision(&c)))
-                .await
-                .ok()
-                .flatten();
-            let key = StatsCache::key_for(user_id, cache.gen_of(user_id), rev.as_deref());
-            if cache.get_entry(&key).is_some() {
-                continue;
-            }
-            let (slot, guard) = crate::flight::slot_guarded(&cache, &key);
-            let cache2 = Arc::clone(&cache);
-            let pool3 = Arc::clone(&pool);
-            let key2 = key.clone();
-            let init = move || async move {
-                let c = Arc::clone(&cache2);
-                let p = Arc::clone(&pool3);
-                let k = key2.clone();
-                tokio::task::spawn_blocking(move || compute_and_store(&c, &p, user_id, k))
-                    .await
-                    .map_err(|e| format!("boot warm join: {e}"))
-            };
-            // Join-or-build through the SAME single-flight slot as the
-            // request path; a warm failure is silently left for the request
-            // path to retry (no backoff needed — this runs once). Every arm
-            // is deliberately a no-op: the request path recomputes.
-            match slot.get_or_try_init(init).await {
-                Ok(Ok(_)) | Ok(Err(_)) | Err(_) => {}
-            }
-            drop(guard);
-        }
-    });
+        .ok()
+        .flatten();
+    let key = StatsCache::key_for(user_id, cache.gen_of(user_id), rev.as_deref());
+    if cache.get_entry(&key).is_some() {
+        return;
+    }
+    let (slot, guard) = crate::flight::slot_guarded(cache, &key);
+    let init_cache = Arc::clone(cache);
+    let init_pool = Arc::clone(pool);
+    let init_key = key.clone();
+    let init = move || async move {
+        let c = Arc::clone(&init_cache);
+        let p = Arc::clone(&init_pool);
+        let k = init_key.clone();
+        tokio::task::spawn_blocking(move || compute_and_store(&c, &p, user_id, k))
+            .await
+            .map_err(|e| format!("boot warm join: {e}"))
+    };
+    // Every outcome is deliberately a no-op: the request path recomputes.
+    match slot.get_or_try_init(init).await {
+        Ok(Ok(_) | Err(_)) | Err(_) => {}
+    }
+    drop(guard);
 }
 
 #[cfg(test)]
 mod boot_warm_gate {
+    use std::collections::BTreeSet;
     use std::time::Duration;
 
     use super::*;
@@ -305,16 +334,16 @@ mod boot_warm_gate {
         std::env::remove_var("SCRYBOX_STATS_PREWARM");
     }
 
-    /// The traffic gate itself (AppState::note_traffic / wait_traffic):
+    /// The traffic gate itself (`AppState::note_traffic` / `wait_traffic`):
     /// one-shot, late-waiter-safe, and health-exclusion is the layer's
-    /// contract (tested end-to-end in tests/stats_boot_warm_gate.rs).
+    /// contract (tested end-to-end in `tests/stats_boot_warm_gate.rs`).
     #[tokio::test]
     async fn traffic_gate_is_one_shot_and_wakes_waiters() {
         let cfg = crate::Config {
             bind: "127.0.0.1:0".parse().unwrap(),
             node_upstream: String::new(),
             static_dir: None,
-            rust_routes: Default::default(),
+            rust_routes: BTreeSet::default(),
             db_path: None,
             sidecar_url: None,
         };
@@ -328,7 +357,7 @@ mod boot_warm_gate {
 
         // Fresh state: waiter parks until notified mid-flight.
         let st2 = AppState::new(cfg);
-        let (seen2, notify2) = (st2.traffic_seen.clone(), st2.traffic_notify.clone());
+        let (seen2, notify2) = (Arc::clone(&st2.traffic_seen), Arc::clone(&st2.traffic_notify));
         let w = tokio::spawn(async move { crate::wait_traffic(&seen2, &notify2).await });
         tokio::time::sleep(Duration::from_millis(20)).await;
         // (Red-before-fix hook: with the swap/notify neutered this hangs

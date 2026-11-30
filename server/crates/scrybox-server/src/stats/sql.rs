@@ -11,7 +11,7 @@ use crate::collection::resolve_card_price;
 use crate::collection::sqlite_value;
 use crate::collection::truthy;
 
-pub(crate) fn row_to_object(row: &Row) -> rusqlite::Result<Map<String, Value>> {
+pub(crate) fn row_to_object(row: &Row<'_>) -> rusqlite::Result<Map<String, Value>> {
     let ncols = row.as_ref().column_count();
     let mut obj = Map::with_capacity(ncols);
     for i in 0..ncols {
@@ -24,7 +24,7 @@ pub(crate) fn row_to_object(row: &Row) -> rusqlite::Result<Map<String, Value>> {
 /// applyProxyRarity from utils/priceHelpers.js. Every column the handler
 /// selects exists, so the `row.is_proxy === undefined` early-return never
 /// fires here (kept for the row-missing parity). Spread semantics: existing
-/// keys keep their SELECT position; base_rarity is brand-new for these
+/// keys keep their SELECT position; `base_rarity` is brand-new for these
 /// queries and appends at the end (insertion-ordered Map).
 pub(crate) fn apply_proxy_rarity(mut row: Map<String, Value>) -> Map<String, Value> {
     let Some(_is_proxy_raw) = row.get("is_proxy").cloned() else { return row };
@@ -33,7 +33,7 @@ pub(crate) fn apply_proxy_rarity(mut row: Map<String, Value>) -> Map<String, Val
         None => row.get("rarity").cloned().unwrap_or(Value::Null),
     };
     let is_proxy = truthy(row.get("is_proxy").unwrap_or(&Value::Null));
-    row.insert("is_proxy".into(), Value::from(if is_proxy { 1 } else { 0 }));
+    row.insert("is_proxy".into(), Value::from(i64::from(is_proxy)));
     row.insert("base_rarity".into(), base.clone());
     row.insert(
         "rarity".into(),
@@ -44,7 +44,7 @@ pub(crate) fn apply_proxy_rarity(mut row: Map<String, Value>) -> Map<String, Val
 
 /// `{ ...applyProxyRarity(row), price_trend: resolveCardPrice(row) }` — the
 /// two-step the handler applies to topValuable and recentAdditions rows.
-/// resolveCardPrice reads the RAW row (pre-applyProxyRarity); price_trend
+/// resolveCardPrice reads the RAW row (pre-applyProxyRarity); `price_trend`
 /// already exists as a selected column, so the literal overwrite keeps its
 /// position.
 pub(super) fn shape_price_row(row: Map<String, Value>) -> Map<String, Value> {

@@ -15,7 +15,7 @@ use crate::collection::json_num;
 /// A `>= '5'` cut is correct for both the strict-greater case and the tie
 /// case, and an exact decimal expansion can never be ambiguous at this depth
 /// (binary fractions terminate, so a '5' followed by all-zeros IS the tie).
-/// `x >= 2^53` would need V8's ToString fallback; unreachable for prices.
+/// `x >= 2^53` would need V8's `ToString` fallback; unreachable for prices.
 fn js_to_fixed(x: f64, n: usize) -> String {
     if x == 0.0 {
         // Includes -0: (-0).toFixed(2) === "0.00" (no sign).
@@ -31,40 +31,12 @@ fn js_to_fixed(x: f64, n: usize) -> String {
     let mut frac_digits: Vec<u8> = frac_part.bytes().collect();
     // Cut at the (n+1)-th fractional digit; ties go away from zero → up.
     if frac_digits.get(n).copied().unwrap_or(b'0') >= b'5' {
-        let mut carry = true;
-        let mut i = n as isize - 1;
-        while carry {
-            if i >= 0 {
-                let d = &mut frac_digits[i as usize];
-                if *d == b'9' {
-                    *d = b'0';
-                } else {
-                    *d += 1;
-                    carry = false;
-                }
-                i -= 1;
-            } else {
-                // carry into the integer part
-                let mut j = int_digits.len() as isize - 1;
-                loop {
-                    if j < 0 {
-                        int_digits.insert(0, b'1');
-                        break;
-                    }
-                    let d = &mut int_digits[j as usize];
-                    if *d == b'9' {
-                        *d = b'0';
-                    } else {
-                        *d += 1;
-                        break;
-                    }
-                    j -= 1;
-                }
-                carry = false;
-            }
-        }
+        bump_fraction(&mut frac_digits, &mut int_digits, n);
     }
     frac_digits.truncate(n);
+    // INFALLIBLE: both vectors only ever hold ASCII digit bytes — they are
+    // built from the `{:.80}` rendering and the bump helpers below, which
+    // write only b'0'..=b'9'.
     let int_str = String::from_utf8(int_digits).expect("ascii digits");
     let frac_str = String::from_utf8(frac_digits).expect("ascii digits");
     let mut out = String::with_capacity(1 + int_str.len() + n + 1);
@@ -79,10 +51,40 @@ fn js_to_fixed(x: f64, n: usize) -> String {
     out
 }
 
+/// Add 1 to the fraction at position `n - 1` (the half-away-from-zero step
+/// of `toFixed`), propagating a run of 9s down and into the integer part.
+fn bump_fraction(frac_digits: &mut [u8], int_digits: &mut Vec<u8>, n: usize) {
+    let mut cut = n as isize - 1;
+    while cut >= 0 && frac_digits[cut as usize] == b'9' {
+        frac_digits[cut as usize] = b'0';
+        cut -= 1;
+    }
+    if cut >= 0 {
+        frac_digits[cut as usize] += 1;
+    } else {
+        bump_integer(int_digits);
+    }
+}
+
+/// Add 1 to the integer digits, propagating a run of 9s and growing a
+/// leading `1` when the whole integer part was 9s.
+fn bump_integer(int_digits: &mut Vec<u8>) {
+    let mut carry_idx = int_digits.len() as isize - 1;
+    while carry_idx >= 0 && int_digits[carry_idx as usize] == b'9' {
+        int_digits[carry_idx as usize] = b'0';
+        carry_idx -= 1;
+    }
+    if carry_idx < 0 {
+        int_digits.insert(0, b'1');
+    } else {
+        int_digits[carry_idx as usize] += 1;
+    }
+}
+
 /// `parseFloat(x.toFixed(n))`: round through the toFixed string, then parse
-/// it back to the nearest double (Rust's from_str is correctly rounded, same
+/// it back to the nearest double (Rust's `from_str` is correctly rounded, same
 /// as V8's parseFloat). -0 (e.g. from "-0.00") becomes plain 0 in JSON via
-/// json_num, matching JSON.stringify(-0) === "0".
+/// `json_num`, matching JSON.stringify(-0) === "0".
 pub(crate) fn js_fixed_parsed(x: f64, n: usize) -> Value {
     json_num(js_parse_float(&js_to_fixed(x, n)))
 }
@@ -106,7 +108,7 @@ pub(crate) fn js_math_round(x: f64) -> f64 {
     }
 }
 
-/// `Math.min(a, 100)` — Rust's f64::min swallows NaN, JS's Math.min does not.
+/// `Math.min(a, 100)` — Rust's `f64::min` swallows NaN, JS's Math.min does not.
 pub(super) fn js_math_min(a: f64, b: f64) -> f64 {
     if a.is_nan() || a < b {
         a
@@ -117,13 +119,13 @@ pub(super) fn js_math_min(a: f64, b: f64) -> f64 {
 
 /// Shortest round-trip rendering of an f64 the way JSON.stringify does it.
 /// Only used for the rare non-integer revision counter; prices serialize via
-/// the serde_json/ryu path which matches ECMAScript Number::toString for the
+/// the `serde_json`/ryu path which matches ECMAScript `Number::toString` for the
 /// magnitudes this route produces (search.rs relies on the same property).
 pub(super) fn js_number_string(f: f64) -> String {
     if f == 0.0 {
         return "0".into();
     }
-    if f.fract() == 0.0 && f.abs() < 9.007199254740992e15 {
+    if f.fract() == 0.0 && f.abs() < 9.007_199_254_740_992e15 {
         return (f as i64).to_string();
     }
     let s = serde_json::to_string(&Value::from(f)).unwrap_or_else(|_| "0".into());
@@ -165,10 +167,10 @@ pub(crate) fn js_to_num(v: &Value) -> f64 {
 
 /// `JSON.parse(x || '[]')` plus a normalization pass: SQLite's json_*
 /// functions print integer-valued REALs as `12.0` while Node's
-/// JSON.parse → res.json cycle would emit `12`. serde_json keeps the 12.0
+/// JSON.parse → `res.json` cycle would emit `12`. `serde_json` keeps the 12.0
 /// form, so integral floats are normalized to integers to reproduce Node's
-/// re-serialized bytes (types/rarities are SUMs — integers — but color_values
-/// runs through ROUND() and sets.value is a SUM of REALs).
+/// re-serialized bytes (types/rarities are SUMs — integers — but `color_values`
+/// runs through ROUND() and `sets.value` is a SUM of REALs).
 pub(super) fn js_parse_json_array(v: &Value, name: &str) -> Result<Value, String> {
     let text = match v {
         Value::Null => "[]".to_string(),
@@ -190,7 +192,7 @@ fn normalize_integral_floats(v: &mut Value) {
         Value::Object(map) => map.values_mut().for_each(normalize_integral_floats),
         Value::Number(n) => {
             if let Some(f) = n.as_f64() {
-                if f.fract() == 0.0 && f.is_finite() && f.abs() < 9.007199254740992e15 {
+                if f.fract() == 0.0 && f.is_finite() && f.abs() < 9.007_199_254_740_992e15 {
                     *v = Value::from(f as i64);
                 }
             }
@@ -269,7 +271,7 @@ mod js_number_tests {
             (123.456, 2, "123.46"),
             (-123.456, 2, "-123.46"),
             (28074.695, 2, "28074.69"),
-            (1.0000000000000002, 2, "1.00"),
+            (1.000_000_000_000_000_2, 2, "1.00"),
             (-0.145, 2, "-0.14"),
             (0.25, 1, "0.3"),
             (0.35, 1, "0.3"),
@@ -323,7 +325,7 @@ mod js_number_tests {
         assert_eq!(js_math_round(-0.5), 0.0);
         assert_eq!(js_math_round(2.5), 3.0);
         assert_eq!(js_math_round(-2.5), -2.0);
-        assert_eq!(js_math_round(0.49999999999999994), 0.0);
+        assert_eq!(js_math_round(0.499_999_999_999_999_94), 0.0);
         assert_eq!(js_math_round(1.0 / 3.0 * 100.0), 33.0);
         assert_eq!(js_math_round(2.0 / 3.0 * 100.0), 67.0);
         assert_eq!(js_math_round(12.5), 13.0);
