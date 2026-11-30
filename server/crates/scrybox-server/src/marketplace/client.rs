@@ -98,8 +98,8 @@ pub(crate) fn mp_client_checked() -> Result<&'static MpClient, String> {
 }
 
 /// Shared client for sibling legs that carry no typed error of their own
-/// (decks_combos providers). Its signature is owned outside this lane, so on
-/// the (already certificate-broken) zero-root host it degrades to a client
+/// (`decks_combos` providers). Its signature is owned outside this lane, so
+/// on the (already certificate-broken) zero-root host it degrades to a client
 /// with an EMPTY trust store instead of panicking: every TLS handshake then
 /// fails with a typed per-request error, which those callers fold into their
 /// existing network-failure arms. The marketplace request path never touches
@@ -108,8 +108,8 @@ pub(crate) fn mp_client() -> &'static MpClient {
     match mp_client_checked() {
         Ok(client) => client,
         Err(e) => {
-            tracing::error!(error = %e, "marketplace: no native root certificates; TLS requests will fail per-request");
             static ZERO_ROOTS: OnceLock<MpClient> = OnceLock::new();
+            tracing::error!(error = %e, "marketplace: no native root certificates; TLS requests will fail per-request");
             ZERO_ROOTS.get_or_init(mp_client_with_zero_roots)
         }
     }
@@ -117,7 +117,7 @@ pub(crate) fn mp_client() -> &'static MpClient {
 
 /// The zero-root fallback connector: same http1-or-http shape as
 /// `mp_connector`, but trusting no roots so the client still builds and
-/// every handshake fails UnknownIssuer at request time.
+/// every handshake fails `UnknownIssuer` at request time.
 fn mp_client_with_zero_roots() -> MpClient {
     // INFALLIBLE: an empty trust store has nothing to parse and the
     // default verifier accepts it — ClientConfig::builder() only fails on
