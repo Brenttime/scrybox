@@ -2724,7 +2724,8 @@ a.dash-art { color: inherit; text-decoration: none; }
   }
   .modal-overlay:not(.ci-overlay) > .glass-panel h3:first-of-type,
   .modal-overlay:not(.ci-overlay) > .glass-panel h2:first-of-type { padding-right: 2.75rem; }
-  .modal-overlay:not(.ci-overlay) .modal-close + * { padding-right: 2.75rem; }
+  /* Clears the close button for dialog titles; the card zoom's stage is centered art, not a title. */
+  .modal-overlay:not(.ci-overlay):not(.zoom-overlay) .modal-close + * { padding-right: 2.75rem; }
   .fs-sheet { max-height: calc(100dvh - max(2.5rem, env(safe-area-inset-top, 0px))); }
   .add-deck-chooser { max-height: 100%; padding: 1rem; }
 
