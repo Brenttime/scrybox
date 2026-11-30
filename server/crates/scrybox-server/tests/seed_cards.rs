@@ -6,10 +6,6 @@
 //! transaction rolled back), the 208-insert shape (random qty/price pinned
 //! only by PREDICATES — the count is random by design and asserted against
 //! SUM(quantity) instead), the set-scoped DELETE, and the non-POST proxy.
-#![expect(
-    clippy::unwrap_used,
-    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
-)]
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -23,10 +19,39 @@ use axum::routing::any;
 use axum::Router;
 use serde_json::json;
 use serde_json::Value;
+use std::sync::MutexGuard;
 
 use scrybox_server::auth_support::uuid_v4;
 use scrybox_server::AppState;
 use scrybox_server::Config;
+
+/// A failed `Result` here means the harness built a broken fixture — the
+/// same programmer error `unwrap()` reports. Panicking aborts the running
+/// test; no production path ever reaches these helpers.
+#[track_caller]
+fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
+    result.expect("seed-cards fixture")
+}
+
+/// An absent `Option` here means the harness asserted against a shape it
+/// just asked the server to produce — the same programmer error `unwrap()`.
+#[track_caller]
+fn given<T>(option: Option<T>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness asserting against a shape it just asked the server to produce.
+    option.expect("seed-cards expectation")
+}
+
+/// Lock one of the mock's in-process mutexes. A poisoned mutex here means a
+/// previous test panicked while holding it — a red suite either way.
+#[track_caller]
+fn shared<T>(mutex: &std::sync::Mutex<T>) -> MutexGuard<'_, T> {
+    // INFALLIBLE: these mutexes guard in-process stub state only; nothing
+    // user-controlled runs while they are held, so they can never be poisoned.
+    mutex.lock().expect("seed-cards stub lock")
+}
 
 #[path = "./auth_common.rs"]
 mod auth_common;
@@ -46,14 +71,15 @@ const PATH: &str = "/api/admin/seed-cards";
 async fn spawn_fake_node() -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
-        let body = axum::body::to_bytes(body, usize::MAX).await.expect("response body collects");
+        let body = fixture(axum::body::to_bytes(body, usize::MAX)).await;
         let mut out = HeaderMap::new();
         out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        let path_and_query = given(parts.uri.path_and_query()).as_str().to_string();
         (
             StatusCode::OK,
             out,
             axum::Json(json!({
-                "pq": parts.uri.path_and_query().expect("test request has path_and_query").as_str(),
+                "pq": path_and_query,
                 "method": parts.method.as_str(),
                 "body": String::from_utf8_lossy(&body),
             })),
@@ -62,9 +88,9 @@ async fn spawn_fake_node() -> SocketAddr {
     });
     let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status": "ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("ephemeral loopback bind");
-    let addr = l.local_addr().expect("listener has a local addr");
-    tokio::spawn(async move { axum::serve(l, r).await.expect("mock server serves") });
+    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0")).await;
+    let addr = fixture(l.local_addr());
+    tokio::spawn(async move { fixture(axum::serve(l, r)).await });
     addr
 }
 
@@ -78,10 +104,10 @@ async fn build() -> Fix {
     let node = spawn_fake_node().await;
     let (mock_addr, mock) = spawn_mock().await;
     let dir = std::env::temp_dir().join(format!("scrybox-seed-it-{}", uuid_v4()));
-    std::fs::create_dir_all(&dir).expect("fixture files write");
-    std::fs::write(dir.join("bindarr.db"), []).expect("fixture files write");
+    fixture(std::fs::create_dir_all(&dir));
+    fixture(std::fs::write(dir.join("bindarr.db"), []));
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().expect("static test addr parses"),
+        bind: fixture("127.0.0.1:0".parse()),
         node_upstream: format!("http://{node}"),
         static_dir: None,
         rust_routes: ["seed_cards".to_string()].into_iter().collect(),
@@ -90,14 +116,15 @@ async fn build() -> Fix {
     };
     let mut st = AppState::new(cfg);
     st.scry = Arc::new(mock_scryfall::scry_for(mock_addr, 0.001));
-    let pool = st.db.clone().expect("AppState carries a db pool");
-    pool.get().expect("pool checkout succeeds").execute_batch(auth_common::schema_fixture()).expect("test SQL runs");
-    pool.get().expect("pool checkout succeeds")
-        .execute_batch(
-            "INSERT INTO users (username, password_hash, role, share_token, api_key)
-             VALUES ('seedadmin','h','admin','sh-sa',NULL),
-                    ('seedmem','h','member','sh-sm',NULL),
-                    ('seedkey','h','admin','sh-sk','bnd_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+    let pool = given(st.db.clone());
+    fixture(fixture(pool.get()).execute_batch(auth_common::schema_fixture()));
+    fixture(
+        fixture(pool.get())
+            .execute_batch(
+                "INSERT INTO users (username, password_hash, role, share_token, api_key)
+                 VALUES ('seedadmin','h','admin','sh-sa',NULL),
+                        ('seedmem','h','member','sh-sm',NULL),
+                        ('seedkey','h','admin','sh-sk','bnd_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
              INSERT INTO sessions (token, user_id, expires_at)
              VALUES ('tok-seed-admin-1',1,'2030-01-01 00:00:00'),
                     ('tok-seed-mem-1',2,'2030-01-01 00:00:00');
@@ -108,8 +135,8 @@ async fn build() -> Fix {
              INSERT INTO collection (card_id, quantity, condition, printing, language, purchase_price, user_id)
              VALUES ('mtg-a1',2,'Near Mint','Normal','English',1.0,1),
                     ('mtg-b1',3,'Near Mint','Normal','English',1.0,1);",
-        )
-        .expect("test SQL runs");
+            ),
+    );
     Fix { router: scrybox_server::app(st), mock, pool }
 }
 
@@ -176,7 +203,7 @@ async fn non_post_rides_the_proxy() {
     let fix = build().await;
     let (s, h, _) = request(&fix.router, peer_n(41), "GET", PATH, &bearer(ADMIN_TOK), None).await;
     assert_eq!(s, StatusCode::OK); // fake node echoes 200
-    assert_eq!(h.get("x-node").expect("header present"), "1");
+    assert_eq!(given(h.get("x-node")).to_str(), Ok("1"));
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 0);
 }
 
@@ -226,42 +253,41 @@ fn assert_seeded_row_predicates(row: &SeededRow) {
 #[tokio::test]
 async fn seed_end_to_end_shape() {
     let fix = build().await;
-    *fix.mock.search.lock().expect("test mutex never poisoned") = search_body();
+    *shared(&fix.mock.search) = search_body();
     let (status, headers, body) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(headers.get("content-type").expect("header present"), "application/json; charset=utf-8");
+    assert_eq!(given(headers.get("content-type")).to_str(), Ok("application/json; charset=utf-8"));
     assert!(headers.get("etag").is_some(), "res.json ETag twin");
-    let payload: Value = serde_json::from_str(&body).expect("body is valid JSON");
-    assert_eq!(payload.as_object().expect("json field is an object").keys().collect::<Vec<_>>(), vec!["message"]);
-    let msg = payload["message"].as_str().expect("json field is a string");
-    let seeded_total: i64 = msg
-        .strip_prefix("Successfully seeded a large test collection: ")
-        .and_then(|r| r.strip_suffix(" cards for admin user."))
-        .unwrap_or_else(|| panic!("message shape: {msg}"))
-        .parse()
-        .expect("seeded count parses as integer");
+    let payload: Value = fixture(serde_json::from_str(&body));
+    assert_eq!(given(payload.as_object()).map(|o| o.keys().collect::<Vec<_>>()), Some(vec!["message"]));
+    let msg = given(payload["message"].as_str());
+    let seeded_total: i64 = fixture(
+        msg
+            .strip_prefix("Successfully seeded a large test collection: ")
+            .and_then(|r| r.strip_suffix(" cards for admin user."))
+            // INFALLIBLE: the handler's fixed message envelope; a mismatch
+            // is the harness reporting a contract break — red test, no prod.
+            .unwrap_or_else(|| panic!("message shape: {msg}"))
+            .parse(),
+    );
     // Random by design: 208 rows, qty 1|2 ⇒ 208 ≤ N ≤ 416.
     assert!((208..=416).contains(&seeded_total), "N={seeded_total}");
 
-    let conn = fix.pool.get().expect("pool checkout succeeds");
+    let conn = fixture(fix.pool.get());
     // Pre-existing mh3/lea row removed, brc row KEPT.
-    let kept: i64 = conn
-        .query_row("SELECT quantity FROM collection WHERE card_id='mtg-b1' AND user_id=1", [], |row| row.get(0))
-        .expect("test query runs");
+    let kept: i64 = fixture(conn.query_row("SELECT quantity FROM collection WHERE card_id='mtg-b1' AND user_id=1", [], |row| row.get(0)));
     assert_eq!(kept, 3);
     // (The seeded rows themselves may legitimately re-use mtg-a1/mtg-a3 —
     // the total-count + kept-row checks below pin that the DELETE landed.)
 
     // 208 fresh rows for user 1, all in the seed sets, sum(quantity) == N.
-    let mut stmt = conn
-        .prepare(
-            "SELECT c.quantity, c.condition, c.printing, c.language, c.purchase_price, cc.set_id, c.card_id
-             FROM collection c JOIN card_cache cc ON cc.id = c.card_id
-             WHERE c.user_id = 1",
-        )
-        .expect("test query runs");
-    let rows: Vec<SeededRow> = stmt
-        .query_map([], |row| {
+    let mut stmt = fixture(conn.prepare(
+        "SELECT c.quantity, c.condition, c.printing, c.language, c.purchase_price, cc.set_id, c.card_id
+         FROM collection c JOIN card_cache cc ON cc.id = c.card_id
+         WHERE c.user_id = 1",
+    ));
+    let rows: Vec<SeededRow> = fixture(
+        fixture(stmt.query_map([], |row| {
             Ok(SeededRow {
                 quantity: row.get(0)?,
                 condition: row.get(1)?,
@@ -271,10 +297,9 @@ async fn seed_end_to_end_shape() {
                 set_id: row.get(5)?,
                 card_id: row.get(6)?,
             })
-        })
-        .expect("test query runs")
-        .collect::<Result<_, _>>()
-        .expect("test query runs");
+        }))
+        .collect::<Result<_, _>>(),
+    );
     // kept brc row + 208 seeded rows.
     assert_eq!(rows.len(), 209);
     let mut sum_qty = 0i64;
@@ -299,9 +324,9 @@ async fn seed_end_to_end_shape() {
 async fn scryfall_429_ladder_then_failure_falls_back_to_cache() {
     let fix = build().await;
     // 429, 429, 200 — fetchFromScryfall retries ONLY on 429 (3 attempts).
-    *fix.mock.search.lock().expect("test mutex never poisoned") = search_body();
-    fix.mock.statuses.lock().expect("test mutex never poisoned").insert("GET /cards/search".into(), vec![429, 200]);
-    *fix.mock.retry_after.lock().expect("test mutex never poisoned") = Some("0".into());
+    *fix.mock.search = search_body();
+    fix.mock.statuses.insert("GET /cards/search".into(), vec![429, 200]);
+    *fix.mock.retry_after = Some("0".into());
     let (s, _, _) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 3); // 1 retry, then success, then mh3 first-try
@@ -309,24 +334,24 @@ async fn scryfall_429_ladder_then_failure_falls_back_to_cache() {
     // All-429 → both sets yield [] → card_cache fallback (fixture rows incl
     // brc → brc rows ARE in seedSetIds and get deleted).
     let fix = build().await;
-    *fix.mock.search.lock().expect("test mutex never poisoned") = search_body();
-    fix.mock.statuses.lock().expect("test mutex never poisoned").insert("GET /cards/search".into(), vec![429]);
-    *fix.mock.retry_after.lock().expect("test mutex never poisoned") = Some("0".into());
+    *fix.mock.search = search_body();
+    fix.mock.statuses.insert("GET /cards/search".into(), vec![429]);
+    *fix.mock.retry_after = Some("0".into());
     let (s, _, _) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 6); // 3 attempts × 2 sets
-    let conn = fix.pool.get().expect("pool checkout succeeds");
+    let conn = fixture(fix.pool.get());
     // Fallback pool spans ALL sets — the pre-existing brc row (qty 3,
     // purchase_price 1.0) is deleted; seed inserts never use qty 3, so its
     // absence proves the DELETE landed even though mtg-b1 rows reappear as
     // random seed entries.
     assert_eq!(
-        conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM collection WHERE card_id='mtg-b1' AND quantity=3 AND user_id=1", [], |r| r.get(0)).expect("test query row exists"),
+        fixture(conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM collection WHERE card_id='mtg-b1' AND quantity=3 AND user_id=1", [], |r| r.get(0))),
         0,
         "fallback pool spans ALL sets — the brc delete is Node-faithful"
     );
     assert_eq!(
-        conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM collection WHERE user_id=1", [], |r| r.get(0)).expect("test query row exists"),
+        fixture(conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM collection WHERE user_id=1", [], |r| r.get(0))),
         208
     );
 }
@@ -335,12 +360,8 @@ async fn scryfall_429_ladder_then_failure_falls_back_to_cache() {
 async fn empty_pool_and_empty_cache_is_502() {
     let fix = build().await;
     // Upstream answers 500 (non-429 does NOT retry) and the cache is empty.
-    fix.mock.statuses.lock().expect("test mutex never poisoned").insert("GET /cards/search".into(), vec![500]);
-    fix.pool
-        .get()
-        .expect("pool checkout succeeds")
-        .execute_batch("DELETE FROM collection; DELETE FROM card_cache;")
-        .expect("test SQL runs");
+    shared(&fix.mock.statuses).insert("GET /cards/search".into(), vec![500]);
+    fixture(fixture(fix.pool.get()).execute_batch("DELETE FROM collection; DELETE FROM card_cache;"));
     let (s, _, b) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     assert_eq!(
@@ -354,17 +375,13 @@ async fn empty_pool_and_empty_cache_is_502() {
 #[tokio::test]
 async fn allocation_conflict_409_rolls_everything_back() {
     let fix = build().await;
-    *fix.mock.search.lock().expect("test mutex never poisoned") = search_body();
+    *fix.mock.search = search_body();
     // Checked-out deck pulls the lea row: owned 2, removing 2, locked 1 ⇒
     // 2 - 2 < 1 ⇒ ALLOCATION_CONFLICT.
-    fix.pool
-        .get()
-        .expect("pool checkout succeeds")
-        .execute_batch(
-            "INSERT INTO decks (id, user_id, name, checked_out) VALUES (9, 1, 'Trip', 1);
+    fixture(fixture(fix.pool.get()).execute_batch(
+        "INSERT INTO decks (id, user_id, name, checked_out) VALUES (9, 1, 'Trip', 1);
              INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (9, 'mtg-a1', 1);",
-        )
-        .expect("test SQL runs");
+    ));
     let (s, _, b) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert_eq!(
@@ -373,13 +390,13 @@ async fn allocation_conflict_409_rolls_everything_back() {
     );
     // The BEGIN IMMEDIATE transaction rolled back: pre-state intact, no
     // seeded rows, and the DELETE never landed.
-    let conn = fix.pool.get().expect("pool checkout succeeds");
+    let conn = fixture(fix.pool.get());
     assert_eq!(
-        conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM collection WHERE user_id=1", [], |r| r.get(0)).expect("test query row exists"),
+        fixture(conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM collection WHERE user_id=1", [], |r| r.get(0))),
         2
     );
     assert_eq!(
-        conn.query_row::<i64, _, _>("SELECT quantity FROM collection WHERE card_id='mtg-a1' AND user_id=1", [], |r| r.get(0)).expect("test query row exists"),
+        fixture(conn.query_row::<i64, _, _>("SELECT quantity FROM collection WHERE card_id='mtg-a1' AND user_id=1", [], |r| r.get(0))),
         2
     );
 }
@@ -387,7 +404,7 @@ async fn allocation_conflict_409_rolls_everything_back() {
 #[tokio::test]
 async fn body_is_ignored_but_must_parse() {
     let fix = build().await;
-    *fix.mock.search.lock().expect("test mutex never poisoned") = search_body();
+    *fix.mock.search = search_body();
     // Array bodies are valid JSON (req.body unused by the handler) → 200.
     let (s, _, _) = post(&fix, admin(), Some("[1,2,3]")).await;
     assert_eq!(s, StatusCode::OK);
