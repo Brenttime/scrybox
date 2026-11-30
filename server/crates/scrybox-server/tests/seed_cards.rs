@@ -203,7 +203,7 @@ async fn non_post_rides_the_proxy() {
     let fix = build().await;
     let (s, h, _) = request(&fix.router, peer_n(41), "GET", PATH, &bearer(ADMIN_TOK), None).await;
     assert_eq!(s, StatusCode::OK); // fake node echoes 200
-    assert_eq!(fixture(h.get("x-node").map(|v| fixture(v.to_str()))), "1");
+    assert_eq!(given(h.get("x-node").map(|v| fixture(v.to_str()))), "1");
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 0);
 }
 
@@ -256,7 +256,7 @@ async fn seed_end_to_end_shape() {
     *shared(&fix.mock.search) = search_body();
     let (status, headers, body) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(fixture(headers.get("content-type").map(|v| fixture(v.to_str()))), "application/json; charset=utf-8");
+    assert_eq!(given(headers.get("content-type").map(|v| fixture(v.to_str()))), "application/json; charset=utf-8");
     assert!(headers.get("etag").is_some(), "res.json ETag twin");
     let payload: Value = fixture(serde_json::from_str(&body));
     assert_eq!(given(payload.as_object()).keys().collect::<Vec<_>>(), vec!["message"]);

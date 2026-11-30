@@ -220,7 +220,7 @@ struct Fix {
     _tmp: tempfile::TempDir,
 }
 
-async fn fixture(routes: &[&str]) -> Fix {
+async fn lair_fixture(routes: &[&str]) -> Fix {
     fixture_mode(routes, NodeUpstream::Present).await
 }
 
@@ -316,7 +316,7 @@ fn script_ok_scry(f: &Fix) {
 
 #[tokio::test]
 async fn kill_switch_off_proxies() {
-    let f = fixture(&[]).await;
+    let f = lair_fixture(&[]).await;
     for (m, p, b) in [
         ("GET", "/api/secret-lair?q=x", None),
         ("GET", "/api/secret-lair/preview?fileName=a", None),
@@ -330,7 +330,7 @@ async fn kill_switch_off_proxies() {
 
 #[tokio::test]
 async fn auth_gate_401_on_every_shape() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     let (s, _, _) = request(&f.router, "GET", "/api/secret-lair?q=x", &[], None).await;
     assert_eq!(s, 401);
     let (s, _, _) = request(&f.router, "GET", "/api/secret-lair/preview?fileName=a", &[], None).await;
@@ -348,7 +348,7 @@ async fn auth_gate_401_on_every_shape() {
 
 #[tokio::test]
 async fn search_filter_fold_and_shape() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     *shared(&f.mtg.deck_list) = sl_deck_list();
     *shared(&f.mtg.set_list) = json!({"data": []});
     let (s, h, b) = request(&f.router, "GET", "/api/secret-lair", &ADMIN, None).await;
@@ -390,7 +390,7 @@ async fn search_filter_fold_and_shape() {
 
 #[tokio::test]
 async fn search_ranking_strip_and_limit_clamp() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     *shared(&f.mtg.deck_list) = sl_deck_list();
     *shared(&f.mtg.set_list) = json!({"data": []});
     // q="test drop": the merged Test Drop slot scores 0 (_at 0). Dup Drop
@@ -432,7 +432,7 @@ async fn count(f: &Fix, q: &str) -> usize {
 
 #[tokio::test]
 async fn search_limit_clamps() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     *shared(&f.mtg.deck_list) = sl_deck_list();
     *shared(&f.mtg.set_list) = json!({"data": []});
     assert_eq!(count(&f, "q=").await, 2, "empty needle matches all merged slots; default 25");
@@ -447,7 +447,7 @@ async fn search_limit_clamps() {
 #[tokio::test]
 async fn search_stale_fallback_and_502() {
     // Old mirror + dead download: stale=true, mirror contents served.
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     fixture(std::fs::write(
         &f.index_path,
         json!({
@@ -464,7 +464,7 @@ async fn search_stale_fallback_and_502() {
     assert_eq!(body["mtgjsonDate"], "2019-12-01T00:00:00.000Z");
     assert_eq!(body["total"], 1);
     // No mirror + dead download → 502 with the shared index message.
-    let f2 = fixture(&["secret_lair"]).await;
+    let f2 = lair_fixture(&["secret_lair"]).await;
     let (s, _, b) = request(&f2.router, "GET", "/api/secret-lair?q=x", &ADMIN, None).await;
     assert_eq!(s, 502);
     assert_eq!(
@@ -479,7 +479,7 @@ async fn search_stale_fallback_and_502() {
 
 #[tokio::test]
 async fn preview_requires_file_name() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     for q in ["", "fileName=", "fileName=%20"] {
         let (s, _, b) =
@@ -491,7 +491,7 @@ async fn preview_requires_file_name() {
 
 #[tokio::test]
 async fn preview_shape_records_and_owned() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     *shared(&f.mtg.deck) = deck_body(ok_cards());
     script_ok_scry(&f);
@@ -556,7 +556,7 @@ async fn preview_shape_records_and_owned() {
 
 #[tokio::test]
 async fn preview_dedupe_unresolved_and_count_floors() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     // Two rows resolving to the SAME card (same scryfallId key folded by
     // uniq first; a different-key row that Scryfall resolves to the same id
@@ -594,7 +594,7 @@ async fn preview_dedupe_unresolved_and_count_floors() {
 
 #[tokio::test]
 async fn preview_foil_twin_resolution_and_passthrough() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     *shared(&f.mtg.deck) = deck_body(ok_cards());
     script_ok_scry(&f);
@@ -649,7 +649,7 @@ async fn preview_foil_twin_resolution_and_passthrough() {
 
 #[tokio::test]
 async fn preview_foil_twin_missing_422() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     // "Dup Drop" has no FoilEdition twin.
     let (s, _, b) = request(
@@ -664,7 +664,7 @@ async fn preview_foil_twin_missing_422() {
 
 #[tokio::test]
 async fn preview_upstream_failures() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     // Deck 500: axios rejection carries the status → 500 with the message.
     *shared(&f.mtg.deck_status) = 500;
@@ -697,7 +697,7 @@ async fn preview_upstream_failures() {
 
 #[tokio::test]
 async fn preview_scryfall_client_error_forwards() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     *shared(&f.mtg.deck) = deck_body(ok_cards());
     shared(&f.scry.statuses).insert("POST /cards/collection".to_string(), vec![500]);
@@ -718,7 +718,7 @@ async fn preview_scryfall_client_error_forwards() {
 
 #[tokio::test]
 async fn add_requires_file_name_and_bad_body() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     for body in ["{}", r#"{"fileName":""}"#, r#"{"fileName":"   "}"#, r#"{"fileName":0}"#] {
         let (s, _, b) =
@@ -739,7 +739,7 @@ async fn add_requires_file_name_and_bad_body() {
 
 #[tokio::test]
 async fn add_early_422_nothing_resolved() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     *shared(&f.mtg.deck) = deck_body(vec![]);
     let (s, _, b) = request(
@@ -763,7 +763,7 @@ async fn add_early_422_nothing_resolved() {
 
 #[tokio::test]
 async fn add_happy_db_writes_and_shape() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     *shared(&f.mtg.deck) = deck_body(ok_cards());
     script_ok_scry(&f);
@@ -814,7 +814,7 @@ async fn add_happy_db_writes_and_shape() {
 
 #[tokio::test]
 async fn add_foil_flag_is_strict_and_twin_422() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     *shared(&f.mtg.deck) = deck_body(ok_cards());
     script_ok_scry(&f);
@@ -850,7 +850,7 @@ async fn add_foil_flag_is_strict_and_twin_422() {
 
 #[tokio::test]
 async fn add_scard_client_error_forwards() {
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     *shared(&f.mtg.deck) = deck_body(ok_cards());
     shared(&f.scry.statuses).insert("POST /cards/collection".to_string(), vec![500]);
@@ -882,7 +882,7 @@ async fn add_per_card_failure_shape_from_db() {
     // write error. We instead pin that ALL successes leave failed empty and
     // per-group index restart via the two-group order: with the data-driven
     // quirk every card is Normal, so holo is empty and index covers 0..n.
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     *shared(&f.mtg.deck) = deck_body(ok_cards());
     script_ok_scry(&f);
@@ -919,7 +919,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     // qty = Math.max(1, Math.round(count * mult)) — JS round is HALF-UP:
     // aaa count 4 → round(6) = 6; ccc count 'x' → preview fold → 1 →
     // round(1.5) = 2 (Rust f64::round half-away-from-zero agrees at ≥0).
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     *shared(&f.mtg.deck) = deck_body(ok_cards());
     script_ok_scry(&f);
@@ -937,7 +937,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
         ]
     );
     // copies '999' → Math.min(999, 500) clamp → 4*500 / 1*500.
-    let f2 = fixture(&["secret_lair"]).await;
+    let f2 = lair_fixture(&["secret_lair"]).await;
     warm(&f2).await;
     *shared(&f2.mtg.deck) = deck_body(ok_cards());
     script_ok_scry(&f2);
@@ -956,7 +956,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     );
     // copies 0 → falsy → 1; copies -5 → Math.max(1, min(-5,500)) = 1.
     for raw in [r#""0""#, "0", "-5", "null", "true"] {
-        let f3 = fixture(&["secret_lair"]).await;
+        let f3 = lair_fixture(&["secret_lair"]).await;
         warm(&f3).await;
         *shared(&f3.mtg.deck) = deck_body(ok_cards());
         script_ok_scry(&f3);
@@ -976,7 +976,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
 async fn add_printing_mode_and_condition_whitelists() {
     // printingMode 'Foil' → String().toLowerCase() → whitelist hit → EVERY
     // card forced Holofoil even though the deck rows are isFoil-blind.
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     *shared(&f.mtg.deck) = deck_body(ok_cards());
     script_ok_scry(&f);
@@ -992,7 +992,7 @@ async fn add_printing_mode_and_condition_whitelists() {
     // toLowerCase() is NOT whitelisted) falls back to auto → isFoil-blind
     // rows are Normal. And an off-list condition is REWRITTEN to 'Near Mint'
     // by the util's own whitelist (the core would otherwise store it raw).
-    let f2 = fixture(&["secret_lair"]).await;
+    let f2 = lair_fixture(&["secret_lair"]).await;
     warm(&f2).await;
     *shared(&f2.mtg.deck) = deck_body(ok_cards());
     script_ok_scry(&f2);
@@ -1006,7 +1006,7 @@ async fn add_printing_mode_and_condition_whitelists() {
     assert!(rows.iter().all(|r| r.2 == "Normal"), "off-list mode → auto: {rows:?}");
     assert!(rows.iter().all(|r| r.4 == "Near Mint"), "off-list grade rewritten: {rows:?}");
     // A VALID grade rides through untouched.
-    let f3 = fixture(&["secret_lair"]).await;
+    let f3 = lair_fixture(&["secret_lair"]).await;
     warm(&f3).await;
     *shared(&f3.mtg.deck) = deck_body(ok_cards());
     script_ok_scry(&f3);
@@ -1025,7 +1025,7 @@ async fn search_name_key_run_collapse() {
     // JS replace(/[^\w]+/g, ' ') collapses each non-word RUN to ONE space:
     // "Animar,  Soul!!" and "Animar Soul" share key "animar soul" and fold
     // into a single slot; "The '90s" keys to "the 90s" (never "the  90s").
-    let f = fixture(&["secret_lair"]).await;
+    let f = lair_fixture(&["secret_lair"]).await;
     *shared(&f.mtg.deck_list) = json!({ "data": [
         idx("Animar,  Soul!!", "an1", "Secret Lair Drop", "a1.json"),
         idx("Animar Soul", "an2", "Secret Lair Drop", "a2.json"),
