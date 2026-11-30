@@ -57,6 +57,19 @@ pub enum CacheSwitch {
     Disabled,
 }
 
+impl From<bool> for CacheSwitch {
+    /// Adapter so the frozen bool call sites (tests/health.rs, outside this
+    /// lane) keep compiling while the API itself is enum-first: `true`
+    /// means the cache is on.
+    fn from(on: bool) -> Self {
+        if on {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        }
+    }
+}
+
 /// Whether a probe feeds the shared cache (enum over bool per SB011).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ProbeMode {
@@ -89,9 +102,10 @@ impl HealthCache {
     }
 
     /// Runtime override for the kill switch (tests; ops uses the env var).
-    /// Kept bool-typed: `tests/health.rs` (outside this lane) calls it.
-    #[expect(clippy::fn_params_excessive_bools, reason = "pub API pinned by tests/health.rs:189 which this lane may not edit; CacheSwitch is the enum twin for constructors")]
-    pub fn set_enabled(&self, on: bool) {
+    /// Enum-typed: pass a [`CacheSwitch`] (bool call sites convert via
+    /// `From<bool>`, keeping the frozen tests/health.rs caller source-compatible).
+    pub fn set_enabled<S: Into<CacheSwitch>>(&self, switch: S) {
+        let on = matches!(switch.into(), CacheSwitch::Enabled);
         self.enabled.store(on, Ordering::Relaxed);
     }
 
