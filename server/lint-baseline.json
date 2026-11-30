@@ -225,19 +225,8 @@
   "let_underscore_drop": 1,
   "trivial_casts": 1
  },
- "server/crates/scrybox-server/src/oracle_tags.rs": {
-  "SB011": 1
- },
  "server/crates/scrybox-server/src/poison.rs": {
   "SB017": 3
- },
- "server/crates/scrybox-server/src/precons.rs": {
-  "clippy::cognitive_complexity": 3,
-  "clippy::doc_markdown": 6,
-  "clippy::map_unwrap_or": 1,
-  "clippy::result_large_err": 1,
-  "clippy::single_match_else": 1,
-  "clippy::too_many_lines": 1
  },
  "server/crates/scrybox-server/src/scan_engine/nightly.rs": {
   "SB008": 1
