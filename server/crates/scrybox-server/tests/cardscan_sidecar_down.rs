@@ -8,6 +8,7 @@
 //! in the main `cardscan_route` suite via the mock's 502 route.
 
 use std::collections::BTreeSet;
+use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 
 use axum::body::Body;
@@ -118,12 +119,14 @@ fn bound_unlistening_port() -> (i32, u16) {
         libc::bind(
             fd,
             std::ptr::from_ref(&addr).cast::<libc::sockaddr>(),
-            std::mem::size_of::<libc::sockaddr_in>() as u32,
+            size_of::<libc::sockaddr_in>() as u32,
         )
     };
     assert_eq!(rc, 0, "bind() failed");
-    let mut name: libc::sockaddr_in = std::mem::zeroed();
-    let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+    // SAFETY: all-zero bit patterns are valid for sockaddr_in — every field
+    // is a plain integer or byte array.
+    let mut name: libc::sockaddr_in = unsafe { zeroed() };
+    let mut len = size_of::<libc::sockaddr_in>() as libc::socklen_t;
     // SAFETY: fd is a bound socket; name/len are a writable sockaddr_in and
     // its exact size, which getsockname fills in.
     let rc = unsafe {
