@@ -11,7 +11,7 @@
 
 // One-line form: the custom linter reads the attribute head line only, so
 // `reason = ".."` must live on the same line as `#![expect(`.
-#![expect(clippy::panic, reason = "integration test crate: given_with/fixture_with panic with the harness' own red-pin wording (RUST-STANDARDS tests policy)")]
+#![expect(clippy::unwrap_used, reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS: tests may unwrap)")]
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -33,46 +33,10 @@ use scrybox_server::Config;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-/// A failed `Result` here means the harness built a broken fixture — the same
-/// programmer error `unwrap()` reports. Panicking aborts the running test;
-/// no production path ever reaches these helpers.
-#[track_caller]
-fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    // INFALLIBLE: reached only from test-harness code; a panic here is the
-    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
-    result.expect("stats-subs fixture")
-}
-
-/// Same as `fixture`, panicking with the harness' own failure wording so a
-/// red pin reads like the original `expect(&message)`.
-#[track_caller]
-fn fixture_with<T, E: std::fmt::Debug>(result: Result<T, E>, message: &str) -> T {
-    // INFALLIBLE: reached only from test-harness code; the message pins the
-    // contract the calling test asserts (RUST-STANDARDS tests policy).
-    result.unwrap_or_else(|_error| panic!("{message}"))
-}
-
-/// An absent `Option` here means the harness asserted against a shape it just
-/// asked the server to produce — the same programmer error `unwrap()`.
-#[track_caller]
-fn given<T>(option: Option<T>) -> T {
-    // INFALLIBLE: reached only from test-harness code; a panic here is the
-    // harness asserting against a shape it just asked the server to produce.
-    option.expect("stats-subs expectation")
-}
-
-/// Same as `given`, panicking with the harness' own failure wording.
-#[track_caller]
-fn given_with<T>(option: Option<T>, message: &str) -> T {
-    // INFALLIBLE: reached only from test-harness code; the message pins the
-    // contract the calling test asserts (RUST-STANDARDS tests policy).
-    option.unwrap_or_else(|| panic!("{message}"))
-}
-
 /// A required response header, present + UTF-8 by the contract under test.
 #[track_caller]
 fn header_text(headers: &HeaderMap, name: HeaderName) -> String {
-    given(headers.get(name).and_then(|v| v.to_str().ok())).to_string()
+    headers.get(name).unwrap().to_str().unwrap().to_string()
 }
 
 // Byte-exact JSON.stringify output of the real Node handlers over
@@ -84,25 +48,25 @@ const EXPECTED_TOP_MOVER_USER1: &str = r#"{"card":{"entry_id":1,"quantity":3,"co
 
 fn seeded_stats_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
-    let conn = fixture(Connection::open(&path));
-    fixture(conn.execute_batch(
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS collection_snapshot (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
-    ));
-    fixture(conn.execute_batch(include_str!("schema_fixture.sql")));
-    fixture(conn.execute_batch(include_str!("stats_seed.sql")));
-    fixture(conn.execute_batch(
+    ).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("stats_seed.sql")).unwrap();
+    conn.execute_batch(
         "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
          INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);
          INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0);",
-    ));
+    ).unwrap();
     path
 }
 
 async fn spawn_fake_node() -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
-        let body = fixture(axum::body::to_bytes(body, usize::MAX).await).to_vec();
+        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
         out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
         (
@@ -110,7 +74,7 @@ async fn spawn_fake_node() -> SocketAddr {
             out,
             axum::Json(json!({
                 "method": parts.method.as_str(),
-                "pq": given(parts.uri.path_and_query()).as_str(),
+                "pq": parts.uri.path_and_query().unwrap().as_str(),
                 "body": String::from_utf8_lossy(&body),
             })),
         )
@@ -118,9 +82,9 @@ async fn spawn_fake_node() -> SocketAddr {
     });
     let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
-    let addr = fixture(l.local_addr());
-    tokio::spawn(async move { fixture(axum::serve(l, r).await); });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, r).await.unwrap(); });
     addr
 }
 
@@ -137,16 +101,16 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
 }
 
 async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut req = fixture(Request::builder().method(method).uri(path).body(Body::empty()));
+    let mut req = Request::builder().method(method).uri(path).body(Body::empty()).unwrap();
     for (k, v) in headers {
         req.headers_mut().insert(
-            fixture(HeaderName::from_bytes(k.as_bytes())),
-            fixture(v.parse()),
+            HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            v.parse().unwrap(),
         );
     }
-    let res = fixture(r.clone().oneshot(req).await);
+    let res = r.clone().oneshot(req).await.unwrap();
     let (parts, body) = res.into_parts();
-    (parts.status, parts.headers, fixture(axum::body::to_bytes(body, usize::MAX).await).to_vec())
+    (parts.status, parts.headers, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
 }
 
 fn auth() -> Vec<(&'static str, &'static str)> {
@@ -158,7 +122,7 @@ fn auth2() -> Vec<(&'static str, &'static str)> {
 
 async fn get_json(r: &Router, path: &str) -> (StatusCode, HeaderMap, Value) {
     let (s, h, b) = request(r, "GET", path, &auth()).await;
-    (s, h, fixture(serde_json::from_slice(&b)))
+    (s, h, serde_json::from_slice(&b).unwrap())
 }
 
 /// Replace the response's random-by-design asOf (fresh-stamped per request,
@@ -166,9 +130,9 @@ async fn get_json(r: &Router, path: &str) -> (StatusCode, HeaderMap, Value) {
 /// placeholder so the rest of the body can be byte-compared.
 fn split_asof(body: &str) -> (String, String) {
     const KEY: &str = "\"asOf\":\"";
-    let i = given_with(body.find(KEY), "asOf key present");
+    let i = body.find(KEY).expect("asOf key present");
     let rest = &body[i + KEY.len()..];
-    let j = given_with(rest.find('"'), "asOf value closed");
+    let j = rest.find('"').expect("asOf value closed");
     (
         format!("{}\"asOf\":\"__ASOF__{}", &body[..i], &rest[j..]),
         rest[..j].to_string(),
@@ -190,7 +154,7 @@ fn is_iso_ms(s: &str) -> bool {
 
 #[tokio::test]
 async fn networth_user1_matches_node_oracle_bytes() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_stats_db(dir.path(), "nw.db"), &["stats_subs"], &format!("http://{upstream}"));
 
@@ -200,7 +164,7 @@ async fn networth_user1_matches_node_oracle_bytes() {
     assert!(h.get("x-node").is_none(), "must not hop to Node");
     assert!(h.get("x-source").is_none(), "no X-Source on this group");
     assert_eq!(h["x-stats-cache"], "miss");
-    let text = fixture(String::from_utf8(body.clone()));
+    let text = String::from_utf8(body.clone()).unwrap();
     let (masked, asof) = split_asof(&text);
     assert!(is_iso_ms(&asof), "asOf not toISOString-shaped: {asof}");
     assert_eq!(masked, EXPECTED_NETWORTH_USER1);
@@ -209,18 +173,18 @@ async fn networth_user1_matches_node_oracle_bytes() {
 
 #[tokio::test]
 async fn networth_user2_empty_matches_node_oracle_bytes() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_stats_db(dir.path(), "nw2.db"), &["stats_subs"], &format!("http://{upstream}"));
 
     let (s, _, body) = request(&r, "GET", "/api/stats/networth", &auth2()).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(split_asof(&fixture(String::from_utf8(body))).0, EXPECTED_NETWORTH_USER2);
+    assert_eq!(split_asof(&String::from_utf8(body).unwrap()).0, EXPECTED_NETWORTH_USER2);
 }
 
 #[tokio::test]
 async fn top_mover_user1_matches_node_oracle_bytes() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_stats_db(dir.path(), "tm.db"), &["stats_subs"], &format!("http://{upstream}"));
 
@@ -229,26 +193,26 @@ async fn top_mover_user1_matches_node_oracle_bytes() {
     assert_eq!(h["x-stats-cache"], "miss");
     // Fully static body (no now-dependent field besides the SQL 24h window,
     // which the fixture pins forever): exact bytes, key order included.
-    assert_eq!(fixture(String::from_utf8(body.clone())), EXPECTED_TOP_MOVER_USER1);
+    assert_eq!(String::from_utf8(body.clone()).unwrap(), EXPECTED_TOP_MOVER_USER1);
     assert_eq!(header_text(&h, header::ETAG), body_etag(&body));
 }
 
 #[tokio::test]
 async fn top_mover_user2_no_owned_moves() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_stats_db(dir.path(), "tm2.db"), &["stats_subs"], &format!("http://{upstream}"));
 
     let (s, _, body) = request(&r, "GET", "/api/stats/top-mover", &auth2()).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(fixture(String::from_utf8(body)), r#"{"card":null}"#);
+    assert_eq!(String::from_utf8(body).unwrap(), r#"{"card":null}"#);
 }
 
 // --- cache envelope ----------------------------------------------------------
 
 #[tokio::test]
 async fn miss_hit_304_replay_and_byte_stability() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_stats_db(dir.path(), "cache.db"), &["stats_subs"], &format!("http://{upstream}"));
 
@@ -285,7 +249,7 @@ async fn miss_hit_304_replay_and_byte_stability() {
 
 #[tokio::test]
 async fn networth_hit_restamps_asof_only() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_stats_db(dir.path(), "asof.db"), &["stats_subs"], &format!("http://{upstream}"));
 
@@ -295,13 +259,13 @@ async fn networth_hit_restamps_asof_only() {
     // BOTH paths; every other field is served verbatim from the stored body.
     assert_eq!(first["totalValue"], second["totalValue"]);
     assert_eq!(first["currencies"], second["currencies"]);
-    let asof = given(second["asOf"].as_str());
+    let asof = second["asOf"].as_str().unwrap();
     assert!(is_iso_ms(asof), "hit-path asOf not restamped ISO: {asof}");
 }
 
 #[tokio::test]
 async fn history_period_counts_and_label_style() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_stats_db(dir.path(), "hist.db"), &["stats_subs"], &format!("http://{upstream}"));
 
@@ -349,7 +313,7 @@ async fn history_period_counts_and_label_style() {
         let path = if q.is_empty() { "/api/stats/history".to_string() } else { format!("/api/stats/history?{q}") };
         let (s, _, v) = get_json(&r, &path).await;
         assert_eq!(s, StatusCode::OK, "{path}");
-        let arr = given_with(v.as_array(), &format!("{path}: body not an array: {v}"));
+        let arr = v.as_array().unwrap_or_else(|| panic!("{path}: body not an array: {v}"));
         assert_eq!(arr.len(), want, "{path} target count");
         assert!(
             arr.iter().all(|e| label_ok(e["date"].as_str().unwrap_or(""), style) && e["value"].is_number()),
@@ -361,14 +325,14 @@ async fn history_period_counts_and_label_style() {
     // one day per target, so seven consecutive days give seven labels —
     // month-boundary flips are allowed, duplicates are not).
     let (_, _, v) = get_json(&r, "/api/stats/history?period=7d").await;
-    let arr = given(v.as_array());
-    let dates: Vec<&str> = arr.iter().map(|e| given(e["date"].as_str())).collect();
+    let arr = v.as_array().unwrap();
+    let dates: Vec<&str> = arr.iter().map(|e| e["date"].as_str().unwrap()).collect();
     assert_eq!(dates.iter().collect::<std::collections::HashSet<_>>().len(), 7, "labels unique per target: {dates:?}");
 }
 
 #[tokio::test]
 async fn history_names_have_independent_cache_entries_and_coexist_with_stats() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_stats_db(dir.path(), "names.db"), &["stats", "stats_subs"], &format!("http://{upstream}"));
 
@@ -397,7 +361,7 @@ async fn history_names_have_independent_cache_entries_and_coexist_with_stats() {
 
 #[tokio::test]
 async fn price_history_write_bumps_aux_trigger_and_freshens_named_entries() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let db_path = seeded_stats_db(dir.path(), "aux.db");
     let upstream = spawn_fake_node().await;
     let r = router_for(db_path.clone(), &["stats_subs"], &format!("http://{upstream}"));
@@ -406,14 +370,14 @@ async fn price_history_write_bumps_aux_trigger_and_freshens_named_entries() {
     assert_eq!(old["card"]["name"], json!("Sol Ring"));
     get_json(&r, "/api/stats/networth").await; // warm a second name
 
-    let conn = fixture(Connection::open(&db_path));
-    let aux_before: i64 = fixture(conn
-        .query_row("SELECT revision FROM stats_aux_revision WHERE id = 1", [], |r| r.get(0)));
-    fixture(conn.execute_batch(
+    let conn = Connection::open(&db_path).unwrap();
+    let aux_before: i64 = conn
+        .query_row("SELECT revision FROM stats_aux_revision WHERE id = 1", [], |r| r.get(0)).unwrap();
+    conn.execute_batch(
         "INSERT INTO price_history (card_id, price, recorded_at) VALUES ('c-falcon', 30.0, '2099-01-01 00:00:00');",
-    ));
-    let aux_after: i64 = fixture(conn
-        .query_row("SELECT revision FROM stats_aux_revision WHERE id = 1", [], |r| r.get(0)));
+    ).unwrap();
+    let aux_after: i64 = conn
+        .query_row("SELECT revision FROM stats_aux_revision WHERE id = 1", [], |r| r.get(0)).unwrap();
     assert_eq!(aux_after - aux_before, 1, "one committed write bumps stats_aux_revision exactly once");
     drop(conn);
 
@@ -432,7 +396,7 @@ async fn price_history_write_bumps_aux_trigger_and_freshens_named_entries() {
 
 #[tokio::test]
 async fn proxied_write_bumps_only_that_users_generation() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let db_path = seeded_stats_db(dir.path(), "gen.db");
     let upstream = spawn_fake_node().await;
     let r = router_for(db_path, &["stats_subs"], &format!("http://{upstream}"));
@@ -472,7 +436,7 @@ async fn proxied_write_bumps_only_that_users_generation() {
 
 #[tokio::test]
 async fn kill_switch_off_proxies_everything() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_stats_db(dir.path(), "off.db"), &[], &format!("http://{upstream}"));
 
@@ -481,14 +445,14 @@ async fn kill_switch_off_proxies_everything() {
         assert_eq!(s, StatusCode::OK, "{path}");
         assert_eq!(h["x-node"], "1", "{path} must reach Node untouched");
         assert!(h.get("x-stats-cache").is_none(), "{path}: proxied response is Node's own header set");
-        let v: Value = fixture(serde_json::from_slice(&body));
+        let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["pq"], path, "{path} echoed to the fake Node");
     }
 }
 
 #[tokio::test]
 async fn non_exact_paths_and_methods_proxied_authed() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_stats_db(dir.path(), "paths.db"), &["stats_subs"], &format!("http://{upstream}"));
 
@@ -497,7 +461,7 @@ async fn non_exact_paths_and_methods_proxied_authed() {
     let (s, h, body) = request(&r, "GET", "/api/stats/history/", &auth()).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h["x-node"], "1");
-    let v: Value = fixture(serde_json::from_slice(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["pq"], "/api/stats/history/");
 
     // HEAD is answered by Express's router.get — Rust proxies it untouched.
@@ -513,7 +477,7 @@ async fn non_exact_paths_and_methods_proxied_authed() {
     ).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h["x-node"], "1");
-    let v: Value = fixture(serde_json::from_slice(&body));
+    let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["pq"], "/api/stats/history");
     assert_eq!(v["method"], "POST");
 
@@ -525,7 +489,7 @@ async fn non_exact_paths_and_methods_proxied_authed() {
 
 #[tokio::test]
 async fn auth_failures_match_node_bodies() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_stats_db(dir.path(), "auth.db"), &["stats_subs"], &format!("http://{upstream}"));
 
@@ -533,11 +497,11 @@ async fn auth_failures_match_node_bodies() {
         let (s, h, body) = request(&r, "GET", path, &[]).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED, "{path}");
         assert_eq!(h[header::CONTENT_TYPE], "application/json; charset=utf-8");
-        assert_eq!(fixture(serde_json::from_slice::<Value>(&body)), json!({"error": "Access denied. No token provided."}));
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"error": "Access denied. No token provided."}));
 
         let (s, _, body) = request(&r, "GET", path, &[("authorization", "Bearer bogus-token")]).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(fixture(serde_json::from_slice::<Value>(&body)), json!({"error": "Invalid or expired session token."}));
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"error": "Invalid or expired session token."}));
     }
 
     // API keys are GET-only: GET works natively on every sub-route.
@@ -555,7 +519,7 @@ async fn auth_failures_match_node_bodies() {
 /// the permit.
 #[tokio::test]
 async fn cold_build_waits_for_the_build_budget() {
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let cfg = Config {
         bind: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -577,22 +541,21 @@ async fn cold_build_waits_for_the_build_budget() {
     let h = {
         let r = r.clone();
         tokio::spawn(async move {
-            let req = fixture(
-                Request::builder()
-                    .method("GET")
-                    .uri("/api/stats/networth")
-                    .header("authorization", "Bearer tok-stats-rich")
-                    .body(Body::empty()),
-            );
-            fixture(r.oneshot(req).await).status()
+            let req = Request::builder()
+                .method("GET")
+                .uri("/api/stats/networth")
+                .header("authorization", "Bearer tok-stats-rich")
+                .body(Body::empty())
+                .unwrap();
+            r.oneshot(req).await.unwrap().status()
         })
     };
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(!h.is_finished(), "cold networth build must queue while the budget is saturated");
     drop((p1, p2));
-    let joined = fixture_with(
-        tokio::time::timeout(std::time::Duration::from_secs(10), h).await,
-        "request must complete once the budget frees",
-    );
-    assert_eq!(fixture(joined), StatusCode::OK);
+    let status = tokio::time::timeout(std::time::Duration::from_secs(10), h)
+        .await
+        .expect("request must complete once the budget frees")
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
 }
