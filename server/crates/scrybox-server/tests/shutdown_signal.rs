@@ -32,8 +32,11 @@ fn sigterm_exits_cleanly() {
             break st;
         }
         if t1.elapsed() > Duration::from_secs(15) {
-            let _ = child.kill();
-            panic!("server did not exit within the drain bound");
+            // Best-effort cleanup so a hung child does not outlive the panic;
+            // the kill result rides in the panic message instead of being
+            // silently dropped.
+            let kill = child.kill();
+            panic!("server did not exit within the drain bound (kill: {kill:?})");
         }
         std::thread::sleep(Duration::from_millis(50));
     };

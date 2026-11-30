@@ -1,11 +1,12 @@
 //! Lane B unit 5c route-level proof: the SPA mount (express.static root +
-//! app.get('*') catch-all twins) answers NATIVELY under RUST_ROUTES=static_spa
-//! with a build dir, proven with a dead Node upstream — the twin reply headers
+//! `app.get('*')` catch-all twins) answers NATIVELY under
+//! `RUST_ROUTES=static_spa` with a build dir, proven with a dead Node
+//! upstream — the twin reply headers
 //! and bodies below can only come from spa.rs. The internal /api proxy leg of
 //! the wildcard (Node's catch-all `req.path.startsWith('/api') => next()`,
 //! which for Rust means the router-level Node upstream) runs against a live
 //! fake Node and must pass Node's stamped reply through UNTOUCHED (the
-//! secheaders NodeProxied marker): no twin re-stamping, no duplicate COEP.
+//! secheaders `NodeProxied` marker): no twin re-stamping, no duplicate COEP.
 //! Kill-switch arms: group off, or group on without a dist dir, every
 //! non-API path proxies to Node, exactly like a dist-less Node install.
 #![expect(
@@ -46,13 +47,15 @@ fn router_for_model(routes: &[&str], static_dir: Option<PathBuf>, upstream: Stri
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream,
         static_dir,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(d.path().join("t.db")),
         sidecar_url: None,
     };
     let mut st = AppState::new(cfg);
     st.model_dir = model;
-    std::mem::forget(d);
+    // The router (and its SQLite handle) outlives this helper; leak the tree
+    // instead of relying on TempDir's Drop timing.
+    let _keep_tree_alive: &'static tempfile::TempDir = Box::leak(Box::new(d));
     app(st)
 }
 
