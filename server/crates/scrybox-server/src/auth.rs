@@ -42,6 +42,40 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 
 use crate::util::json_error;
 
+/// Whether the route being authenticated permits API-key credentials.
+///
+/// Enum-over-bool (SB011): replaces the old `is_get: bool` flag that mirrored
+/// Node's `req.method !== 'GET'` API-key rejection (`middleware/auth.js`).
+/// Closed variant set, so an `enum` + method rather than a trait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiKeyPolicy {
+    /// API keys authenticate as read-only (Node saw `req.method === 'GET'`).
+    Allowed,
+    /// API-key credentials are rejected with the read-only 403 (Node saw a
+    /// non-GET method).
+    Forbidden,
+}
+
+impl ApiKeyPolicy {
+    #[must_use]
+    pub fn allows_api_key(self) -> bool {
+        matches!(self, ApiKeyPolicy::Allowed)
+    }
+}
+
+// Pinned compatibility shim: many call sites across the server still pass the
+// legacy `is_get` bool literal. TODO(#194) migrates them to the named variants
+// so this `From<bool>` can be deleted.
+impl From<bool> for ApiKeyPolicy {
+    fn from(is_get: bool) -> Self {
+        if is_get {
+            ApiKeyPolicy::Allowed
+        } else {
+            ApiKeyPolicy::Forbidden
+        }
+    }
+}
+
 // Built once (concat! of consts): the handlers call this on the hot request
 // path and prepare_cached hashes the SQL text on every call.
 const SESSION_SQL: &str = concat!(
@@ -60,8 +94,9 @@ tokio::task_local! {
 }
 
 /// Run the two Node lookups (session, then API key) on a pooled connection.
-/// `is_get` mirrors the `req.method !== 'GET'` API-key rejection; ported
-/// routes are GET-only so it never fires there, kept for exactness.
+/// `api_key_policy` mirrors the `req.method !== 'GET'` API-key rejection;
+/// ported routes are GET-only so `Forbidden` never fires there, kept for
+/// exactness.
 ///
 /// Takes the extracted bearer token (not the `HeaderMap`) so the hot path can
 /// run this synchronously on a runtime worker: the whole lookup measured
@@ -72,17 +107,14 @@ tokio::task_local! {
 /// workers on the hot request path should prefer [`authenticate_async`];
 /// this sync form stays for code already on a blocking thread.
 ///
-/// NOTE (SB011, deferred — TODO(#194)): `is_get` is a bool flag on a
-/// multi-parameter function. The standard's fix is a two-variant enum
-/// (`enum ApiKeyPolicy { GetOnly, Any }`), but this pub signature is shared
-/// by many call sites outside this crate lane, so the enum conversion is
-/// tracked in Brenttime/scrybox#194 for a dedicated all-call-sites diff.
+/// `impl Into<ApiKeyPolicy>` keeps the ~40 out-of-lane call sites that pass
+/// the legacy `is_get` bool compiling unchanged; TODO(#194) migrates them to
+/// the named variants.
 #[expect(clippy::result_large_err, reason = "route-edge error type")]
-#[expect(clippy::fn_params_excessive_bools, reason = "SB011 deferral — see TODO(#194) note")]
 pub fn authenticate(
     pool: &DbPool,
     token: Option<&str>,
-    is_get: bool,
+    api_key_policy: impl Into<ApiKeyPolicy>,
 ) -> Result<AuthUser, Response> {
     let Some(token) = token else {
         return Err(json_error(
@@ -100,7 +132,7 @@ pub fn authenticate(
             ));
         }
     };
-    authenticate_on(&conn, token, is_get)
+    authenticate_on(&conn, token, api_key_policy.into())
 }
 
 /// M5 twin of [`authenticate`] for handlers running on runtime workers:
@@ -109,14 +141,13 @@ pub fn authenticate(
 /// lookup nor a pool stall can freeze the worker for up to `busy_timeout`.
 /// Same SQL, same bodies — parity is unaffected.
 ///
-/// NOTE (SB011, deferred — TODO(#194)): `is_get` bool flag kept for the same
-/// reason as [`authenticate`] — deferred enum conversion, see the note there.
+/// Accepts `impl Into<ApiKeyPolicy>` for the same pinned-caller reason as
+/// [`authenticate`].
 #[expect(clippy::result_large_err, reason = "route-edge error type")]
-#[expect(clippy::fn_params_excessive_bools, reason = "SB011 deferral — see TODO(#194) note")]
 pub async fn authenticate_async(
     pool: &Arc<DbPool>,
     token: Option<&str>,
-    is_get: bool,
+    api_key_policy: impl Into<ApiKeyPolicy>,
 ) -> Result<AuthUser, Response> {
     let Some(token) = token else {
         return Err(json_error(
@@ -134,7 +165,7 @@ pub async fn authenticate_async(
             ));
         }
     };
-    authenticate_on(&conn, token, is_get)
+    authenticate_on(&conn, token, api_key_policy.into())
 }
 
 /// Node's exact seven selected columns (`middleware/auth.js` selects them
@@ -179,19 +210,16 @@ fn user_from_row(row: AuthRow, access: &RowAccess) -> Option<AuthUser> {
 
 /// The shared lookup body: Node's exact two queries, in order, on an
 /// already-held connection.
-///
-/// NOTE (SB011, deferred — TODO(#194)): `is_get` bool flag kept for the same
-/// reason as [`authenticate`] — deferred enum conversion, see the note there.
 #[expect(clippy::result_large_err, reason = "route-edge error type")]
-#[expect(clippy::fn_params_excessive_bools, reason = "SB011 deferral — see TODO(#194) note")]
 fn authenticate_on(
     conn: &rusqlite::Connection,
     token: &str,
-    is_get: bool,
+    api_key_policy: ApiKeyPolicy,
 ) -> Result<AuthUser, Response> {
     // A HEAD re-dispatched as GET (standalone routing layer) is still
     // `req.method === 'HEAD'` to Node's API-key GET-only rule.
-    let api_key_allowed = is_get && !HEAD_AS_GET.try_with(|v| *v).unwrap_or(false);
+    let api_key_allowed =
+        api_key_policy.allows_api_key() && !HEAD_AS_GET.try_with(|v| *v).unwrap_or(false);
     let lookup = (|| -> rusqlite::Result<Option<(AuthRow, bool)>> {
         let map = |r: &rusqlite::Row<'_>| -> rusqlite::Result<AuthRow> {
             Ok((

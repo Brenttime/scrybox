@@ -1,5 +1,5 @@
 //! Port of the ADMIN USERS group from `backend/src/routes/admin.js`
-//! (Lane A iter-40, RUST_ROUTES=`admin_users`):
+//! (Lane A iter-40, `RUST_ROUTES=admin_users`):
 //!   GET    /api/admin/users
 //!   POST   /api/admin/users
 //!   PUT    /api/admin/users/:id
@@ -16,37 +16,37 @@
 //!   requireAdmin twin (`settings::admin_gate`); then handler. (Node's
 //!   statsCache.invalidateOnWrite sits on the bare '/api' mounts, BELOW
 //!   server.js's '/api/admin' mount — it never sees admin-surface writes;
-//!   the Rust on_native_write call is hygiene-only, see authorize().)
+//!   the Rust `on_native_write` call is hygiene-only, see `authorize()`.)
 //!
 //! Deliberate deviations (same rulings as the settings/lists ports):
-//! - non-string username/password in POST and PUT reach a TypeError in
+//! - non-string username/password in POST and PUT reach a `TypeError` in
 //!   Node's async handler — an unhandled rejection there is fatal on Node
 //!   22 (crash, no HTTP answer). The Rust twin never dies: PUT answers the
 //!   route-catch 500 ('Failed to update user'), POST the generic 500.
 //!   Such bodies cannot appear in a live parity run.
 //! - non-JSON content-type POST/PUT: body-parser leaves req.body undefined
 //!   and Node's destructuring dies; the port treats it as `{}` (the
-//!   collection_writes::parse_body convention).
+//!   `collection_writes::parse_body` convention).
 //! - Node's DELETE /users/:id runs on a dedicated connection with
-//!   PRAGMA foreign_keys = ON (db.js:154), so dropping the user CASCADES
-//!   their decks + deck_cards. The Rust twin sets the same pragma for the
+//!   PRAGMA `foreign_keys` = ON (db.js:154), so dropping the user CASCADES
+//!   their decks + `deck_cards`. The Rust twin sets the same pragma for the
 //!   transaction and restores OFF before the pooled connection returns.
 //!
 //! Value-level pins:
-//! - GET per-user stats SQL runs VERBATIM (card_cache join, is_proxy zero,
-//!   Holofoil/Normal price ladder, ELSE price_trend) — identical SQL,
+//! - GET per-user stats SQL runs VERBATIM (`card_cache` join, `is_proxy` zero,
+//!   Holofoil/Normal price ladder, ELSE `price_trend`) — identical SQL,
 //!   identical doubles both sides; only the JS `||` folds and
-//!   `parseFloat((v||0).toFixed(2))` need twins (collection_writes' value
-//!   helpers + stats::js_fixed_parsed).
-//! - GET key order: SELECT order (id, username, role, share_enabled,
-//!   created_at) then total_cards, unique_cards, total_value — the Node
+//!   `parseFloat((v||0).toFixed(2))` need twins (`collection_writes`' value
+//!   helpers + `stats::js_fixed_parsed`).
+//! - GET key order: SELECT order (id, username, role, `share_enabled`,
+//!   `created_at`) then `total_cards`, `unique_cards`, `total_value` — the Node
 //!   spread `{...u, total_cards, unique_cards, total_value}` order.
 //! - POST hash = db.hashPassword (PBKDF2 210000:hex-salt:hex, sha512,
-//!   auth_support::hash_password) and share_token = randomBytes(16).hex
-//!   (auth_support::random_hex(16)); neither value is in any response, so
+//!   `auth_support::hash_password`) and `share_token` = randomBytes(16).hex
+//!   (`auth_support::random_hex(16)`); neither value is in any response, so
 //!   parity asserts shape + persistence (login with the created password).
 //! - PUT gates are `!== undefined` — an explicit null RUNS the arm
-//!   (null.length TypeError → route-catch 500 'Failed to update user';
+//!   (null.length `TypeError` → route-catch 500 'Failed to update user';
 //!   a number's .length is undefined, skips the <8 gate, then pbkdf2Sync
 //!   throws on the non-string — same 500).
 //! - PUT commits the password arm BEFORE the role arm validates: a 400
@@ -69,7 +69,7 @@ use crate::collection_writes::{
     alloc_lock, get_row_map, internal_error, js_falsy, js_parse_int_v, js_to_string, json_error,
     json_response, parse_body, rebuild, too_large, BodyOutcome,
 };
-use crate::db::DbPool;
+use crate::db::{DbPool, PooledConn};
 use crate::decks_reads::{js_trim, rows_map};
 use crate::settings::{admin_gate, authenticate_async};
 use crate::stats::js_fixed_parsed;
@@ -123,7 +123,7 @@ fn or_zero(v: Option<&Value>) -> Value {
     Value::from(0)
 }
 
-/// get_row_map's WriteError inside the DELETE transaction closure: Sql
+/// `get_row_map`'s `WriteError` inside the DELETE transaction closure: Sql
 /// variants keep their cause; Bind is unreachable here (all binds scalar).
 fn werr(e: crate::collection_writes::WriteError) -> rusqlite::Error {
     match e {
@@ -142,21 +142,33 @@ fn fail(context: &str, status: StatusCode, msg: &str) -> Response {
 
 /// Node: authenticateToken → (invalidateOnWrite never runs for admin:
 /// server.js mounts '/api/admin' above the /api gate) → requireAdmin.
-/// `is_get` false: API-key writes are rejected by auth itself (403
-/// read-only) BEFORE any bump. The bump below is Rust-side cache hygiene
-/// only — stats bodies depend solely on (user, data_revision), none of
-/// these four routes touch the requester's collection, so it can never
-/// change a byte parity compares.
+/// `api_key_policy` is [`auth::ApiKeyPolicy`] (enum-over-bool, SB011):
+/// `Forbidden` makes API-key writes reject with the 403 read-only answer
+/// BEFORE any bump. The bump below is Rust-side cache hygiene only — stats
+/// bodies depend solely on (user, `data_revision`), none of these four
+/// routes touch the requester's collection, so it can never change a byte
+/// parity compares.
+///
+/// The positional 6-argument shape (including the unused `_method`/`_path`
+/// parity-context arguments) is fixed by the out-of-lane caller
+/// `seed_cards::handle_seed` at its call site; TODO(#194) tracks moving all
+/// callers onto a shared params struct in one cross-lane diff.
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is the shared route error shape callers return verbatim; boxing would force a deref at every call site"
+)]
 pub(crate) async fn authorize(
     st: &AppState,
     pool: &std::sync::Arc<DbPool>,
     headers: &HeaderMap,
     _method: &Method,
-    is_get: bool,
+    api_key_policy: impl Into<auth::ApiKeyPolicy>,
     _path: &str,
 ) -> Result<auth::AuthUser, Response> {
-    let user = authenticate_async(pool, headers, is_get).await?;
-    if !is_get {
+    let policy = api_key_policy.into();
+    let api_key_allowed = policy.allows_api_key();
+    let user = authenticate_async(pool, headers, api_key_allowed).await?;
+    if !api_key_allowed {
         // invalidateOnWrite twin: synchronous (a client reading /api/stats
         // right after its admin write lands must see fresh numbers).
         crate::stats::on_native_write(st, user.id);
@@ -175,7 +187,7 @@ const USERS_SQL: &str =
     "SELECT id, username, role, share_enabled, created_at FROM users ORDER BY username ASC";
 /// Verbatim from admin.js (only whitespace normalised): the CASE ladder
 /// zeroes proxies, prefers the printing-matched price when > 0, else falls
-/// through to price_trend. Same SQL both sides ⇒ same doubles.
+/// through to `price_trend`. Same SQL both sides ⇒ same doubles.
 const STATS_SQL: &str = "SELECT COUNT(c.id) as unique_cards, SUM(c.quantity) as total_cards,\n          SUM(c.quantity * CASE\n            WHEN COALESCE(c.is_proxy, 0) = 1 THEN 0\n            WHEN c.printing = 'Holofoil' AND cc.price_holofoil IS NOT NULL AND cc.price_holofoil > 0 THEN cc.price_holofoil\n            WHEN c.printing = 'Normal' AND cc.price_normal IS NOT NULL AND cc.price_normal > 0 THEN cc.price_normal\n            ELSE cc.price_trend\n          END) as total_value\n        FROM collection c\n        JOIN card_cache cc ON c.card_id = cc.id\n        WHERE c.user_id = ?";
 
 async fn handle_get(State(st): State<AppState>, req: Request) -> Response {
@@ -185,7 +197,16 @@ async fn handle_get(State(st): State<AppState>, req: Request) -> Response {
     let headers = req.headers().clone();
     let method = req.method().clone();
     drop(req);
-    let user = match authorize(&st, &pool, &headers, &method, true, "/api/admin/users").await {
+    let user = match authorize(
+        &st,
+        &pool,
+        &headers,
+        &method,
+        auth::ApiKeyPolicy::Allowed,
+        "/api/admin/users",
+    )
+    .await
+    {
         Ok(u) => u,
         Err(res) => return res,
     };
@@ -250,8 +271,7 @@ fn user_list_rows(
             match stats.get("total_value") {
                 Some(Value::Number(n)) => n
                     .as_f64()
-                    .map(|f| js_fixed_parsed(f, 2))
-                    .unwrap_or(Value::from(0)),
+                    .map_or(Value::from(0), |f| js_fixed_parsed(f, 2)),
                 _ => Value::from(0),
             },
         );
@@ -274,6 +294,10 @@ struct NewUserSpec {
 
 /// admin.js:162 body gates: required strings, trim/length, role whitelist.
 /// Err carries the exact Node response for the failed gate.
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is the shared route error shape callers return verbatim; boxing would force a deref at every call site"
+)]
 fn validate_new_user(body: &Value) -> Result<NewUserSpec, Response> {
     let username = body.get("username");
     let password = body.get("password");
@@ -335,9 +359,13 @@ fn validate_new_user(body: &Value) -> Result<NewUserSpec, Response> {
 
 /// Node's pre-insert existence SELECT: duplicate → 400, lookup failure is
 /// the route-catch 500. Synchronous so the pooled connection is never held
-/// across an await (rusqlite::Connection is !Send; an async fn borrowing it
+/// across an await (`rusqlite::Connection` is !Send; an async fn borrowing it
 /// across the PBKDF2 hop would make the handler future non-Send and axum
 /// would reject it as a Handler).
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is the shared route error shape callers return verbatim; boxing would force a deref at every call site"
+)]
 fn username_available(conn: &rusqlite::Connection, username: &str) -> Result<(), Response> {
     const FAILED: &str = "Failed to create user";
     match get_row_map(
@@ -360,6 +388,10 @@ fn username_available(conn: &rusqlite::Connection, username: &str) -> Result<(),
 /// The expensive PBKDF2 hash, run off the connection (statement order vs
 /// Node — SELECT, hash, INSERT — is kept by the caller re-acquiring the
 /// connection after this await).
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is the shared route error shape callers return verbatim; boxing would force a deref at every call site"
+)]
 async fn hash_new_password(p: &str) -> Result<String, Response> {
     const FAILED: &str = "Failed to create user";
     let pass_for_hash = p.to_string();
@@ -372,6 +404,10 @@ async fn hash_new_password(p: &str) -> Result<String, Response> {
 }
 
 /// The INSERT, on a freshly acquired pooled connection.
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is the shared route error shape callers return verbatim; boxing would force a deref at every call site"
+)]
 fn insert_user_row(
     conn: &rusqlite::Connection,
     spec: &NewUserSpec,
@@ -398,7 +434,7 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
     let (parts, bytes, oversize) =
         crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     match parse_body(&parts.headers, &bytes) {
         BodyOutcome::TooLarge => too_large(),
@@ -407,47 +443,75 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
             let headers = parts.headers.clone();
             let method = parts.method.clone();
             let _req2 = rebuild(parts, &bytes);
-            if let Err(res) =
-                authorize(&st, &pool, &headers, &method, false, "/api/admin/users").await
-            {
-                return res;
-            }
-            let spec = match validate_new_user(&body) {
-                Ok(s) => s,
-                Err(res) => return res,
-            };
-            let conn = match pool.get() {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::error!(error = %e, "admin_users POST pool");
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create user");
-                }
-            };
-            // --- route try { } catch → 'Failed to create user' ---
-            if let Err(res) = username_available(&conn, &spec.username) {
-                return res;
-            }
-            // Release the connection for the ~200 ms PBKDF2 hop (Node runs
-            // each statement on its own pooled connection anyway), then
-            // re-acquire for the INSERT: same SELECT → hash → INSERT order.
-            drop(conn);
-            let hashed = match hash_new_password(&spec.password).await {
-                Ok(h) => h,
-                Err(res) => return res,
-            };
-            let conn = match pool.get() {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::error!(error = %e, "admin_users POST pool");
-                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create user");
-                }
-            };
-            if let Err(res) = insert_user_row(&conn, &spec, &hashed) {
-                return res;
-            }
-            created_response(&spec.username)
+            create_user(&st, &pool, &headers, &method, &body).await
         }
     }
+}
+
+/// Acquire a pooled connection for the POST flow, answering the route-catch
+/// 500 ('Failed to create user') on pool failure.
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is the shared route error shape callers return verbatim; boxing would force a deref at every call site"
+)]
+fn post_conn(pool: &DbPool) -> Result<PooledConn<'_>, Response> {
+    pool.get().map_err(|e| {
+        tracing::error!(error = %e, "admin_users POST pool");
+        json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create user")
+    })
+}
+
+/// The POST create flow once the body parsed: authorize → validate gates →
+/// existence SELECT → PBKDF2 → INSERT → 201. Kept out of [`handle_post`] so
+/// each function stays under the size/complexity ceilings; statement order
+/// and every response body match Node exactly.
+async fn create_user(
+    st: &AppState,
+    pool: &std::sync::Arc<DbPool>,
+    headers: &HeaderMap,
+    method: &Method,
+    body: &Value,
+) -> Response {
+    let gate = authorize(
+        st,
+        pool,
+        headers,
+        method,
+        auth::ApiKeyPolicy::Forbidden,
+        "/api/admin/users",
+    )
+    .await;
+    if let Err(res) = gate {
+        return res;
+    }
+    let spec = match validate_new_user(body) {
+        Ok(s) => s,
+        Err(res) => return res,
+    };
+    let conn = match post_conn(pool) {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    // --- route try { } catch → 'Failed to create user' ---
+    if let Err(res) = username_available(&conn, &spec.username) {
+        return res;
+    }
+    // Release the connection for the ~200 ms PBKDF2 hop (Node runs
+    // each statement on its own pooled connection anyway), then
+    // re-acquire for the INSERT: same SELECT → hash → INSERT order.
+    drop(conn);
+    let hashed = match hash_new_password(&spec.password).await {
+        Ok(h) => h,
+        Err(res) => return res,
+    };
+    let conn = match post_conn(pool) {
+        Ok(c) => c,
+        Err(res) => return res,
+    };
+    if let Err(res) = insert_user_row(&conn, &spec, &hashed) {
+        return res;
+    }
+    created_response(&spec.username)
 }
 
 /// The 201 body Node answers after a successful INSERT.
@@ -468,7 +532,11 @@ fn created_response(username: &str) -> Response {
 /// PUT password arm: hash + UPDATE, committed BEFORE the role arm validates
 /// (Node's separate autocommit db.runs). Errors are the route-catch 500.
 /// Owns its pooled connection: the ~200 ms PBKDF2 hop must not run while
-/// the caller holds one (rusqlite::Connection is !Send).
+/// the caller holds one (`rusqlite::Connection` is !Send).
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is the shared route error shape callers return verbatim; boxing would force a deref at every call site"
+)]
 async fn apply_password_update(
     pool: &std::sync::Arc<DbPool>,
     pw: &str,
@@ -508,6 +576,10 @@ async fn apply_password_update(
 }
 
 /// PUT role arm: whitelist, self-demotion guard, UPDATE.
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is the shared route error shape callers return verbatim; boxing would force a deref at every call site"
+)]
 fn apply_role_update(
     conn: &rusqlite::Connection,
     body: &Value,
@@ -575,7 +647,7 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
     let (parts, bytes, oversize) =
         crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     match parse_body(&parts.headers, &bytes) {
         BodyOutcome::TooLarge => too_large(),
@@ -584,7 +656,7 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
             let headers = parts.headers.clone();
             let method = parts.method.clone();
             let _req2 = rebuild(parts, &bytes);
-            let user = match authorize(&st, &pool, &headers, &method, false, "/api/admin/users/:id")
+            let user = match authorize(&st, &pool, &headers, &method, auth::ApiKeyPolicy::Forbidden, "/api/admin/users/:id")
                 .await
             {
                 Ok(u) => u,
@@ -641,7 +713,7 @@ async fn handle_put(State(st): State<AppState>, id: String, req: Request) -> Res
 // ---------------------------------------------------------------------------
 
 /// The transaction twin's sentinel: the 404/409/vanished cases ride out as
-/// SQLITE_CONSTRAINT errors tagged by message.
+/// `SQLITE_CONSTRAINT` errors tagged by message.
 fn tx_sentinel(tag: &str) -> rusqlite::Error {
     rusqlite::Error::SqliteFailure(
         rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT),
@@ -675,7 +747,7 @@ fn ensure_no_checkouts(
 }
 
 /// The BEGIN IMMEDIATE transaction body (withDedicatedSqliteTransaction
-/// twin): the 404/409/vanished sentinels ride out as SQLITE_CONSTRAINT
+/// twin): the 404/409/vanished sentinels ride out as `SQLITE_CONSTRAINT`
 /// errors tagged by message; the three DELETE executes propagate with `?`.
 fn delete_user_tx(conn: &rusqlite::Connection, id: &str) -> Result<String, rusqlite::Error> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -758,7 +830,16 @@ async fn handle_delete(State(st): State<AppState>, id: String, req: Request) -> 
     let headers = req.headers().clone();
     let method = req.method().clone();
     drop(req);
-    let user = match authorize(&st, &pool, &headers, &method, false, "/api/admin/users/:id").await {
+    let user = match authorize(
+        &st,
+        &pool,
+        &headers,
+        &method,
+        auth::ApiKeyPolicy::Forbidden,
+        "/api/admin/users/:id",
+    )
+    .await
+    {
         Ok(u) => u,
         Err(res) => return res,
     };
@@ -769,8 +850,15 @@ async fn handle_delete(State(st): State<AppState>, id: String, req: Request) -> 
             "You cannot delete your own Administrator account.",
         );
     }
-    const FAILED: &str = "Failed to delete user";
     let _guard = alloc_lock().lock().await;
+    execute_delete_transaction(&pool, &id)
+}
+
+/// The DELETE transaction section of [`handle_delete`]: dedicated pooled
+/// connection with FK pragma, the cascade-safe tx, the defensive ROLLBACK
+/// and the pragma restore, then the success/500 answer.
+fn execute_delete_transaction(pool: &std::sync::Arc<DbPool>, id: &str) -> Response {
+    const FAILED: &str = "Failed to delete user";
     let conn = match pool.get() {
         Ok(c) => c,
         Err(e) => {
@@ -785,16 +873,26 @@ async fn handle_delete(State(st): State<AppState>, id: String, req: Request) -> 
     if conn.execute_batch("PRAGMA foreign_keys = ON;").is_err() {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED);
     }
-    let result = delete_user_tx(&conn, &id);
-    // The three DELETE executes inside the tx propagate with `?` and cannot
-    // call rollback() at the site. A RAISE(ABORT) trigger (or any statement
-    // error) aborts just THAT statement — the BEGIN IMMEDIATE transaction
-    // stays open — and returning that pooled connection to the r2d2 pool
-    // while it still holds the WAL write lock deadlocks every later writer
-    // (the printing-identity e2e "SQLITE_BUSY flake" was this, not a race).
-    // Node's withDedicatedSqliteTransaction always ROLLBACKs in its catch;
-    // mirror that here. An extra ROLLBACK when a path already rolled back
-    // is a harmless no-op error, swallowed like the others.
+    let result = delete_user_tx(&conn, id);
+    restore_after_delete_tx(&conn, result)
+}
+
+/// Post-transaction hygiene for [`execute_delete_transaction`] (kept separate
+/// to keep each function small): the defensive ROLLBACK Node's
+/// withDedicatedSqliteTransaction runs in its catch, then the pragma
+/// restore.
+// The three DELETE executes inside the tx propagate with `?` and cannot
+// call rollback() at the site. A RAISE(ABORT) trigger (or any statement
+// error) aborts just THAT statement — the BEGIN IMMEDIATE transaction
+// stays open — and returning that pooled connection to the r2d2 pool
+// while it still holds the WAL write lock deadlocks every later writer
+// (the printing-identity e2e "SQLITE_BUSY flake" was this, not a race).
+// An extra ROLLBACK when a path already rolled back is a harmless no-op
+// error, swallowed like the others.
+fn restore_after_delete_tx(
+    conn: &rusqlite::Connection,
+    result: Result<String, rusqlite::Error>,
+) -> Response {
     if result.is_err() && conn.execute_batch("ROLLBACK").is_err() {
         tracing::debug!("admin_users DELETE: post-tx rollback no-op (tx already closed)");
     }

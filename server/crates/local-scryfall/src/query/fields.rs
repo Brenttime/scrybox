@@ -154,7 +154,7 @@ fn mana_key_atom(lower: &str) -> Option<Node> {
         }
         // brace specs (m:{Y}, m:{C}, m:{1}, m:{W}{U}, …) ride the
         // literal-symbol model; unbraced specs keep the legacy path.
-        if rest.contains('{') {
+        if rest.contains(MANA_OPEN) {
             if let Some(f) = mana_brace_spec(rest) {
                 return Some(Node::Filter(f));
             }
@@ -415,20 +415,6 @@ pub(super) fn price_cmp_or_exists(field: NumField, v: &str) -> Node {
     }
 }
 
-/// collector-number values: "123", ">=100", "1a", "*123*" (contains).
-fn parse_cn_value(v: &str) -> Option<(Cmp, f32)> {
-    let (op, rest) = split_op(v);
-    if rest.chars().all(|c| c.is_ascii_digit()) && !rest.is_empty() {
-        return rest.parse::<f32>().ok().map(|x| (op, x));
-    }
-    // non-numeric suffix (1a / 001a): numeric prefix compare is close enough
-    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    digits.parse::<f32>().ok().map(|x| (op, x))
-}
-
 /// cn: comparator builder (wave-4). Upstream model proven against golden
 /// counts (cn=1 449, cn>1 33723, cn>=1 33826, cn=10 395, cn>10 32713,
 /// cn<=10 3600, cn<100 19483): predicate runs per-printing over GATED
@@ -443,7 +429,7 @@ pub(super) fn cn_atom(v: &str) -> Node {
             "unsupported collector-number value '{v}'"
         )));
     }
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
     if digits.is_empty() {
         // no numeric prefix at all: exact-string equality only
         return Node::Filter(Filter::CnCmp {
@@ -596,7 +582,7 @@ impl ManaSpec {
 }
 
 /// Brace delimiters of a mana symbol, named so the parser reads as intent.
-const MANA_OPEN: char = '{';
+pub(super) const MANA_OPEN: char = '{';
 const MANA_CLOSE: char = '}';
 
 /// Character loop of an unbraced mana spec.
@@ -678,7 +664,7 @@ fn parse_mana_spec_brace(inner: &str, acc: &mut ManaSpec) -> Option<()> {
 
 /// Per-colour pip requirement: (colour mask, required count).
 pub(super) type ColorPips = Vec<(u8, u8)>;
-/// m:/mana: multiset result: (per-colour pips, generic pips, operator).
+/// `m:`/`mana:` multiset result: (per-colour pips, generic pips, operator).
 pub(super) type ManaReq = (ColorPips, u8, Cmp);
 /// devotion: symbol requirements and an optional total (bare-number form).
 pub(super) type DevotionReqs = (ColorPips, Option<u8>);

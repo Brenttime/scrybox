@@ -11,7 +11,7 @@ use crate::query::color::{color_filter, color_filter_eq, color_nickname};
 use crate::query::fields::{
     bare_field_atom, cmp_filter, cn_atom, cross_cmp_atom, format_index, mana_brace_spec, mana_spec,
     parse_devotion, parse_mana_req, parse_produces, price_cmp_or_exists, rarity_letter,
-    rarity_order_node, regex_value, split_op, tilde_pattern,
+    rarity_order_node, regex_value, split_op, tilde_pattern, MANA_OPEN,
 };
 use crate::query::lexer::{
     split_color_op_atom, split_key_val, split_num_op_atom, strip_quotes, tokenize, Tok,
@@ -88,6 +88,30 @@ impl From<bool> for KwResidual {
             Self::Previous
         } else {
             Self::Fresh
+        }
+    }
+}
+
+/// What an unquoted word at the head of an `and`-list term means for the
+/// [`Parser::parse_and`] loop (enum-over-branching keeps the loop flat).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AndHead {
+    /// `or`, `)` or end of input ends the and-list.
+    BreakList,
+    /// `and`: consume it, then check for a dangling conjunction.
+    ConsumeAnd,
+    /// Any other word starts a term.
+    StartTerm,
+}
+
+impl AndHead {
+    fn classify(text: &str) -> Self {
+        if text.eq_ignore_ascii_case("or") {
+            Self::BreakList
+        } else if text.eq_ignore_ascii_case("and") {
+            Self::ConsumeAnd
+        } else {
+            Self::StartTerm
         }
     }
 }
@@ -190,21 +214,21 @@ impl Parser {
     fn parse_and(&mut self) -> Node {
         let mut parts: Vec<Node> = Vec::new();
         loop {
-            match self.peek() {
-                None | Some(Tok::RParen) => break,
-                Some(Tok::Word(w)) if !w.first_quoted => {
-                    if w.text.eq_ignore_ascii_case("or") {
-                        break;
+            let head = match self.peek() {
+                None | Some(Tok::RParen) => AndHead::BreakList,
+                Some(Tok::Word(w)) if !w.first_quoted => AndHead::classify(&w.text),
+                _ => AndHead::StartTerm,
+            };
+            match head {
+                AndHead::BreakList => break,
+                AndHead::ConsumeAnd => {
+                    self.next();
+                    if self.and_is_dangling(&parts) {
+                        return self.fail("\"and\" needs a term on both sides");
                     }
-                    if w.text.eq_ignore_ascii_case("and") {
-                        self.next();
-                        if self.and_is_dangling(parts.is_empty()) {
-                            return self.fail("\"and\" needs a term on both sides");
-                        }
-                        continue;
-                    }
+                    continue;
                 }
-                _ => {}
+                AndHead::StartTerm => {}
             }
             if self.strict {
                 parts.push(self.parse_unary_strict());
@@ -226,12 +250,9 @@ impl Parser {
     }
 
     /// Strict dialect: an `and` with nothing (or a bare `or`) after it is a
-    /// syntax error; `parts_empty` covers the leading-`and` case.
-    fn and_is_dangling(&self, parts_empty: bool) -> bool {
-        if !self.strict {
-            return false;
-        }
-        parts_empty || self.and_tail_is_missing()
+    /// syntax error; an empty `parts` list covers the leading-`and` case.
+    fn and_is_dangling(&self, parts: &[Node]) -> bool {
+        self.strict && (parts.is_empty() || self.and_tail_is_missing())
     }
 
     /// True when the token after a consumed `and` cannot start a term.
@@ -271,9 +292,8 @@ impl Parser {
                 }
                 n
             }
-            Some(Tok::RParen) => Node::All,
+            Some(Tok::RParen) | None => Node::All,
             Some(Tok::Word(w)) => self.atom_to_node(&w.text, Quoted::from(w.first_quoted), kw_res),
-            None => Node::All,
         }
     }
 
@@ -336,7 +356,7 @@ impl Parser {
                 && !i.contains('(')
                 && !i.contains('"')
                 && !i.contains('|')
-                && !i.starts_with('{')
+                && !i.starts_with(MANA_OPEN)
                 && !i.contains(['>', '<', '!', '~'])
                 && i != "c";
             if quoted_exact {
@@ -445,13 +465,9 @@ impl Parser {
         // matching oracle text ("~has power 3~"). Stems fold to the bare
         // alphanumeric alphabet (see index::norm_name_text).
         if let Some(stem) = text.strip_suffix('*') {
-            let q = match stem.to_lowercase().as_str() {
-                s @ ("pow" | "power") => Some(s.to_string()),
-                s @ ("tou" | "toughness") => Some(s.to_string()),
-                _ => None,
-            };
-            if let Some(q) = q {
-                return Node::Filter(Filter::NameText(q));
+            let lowered = stem.to_lowercase();
+            if matches!(lowered.as_str(), "pow" | "power" | "tou" | "toughness") {
+                return Node::Filter(Filter::NameText(lowered));
             }
         }
         // no colon: single free word (or fuzzy token)
@@ -495,26 +511,7 @@ impl Parser {
             // Queries WITHOUT include: are untouched (the battery depends on
             // byte-identical behavior); previously `include:` fell through to
             // "unknown filter key" + text search => 0 results.
-            "include" => {
-                const KNOWN: [&str; 10] = [
-                    "extras",
-                    "all",
-                    "legacy",
-                    "shadow",
-                    "spotlight",
-                    "future",
-                    "spoiled",
-                    "nonlegal",
-                    "hasboostercrypto",
-                    "hascontentwarnings",
-                ];
-                let v = value.to_lowercase();
-                if !KNOWN.contains(&v.as_str()) {
-                    self.warnings
-                        .push(format!("unknown include: value '{value}' (ignored)"));
-                }
-                Node::Filter(Filter::IncludeVal(v))
-            }
+            "include" => self.include_filter(value),
             "banned" | "ban" => self.format_list_filter(value, FormatList::Banned),
             "restricted" | "limit" | "limits" => {
                 self.format_list_filter(value, FormatList::Restricted)
@@ -540,25 +537,46 @@ impl Parser {
         }
     }
 
+    /// include: value space (probed live): known values are neutral terms,
+    /// unknown ones warn and stay neutral.
+    fn include_filter(&mut self, value: &str) -> Node {
+        const KNOWN: [&str; 10] = [
+            "extras",
+            "all",
+            "legacy",
+            "shadow",
+            "spotlight",
+            "future",
+            "spoiled",
+            "nonlegal",
+            "hasboostercrypto",
+            "hascontentwarnings",
+        ];
+        let v = value.to_lowercase();
+        if !KNOWN.contains(&v.as_str()) {
+            self.warnings
+                .push(format!("unknown include: value '{value}' (ignored)"));
+        }
+        Node::Filter(Filter::IncludeVal(v))
+    }
+
     /// Shared arm for the `banned:`/`ban:` and `restricted:`/`limit:`/
     /// `limits:` families: a known format maps to its legality-list filter;
     /// an unknown value (e.g. the banned:<block code> form `banned:vk`,
     /// which Scryfall has no such thing for) warns and matches nothing.
     fn format_list_filter(&mut self, value: &str, list: FormatList) -> Node {
         let v = value.to_lowercase();
-        match format_index(&v) {
-            Some(i) => Node::Filter(match list {
+        if let Some(i) = format_index(&v) {
+            return Node::Filter(match list {
                 FormatList::Banned => Filter::Banned(i),
                 FormatList::Restricted => Filter::Restricted(i),
-            }),
-            None => {
-                self.warnings.push(format!("unknown format: {v}"));
-                Node::Filter(Filter::Warn0(format!(
-                    "unknown {} format '{v}'",
-                    list.label()
-                )))
-            }
+            });
         }
+        self.warnings.push(format!("unknown format: {v}"));
+        Node::Filter(Filter::Warn0(format!(
+            "unknown {} format '{v}'",
+            list.label()
+        )))
     }
 
     /// `f:`/`format:`/`legal:` — formats upstream knows but we carry no
@@ -582,7 +600,7 @@ impl Parser {
     /// non-keyword words are dropped as invalid expressions ("Unknown
     /// keyword draw"), NOT a whole-query reject; single-term junk 400s
     /// only via the all-terms-ignored rule. Mirrors every
-    /// theirs_json `_status=400` keyword row in the gambit cache.
+    /// `theirs_json` `_status=400` keyword row in the gambit cache.
     fn keyword_filter(&mut self, value: &str) -> Node {
         const KW_JUNK: &[&str] = &[
             "draw",
@@ -730,7 +748,7 @@ fn text_key_filter(k: &str, value: &str) -> Option<Node> {
             }
         }
         "m" | "mana" | "mana_cost" | "cost" => {
-            if v.contains('{') {
+            if v.contains(MANA_OPEN) {
                 // brace specs ride the literal-symbol model (wave-4)
                 if let Some(f) = mana_brace_spec(&v) {
                     return Some(Node::Filter(f));
@@ -800,8 +818,7 @@ fn numeric_key_filter(k: &str, value: &str) -> Option<Node> {
         "eur_foil" | "eurfoil" => price_cmp_or_exists(NumField::PriceEurFoil, &v),
         "cheapest" | "cheap" => Node::Filter(Filter::PriceExists(cheap_price_kind(&v))),
         "edhrecrank" | "edhrec_rank" | "edhrec" => cmp_filter(NumField::Edhrec, &v),
-        "prints" | "printings" => cmp_filter(NumField::Prints, &v),
-        "reprints" => cmp_filter(NumField::Prints, &v),
+        "prints" | "printings" | "reprints" => cmp_filter(NumField::Prints, &v),
         "sets" | "setcount" | "sets=" => cmp_filter(NumField::Sets, &v),
         "paperprints" => cmp_filter(NumField::PaperPrints, &v),
         "papersets" | "papersetcount" => cmp_filter(NumField::PaperSets, &v),
@@ -885,23 +902,14 @@ fn meta_key_filter(k: &str, value: &str) -> Option<Node> {
         // card-level tags need the live tagger API -> helpful warning, 0 results
         "tag" | "card-tag" | "card_tag" => Node::Filter(Filter::CardTag(value.to_lowercase())),
         // ---- parity keys (Oct 2026) ----
-        "unique" | "uniqueness" => match v.as_str() {
-            "prints" | "printings" => Node::Filter(Filter::Unique(1)),
-            "art" | "artwork" | "illustrations" => Node::Filter(Filter::Unique(2)),
-            _ => Node::Filter(Filter::Unique(0)),
-        },
+        "unique" | "uniqueness" => unique_key_filter(&v),
         "in" | "inside" => Node::Filter(Filter::InVal(v)),
         "st" | "settype" | "set-type" | "stype" | "set_type" => Node::Filter(Filter::SetType(v)),
         "game" | "games" => Node::Filter(Filter::Games(v)),
         "b" | "block" | "blocking" => Node::Filter(Filter::Block(v)),
         "g" | "group" | "grouping" | "groups" => Node::Filter(Filter::Group(v)),
         "wm" | "watermark" => Node::Filter(Filter::Watermark(v)),
-        "devotion" | "dev" => match parse_devotion(&v) {
-            Some((reqs, total)) => Node::Filter(Filter::Devotion { reqs, total }),
-            None => Node::Filter(Filter::Warn0(format!(
-                "unsupported devotion value '{value}'"
-            ))),
-        },
+        "devotion" | "dev" => devotion_key_filter(&v, value),
         "produces" | "produce" | "producing" => Node::Filter(Filter::Produces(parse_produces(&v))),
         // upstream has NO 'released' operator (probed 2026-10-26: 400
         // "Unknown keyword released"; in combos the term is DROPPED:
@@ -930,6 +938,27 @@ fn meta_key_filter(k: &str, value: &str) -> Option<Node> {
         ]),
         _ => return None,
     })
+}
+
+/// `unique:` — value space {prints/printings → 1, art/artwork/illustrations
+/// → 2, anything else → 0}.
+fn unique_key_filter(v: &str) -> Node {
+    match v {
+        "prints" | "printings" => Node::Filter(Filter::Unique(1)),
+        "art" | "artwork" | "illustrations" => Node::Filter(Filter::Unique(2)),
+        _ => Node::Filter(Filter::Unique(0)),
+    }
+}
+
+/// `devotion:`/`dev:` — parsed symbol requirements, or the unsupported-value
+/// warning term.
+fn devotion_key_filter(v: &str, value: &str) -> Node {
+    match parse_devotion(v) {
+        Some((reqs, total)) => Node::Filter(Filter::Devotion { reqs, total }),
+        None => Node::Filter(Filter::Warn0(format!(
+            "unsupported devotion value '{value}'"
+        ))),
+    }
 }
 
 /// `is:` — upstream supports neither is:legendary nor is:basic: the term is
@@ -986,7 +1015,7 @@ fn color_identity_key_filter(k: &str, value: &str) -> Option<Node> {
 }
 
 /// `lang:` — upstream 400s only these two observed junk values; the rest of
-/// the space (he/la/grc/… exotic valid codes) stays Lang().
+/// the space (he/la/grc/… exotic valid codes) stays `Lang()`.
 fn lang_key_filter(k: &str, v: &str) -> Option<Node> {
     const BADLANG: [&str; 2] = ["hans", "hant"];
     if !matches!(k, "lang" | "language" | "languages") {

@@ -36,13 +36,13 @@ use super::params::CollectionParams;
 pub fn tune_allocator() {
     #[cfg(target_env = "gnu")]
     {
-        // SAFETY: mallopt is safe to call at runtime for these M_* commands;
-        // each call sets one independent glibc allocator knob to a constant,
-        // in-range value, and glibc serialises mallopt internally.
         #[expect(
             clippy::multiple_unsafe_ops_per_block,
             reason = "three independent mallopt knobs, all set together once at boot"
         )]
+        // SAFETY: mallopt is safe to call at runtime for these M_* commands;
+        // each call sets one independent glibc allocator knob to a constant,
+        // in-range value, and glibc serialises mallopt internally.
         unsafe {
             libc::mallopt(libc::M_MMAP_THRESHOLD, ALLOC_MMAP_THRESHOLD_BYTES);
             libc::mallopt(libc::M_TRIM_THRESHOLD, 1 << 20);
@@ -175,9 +175,8 @@ pub fn spawn_refresher(state: &AppState) {
             if active.is_empty() {
                 continue;
             }
-            let (rev, deck_rev) = match tick_revisions(&pool).await {
-                Ok(pair) => pair,
-                Err(_) => return, // runtime shutting down
+            let Ok((rev, deck_rev)) = tick_revisions(&pool).await else {
+                return; // runtime shutting down
             };
             let Some(rev) = rev else {
                 debounce.reset();
@@ -193,7 +192,7 @@ pub fn spawn_refresher(state: &AppState) {
                 if cache.is_current(&key, rp) || cache.on_cooldown(&key) {
                     continue;
                 }
-                retry_next_tick |= prewarm_shape(&cache, &pool, key, p, rp);
+                retry_next_tick |= prewarm_shape(&cache, &pool, &key, p, rp);
             }
             if !retry_next_tick {
                 debounce.mark_built(observed);
@@ -261,18 +260,18 @@ async fn tick_revisions(pool: &Arc<DbPool>) -> Result<(Option<i64>, Option<i64>)
 fn prewarm_shape(
     cache: &Arc<CollectionCache>,
     pool: &Arc<DbPool>,
-    key: String,
+    key: &str,
     p: CollectionParams,
     rp: RevPair,
 ) -> bool {
-    let skey = slot_key(&key, rp);
+    let skey = slot_key(key, rp);
     if cache.inflight_contains(&skey) {
         return true;
     }
     let (slot, guard) = crate::flight::slot_guarded(cache, &skey);
     let cache2 = Arc::clone(cache);
     let pool3 = Arc::clone(pool);
-    let key2 = key.clone();
+    let key2 = key.to_string();
     tokio::spawn(async move {
         let init_cache = Arc::clone(&cache2);
         let init_pool = Arc::clone(&pool3);
@@ -280,7 +279,7 @@ fn prewarm_shape(
         let init = move || async move {
             let _permit = init_cache.build_permit().await;
             let r = tokio::task::spawn_blocking(move || -> Result<Arc<CacheEntry>, String> {
-                init_cache.build_and_store(&init_pool, &p, init_key, rp)
+                init_cache.build_and_store(&init_pool, &p, &init_key, rp)
             })
             .await
             .map_err(|e| format!("collection refresh join: {e}"))?;
@@ -349,12 +348,12 @@ mod alloc_tune {
         let mut q = 0;
         // Activity on either counter keeps resetting: never trim mid-traffic.
         for i in 0..(IDLE_TRIM_QUIET_TICKS * 2) {
-            let now = (i as u64 / 3, 0);
+            let now = (u64::from(i) / 3, 0);
             assert!(!idle_trim_due(&mut last, now, &mut q), "moving counters must not trim (tick {i})");
         }
         // Fully idle: fires exactly once per window, not every tick.
         let mut fired = 0;
-        for _ in 0..(IDLE_TRIM_QUIET_TICKS * 2 + 1) {
+        for _ in 0..=(IDLE_TRIM_QUIET_TICKS * 2) {
             if idle_trim_due(&mut last, (99, 99), &mut q) {
                 fired += 1;
             }

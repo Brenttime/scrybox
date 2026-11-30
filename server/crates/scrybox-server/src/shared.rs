@@ -166,6 +166,7 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
 
 /// Which row query the shared view lists: the whole collection, or only the
 /// trade entries (`?list=trade` under Node's qs semantics).
+#[derive(Clone, Copy)]
 enum ListType {
     Collection,
     Trade,
@@ -264,7 +265,7 @@ struct SetAcc {
 }
 
 /// The public-stats accumulation: counters iterate the formatted rows in
-/// ORDER BY added_at DESC with insertion-ordered Maps (Vec + index maps).
+/// `ORDER BY added_at DESC` with insertion-ordered Maps (Vec + index maps).
 #[derive(Default)]
 struct StatsAcc {
     total_cards: f64,
@@ -322,16 +323,13 @@ fn bump_acc<'a, A>(
     key: &str,
     make_acc: impl FnOnce() -> A,
 ) -> &'a mut A {
-    let existing = idx.get(key).copied();
-    match existing {
-        Some(i) => &mut entries[i].1,
-        None => {
-            entries.push((key.to_string(), make_acc()));
-            let i = entries.len() - 1;
-            idx.insert(key.to_string(), i);
-            &mut entries[i].1
-        }
+    if let Some(i) = idx.get(key).copied() {
+        return &mut entries[i].1;
     }
+    entries.push((key.to_string(), make_acc()));
+    let i = entries.len() - 1;
+    idx.insert(key.to_string(), i);
+    &mut entries[i].1
 }
 
 /// One row's contribution to the stats counters (JS: `const qty = row.quantity || 1`).
@@ -487,7 +485,7 @@ fn server_error_body() -> (StatusCode, &'static str) {
 }
 
 /// npm `fresh` (Express `req.fresh`): a request Cache-Control carrying the
-/// standalone `no-cache` directive disables the ETag 304 entirely —
+/// standalone `no-cache` directive disables the `ETag` 304 entirely —
 /// verified live against the container's fresh@0.5.2
 /// (`CACHE_CONTROL_NO_CACHE_REGEXP`: case-sensitive comma-delimited
 /// directive match; no-store/max-age=0 do NOT match).

@@ -330,36 +330,36 @@ struct ScanOutcome<'a> {
     winner: Option<(f32, Option<f64>)>,
 }
 
+/// Everything one scan-match run reads: the encoded image bytes, the
+/// game/catalog selectors, the crop source, and the pool the set scoping
+/// joins against. The pipeline works on this struct; [`match_scan`] is only
+/// the positional compatibility shim for callers outside this module.
+pub(super) struct ScanJob<'a> {
+    pub(super) buf: &'a [u8],
+    pub(super) game: &'a str,
+    pub(super) top_k: usize,
+    pub(super) sets: &'a [String],
+    pub(super) lang: Option<&'a str>,
+    pub(super) crop: CropMode,
+    pub(super) pool: &'a crate::db::DbPool,
+}
+
 /// Full pipeline; returns the res.json body (pre-hydration) in Node's key order.
-///
-/// The `cropped` parameter is a Node-parity compatibility boundary: callers
-/// outside this module (the scan-match route, the eval example) pass the raw
-/// request boolean; the pipeline immediately works on [`CropMode`].
 ///
 /// # Errors
 /// `MatchError` where Node's `match()` try/catch would have thrown: an
 /// undecodable image, an ONNX run failure (including a model missing a
 /// named output), or a broken catalog. Every variant maps to the route's
 /// single 500 `{error:'Scan match failed'}`.
-#[expect(clippy::too_many_arguments, reason = "Node-parity public API called positionally from cvscan/route.rs and the scanmatch example (outside this lane)")]
-pub fn match_scan(
-    buf: &[u8],
-    game: &str,
-    top_k: usize,
-    sets: &[String],
-    lang: Option<&str>,
-    cropped: impl Into<CropMode>,
-    pool: &crate::db::DbPool,
-) -> Result<Value, MatchError> {
+pub(super) fn run_scan_job(job: &ScanJob<'_>) -> Result<Value, MatchError> {
     // Activity stamp for the idle-unload janitor (iter-42, see CATALOGS).
     touch_scan_use();
-    let crop = cropped.into();
-    let cats = load_all(game, lang).map_err(MatchError)?;
-    let scope = select_scoped_catalogs(&cats, sets, game, pool)?;
+    let cats = load_all(job.game, job.lang).map_err(MatchError)?;
+    let scope = select_scoped_catalogs(&cats, job.sets, job.game, job.pool)?;
 
     let models = load_models().map_err(MatchError)?;
-    let decoded = decode_rgb(buf).map_err(MatchError)?;
-    let det = match crop {
+    let decoded = decode_rgb(job.buf).map_err(MatchError)?;
+    let det = match job.crop {
         CropMode::ClientCrop => use_client_crop(&decoded),
         CropMode::Detect => detect_and_dewarp(&models.corn, &decoded).map_err(MatchError)?,
     };
@@ -373,14 +373,33 @@ pub fn match_scan(
     check_embedding_dims(&emb, scope.search.iter().map(|s| s.catalog.as_ref()))?;
 
     let want: HashSet<&str> = scope.wanted.iter().map(String::as_str).collect();
-    let (mut hits, winner) = sweep_catalogs(&scope.search, &emb, top_k, &want);
+    let (mut hits, winner) = sweep_catalogs(&scope.search, &emb, job.top_k, &want);
     // Stable sort, descending (JS Array#sort is stable).
     hits.sort_by(|a, b| b.sim.partial_cmp(&a.sim).unwrap_or(std::cmp::Ordering::Equal));
-    let candidates = assemble_candidates(&hits, &scope.search, game, top_k);
+    let candidates = assemble_candidates(&hits, &scope.search, job.game, job.top_k);
 
     let crop_jpeg = crop_data_url(&det)?;
     let outcome = ScanOutcome { det: &det, winner };
-    Ok(build_reply(game, candidates, crop_jpeg, &scope, &outcome))
+    Ok(build_reply(job.game, candidates, crop_jpeg, &scope, &outcome))
+}
+
+/// Node-parity positional entry point: the scan-match route and the
+/// `scanmatch` example call it positionally and live outside this lane, so
+/// their call sites cannot move to [`ScanJob`] from here. New callers should
+/// build a [`ScanJob`] and call [`run_scan_job`]; the `cropped` boolean
+/// converts to [`CropMode`] at this boundary and the pipeline only ever
+/// branches on the enum.
+#[expect(clippy::too_many_arguments, reason = "thin positional shim forwarding each argument to ScanJob; the out-of-lane callers (cvscan/route.rs, examples/scanmatch.rs) cannot be migrated from this lane")]
+pub fn match_scan(
+    buf: &[u8],
+    game: &str,
+    top_k: usize,
+    sets: &[String],
+    lang: Option<&str>,
+    cropped: impl Into<CropMode>,
+    pool: &crate::db::DbPool,
+) -> Result<Value, MatchError> {
+    run_scan_job(&ScanJob { buf, game, top_k, sets, lang, crop: cropped.into(), pool })
 }
 
 /// Set scoping is a per-catalog FILTER (drop catalogs with no rows in scope;
@@ -750,10 +769,20 @@ mod tests {
     fn check_parity_case(file: &str, exp: &Value, corpus: &Path, pool: &crate::db::DbPool) {
         let ej = &exp["json"];
         let bytes = std::fs::read(corpus.join(file)).expect("corpus image");
-        // Some("English") mirrors the route: Node's route always hands
+        // CropMode::Detect mirrors the route: Node's route always hands
         // cvScan languages.toName(undefined) = 'English', never undefined
-        // (undefined would sweep every built language's catalog).
-        let out = match_scan(&bytes, "mtg", TOP_K, &[], Some("English"), false, pool)
+        // (undefined would sweep every built language's catalog), and the
+        // parity corpus ships full frames.
+        let job = ScanJob {
+            buf: &bytes,
+            game: "mtg",
+            top_k: TOP_K,
+            sets: &[],
+            lang: Some("English"),
+            crop: CropMode::Detect,
+            pool,
+        };
+        let out = run_scan_job(&job)
             .unwrap_or_else(|e| panic!("{file}: match_scan: {}", e.0));
         let o = out.as_object().unwrap();
         if std::env::var("SCAN_DEBUG").is_ok() {
