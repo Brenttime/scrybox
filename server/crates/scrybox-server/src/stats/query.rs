@@ -60,6 +60,18 @@ pub struct QueryRows {
 /// void.
 const FETCH_ALL_LEGS: usize = 4;
 
+/// Best-effort rendering of a scoped-thread panic payload (the `Any`
+/// payload carries the panic message as a String or &'static str).
+fn panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<String>() {
+        return s.clone();
+    }
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        return (*s).to_string();
+    }
+    "unknown panic payload".to_string()
+}
+
 type Rows = Result<Vec<Map<String, Value>>, String>;
 type DecksAndOwnership = Result<(Vec<Map<String, Value>>, Vec<Map<String, Value>>), String>;
 
@@ -115,10 +127,10 @@ pub fn fetch_all(pool: &DbPool, user_id: i64) -> Result<QueryRows, String> {
             Ok((decks, own))
         });
         (
-            h_agg.join().map_err(|e| format!("aggregate thread panicked: {e}")),
-            h_top.join().map_err(|e| format!("topValuable thread panicked: {e}")),
-            h_recent.join().map_err(|e| format!("recentAdditions thread panicked: {e}")),
-            h_decks.join().map_err(|e| format!("decks thread panicked: {e}")),
+            h_agg.join().map_err(|e| format!("aggregate thread panicked: {}", panic_payload(&*e))),
+            h_top.join().map_err(|e| format!("topValuable thread panicked: {}", panic_payload(&*e))),
+            h_recent.join().map_err(|e| format!("recentAdditions thread panicked: {}", panic_payload(&*e))),
+            h_decks.join().map_err(|e| format!("decks thread panicked: {}", panic_payload(&*e))),
         )
     });
     let (deck_rows, ownership) = decks_own??;
