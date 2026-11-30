@@ -73,7 +73,7 @@ async fn occupy_live_slot(
     held_rx.await.unwrap();
 }
 
-/// Build the probe request: optional `bearer`/`content-type`, plus ConnectInfo
+/// Build the probe request: optional `bearer`/`content-type`, plus `ConnectInfo`
 /// for handlers with the rate-limiter sibling wiring (`oneshot` bypasses the
 /// listener; `cardscan_park` shape).
 fn parked_request(
@@ -97,7 +97,7 @@ fn parked_request(
 }
 
 /// Build the parked STANDALONE app: `rust_routes` pins exactly the group
-/// under test, empty `node_upstream`, and the DbPool whose slot gets held.
+/// under test, empty `node_upstream`, and the `DbPool` whose slot gets held.
 fn parked_app(
     pool: &Arc<scrybox_server::db::DbPool>,
     group_owned: String,
