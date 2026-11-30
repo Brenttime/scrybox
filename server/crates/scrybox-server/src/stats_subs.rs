@@ -126,7 +126,7 @@ enum HistCache {
 /// The two env-derived switches Node's stats.js consults at require time.
 #[derive(Clone, Copy)]
 struct CacheFlags {
-    /// The cached() response wrapper is active (`X-Stats-Cache` is stamped).
+    /// The `cached()` response wrapper is active (`X-Stats-Cache` is stamped).
     response: bool,
     /// The revision-keyed historyCards store is consulted.
     history: HistCache,
@@ -746,11 +746,13 @@ async fn proxy_fallback(st: &AppState, req: Request) -> Response {
 
 /// authenticateToken (Bearer session; API keys GET-only) — same 401/403
 /// bodies as the /stats port. REVIEW M5: async checkout (worker-safe).
-async fn authorize(pool: &Arc<DbPool>, headers: &HeaderMap) -> Result<i64, Response> {
+async fn authorize(pool: &Arc<DbPool>, headers: &HeaderMap) -> Result<i64, Box<Response>> {
     let token = crate::auth::bearer_token(headers).map(str::to_string);
     match crate::auth::authenticate_async(pool, token.as_deref(), true).await {
+        // Boxed error keeps the Result small (clippy::result_large_err); the
+        // 401/403 Response is only built on auth failure.
         Ok(user) => Ok(user.id),
-        Err(res) => Err(res),
+        Err(res) => Err(Box::new(res)),
     }
 }
 
@@ -763,7 +765,7 @@ enum ResolveFailure {
     TaskPanicked(String),
 }
 
-/// The cached() wrapper path: key resolution + probe (phase 1) and the
+/// The `cached()` wrapper path: key resolution + probe (phase 1) and the
 /// coalesced single-flight compute (phase 2). Err strings flow into the
 /// outer 500 with the wrapper's miss stamp — identical to the old inline
 /// code, which reached the same `server_error(..., miss = true, ...)` for
@@ -824,7 +826,7 @@ async fn serve_cached(
     }
 }
 
-/// Cache off (NODE_ENV=test / STATS_CACHE=0): Node calls the handler
+/// Cache off (`NODE_ENV=test` / `STATS_CACHE=0`): Node calls the handler
 /// directly per request. Still budget-gated (iter 25) — same compute, same
 /// working set.
 async fn serve_uncached(
@@ -848,7 +850,7 @@ async fn serve_uncached(
     }
 }
 
-/// Express default ETag + If-None-Match replay.
+/// Express default `ETag` + `If-None-Match` replay.
 fn not_modified(etag: &str, cache_header: Option<HeaderValue>) -> Response {
     let mut resp =
         Response::builder().status(StatusCode::NOT_MODIFIED).header(header::ETAG, etag);
@@ -900,7 +902,7 @@ async fn route(
 
     let user_id = match authorize(&pool, req.headers()).await {
         Ok(id) => id,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     let inm = req.headers().get("if-none-match").and_then(|v| v.to_str().ok()).map(str::to_string);
     let ae =
@@ -948,16 +950,17 @@ async fn route(
     ok_response(&entry, cache_header, ae.as_deref())
 }
 
-/// Whether Node's cached() wrapper was on the way out. Enum over bool
+/// Whether Node's `cached()` wrapper was on the way out. Enum over bool
 /// (SB011): the wrapper's error path still stamped `X-Stats-Cache: miss`
 /// before handing the error to the next middleware; wrapper-off never stamps.
+#[derive(Clone, Copy)]
 enum CacheStamp {
     Miss,
     Silent,
 }
 
 /// stats.js catch shape: console.error + res.status(500).json({error}). The
-/// cached() wrapper still stamped X-Stats-Cache: miss on the way out (its
+/// `cached()` wrapper still stamped `X-Stats-Cache: miss` on the way out (its
 /// wrapped res.json runs, the >=400 guard only skips the STORE), so the 500
 /// carries the header too. Always status 500 — the old `_status` parameter
 /// was dead and is gone.
@@ -1087,7 +1090,7 @@ mod stats_subs_tests {
         let totals = history_totals(&HistCards::from_cards(&cards), now, Style::MonthDay);
         // node-generated expected (script in iter-25 PROGRESS log).
         let expected: Vec<f64> = serde_json::from_str(
-            r#"[10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10.5,10.5,13.5,13.5,13.5,13.5,13.5,13.5,13.5,13.5,14.5,16,19]"#,
+            "[10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10.5,10.5,13.5,13.5,13.5,13.5,13.5,13.5,13.5,13.5,14.5,16,19]",
         )
         .unwrap();
         assert_eq!(totals, expected);
