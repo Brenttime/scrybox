@@ -1,77 +1,14 @@
 {
- "server/crates/local-scryfall/src/eval/color.rs": {
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::needless_pass_by_ref_mut": 2,
-  "clippy::needless_range_loop": 2,
-  "clippy::ptr_arg": 2,
-  "clippy::trivially_copy_pass_by_ref": 3,
-  "unused_variables": 2
- },
  "server/crates/local-scryfall/src/eval/is_tags.rs": {
-  "clippy::doc_markdown": 5,
-  "clippy::needless_return": 20,
-  "clippy::op_ref": 3,
-  "clippy::single_match_else": 1,
-  "clippy::too_many_lines": 1
- },
- "server/crates/local-scryfall/src/eval/mana.rs": {
-  "clippy::excessive_nesting": 1,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::manual_is_power_of_two": 3,
-  "clippy::needless_pass_by_ref_mut": 5,
-  "clippy::needless_range_loop": 1,
-  "clippy::ptr_arg": 5,
-  "clippy::ref_option": 1,
-  "clippy::trivially_copy_pass_by_ref": 6,
-  "unused_variables": 5
+  "clippy::doc_markdown": 1
  },
  "server/crates/local-scryfall/src/eval/mod.rs": {
   "clippy::cast_lossless": 7,
-  "clippy::doc_markdown": 9,
+  "clippy::doc_markdown": 4,
   "clippy::float_cmp": 2,
-  "clippy::match_same_arms": 8,
+  "clippy::match_same_arms": 2,
   "clippy::needless_range_loop": 1,
-  "clippy::redundant_closure_for_method_calls": 3,
-  "clippy::too_many_lines": 2,
-  "unused_mut": 1,
-  "unused_qualifications": 2
- },
- "server/crates/local-scryfall/src/eval/nodes.rs": {
-  "clippy::explicit_iter_loop": 1,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::unnecessary_map_or": 1
- },
- "server/crates/local-scryfall/src/eval/numeric.rs": {
-  "clippy::many_single_char_names": 1,
-  "clippy::needless_pass_by_ref_mut": 3,
-  "clippy::ptr_arg": 3,
-  "clippy::trivially_copy_pass_by_ref": 12,
-  "unused_variables": 3
- },
- "server/crates/local-scryfall/src/eval/print_attrs.rs": {
-  "clippy::doc_markdown": 2,
-  "clippy::explicit_iter_loop": 1,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::manual_is_multiple_of": 1,
-  "clippy::match_same_arms": 1,
-  "clippy::needless_pass_by_ref_mut": 7,
-  "clippy::ptr_arg": 7,
-  "clippy::ref_option": 1,
-  "clippy::trivially_copy_pass_by_ref": 6,
-  "unused_variables": 8
- },
- "server/crates/local-scryfall/src/eval/sets.rs": {
-  "clippy::explicit_iter_loop": 1,
-  "clippy::manual_is_multiple_of": 2,
-  "clippy::manual_pattern_char_comparison": 1,
-  "clippy::needless_pass_by_ref_mut": 4,
-  "clippy::nonminimal_bool": 1,
-  "clippy::ptr_arg": 4,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::single_match_else": 1,
-  "clippy::trivially_copy_pass_by_ref": 5,
-  "clippy::unnested_or_patterns": 2,
-  "unused_variables": 4
+  "clippy::too_many_lines": 2
  },
  "server/crates/scrybox-server/src/admin_users.rs": {
   "clippy::too_many_arguments": 1
@@ -81,9 +18,6 @@
  },
  "server/crates/scrybox-server/src/cvscan/match_pipeline.rs": {
   "SB010": 1
- },
- "server/crates/scrybox-server/src/decks_combos.rs": {
-  "clippy::too_many_arguments": 1
  },
  "server/crates/scrybox-server/src/moxfield.rs": {
   "SB008": 7,
