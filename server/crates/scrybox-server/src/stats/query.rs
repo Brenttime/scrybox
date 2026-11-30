@@ -60,6 +60,9 @@ pub struct QueryRows {
 /// void.
 const FETCH_ALL_LEGS: usize = 4;
 
+type Rows = Result<Vec<Map<String, Value>>, String>;
+type DecksAndOwnership = Result<(Vec<Map<String, Value>>, Vec<Map<String, Value>>), String>;
+
 /// White-box: exposed for the starvation-pileup tests (tests/stats.rs).
 /// Production callers go through `build_body`.
 pub fn fetch_all(pool: &DbPool, user_id: i64) -> Result<QueryRows, String> {
@@ -72,12 +75,11 @@ pub fn fetch_all(pool: &DbPool, user_id: i64) -> Result<QueryRows, String> {
     // `live_max` always keeps a completing build's worth of slots free;
     // this call blocks for a permit BEFORE taking any connection, so it can
     // never contribute to the wait-for graph.
-    debug_assert_eq!(FETCH_ALL_LEGS, crate::db::STATS_BUILD_LEGS);
+    debug_assert_eq!(FETCH_ALL_LEGS, crate::db::STATS_BUILD_LEGS, "build-gate sizing constant drifted from the leg count");
     let _build_slot = pool.acquire_build_gate();
     let now = now_ms();
     let cutoff7 = iso_utc_ms(now - 7 * DAY_MS);
     let cutoff30 = iso_utc_ms(now - 30 * DAY_MS);
-    type Rows = Result<Vec<Map<String, Value>>, String>;
     let (agg, top, recent, decks_own) = std::thread::scope(|s| {
         let h_agg: std::thread::ScopedJoinHandle<'_, Rows> = s.spawn(|| {
             let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
@@ -101,22 +103,22 @@ pub fn fetch_all(pool: &DbPool, user_id: i64) -> Result<QueryRows, String> {
             let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
             all_rows(&conn, RECENT_ADDED_SQL, &[SqlValue::Integer(user_id)])
         });
-        let h_decks: std::thread::ScopedJoinHandle<'_, Result<(Vec<Map<String, Value>>, Vec<Map<String, Value>>), String>> = s.spawn(|| {
+        let h_decks: std::thread::ScopedJoinHandle<'_, DecksAndOwnership> = s.spawn(|| {
             let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
             let decks = all_rows(&conn, DECK_ROWS_SQL, &[SqlValue::Integer(user_id)])?;
             // Same gating as Node: ownership only for users who have decks.
-            let own = if !decks.is_empty() {
-                all_rows(&conn, OWNERSHIP_SQL, &[SqlValue::Integer(user_id), SqlValue::Integer(user_id)])?
-            } else {
+            let own = if decks.is_empty() {
                 Vec::new()
+            } else {
+                all_rows(&conn, OWNERSHIP_SQL, &[SqlValue::Integer(user_id), SqlValue::Integer(user_id)])?
             };
             Ok((decks, own))
         });
         (
-            h_agg.join().map_err(|_| "aggregate thread panicked".to_string()),
-            h_top.join().map_err(|_| "topValuable thread panicked".to_string()),
-            h_recent.join().map_err(|_| "recentAdditions thread panicked".to_string()),
-            h_decks.join().map_err(|_| "decks thread panicked".to_string()),
+            h_agg.join().map_err(|e| format!("aggregate thread panicked: {e}")),
+            h_top.join().map_err(|e| format!("topValuable thread panicked: {e}")),
+            h_recent.join().map_err(|e| format!("recentAdditions thread panicked: {e}")),
+            h_decks.join().map_err(|e| format!("decks thread panicked: {e}")),
         )
     });
     let (deck_rows, ownership) = decks_own??;
@@ -136,38 +138,71 @@ pub(super) fn build_body(pool: &DbPool, user_id: i64) -> Result<Vec<u8>, String>
         js_num_opt(&get_col(k)).ok_or_else(|| format!("aggregate.{k} is not numeric"))
     };
 
-    let total_cards = get_col("total_cards");
-    let unique_cards = get_col("unique_cards");
     let total_value = num("total_value")?;
     let total_spent = num("total_spent")?;
-    let near_mint_count = get_col("near_mint_count");
 
     let types = js_parse_json_array(&get_col("types"), "types")?;
     let color_values = js_parse_json_array(&get_col("color_values"), "color_values")?;
     let rarities = js_parse_json_array(&get_col("rarities"), "rarities")?;
     let all_sets = js_parse_json_array(&get_col("sets"), "sets")?;
-
     let sets_arr = all_sets.as_array().ok_or("sets not an array")?;
+
+    // The change aggregates feed comparisons and subtraction only (no
+    // method calls), so JS coercion applies: null → 0, non-numeric → NaN.
+    let inputs = SummaryInputs {
+        total_value,
+        total_spent,
+        vintage_count: vintage_count_of(sets_arr),
+        value7_ago: js_to_num(&get_col("value7_ago")),
+        value7_now: js_to_num(&get_col("value7_now")),
+        value30_ago: js_to_num(&get_col("value30_ago")),
+        value30_now: js_to_num(&get_col("value30_now")),
+    };
+
+    let top_valuable: Vec<Value> = q.top.into_iter().map(|r| Value::Object(shape_price_row(r))).collect();
+    let recent_additions: Vec<Value> = q.recent.into_iter().map(|r| Value::Object(shape_price_row(r))).collect();
+
+    let mut body = Map::new();
+    body.insert("summary".into(), Value::Object(summary_object(&aggregate, &inputs)));
+    body.insert("types".into(), types);
+    body.insert("colorValues".into(), color_values);
+    body.insert("rarities".into(), rarities);
+    body.insert("sets".into(), Value::Array(top_sets(sets_arr)?));
+    body.insert("topValuable".into(), Value::Array(top_valuable));
+    body.insert("recentAdditions".into(), Value::Array(recent_additions));
+    body.insert("setProgress".into(), Value::Array(set_progress(sets_arr).into_iter().map(Value::Object).collect()));
+    body.insert("decks".into(), Value::Object(deck_stats(&q.deck_rows, q.ownership)));
+
+    serde_json::to_vec(&Value::Object(body)).map_err(|e| format!("serialize: {e}"))
+}
+
+/// Everything the summary block needs that is not read straight from the
+/// aggregate row (which keeps arriving under a stable `get_col` view).
+struct SummaryInputs {
+    total_value: f64,
+    total_spent: f64,
+    vintage_count: f64,
+    value7_ago: f64,
+    value7_now: f64,
+    value30_ago: f64,
+    value30_now: f64,
+}
+
+/// `sets.vintageCount`: JS `sum + (isVintageSet(set.id) ? set.count : 0)`.
+fn vintage_count_of(sets_arr: &[Value]) -> f64 {
     let mut vintage_count: f64 = 0.0;
     for set in sets_arr {
         let id = set.get("id").and_then(Value::as_str).unwrap_or("");
         if is_vintage_set(id) {
-            // JS: sum + (isVintageSet(set.id) ? set.count : 0)
             vintage_count += js_to_num(set.get("count").unwrap_or(&Value::Null));
         }
     }
+    vintage_count
+}
 
-    // The change aggregates feed comparisons and subtraction only (no
-    // method calls), so JS coercion applies: null → 0, non-numeric → NaN.
-    let value7_ago = js_to_num(&get_col("value7_ago"));
-    let value7_now = js_to_num(&get_col("value7_now"));
-    let value30_ago = js_to_num(&get_col("value30_ago"));
-    let value30_now = js_to_num(&get_col("value30_now"));
-
-    let top_valuable: Vec<Value> = q.top.into_iter().map(|r| Value::Object(shape_price_row(r))).collect();
-
-    // setProgress (stats.js 220-234): size truthy rows only, percent clamped,
-    // stable sort by percent DESC then setId string ASC.
+/// setProgress (stats.js 220-234): size truthy rows only, percent clamped,
+/// stable sort by percent DESC then setId string ASC, top 4.
+fn set_progress(sets_arr: &[Value]) -> Vec<Map<String, Value>> {
     let mut progress: Vec<Map<String, Value>> = Vec::new();
     for set in sets_arr {
         let size_v = set.get("size").cloned().unwrap_or(Value::Null);
@@ -198,21 +233,16 @@ pub(super) fn build_body(pool: &DbPool, user_id: i64) -> Result<Vec<u8>, String>
         pb.partial_cmp(&pa).unwrap_or(std::cmp::Ordering::Equal)
     });
     progress.truncate(4);
+    progress
+}
 
-    let tc = js_to_num(&total_cards);
-    let mint_rate = if tc > 0.0 {
-        js_fixed_parsed(js_to_num(&near_mint_count) / tc * 100.0, 1)
-    } else {
-        json_num(0.0)
-    };
-    let vintage_ratio = if tc > 0.0 { js_fixed_parsed(vintage_count / tc * 100.0, 1) } else { json_num(0.0) };
-
-    let recent_additions: Vec<Value> = q.recent.into_iter().map(|r| Value::Object(shape_price_row(r))).collect();
-
-    let deck_rows = q.deck_rows;
+/// `decks` (count/built/needCards): checked_out truthiness mirrors Node's
+/// `!!d.checked_out`, and only non-checked-out decks with a truthy
+/// missing_copies entry count toward needCards.
+fn deck_stats(deck_rows: &[Map<String, Value>], ownership_rows: Vec<Map<String, Value>>) -> Map<String, Value> {
     let mut ownership: HashMap<i64, f64> = HashMap::new();
     if !deck_rows.is_empty() {
-        for r in q.ownership {
+        for r in ownership_rows {
             let id = js_to_num(r.get("deck_id").unwrap_or(&Value::Null));
             if !id.is_finite() {
                 continue; // Number(undefined-ish) → never matches a deck id
@@ -243,13 +273,37 @@ pub(super) fn build_body(pool: &DbPool, user_id: i64) -> Result<Vec<u8>, String>
                     > 0.0
         })
         .count();
+    let mut decks = Map::new();
+    decks.insert("count".into(), Value::from(deck_rows.len() as i64));
+    decks.insert("built".into(), Value::from(built as i64));
+    decks.insert("needCards".into(), Value::from(need_cards as i64));
+    decks
+}
 
-    // summary (stats.js 273-299) — key order is part of the byte contract.
-    let gain_abs = total_value - total_spent;
+/// summary (stats.js 273-299) — key order is part of the byte contract.
+fn summary_object(aggregate: &Map<String, Value>, inputs: &SummaryInputs) -> Map<String, Value> {
+    let get_col = |k: &str| -> Value { aggregate.get(k).cloned().unwrap_or(Value::Null) };
+    let total_cards = get_col("total_cards");
+    let unique_cards = get_col("unique_cards");
+    let near_mint_count = get_col("near_mint_count");
+
+    let tc = js_to_num(&total_cards);
+    let mint_rate = if tc > 0.0 {
+        js_fixed_parsed(js_to_num(&near_mint_count) / tc * 100.0, 1)
+    } else {
+        json_num(0.0)
+    };
+    let vintage_ratio = if tc > 0.0 {
+        js_fixed_parsed(inputs.vintage_count / tc * 100.0, 1)
+    } else {
+        json_num(0.0)
+    };
+
+    let gain_abs = inputs.total_value - inputs.total_spent;
     let mut roi = Map::new();
     roi.insert("abs".into(), js_fixed_parsed(gain_abs, 2));
-    roi.insert("pct".into(), if total_spent > 0.0 { js_fixed_parsed(gain_abs / total_spent * 100.0, 1) } else { Value::Null });
-    let avg_card_value = if tc > 0.0 { js_fixed_parsed(total_value / tc, 2) } else { json_num(0.0) };
+    roi.insert("pct".into(), if inputs.total_spent > 0.0 { js_fixed_parsed(gain_abs / inputs.total_spent * 100.0, 1) } else { Value::Null });
+    let avg_card_value = if tc > 0.0 { js_fixed_parsed(inputs.total_value / tc, 2) } else { json_num(0.0) };
 
     let dup = {
         let a = js_to_num(&total_cards);
@@ -261,46 +315,52 @@ pub(super) fn build_body(pool: &DbPool, user_id: i64) -> Result<Vec<u8>, String>
         }
     };
 
-    let change = |ago: f64, now_v: f64| -> Value {
-        if ago > 0.0 {
-            let mut c = Map::new();
-            c.insert("available".into(), Value::Bool(true));
-            c.insert("abs".into(), js_fixed_parsed(now_v - ago, 2));
-            c.insert("pct".into(), js_fixed_parsed((now_v - ago) / ago * 100.0, 1));
-            Value::Object(c)
-        } else {
-            let mut c = Map::new();
-            c.insert("available".into(), Value::Bool(false));
-            c.insert("abs".into(), Value::Null);
-            c.insert("pct".into(), Value::Null);
-            Value::Object(c)
-        }
-    };
-
     let mut summary = Map::new();
     summary.insert("totalCards".into(), total_cards);
     summary.insert("uniqueCards".into(), unique_cards);
-    summary.insert("totalValue".into(), js_fixed_parsed(total_value, 2));
+    summary.insert("totalValue".into(), js_fixed_parsed(inputs.total_value, 2));
     summary.insert("estimatedCards".into(), get_col("estimated_cards"));
-    summary.insert("totalSpent".into(), js_fixed_parsed(total_spent, 2));
+    summary.insert("totalSpent".into(), js_fixed_parsed(inputs.total_spent, 2));
     summary.insert("roi".into(), Value::Object(roi));
     summary.insert("avgCardValue".into(), avg_card_value);
     summary.insert("duplicateCopies".into(), dup);
     summary.insert("mintRate".into(), mint_rate);
     summary.insert("vintageRatio".into(), vintage_ratio);
-    summary.insert("change7d".into(), change(value7_ago, value7_now));
-    summary.insert("change30d".into(), change(value30_ago, value30_now));
+    summary.insert("change7d".into(), change_object(inputs.value7_ago, inputs.value7_now));
+    summary.insert("change30d".into(), change_object(inputs.value30_ago, inputs.value30_now));
     for k in ["change1y", "change5y"] {
-        let mut c = Map::new();
-        c.insert("available".into(), Value::Bool(false));
-        c.insert("abs".into(), Value::Null);
-        c.insert("pct".into(), Value::Null);
-        summary.insert(k.into(), Value::Object(c));
+        summary.insert(k.into(), unavailable_change());
     }
+    summary
+}
 
-    // sets top-8 (stats.js 303-308): value DESC, stable (Array.sort is stable
-    // in V8 since ES2019; Rust's sort_by is stable too — input order is the
-    // json_group_array's first_order sequence on both sides).
+/// One `change` aggregate: available + abs/pct when the baseline exists.
+fn change_object(ago: f64, now_v: f64) -> Value {
+    if ago > 0.0 {
+        let mut c = Map::new();
+        c.insert("available".into(), Value::Bool(true));
+        c.insert("abs".into(), js_fixed_parsed(now_v - ago, 2));
+        c.insert("pct".into(), js_fixed_parsed((now_v - ago) / ago * 100.0, 1));
+        Value::Object(c)
+    } else {
+        unavailable_change()
+    }
+}
+
+/// The `{available:false, abs:null, pct:null}` shape Node renders when a
+/// change window has no baseline (and for the never-computed 1y/5y).
+fn unavailable_change() -> Value {
+    let mut c = Map::new();
+    c.insert("available".into(), Value::Bool(false));
+    c.insert("abs".into(), Value::Null);
+    c.insert("pct".into(), Value::Null);
+    Value::Object(c)
+}
+
+/// sets top-8 (stats.js 303-308): value DESC, stable (Array.sort is stable
+/// in V8 since ES2019; Rust's sort_by is stable too — input order is the
+/// json_group_array's first_order sequence on both sides).
+fn top_sets(sets_arr: &[Value]) -> Result<Vec<Value>, String> {
     let mut top_sets: Vec<Map<String, Value>> = Vec::new();
     for set in sets_arr {
         let mut s = Map::new();
@@ -317,24 +377,7 @@ pub(super) fn build_body(pool: &DbPool, user_id: i64) -> Result<Vec<u8>, String>
         bv.partial_cmp(&av).unwrap_or(std::cmp::Ordering::Equal)
     });
     top_sets.truncate(8);
-
-    let mut decks = Map::new();
-    decks.insert("count".into(), Value::from(deck_rows.len() as i64));
-    decks.insert("built".into(), Value::from(built as i64));
-    decks.insert("needCards".into(), Value::from(need_cards as i64));
-
-    let mut body = Map::new();
-    body.insert("summary".into(), Value::Object(summary));
-    body.insert("types".into(), types);
-    body.insert("colorValues".into(), color_values);
-    body.insert("rarities".into(), rarities);
-    body.insert("sets".into(), Value::Array(top_sets.into_iter().map(Value::Object).collect()));
-    body.insert("topValuable".into(), Value::Array(top_valuable));
-    body.insert("recentAdditions".into(), Value::Array(recent_additions));
-    body.insert("setProgress".into(), Value::Array(progress.into_iter().map(Value::Object).collect()));
-    body.insert("decks".into(), Value::Object(decks));
-
-    serde_json::to_vec(&Value::Object(body)).map_err(|e| format!("serialize: {e}"))
+    Ok(top_sets.into_iter().map(Value::Object).collect())
 }
 
 #[cfg(test)]
@@ -403,7 +446,7 @@ mod starvation_tests {
         );
         assert_eq!(pool.build_gate_capacity(), 1, "gate must serialise at this cap");
 
-        let holding: std::sync::Arc<std::sync::Mutex<usize>> = Default::default();
+        let holding: std::sync::Arc<std::sync::Mutex<usize>> = std::sync::Arc::default();
         let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (h_hold, h_rel) = (std::sync::Arc::clone(&holding), std::sync::Arc::clone(&released));
         pool.set_after_checkout_hook(Some(std::sync::Arc::new(move || {
@@ -420,11 +463,11 @@ mod starvation_tests {
         let tx1 = tx.clone();
         std::thread::spawn(move || {
             let r = fetch_all(&pool1, 1).map(|q| q.top.len());
-            let _ = tx1.send((1, r));
+            tx1.send((1, r)).ok();
         });
         std::thread::spawn(move || {
             let r = fetch_all(&pool2, 2).map(|q| q.top.len());
-            let _ = tx.send((2, r));
+            tx.send((2, r)).ok();
         });
 
         // Driver thread: watch the hold set while legs pile up, then
@@ -433,34 +476,7 @@ mod starvation_tests {
         // of legs holding at once is the frozen state -> red assertion.
         let drv_hold = std::sync::Arc::clone(&holding);
         let drv_rel = std::sync::Arc::clone(&released);
-        let driver = std::thread::spawn(move || {
-            let mut worst = 0usize;
-            let mut waves = 0;
-            while waves < 4 {
-                // wait for a wave of legs to check in
-                let mut waited = std::time::Instant::now();
-                while *drv_hold.lock().unwrap() == 0 {
-                    if waited.elapsed() > std::time::Duration::from_secs(10) {
-                        return worst; // nobody checks in; test times out
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                // settle so all concurrently-admitted legs have checked in
-                std::thread::sleep(std::time::Duration::from_millis(400));
-                worst = worst.max(*drv_hold.lock().unwrap());
-                drv_rel.store(true, std::sync::atomic::Ordering::SeqCst);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                while *drv_hold.lock().unwrap() > 0 {
-                    if std::time::Instant::now() > deadline {
-                        return worst; // legs never drained despite release
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
-                drv_rel.store(false, std::sync::atomic::Ordering::SeqCst);
-                waves += 1;
-            }
-            worst
-        });
+        let driver = std::thread::spawn(move || drive_leg_waves(&drv_hold, &drv_rel));
 
         let mut done = 0;
         while done < 2 {
