@@ -429,10 +429,7 @@ fn filter_wants_extras(f: &Filter, ctx: NotContext) -> bool {
         | Filter::Released(..)
         | Filter::CrossCmp { .. } => true,
         Filter::Cmp { field, .. } | Filter::CmpRange { field, .. } => {
-            matches!(
-                field,
-                crate::query::NumField::Cn | crate::query::NumField::Date
-            )
+            matches!(field, NumField::Cn | NumField::Date)
         }
         Filter::Layout(v) => EXTRAS_LAYOUTS.contains(&v.as_str()),
         Filter::Regex { field, .. } => *field == 2 || *field == 0, // t~/re/, name~/re/
@@ -535,7 +532,7 @@ fn mana_pips(cost: &str) -> (u8, [u8; 5]) {
     let mut pip = [0u8; 5];
     let mut num = String::new();
     let mut run = String::new();
-    let mut flush = |run: &mut String, pip: &mut [u8; 5]| {
+    let flush = |run: &mut String, pip: &mut [u8; 5]| {
         if run.is_empty() {
             return;
         }
