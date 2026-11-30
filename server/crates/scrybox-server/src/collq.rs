@@ -470,11 +470,13 @@ async fn run_names_walk(
     st.collq_cache.walks.fetch_add(1, Ordering::Relaxed);
     let mut walk = sidecar::walk_collection_names(
         st,
-        base,
-        &cq.walk_q(),
-        &cq.lang_code,
-        WALK_LIMIT,
-        cq.by_printing,
+        &sidecar::NamesWalkSpec {
+            base,
+            walk_q: &cq.walk_q(),
+            lang_code: &cq.lang_code,
+            walk_limit: WALK_LIMIT,
+            by_printing: sidecar::ByPrinting::from(cq.by_printing),
+        },
     )
     .await?;
     if !walk.fetched.is_empty() {
