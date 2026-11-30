@@ -3,7 +3,7 @@
 //! `DELETE /:id/cards/:card_id`, `POST /` (create + decklist import),
 //! `POST /:id/cards`, `POST /:id/register-collection`, `PUT /:id/checkout`
 //! and `PUT /:id/return`. Mounted under the `decks_writes` name in
-//! RUST_ROUTES; everything else on /api/decks (combos, synergy, and the
+//! `RUST_ROUTES`; everything else on /api/decks (combos, synergy, and the
 //! POST /:id/cards Scryfall-hydration leg, which forwards the whole request
 //! to Node) stays proxied. Reads delegate to `decks_reads` when
 //! that group is owned (`route_entry`/`route_collection` in lib.rs).
