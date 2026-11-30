@@ -1110,58 +1110,12 @@
   "unused_variables": 1
  },
  "server/crates/scrybox-server/tests/search_history_shared.rs": {
-  "clippy::assert_is_empty": 3,
-  "clippy::clone_on_ref_ptr": 3,
-  "clippy::doc_markdown": 5,
-  "clippy::let_underscore_must_use": 4,
-  "clippy::many_single_char_names": 2,
-  "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::too_many_lines": 3,
-  "clippy::unreadable_literal": 3,
-  "let_underscore_drop": 1
- },
- "server/crates/scrybox-server/tests/search_raw_q_standalone.rs": {
-  "clippy::clone_on_ref_ptr": 2,
-  "clippy::doc_markdown": 1
+  "clippy::missing_assert_message": 45
  },
  "server/crates/scrybox-server/tests/secret_lair.rs": {
-  "clippy::assigning_clones": 1,
-  "clippy::clone_on_ref_ptr": 7,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 6,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::items_after_statements": 1,
+  "clippy::doc_markdown": 5,
   "clippy::many_single_char_names": 1,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "unused_qualifications": 2
- },
- "server/crates/scrybox-server/tests/seed_cards.rs": {
-  "clippy::assert_is_empty": 3,
-  "clippy::doc_markdown": 1,
-  "clippy::many_single_char_names": 1,
-  "clippy::too_many_lines": 1,
-  "clippy::useless_conversion": 7,
-  "unused_imports": 1
- },
- "server/crates/scrybox-server/tests/sets_park.rs": {
-  "clippy::clone_on_ref_ptr": 3,
-  "clippy::doc_markdown": 13,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::let_underscore_must_use": 4,
-  "clippy::redundant_clone": 1,
-  "clippy::too_many_lines": 1,
-  "let_underscore_drop": 1
- },
- "server/crates/scrybox-server/tests/sets_route.rs": {
-  "clippy::items_after_statements": 2,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_lines": 2,
-  "clippy::unused_async": 1,
-  "trivial_casts": 1,
-  "unused_imports": 1,
-  "unused_qualifications": 1
+  "clippy::needless_pass_by_value": 1
  },
  "server/crates/scrybox-server/tests/settings.rs": {
   "clippy::clone_on_ref_ptr": 1,
