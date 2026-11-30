@@ -71,7 +71,7 @@ const PATH: &str = "/api/admin/seed-cards";
 async fn spawn_fake_node() -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
-        let body = fixture(axum::body::to_bytes(body, usize::MAX)).await;
+        let body = fixture(axum::body::to_bytes(body, usize::MAX).await);
         let mut out = HeaderMap::new();
         out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
         let path_and_query = given(parts.uri.path_and_query()).as_str().to_string();
@@ -88,9 +88,9 @@ async fn spawn_fake_node() -> SocketAddr {
     });
     let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status": "ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0")).await;
+    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
     let addr = fixture(l.local_addr());
-    tokio::spawn(async move { fixture(axum::serve(l, r)).await });
+    tokio::spawn(async move { fixture(axum::serve(l, r).await) });
     addr
 }
 

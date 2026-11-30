@@ -147,9 +147,9 @@ async fn run_pinned_request(run: PinnedRun) {
         request_builder = request_builder.header("authorization", format!("Bearer {session_token}"));
     }
     let req = fixture(request_builder.body(axum::body::Body::empty()));
-    let resp = fixture(router.oneshot(req)).await;
+    let resp = fixture(router.oneshot(req).await);
     let status = resp.status().as_u16();
-    let bytes = fixture(axum::body::to_bytes(resp.into_body(), usize::MAX)).await.to_vec();
+    let bytes = fixture(axum::body::to_bytes(resp.into_body(), usize::MAX).await).to_vec();
     tx.send((status, bytes)).ok();
 }
 
