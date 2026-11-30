@@ -317,6 +317,12 @@ fn parse_export_maps_good_rows() {
     assert_eq!(p.owned[0].key, format!("mtg-{UUID_A}|Normal|Near Mint|English"));
 }
 
+/// A one-row export for `X` in binder `B` at `xyz` #1, qty 1, no added date;
+/// only the cells each rejection arm probes vary.
+fn bad_row_cells(foil: &str, sid: &str, cond: &str, lang: &str) -> String {
+    binder_row(&BinderCells { name: "X", binder: "B", set: "xyz", num: "1", foil, qty: "1", sid, cond, lang, added: "" })
+}
+
 #[test]
 fn parse_export_rejects_bad_rows() {
     // bad quantity arms: 0 and NaN
@@ -326,76 +332,21 @@ fn parse_export_rejects_bad_rows() {
     assert_eq!(p.errors[0].line, Some(2));
     assert_eq!(p.errors[1].reason, "bad quantity");
     // bad Scryfall ID arms (checked BEFORE quantity): non-hex, wrong length.
-    let p = parse_manabox_export(&owned_csv(&[binder_row(&BinderCells {
-        name: "X",
-        binder: "B",
-        set: "xyz",
-        num: "1",
-        foil: "normal",
-        qty: "1",
-        sid: "ZZ000000-0000-4000-8000-00000000000a",
-        cond: "near_mint",
-        lang: "en",
-        added: "",
-    })]))
+    let p = parse_manabox_export(&owned_csv(&[bad_row_cells("normal", "ZZ000000-0000-4000-8000-00000000000a", "near_mint", "en")]))
     .unwrap();
     assert_eq!(p.errors[0].reason, "missing Scryfall ID");
     // unknown foil / condition / language arms (first-missing wins).
-    let p = parse_manabox_export(&owned_csv(&[binder_row(&BinderCells {
-        name: "X",
-        binder: "B",
-        set: "xyz",
-        num: "1",
-        foil: "metal",
-        qty: "1",
-        sid: UUID_A,
-        cond: "near_mint",
-        lang: "en",
-        added: "",
-    })]))
+    let p = parse_manabox_export(&owned_csv(&[bad_row_cells("metal", UUID_A, "near_mint", "en")]))
     .unwrap();
     assert_eq!(p.errors[0].reason, "unknown foil \"metal\"");
-    let p = parse_manabox_export(&owned_csv(&[binder_row(&BinderCells {
-        name: "X",
-        binder: "B",
-        set: "xyz",
-        num: "1",
-        foil: "foil",
-        qty: "1",
-        sid: UUID_A,
-        cond: "minty",
-        lang: "en",
-        added: "",
-    })]))
+    let p = parse_manabox_export(&owned_csv(&[bad_row_cells("foil", UUID_A, "minty", "en")]))
     .unwrap();
     assert_eq!(p.errors[0].reason, "unknown condition \"minty\"");
-    let p = parse_manabox_export(&owned_csv(&[binder_row(&BinderCells {
-        name: "X",
-        binder: "B",
-        set: "xyz",
-        num: "1",
-        foil: "etched",
-        qty: "1",
-        sid: UUID_A,
-        cond: "poor",
-        lang: "xx",
-        added: "",
-    })]))
+    let p = parse_manabox_export(&owned_csv(&[bad_row_cells("etched", UUID_A, "poor", "xx")]))
     .unwrap();
     assert_eq!(p.errors[0].reason, "unknown language \"xx\"");
     // foil etched -> Holofoil, condition poor -> Damaged, mint -> Near Mint.
-    let p = parse_manabox_export(&owned_csv(&[binder_row(&BinderCells {
-        name: "X",
-        binder: "B",
-        set: "xyz",
-        num: "1",
-        foil: "etched",
-        qty: "1",
-        sid: UUID_A,
-        cond: "mint",
-        lang: "zhs",
-        added: "",
-    })]))
+    let p = parse_manabox_export(&owned_csv(&[bad_row_cells("etched", UUID_A, "mint", "zhs")]))
     .unwrap();
     assert_eq!((p.owned[0].printing.as_str(), p.owned[0].condition.as_str(), p.owned[0].language.as_str()), ("Holofoil", "Near Mint", "Chinese Simplified"));
 }
@@ -641,8 +592,8 @@ fn manabox_schema_fixture_shape() {
 // Routes — auth ladder + preview
 // ---------------------------------------------------------------------------
 
-fn preview_router(fx: &Fixture, mock: Option<(SocketAddr, Arc<mock_scryfall::MockState>)>) -> Router {
-    let scry = mock.as_ref().map(|(addr, _)| scry_for(*addr, 0.0));
+fn preview_router(fx: &Fixture, mock: Option<&(SocketAddr, Arc<mock_scryfall::MockState>)>) -> Router {
+    let scry = mock.map(|(addr, _)| scry_for(*addr, 0.0));
     app(state_for(fx, scry))
 }
 
@@ -833,7 +784,7 @@ async fn preview_plan_and_report() {
     let fx = seeded_db("preview_plan.db");
     let (addr, mock) = spawn_mock().await;
     mock.collection_batches.lock().unwrap().push(json!({"data": [raw_card(UUID_B, "Beta Card", "xyz", "2", Some(2.5))], "not_found": []}));
-    let router = preview_router(&fx, Some((addr, Arc::clone(&mock))));
+    let router = preview_router(&fx, Some(&(addr, Arc::clone(&mock))));
 
     // 2 owned copies of Alpha (cached), 1 list copy of Gamma (cached, printed
     // name accepted), 1 Beta row resolved through the mock (cache write!),
@@ -899,7 +850,7 @@ async fn preview_plan_and_report() {
 async fn preview_identity_and_list_rejects() {
     let fx = seeded_db("preview_reject.db");
     let (addr, mock) = spawn_mock().await;
-    let router = preview_router(&fx, Some((addr, Arc::clone(&mock))));
+    let router = preview_router(&fx, Some(&(addr, Arc::clone(&mock))));
     // Wrong set + wrong number for a cached card; list entry with wrong name.
     let csv = owned_csv(&[
         binder_row(&BinderCells {
@@ -1035,7 +986,7 @@ fn assert_apply_run_row(conn: &Connection, body: &Value) {
 async fn apply_writes_everything() {
     let fx = seeded_db("apply.db");
     let (addr, mock) = spawn_mock().await;
-    let router = preview_router(&fx, Some((addr, Arc::clone(&mock))));
+    let router = preview_router(&fx, Some(&(addr, Arc::clone(&mock))));
     let a = format!("mtg-{UUID_A}");
     let c = format!("mtg-{UUID_C}");
     // Pre-existing: one manabox row that survives (will redate), one manabox
@@ -1110,7 +1061,7 @@ async fn apply_writes_everything() {
 async fn apply_expect_before_and_include_lists() {
     let fx = seeded_db("apply_guards.db");
     let (addr, mock) = spawn_mock().await;
-    let router = preview_router(&fx, Some((addr, Arc::clone(&mock))));
+    let router = preview_router(&fx, Some(&(addr, Arc::clone(&mock))));
     let csv = owned_csv(&[binder_row(&BinderCells {
         name: "Alpha Card",
         binder: "Bind",
@@ -1147,7 +1098,7 @@ async fn apply_expect_before_and_include_lists() {
 
     // includeLists:false skips the list plan entirely.
     let fx2 = seeded_db("apply_nolists.db");
-    let router2 = preview_router(&fx2, Some((addr, Arc::clone(&mock))));
+    let router2 = preview_router(&fx2, Some(&(addr, Arc::clone(&mock))));
     let resp = router2
         .clone()
         .oneshot(with_auth(
@@ -1171,7 +1122,7 @@ async fn apply_expect_before_and_include_lists() {
 async fn runs_and_report_routes() {
     let fx = seeded_db("runs.db");
     let (addr, mock) = spawn_mock().await;
-    let router = preview_router(&fx, Some((addr, Arc::clone(&mock))));
+    let router = preview_router(&fx, Some(&(addr, Arc::clone(&mock))));
     {
         let conn = Connection::open(&fx.path).unwrap();
         for i in 0..25 {

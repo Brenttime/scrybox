@@ -234,7 +234,7 @@ fn assert_persisted_blob_is_raw_deflate(db: &Path) {
     let conn = fixture(Connection::open(db));
     let blob: Vec<u8> = fixture(conn.query_row("SELECT data FROM search_history WHERE user_id = 1", [], |row| row.get(0)));
     assert_ne!(blob[0], 0x78, "zlib header on a deflateRaw blob");
-    assert_eq!(raw_inflate(&blob), r#"[["emoji 🧪",1760000002],["spaced",1760000001],["delta force",1760000000]]"#);
+    assert_eq!(raw_inflate(&blob), r#"[["emoji 🧪",1760000002],["spaced",1760000001],["delta force",1760000000]]"#, "expected raw_inflate(&blob), r#'[['emoji 🧪',1760000002],['spaced',1760000001],['delta force',1760000000]]'#");
 }
 
 /// GET mirrors the merged POST body; `ETag` replay answers a bodyless 304;

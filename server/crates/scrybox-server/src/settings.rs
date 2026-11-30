@@ -543,10 +543,10 @@ pub async fn route_version(State(st): State<AppState>, req: Request) -> Response
 pub(crate) fn authenticate(
     pool: &DbPool,
     headers: &HeaderMap,
-    is_get: bool,
+    api_key_policy: impl Into<auth::ApiKeyPolicy>,
 ) -> Result<auth::AuthUser, Response> {
     let token = auth::bearer_token(headers).map(str::to_string);
-    auth::authenticate(pool, token.as_deref(), is_get)
+    auth::authenticate(pool, token.as_deref(), api_key_policy)
 }
 
 /// M5 twin of [`authenticate`]: checks out through `DbPool::get_async`
@@ -559,10 +559,10 @@ pub(crate) fn authenticate(
 pub(crate) async fn authenticate_async(
     pool: &Arc<DbPool>,
     headers: &HeaderMap,
-    is_get: bool,
+    api_key_policy: impl Into<auth::ApiKeyPolicy>,
 ) -> Result<auth::AuthUser, Response> {
     let token = auth::bearer_token(headers).map(str::to_string);
-    auth::authenticate_async(pool, token.as_deref(), is_get).await
+    auth::authenticate_async(pool, token.as_deref(), api_key_policy).await
 }
 
 /// `middleware/auth.js` `requireAdmin` (API keys are never admin credentials).
