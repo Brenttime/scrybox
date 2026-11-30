@@ -113,23 +113,23 @@ fn non_aux(ix: &Index, c: &Card) -> bool {
         )
 }
 
-/// spell:/permanent: and the frame_effects/oracle-sheet shape tags.
+/// `spell:`/`permanent:` and the frame_effects/oracle-sheet shape tags.
 fn is_spell_permanent_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
     match t {
         "spell" => {
             // castable types only (F_SPELL), non-aux printings
-            return Some(scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 c.flags & F_SPELL != 0 && non_aux(ix, c)
-            }));
+            }))
         }
         "permanent" => {
             // F_PERMANENT excludes instant/sorcery types and non-permanent
             // types at load; drop the funny/aux sheets like upstream does.
-            return Some(scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 c.flags & F_PERMANENT != 0 && non_aux(ix, c)
-            }));
+            }))
         }
         // is:glossy: upstream's glossy-finish (non-foil shiny) classifier has
         // no representation in the bulk dump (finishes ∈ foil/nonfoil/etched
@@ -142,19 +142,33 @@ fn is_spell_permanent_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
         // parity w5 §9: is:atypical = the printing carries ANY frame_effects
         // (borrow report: ∃ any frame_effects → 10,341 vs 10,562 golden; the
         // old bulk `atypical` bool only flagged 8,300).
-        "atypical" => return Some(scan(ix, |i| ix.cards[i as usize].ffx != 0)),
-        "default" => return Some(scan(ix, |i| !ix.cards[i as usize].atypical)),
-        "masterpiece" => return Some(scan(ix, |i| ix.cards[i as usize].masterpiece)),
+        "atypical" => Some(scan(ix, |i| ix.cards[i as usize].ffx != 0)),
+        "default" => Some(scan(ix, |i| !ix.cards[i as usize].atypical)),
+        "masterpiece" => Some(scan(ix, |i| ix.cards[i as usize].masterpiece)),
         // Universes Beyond prints (bulk promo_types carries 'universesbeyond').
         "universesbeyond" | "universes_beyond" => {
-            return Some(scan(ix, |i| {
+            Some(scan(ix, |i| {
                 ix.strings[ix.cards[i as usize].ptypes as usize]
                     .split(',')
                     .any(|x| x == "universesbeyond")
-            }));
+            }))
         }
         _ => None,
     }
+}
+
+/// ∃-over-printings finish test: the card's own finish bits OR the
+/// all_cards side finish-OR mask for its oracle (when the side index is
+/// loaded). Shared by `is:etched`/`is:foil` (mirrors the has: arms).
+fn finish_or_side(ix: &Index, bit: u8) -> RoaringBitmap {
+    scan(ix, move |i| {
+        let fx = if ix.side.loaded {
+            ix.side.fin_or[ix.card_oracle[i as usize] as usize]
+        } else {
+            0
+        };
+        ix.cards[i as usize].finishes & bit != 0 || fx & bit != 0
+    })
 }
 
 /// Finish, shape and colour-count tags.
@@ -162,65 +176,47 @@ fn is_shape_finish_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
     match t {
         // Parity w6a: is:/bare finishes terms mirror the has: arms — ∃ over
         // the oracle's ALL printings via the all_cards side index.
-        "etched" => {
-            return Some(scan(ix, |i| {
-                let fx = if ix.side.loaded {
-                    ix.side.fin_or[ix.card_oracle[i as usize] as usize]
-                } else {
-                    0
-                };
-                ix.cards[i as usize].finishes & FIN_ETCHED != 0 || fx & FIN_ETCHED != 0
-            }))
-        }
+        "etched" => Some(finish_or_side(ix, FIN_ETCHED)),
         // finishes (docs: "Each card is available in non-foil, in foil, or in
         // both"; is:foil is:nonfoil = prints available in both).
-        "foil" => {
-            return Some(scan(ix, |i| {
-                let fx = if ix.side.loaded {
-                    ix.side.fin_or[ix.card_oracle[i as usize] as usize]
-                } else {
-                    0
-                };
-                ix.cards[i as usize].finishes & FIN_FOIL != 0 || fx & FIN_FOIL != 0
-            }))
-        }
+        "foil" => Some(finish_or_side(ix, FIN_FOIL)),
         "nonfoil" => {
-            return Some(scan(ix, |i| ix.cards[i as usize].finishes & FIN_NONFOIL != 0))
+            Some(scan(ix, |i| ix.cards[i as usize].finishes & FIN_NONFOIL != 0))
         }
         "vanilla" => {
-            return Some(scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 c.flags2 & F2_TOKEN == 0 && c.flags2 & F2_VANILLA != 0
-            }));
+            }))
         }
         "dfc" => {
             // transform + modal_dfc + double-sided tokens + double-sided art
             // series (names carry "//") + battles (double-faced: creature
             // front / battle back). levelers/splits/flips/meld are NOT
             // dfc upstream (proven: is:dfc list diff).
-            return Some(scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 let lay = &ix.strings[c.layout as usize];
                 matches!(
                     lay,
                     "transform" | "modal_dfc" | "double_faced_token" | "battle" | "prepare"
                 ) || (lay == "art_series" && c.flags2 & F2_NAME_SLASH != 0)
-            }));
+            }))
         }
         "bear" => {
             // 2/2 creature with mana value 2, any face counts (transform
             // backs included); tokens excluded.
-            return Some(scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 c.flags2 & F2_TOKEN == 0 && c.flags2 & F2_BEAR != 0
-            }));
+            }))
         }
-        "tricolor" => return Some(scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 3)),
+        "tricolor" => Some(scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 3)),
         "fourcolor" | "four-color" => {
-            return Some(scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 4))
+            Some(scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 4))
         }
         "fivecolor" | "five-color" | "rainbow" => {
-            return Some(scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 5))
+            Some(scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 5))
         }
         "hybrid" => {
             // Parity w7 (borrow A6a): ∃ hybrid pip ({W/U}, {2/U}, {W/U/P})
@@ -229,11 +225,11 @@ fn is_shape_finish_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
             // ("/p")` arm (a) never saw face costs, (b) dropped EVERY card
             // carrying a pure-phyrexian pip, and (c) matched colour-
             // indicator slashes. Replay: 631 vs golden 624, page-1 miss 0.
-            return Some(scan(ix, |i| ix.cards[i as usize].flags2 & F2_HYBRID != 0));
+            Some(scan(ix, |i| ix.cards[i as usize].flags2 & F2_HYBRID != 0))
         }
-        "phyrexian" => return Some(scan(ix, |i| ix.mana_norm(i).contains("/p"))),
-        "mirror" => return Some(scan(ix, |i| ix.oracle_lc(i).contains("mirror"))),
-        "modal" => return Some(scan(ix, |i| ix.oracle_lc(i).contains("choose one"))),
+        "phyrexian" => Some(scan(ix, |i| ix.mana_norm(i).contains("/p"))),
+        "mirror" => Some(scan(ix, |i| ix.oracle_lc(i).contains("mirror"))),
+        "modal" => Some(scan(ix, |i| ix.oracle_lc(i).contains("choose one"))),
         _ => None,
     }
 }
@@ -251,7 +247,7 @@ fn is_historic_manland_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
             // subset). "alchemy" | "masters" | "memorabilia" printings are
             // genuinely absent from upstream's set (no such sets in the
             // missing diff) so those exclusions stay.
-            return Some(scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 if c.flags2 & F2_HIDDEN != 0 {
                     return false;
@@ -282,7 +278,7 @@ fn is_historic_manland_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
                 c.flags2 & F2_HIST_WORD != 0
                     || c.flags & (F_LEGENDARY | F_ARTIFACT | F_PLANESWALKER) != 0
                     || ix.type_lc(i).contains("saga")
-            }));
+            }))
         }
         "manland" => {
             if let Some(names) = ix.land_cycles.get("manland") {
@@ -292,7 +288,7 @@ fn is_historic_manland_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
                         return false;
                     }
                     let n = ix.name_lc(i);
-                    names.iter().any(|x| x == &n) && ix.oracle_lc(i).contains("creature")
+                    names.iter().any(|x| x == n) && ix.oracle_lc(i).contains("creature")
                 }));
             }
             Some(scan(ix, |i| {
@@ -361,14 +357,14 @@ fn is_commander_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
     }))
 }
 
-/// oathbreaker:/brawler:/duelcommander: variant commander tags.
+/// `oathbreaker:`/`brawler:`/`duelcommander:` variant commander tags.
 fn is_variant_command_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
     match t {
         "oathbreaker" => {
             if let Some(names) = ix.land_cycles.get("oathbreaker") {
                 return Some(scan(ix, |i| {
                     let n = ix.name_lc(i);
-                    names.iter().any(|x| x == &n)
+                    names.iter().any(|x| x == n)
                 }));
             }
             Some(scan(ix, |i| {
@@ -425,7 +421,7 @@ fn is_variant_command_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
     }
 }
 
-/// partner:/companion:/party:/outlaw: group tags.
+/// `partner:`/`companion:`/`party:`/`outlaw:` group tags.
 fn is_group_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
     match t {
         "partner" => {
@@ -479,7 +475,7 @@ fn is_group_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
     }
 }
 
-/// The bulk promo_types tags (`in:set`, `promopack`, ...), matched on
+/// The bulk `promo_types` tags (`in:set`, `promopack`, ...), matched on
 /// the visible pool like upstream.
 fn is_promo_type_tag(
     t: &str,
@@ -589,7 +585,7 @@ fn is_frame_collect_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
     }
 }
 
-/// Land-cycle tags: exact name sets loaded from data/land_cycles.json.
+/// Land-cycle tags: exact name sets loaded from `data/land_cycles.json`.
 fn is_land_cycle_tag(
     t: &str,
     tag: &str,
@@ -605,16 +601,16 @@ fn is_land_cycle_tag(
         // battleland are duplicated keys in land_cycles.json).
         | "bondland" | "crowdland" | "bbdland" | "battlebondland" | "creatureland"
         | "filterland" | "gainland" | "slowland" | "storageland" | "tangoland"
-        | "battleland" | "canland" => match ix.land_cycles.get(t) {
-            Some(names) => Some(scan(ix, |i| {
-                let n = ix.name_lc(i);
-                names.iter().any(|x| x == &n)
-            })),
-            None => {
-                w.push(format!("unknown is:{tag} (ignored)"));
-                Some(RoaringBitmap::new())
+        | "battleland" | "canland" => {
+            if let Some(names) = ix.land_cycles.get(t) {
+                return Some(scan(ix, |i| {
+                    let n = ix.name_lc(i);
+                    names.iter().any(|x| x == n)
+                }));
             }
-        },
+            w.push(format!("unknown is:{tag} (ignored)"));
+            Some(RoaringBitmap::new())
+        }
         _ => None,
     }
 }
