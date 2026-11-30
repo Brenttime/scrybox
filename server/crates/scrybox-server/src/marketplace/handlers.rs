@@ -130,7 +130,7 @@ pub(super) async fn handle_accounts_put(State(st): State<AppState>, req: Request
     // can park on the live-cap Condvar, which must never happen on a worker.
     let user_id = user.id;
     let resp = tokio::task::spawn_blocking(move || -> Response {
-        accounts_put_hop(pool, user_id, mp)
+        accounts_put_hop(&pool, user_id, &mp)
     })
     .await;
     match resp {
@@ -144,7 +144,7 @@ pub(super) async fn handle_accounts_put(State(st): State<AppState>, req: Request
 
 /// The PUT /accounts load-merge-save RMW on the blocking pool: the row read,
 /// the credential mutation, the single UPDATE and the fresh account view.
-fn accounts_put_hop(pool: std::sync::Arc<DbPool>, user_id: i64, mp: Value) -> Response {
+fn accounts_put_hop(pool: &DbPool, user_id: i64, mp: &Value) -> Response {
     let conn = match pool.get() {
         Ok(c) => c,
         Err(e) => {
@@ -152,21 +152,48 @@ fn accounts_put_hop(pool: std::sync::Arc<DbPool>, user_id: i64, mp: Value) -> Re
             return internal_error();
         }
     };
-    let row = match load_row(&conn, user_id) {
-        Ok(Some(r)) => r,
-        Ok(None) => return json_error(StatusCode::NOT_FOUND, "User not found"),
+    let row = match load_row_view(&conn, user_id, "marketplace accounts load") {
+        Ok(r) => r,
+        Err(res) => return *res,
+    };
+    if let Err(res) = apply_credential_update(&conn, user_id, &row, mp) {
+        return *res;
+    }
+    // Node re-reads after the UPDATE (failure still 500).
+    let fresh = match load_row_view(&conn, user_id, "marketplace accounts reload") {
+        Ok(r) => r,
+        Err(res) => return *res,
+    };
+    ok_accounts_response(&fresh)
+}
+
+/// `load_row` with the route's answers folded in: 404 for a missing row, 500
+/// for a query failure (logged under the given stage label).
+fn load_row_view(
+    conn: &rusqlite::Connection,
+    user_id: i64,
+    stage: &str,
+) -> Result<Map<String, Value>, Box<Response>> {
+    match load_row(conn, user_id) {
+        Ok(Some(r)) => Ok(r),
+        Ok(None) => Err(Box::new(json_error(StatusCode::NOT_FOUND, "User not found"))),
         Err(e) => {
-            tracing::error!(error=?e, "marketplace accounts load");
-            return internal_error();
+            tracing::error!(error = ?e, "{stage}");
+            Err(Box::new(internal_error()))
         }
-    };
+    }
+}
 
+/// The UPDATE leg of the accounts PUT load-merge-save: plan the column
+/// updates, then execute the single statement on the caller's connection.
+fn apply_credential_update(
+    conn: &rusqlite::Connection,
+    user_id: i64,
+    row: &Map<String, Value>,
+    mp: &Value,
+) -> Result<(), Box<Response>> {
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let (sets, params) = match plan_credential_update(&row, &mp, &now) {
-        Ok(v) => v,
-        Err(res) => return res,
-    };
-
+    let (sets, params) = plan_credential_update(row, mp, &now)?;
     // Node awaits a single db.run; every branch above pushed at least one
     // SET, so the statement can never be empty.
     let sql = format!("UPDATE users SET {} WHERE id = ?", sets.join(", "));
@@ -174,19 +201,16 @@ fn accounts_put_hop(pool: std::sync::Arc<DbPool>, user_id: i64, mp: Value) -> Re
     all.push(SqlValue::Integer(user_id));
     if let Err(e) = conn.execute(&sql, rusqlite::params_from_iter(all.iter())) {
         tracing::error!(error=?e, "marketplace accounts update failed");
-        return internal_error();
+        return Err(Box::new(internal_error()));
     }
-    let fresh = match load_row(&conn, user_id) {
-        Ok(Some(r)) => r,
-        Ok(None) => return json_error(StatusCode::NOT_FOUND, "User not found"),
-        Err(e) => {
-            tracing::error!(error=?e, "marketplace accounts reload");
-            return internal_error();
-        }
-    };
+    Ok(())
+}
+
+/// The PUT /accounts success body (`{ ok, accounts }`, Node's key order).
+fn ok_accounts_response(fresh: &Map<String, Value>) -> Response {
     let mut out = Map::new();
     out.insert("ok".into(), json!(true));
-    out.insert("accounts".into(), account_view(&fresh));
+    out.insert("accounts".into(), account_view(fresh));
     json_response(StatusCode::OK, &Value::Object(out))
 }
 
@@ -196,7 +220,7 @@ fn plan_credential_update(
     row: &Map<String, Value>,
     mp: &Value,
     now: &str,
-) -> Result<(Vec<String>, Vec<SqlValue>), Response> {
+) -> Result<(Vec<String>, Vec<SqlValue>), Box<Response>> {
     let mut sets: Vec<String> = Vec::new();
     let mut params: Vec<SqlValue> = Vec::new();
 
@@ -221,9 +245,15 @@ fn plan_credential_update(
         sets.push("manapool_enabled = ?".into());
         params.push(SqlValue::Integer(i64::from(!enabled_off)));
     } else if !email_valid(&email) {
-        return Err(json_error(StatusCode::BAD_REQUEST, "ManaPool email is not valid"));
+        return Err(Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "ManaPool email is not valid",
+        )));
     } else if token.is_empty() || js_len(&token) > 4096 {
-        return Err(json_error(StatusCode::BAD_REQUEST, "A ManaPool access token is required"));
+        return Err(Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "A ManaPool access token is required",
+        )));
     } else {
         sets.push("manapool_email = ?".into());
         sets.push("manapool_token = ?".into());
@@ -253,7 +283,7 @@ pub(super) async fn handle_recent(State(st): State<AppState>, source: String, re
     }
     // M5: read checkout + gates on the blocking pool (see handle_accounts_get).
     let user_id = user.id;
-    let prep = tokio::task::spawn_blocking(move || recent_creds_hop(pool, user_id)).await;
+    let prep = tokio::task::spawn_blocking(move || recent_creds_hop(&pool, user_id)).await;
     let creds = match prep {
         Ok(Ok(Ok(c))) => c,
         Ok(Ok(Err(res))) => return res,
@@ -270,7 +300,7 @@ pub(super) async fn handle_recent(State(st): State<AppState>, source: String, re
     let http = std::sync::Arc::clone(&st.mp_http);
     match manapool_recent_order_summaries(http.as_ref(), &creds, RECENT_LIMIT, offset as f64).await
     {
-        Ok((orders, total)) => recent_ok_response(source, orders, offset, total),
+        Ok((orders, total)) => recent_ok_response(&source, orders, offset, total),
         Err(e) => recent_error_response(e),
     }
 }
@@ -279,7 +309,7 @@ pub(super) async fn handle_recent(State(st): State<AppState>, source: String, re
 /// the configured/enabled gates. `Ok(Err(response))` answers in place,
 /// `Err(())` = the hop itself failed (generic 500).
 fn recent_creds_hop(
-    pool: std::sync::Arc<DbPool>,
+    pool: &DbPool,
     user_id: i64,
 ) -> Result<Result<Creds, Response>, ()> {
     let conn = match pool.get() {
@@ -314,7 +344,7 @@ fn recent_creds_hop(
 
 /// The picker list body (key order of the Node literal).
 fn recent_ok_response(
-    source: String,
+    source: &str,
     orders: Vec<Value>,
     offset: i64,
     total: Option<i64>,
@@ -336,7 +366,8 @@ fn recent_ok_response(
 }
 
 /// mpRecentOrderSummaries failure → the route's response shape: the
-/// axios-status arm (0/absent answers 502) with the list_unavailable sidecar.
+/// axios-status arm (a 0 or absent status answers 502) with the
+/// `list_unavailable` sidecar.
 fn recent_error_response(e: MpError) -> Response {
     let status = match e.status {
         Some(s) if s != 0 => s,
@@ -372,51 +403,45 @@ async fn order_from_request(
     user_id: i64,
 ) -> Result<(ParsedOrder, bool), Box<Response>> {
     // The boxed `Err` keeps the Ok arm small (the fail() answer is big).
-    order_from_request_inner(st, pool, body, user_id).await.map_err(Box::new)
-}
-
-async fn order_from_request_inner(
-    st: &AppState,
-    pool: &std::sync::Arc<DbPool>,
-    body: &Value,
-    user_id: i64,
-) -> Result<(ParsedOrder, bool), Response> {
     let source = to_str_or_empty(body.get("source")).to_lowercase();
     if !MP_SOURCES.contains(&source.as_str()) {
-        return Err(json_error(
+        return Err(Box::new(json_error(
             StatusCode::BAD_REQUEST,
             &format!("source must be one of: {}", MP_SOURCES.join(", ")),
-        ));
+        )));
     }
     let number = js_trim(&to_str_or_empty(body.get("order_number"))).to_string();
     if !order_number_shape_ok(&number) {
-        return Err(json_error(StatusCode::BAD_REQUEST, "order_number is required"));
+        return Err(Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "order_number is required",
+        )));
     }
     // M5 (REVIEW): checkout + credential read on the blocking pool — the
     // synchronous pool.get() parks on the live-cap Condvar (iter-70/82/83).
     let pool_hop = std::sync::Arc::clone(pool);
-    let prep = tokio::task::spawn_blocking(move || order_creds_hop(pool_hop, user_id)).await;
+    let prep = tokio::task::spawn_blocking(move || order_creds_hop(&pool_hop, user_id)).await;
     let creds = match prep {
         Ok(Ok(Ok(c))) => c,
-        Ok(Ok(Err(res))) => return Err(res),
-        Ok(Err(())) | Err(_) => return Err(internal_error()),
+        Ok(Ok(Err(res))) => return Err(Box::new(res)),
+        Ok(Err(())) | Err(_) => return Err(Box::new(internal_error())),
     };
     let fetched = match fetch_manapool_order(st.mp_http.as_ref(), &creds, &number).await {
         Ok(f) => f,
-        Err(e) => return Err(mp_fetch_error(e)),
+        Err(e) => return Err(Box::new(mp_fetch_error(e))),
     };
     let include_extras = matches!(body.get("include_extras"), Some(Value::Bool(true)));
     parse_order_payload(&fetched.body, &number, include_extras)
         .map(|p| (p, include_extras))
-        .map_err(mp_parse_error)
+        .map_err(|e| Box::new(mp_parse_error(e)))
 }
 
 /// The order routes' credential gate on the blocking pool (same fold as
-/// /recent plus the fetchManapoolOrder enabled-gate, which has to live here
+/// `/recent` plus the `fetchManapoolOrder` enabled-gate, which has to live here
 /// too: this lookup happens first, so a Settings switch-off would otherwise
 /// be cosmetic for preview/add).
 fn order_creds_hop(
-    pool: std::sync::Arc<DbPool>,
+    pool: &DbPool,
     user_id: i64,
 ) -> Result<Result<Creds, Response>, ()> {
     let conn = match pool.get() {
@@ -449,20 +474,20 @@ fn order_creds_hop(
     }))
 }
 
-/// The route fail() shape for a provider-fetch MpError (status ? : 502; the
-/// fetch arm carries no observedKeys).
+/// The route `fail()` shape for a provider-fetch `MpError` (status ? : 502;
+/// the fetch arm carries no `observedKeys`).
 fn mp_fetch_error(e: MpError) -> Response {
     mp_error_response(e, "Order fetch failed", WithObservedKeys::No)
 }
 
-/// The route fail() shape for a parseOrderPayload MpError (same fold, plus
-/// the observedKeys sidecar the detail-not-found/parse arms carry).
+/// The route `fail()` shape for a `parseOrderPayload` `MpError` (same fold,
+/// plus the `observedKeys` sidecar the detail-not-found/parse arms carry).
 fn mp_parse_error(e: MpError) -> Response {
     mp_error_response(e, "Order could not be read", WithObservedKeys::Yes)
 }
 
-/// Whether the fail() body carries the observedKeys sidecar (only the
-/// parse/detail-not-found arms set it).
+/// Whether the `fail()` body carries the `observedKeys` sidecar (only the
+/// `parse/detail-not-found` arms set it).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WithObservedKeys {
     Yes,
