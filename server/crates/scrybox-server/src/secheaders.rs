@@ -604,12 +604,11 @@ mod tests {
         assert_eq!(coep_for_env(desk, "false", ""), Some("credentialless"));
     }
 
-    #[expect(clippy::cognitive_complexity, reason = "assertion matrix: each case pins one arm of the Node PRIVATE_ORIGIN regex; splitting would duplicate the helper setup")]
+    // Every pin below was cross-checked against the JS engine running
+    // the literal PRIVATE_ORIGIN regex (node -e, 2026-11-13) —
+    // REVIEW-auth H3: the previous ladder encoded a DIFFERENT regex.
     #[test]
-    fn private_origin_ladder() {
-        // Every pin below was cross-checked against the JS engine running
-        // the literal PRIVATE_ORIGIN regex (node -e, 2026-11-13) —
-        // REVIEW-auth H3: the previous ladder encoded a DIFFERENT regex.
+    fn private_origin_ladder_accepts_private_forms() {
         let ok = |o: &str| is_private_origin(o);
         assert!(ok("http://localhost:3000"));
         assert!(ok("https://localhost"));
@@ -629,6 +628,11 @@ mod tests {
         // \d+ has no range bound and no leading-zero restriction.
         assert!(ok("http://127.0.0.01"));
         assert!(ok("http://127.0.0.1234"));
+    }
+
+    #[test]
+    fn private_origin_ladder_rejects_lookalikes() {
+        let ok = |o: &str| is_private_origin(o);
         // H3 look-alike hosts Node REJECTS (pre-fix Rust allowed all four).
         assert!(!ok("http://10.attacker.com"));
         assert!(!ok("http://127.evil.example"));
@@ -645,6 +649,11 @@ mod tests {
         assert!(!ok("https://172.32.0.1"));
         assert!(!ok("https://172.160.1.1"));
         assert!(!ok("https://172.16.")); // the \d+ arms need digits
+    }
+
+    #[test]
+    fn private_origin_ladder_rejects_malformed_and_foreign() {
+        let ok = |o: &str| is_private_origin(o);
         assert!(!ok("https://evil.example.com"));
         assert!(!ok("http://localhost.evil.com"));
         assert!(!ok("ftp://localhost"));
@@ -706,19 +715,20 @@ mod tests {
         assert!(!CSP_REPORT_ONLY.contains("; "));
     }
 
-    #[expect(clippy::too_many_lines, reason = "one Node-order pin: reject, preflight and native legs share the same router setup; splitting duplicates it")]
-    #[tokio::test]
-    async fn guard_decorates_native_responses_in_node_order() {
+    /// The router shared by the three legs of the guard response-order pin:
+    /// one native handler under the security `guard` layer.
+    fn decorated_app() -> axum::Router {
         use axum::routing::get;
         use axum::Router;
-        use tower::ServiceExt;
-
-        let app = Router::new()
+        Router::new()
             .route("/api/thing", get(|| async { (StatusCode::OK, "{\"a\":1}") }))
-            .layer(axum::middleware::from_fn(guard));
+            .layer(axum::middleware::from_fn(guard))
+    }
 
-        let res = app
-            .clone()
+    #[tokio::test]
+    async fn guard_native_leg_inserts_twin_headers_in_node_order() {
+        use tower::ServiceExt;
+        let res = decorated_app()
             .oneshot(
                 Request::builder()
                     .uri("/api/thing")
@@ -747,10 +757,12 @@ mod tests {
         assert_eq!(res.headers()["x-xss-protection"], "0");
         assert_eq!(res.headers()["x-permitted-cross-domain-policies"], "none");
         assert_eq!(res.headers()["strict-transport-security"], "max-age=31536000; includeSubDomains");
+    }
 
-        // Rejected origin: 403 JSON twin with the stack but NO vary:Origin.
-        let res = app
-            .clone()
+    #[tokio::test]
+    async fn guard_rejected_origin_leg_is_403_twin_without_vary_origin() {
+        use tower::ServiceExt;
+        let res = decorated_app()
             .oneshot(
                 Request::builder()
                     .uri("/api/thing")
@@ -768,9 +780,12 @@ mod tests {
             res.headers()["content-security-policy-report-only"],
             CSP_REPORT_ONLY
         );
+    }
 
-        // Preflight: 204 + ACA-Methods, vary triple.
-        let res = app
+    #[tokio::test]
+    async fn guard_preflight_leg_is_204_with_methods_and_vary_triple() {
+        use tower::ServiceExt;
+        let res = decorated_app()
             .oneshot(
                 Request::builder()
                     .method(axum::http::Method::OPTIONS)

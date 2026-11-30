@@ -39,17 +39,46 @@ fn py_round(x: f64) -> i64 {
     x.round_ties_even() as i64
 }
 
+/// Fractional crop rectangle + output height for one title strip: the
+/// `server.py` strip-prep geometry (four fractions + a target height) as a
+/// named value instead of five loose positional parameters (SB010).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TitleStrip {
+    /// Left edge as a fraction of the image width.
+    pub x0: f64,
+    /// Right edge as a fraction of the image width.
+    pub x1: f64,
+    /// Top edge as a fraction of the image height.
+    pub y0: f64,
+    /// Bottom edge as a fraction of the image height.
+    pub y1: f64,
+    /// Output height in pixels (width scales to preserve aspect).
+    pub target_h: usize,
+}
+
 /// crop by fractions + autocontrast + LANCZOS to `target_h` (`server.py` idiom).
-#[expect(clippy::too_many_arguments, reason = "the four crop fractions + target height are the server.py strip signature, kept stable for the eval binary and scene engine")]
-pub fn title_strip(img: &Rgb, x0: f64, x1: f64, y0: f64, y1: f64, target_h: usize) -> Option<Rgb> {
+pub fn title_strip_in(img: &Rgb, strip: &TitleStrip) -> Option<Rgb> {
     let (w, h) = (img.w as f64, img.h as f64);
-    let s = img.crop((w * x0) as i64, (h * y0) as i64, (w * x1) as i64, (h * y1) as i64);
+    let s = img.crop((w * strip.x0) as i64, (h * strip.y0) as i64, (w * strip.x1) as i64, (h * strip.y1) as i64);
     if s.w < 8 || s.h < 4 {
         return None;
     }
     let s = s.autocontrast();
-    let tw = py_round(s.w as f64 * target_h as f64 / s.h as f64).max(64) as usize;
-    Some(s.resize_lanczos(tw, target_h))
+    let tw = py_round(s.w as f64 * strip.target_h as f64 / s.h as f64).max(64) as usize;
+    Some(s.resize_lanczos(tw, strip.target_h))
+}
+
+/// Six-positional-argument form of [`title_strip_in`].
+///
+/// FOLLOW-UP (SB010 bridge, mirrors the `Force`/`KeepImages` bridges): the
+/// only remaining caller of the positional form is outside this lane
+/// (`src/bin/scan_ocr_eval.rs`, `scan_ocr::title_strip(crop, 0.030, 0.82,
+/// 0.025, 0.100, 96)`). Migrate that call site to
+/// `title_strip_in(crop, &TitleStrip { x0: 0.030, x1: 0.82, y0: 0.025, y1: 0.100, target_h: 96 })`
+/// and delete this shim.
+#[expect(clippy::too_many_arguments, reason = "positional compatibility shim for the out-of-lane caller src/bin/scan_ocr_eval.rs:172; delete when it migrates to title_strip_in(&TitleStrip)")]
+pub fn title_strip(img: &Rgb, x0: f64, x1: f64, y0: f64, y1: f64, target_h: usize) -> Option<Rgb> {
+    title_strip_in(img, &TitleStrip { x0, x1, y0, y1, target_h })
 }
 
 /// One scanned title strip: best oracle match (None = unnamed), its score,
@@ -158,7 +187,7 @@ fn first_pass_strips(images: &[Rgb]) -> (Vec<Rgb>, Vec<usize>) {
     let (mut strips, mut owners) = (vec![], vec![]);
     for (o, im) in images.iter().enumerate() {
         for &(x0, x1, y0, y1, th) in variants {
-            if let Some(s) = title_strip(im, x0, x1, y0, y1, th) {
+            if let Some(s) = title_strip_in(im, &TitleStrip { x0, x1, y0, y1, target_h: th }) {
                 strips.push(s);
                 owners.push(o);
             }
@@ -178,7 +207,7 @@ fn tight_pass_strips(images: &[Rgb], results: &[Vec<Cand>], tight_h: usize, firs
         let mut extra: Vec<(f64, f64, f64, f64)> = TITLE_VARIANTS[first_len..].iter().map(|v| (v.0, v.1, v.2, v.3)).collect();
         extra.extend(TIGHT_EXTRA_BANDS);
         for (x0, x1, y0, y1) in extra {
-            if let Some(s) = title_strip(&images[o], x0, x1, y0, y1, tight_h) {
+            if let Some(s) = title_strip_in(&images[o], &TitleStrip { x0, x1, y0, y1, target_h: tight_h }) {
                 ts.push(s);
                 to.push(o);
             }
@@ -199,8 +228,10 @@ fn two_line_strips(images: &[Rgb], results: &[Vec<Cand>], tight_h: usize) -> (Ve
         if !cands.is_empty() {
             continue;
         }
-        let lines: Vec<Rgb> =
-            TWO_LINE_TITLE_BANDS.iter().filter_map(|&(x0, x1, y0, y1)| title_strip(&images[o], x0, x1, y0, y1, tight_h)).collect();
+        let lines: Vec<Rgb> = TWO_LINE_TITLE_BANDS
+            .iter()
+            .filter_map(|&(x0, x1, y0, y1)| title_strip_in(&images[o], &TitleStrip { x0, x1, y0, y1, target_h: tight_h }))
+            .collect();
         if lines.len() == 2 {
             ws.extend(lines);
             wo.push(o);

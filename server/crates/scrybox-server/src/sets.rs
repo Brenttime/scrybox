@@ -61,7 +61,11 @@ pub async fn scryfall_sets(scry: &Scry, memo: &ScryfallSetsMemo) -> Vec<Value> {
 }
 
 #[derive(Clone, Copy)]
-#[expect(clippy::struct_excessive_bools, reason = "faithful twin of the Node scan-exclusions toggles; the four field names are the cross-module API (card_sets, catalog_build)")]
+// The four fields are the cross-module API: catalog_build.rs:705 constructs
+// the struct by field name and card_sets.rs:74-83 reads them directly as
+// bools; bitflagging them requires coordinated edits in those (out-of-lane)
+// files, tracked for a follow-up lane.
+#[expect(clippy::struct_excessive_bools, reason = "pub bool fields + struct-literal construction are the calling API of out-of-lane card_sets.rs/catalog_build.rs; bitflag newtype needs their coordinated edits")]
 pub struct Exclusions {
     pub tokens: bool,
     pub art_cards: bool,
