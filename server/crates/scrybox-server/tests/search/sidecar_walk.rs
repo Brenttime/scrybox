@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 /// Zero local rows → native walk: X-Source: scryfall, X-Total-Count from the
 /// broad query, and Node's normalizeCard shape (key order included) with
-/// owned_qty appended last.
+/// `owned_qty` appended last.
 #[tokio::test]
 async fn sidecar_walk_serves_zero_row_name_with_node_contract() {
     let dir = fixture(tempfile::tempdir());
@@ -105,7 +105,7 @@ async fn sidecar_walk_multi_page_window_math() {
     assert_eq!(cards.len(), 100);
     let nums: Vec<i64> = cards.iter().map(|c|fixture(given( c["number"].as_str()).parse())).collect();
     let mut sorted = nums.clone();
-    sorted.sort();
+    sorted.sort_unstable();
     assert_eq!(nums, sorted, "stable parseInt(number)||0 ascending sort");
     assert_eq!(nums.first().copied(), Some(101), "window page 2 (sidecar pages at 75) skip 25 → item 101");
     let pages: Vec<i64> = shared(&seen).iter().map(|(_, p)| *p).collect();
@@ -163,7 +163,7 @@ async fn sidecar_failure_falls_through_to_live_merge() {
     assert_eq!(given(h.get("x-source")), "scryfall");
 }
 
-/// With search_sidecar off the kill switch the walk is skipped, but the
+/// With `search_sidecar` off the kill switch the walk is skipped, but the
 /// merge leg (iter-10) still answers natively — the sidecar stays untouched.
 #[tokio::test]
 async fn sidecar_kill_switch_proxies() {
@@ -178,7 +178,7 @@ async fn sidecar_kill_switch_proxies() {
     });
     let cfg = Config {
         bind: fixture("127.0.0.1:0".parse()),
-        node_upstream: upstream.to_string(),
+        node_upstream: upstream.clone(),
         static_dir: None,
         rust_routes: ["search".to_string()].into_iter().collect::<BTreeSet<_>>(),
         db_path: Some(path),

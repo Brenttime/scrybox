@@ -103,6 +103,7 @@ async fn set_and_lang_and_pagination() {
 }
 
 #[tokio::test]
+#[expect(clippy::assert_is_empty, reason = "clippy's suggested empty-literal form (`[] as [u8; 0]`) trips trivial_casts; the is_empty! assert is the canonical shape here")]
 async fn etag_is_express_body_tag_and_replays_304() {
     let dir = fixture(tempfile::tempdir());
     let upstream = spawn_fake_node().await;

@@ -199,7 +199,7 @@ async fn post_too_large_body_answers_413() {
     let req = fixture(Request::builder()
         .method("POST")
         .uri("/api/search")
-        .extension(axum::extract::connect_info::ConnectInfo(fixture(
+        .extension(ConnectInfo(fixture(
             "127.0.0.1:55555".parse::<std::net::SocketAddr>()),
         ))
         .header("authorization", "Bearer tok-session")
@@ -234,27 +234,27 @@ async fn post_too_large_body_answers_413() {
 async fn post_number_and_falsy_coercions() {
     let dir = fixture(tempfile::tempdir());
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path()), &["search"], &format!("http://{upstream}"));
+    let router = router_for(seeded_db(dir.path()), &["search"], &format!("http://{upstream}"));
 
     // Numbers stringify JS-style before the parseInt digit scan: 2 → page 2,
     // 1.5 → parseInt("1.5") = 1, falsy 0 → ||-default.
-    let (_, _, a) = post(&r, "/api/search", &json_ct(), r#"{"name":"Sol Ring","page":2,"limit":1}"#).await;
-    let (_, _, b) = get(&r, "/api/search?name=Sol%20Ring&page=2&limit=1", &auth()).await;
-    assert_eq!(a, b, "number page/limit must match the query-string window");
-    let (_, _, c) = post(&r, "/api/search", &json_ct(), r#"{"name":"Sol Ring","page":1.5,"limit":0}"#).await;
-    let (_, _, d) = get(&r, "/api/search?name=Sol%20Ring", &auth()).await;
-    assert_eq!(c, d, "1.5 → 1 and 0 → 60 defaults");
+    let (_, _, post_page2) = post(&router, "/api/search", &json_ct(), r#"{"name":"Sol Ring","page":2,"limit":1}"#).await;
+    let (_, _, get_page2) = get(&router, "/api/search?name=Sol%20Ring&page=2&limit=1", &auth()).await;
+    assert_eq!(post_page2, get_page2, "number page/limit must match the query-string window");
+    let (_, _, post_frac) = post(&router, "/api/search", &json_ct(), r#"{"name":"Sol Ring","page":1.5,"limit":0}"#).await;
+    let (_, _, get_default) = get(&router, "/api/search?name=Sol%20Ring", &auth()).await;
+    assert_eq!(post_frac, get_default, "1.5 → 1 and 0 → 60 defaults");
 
     // Falsy body values never open the `if (x)` gates: number:null,
     // set:false, lang:0 all behave exactly like an absent key.
-    let (_, _, e) = post(
-        &r,
+    let (_, _, post_falsy) = post(
+        &router,
         "/api/search",
         &json_ct(),
         r#"{"name":"Sol Ring","number":null,"set":false,"lang":0}"#,
     )
     .await;
-    assert_eq!(e, d);
+    assert_eq!(post_falsy, get_default);
 
     // Truthy non-strings on the LIKE keys are Node-crash shapes: runSearch's
     // `(x || '').trim()` throws `.trim is not a function` and the route's
@@ -270,18 +270,19 @@ async fn post_number_and_falsy_coercions() {
         r#"{"name":true}"#,
         r#"{"name":"Sol Ring","set":{"a":1}}"#,
     ] {
-        let (_, h, _) = post(&r, "/api/search", &json_ct(), body).await;
+        let (_, headers, _) = post(&router, "/api/search", &json_ct(), body).await;
         assert_eq!(fixture(given(
-            h.get("x-node")).to_str()), "1",
+            headers.get("x-node")).to_str()), "1",
             "truthy non-string must forward whole-request: {body}"
         );
     }
     // -0 stays falsy (JS `-0 || ''`), so it must NOT forward.
-    let (_, h, _) = post(&r, "/api/search", &json_ct(), r#"{"name":-0,"number":"160/b"}"#).await;
-    assert!(h.get("x-node").is_none(), "-0 name is falsy — native leg");
+    let (_, headers, _) = post(&router, "/api/search", &json_ct(), r#"{"name":-0,"number":"160/b"}"#).await;
+    assert!(headers.get("x-node").is_none(), "-0 name is falsy — native leg");
 }
 
 #[tokio::test]
+#[expect(clippy::assert_is_empty, reason = "clippy's suggested empty-literal form (`[] as [u8; 0]`) trips trivial_casts; the is_empty! assert is the canonical shape here")]
 async fn post_never_replays_304_but_gets_the_same_etag() {
     let dir = fixture(tempfile::tempdir());
     let upstream = spawn_fake_node().await;

@@ -16,7 +16,7 @@ use tower::ServiceExt;
 /// Without single-flight each request runs its own build — and, on the walk
 /// leg, pages the sidecar for itself (the iter-7 realistic p99 tail). With
 /// it, exactly ONE computation serves the burst (mirrors the collection and
-/// stats tests; the sidecar `seen` log is the walk-path computes()).
+/// stats tests; the sidecar `seen` log is the walk-path `compute()` count).
 #[tokio::test]
 async fn concurrent_misses_coalesce_into_one_sidecar_walk() {
     let dir = fixture(tempfile::tempdir());

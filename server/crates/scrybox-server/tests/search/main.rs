@@ -1,7 +1,7 @@
 //! Contract tests for the Rust `/api/search` — the native port of
 //! `routes/searchCards.js`: bare JSON `parseCardRow` arrays with
 //! `owned_qty`, X-Source: cache / X-Total-Count headers, the Express body
-//! ETag replay, the POST parity leg, the name index, the sidecar walk, the
+//! `ETag` replay, the POST parity leg, the name index, the sidecar walk, the
 //! collection-scope q leg, the search limiter, the stale background refresh,
 //! and the live merge.
 //!
@@ -13,7 +13,6 @@
 // every consumer uses every item, and the contract-pinning helpers return
 // raw (status, headers, body) tuples on purpose.
 #![expect(unused, reason = "shared harness items are consumed by only some of the test modules")]
-#![expect(clippy::type_complexity, reason = "contract-pinning helpers return raw (status, headers, body) tuples")]
 
 mod harness;
 mod stubs;

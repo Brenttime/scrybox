@@ -38,10 +38,10 @@ async fn live_merge_set_number_pinned_skips_broad() {
     assert!(search_hits[0].0.contains("q=set%3Azz1%20cn%3A232"), "{}", search_hits[0].0);
     // cacheCards was awaited before the response: the row is queryable.
     let conn = fixture(Connection::open(&path));
-    let n: i64 = fixture(conn
+    let cached_rows: i64 = fixture(conn
         .query_row("SELECT COUNT(*) FROM card_cache WHERE id = 'mtg-zz1-232'", [], |r| r.get(0))
         );
-    assert_eq!(n, 1, "merge response awaited the cache write");
+    assert_eq!(cached_rows, 1, "merge response awaited the cache write");
 }
 
 #[tokio::test]

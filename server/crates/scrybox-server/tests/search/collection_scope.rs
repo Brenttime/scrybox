@@ -6,6 +6,7 @@ use serde_json::Value;
 use serde_json::json;
 
 #[tokio::test]
+#[expect(clippy::assert_is_empty, reason = "clippy's suggested empty-literal form (`[] as [u8; 0]`) trips trivial_casts; the is_empty! assert is the canonical shape here")]
 async fn collection_scope_shape_headers_and_cross_language() {
     let dir = fixture(tempfile::tempdir());
     let upstream = spawn_fake_node().await;

@@ -51,8 +51,9 @@ fn index_candidates_equal_like_semantics() {
 }
 
 /// Byte-for-byte: the index path must serialize exactly what the plain scan
-/// serializes — same rows, same rowid order, same owned_qty, same ETag.
+/// serializes — same rows, same rowid order, same `owned_qty`, same `ETag`.
 #[tokio::test]
+#[expect(clippy::assert_is_empty, reason = "clippy's suggested empty-literal form (`[] as [u8; 0]`) trips trivial_casts; the is_empty! assert is the canonical shape here")]
 async fn index_path_body_bytes_equal_plain_path() {
     let dir = fixture(tempfile::tempdir());
     let path = seeded_db(dir.path());
@@ -100,7 +101,7 @@ async fn index_serves_rows_written_after_invalidations() {
         .insert("GET /cards/search".into(), vec![500]);
     let cfg = Config {
         bind: fixture("127.0.0.1:0".parse()),
-        node_upstream: upstream.to_string(),
+        node_upstream: upstream.clone(),
         static_dir: None,
         rust_routes: ["search".to_string()].into_iter().collect::<BTreeSet<_>>(),
         db_path: Some(path.clone()),
