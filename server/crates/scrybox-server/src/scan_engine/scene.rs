@@ -46,7 +46,7 @@ fn ms_of(d: Duration) -> i64 {
 }
 
 /// `later - earlier` in truncated int ms via `checked_sub`
-/// (clippy::unchecked_time_subtraction); a backwards monotonic clock
+/// (`clippy::unchecked_time_subtraction`); a backwards monotonic clock
 /// (impossible for `Instant` pairings) would report 0.
 fn ms_between(later: Duration, earlier: Duration) -> i64 {
     ms_of(later.checked_sub(earlier).unwrap_or_default())
@@ -689,7 +689,7 @@ fn footer_strip_raws(ctx: &Ctx<'_>, img: &Rgb, v: FooterVariant) -> Result<Vec<S
     Ok(if !raw.is_empty() && conf >= 0.55 { vec![raw] } else { vec![] })
 }
 
-/// `identify_exact_printing(crop, skew, title)` → (card, footer_ocr).
+/// `identify_exact_printing(crop, skew, title)` → `(card, footer_ocr)`.
 fn identify_exact_printing(ctx: &Ctx<'_>, img: &Rgb, title: &str) -> Result<(Option<Map<String, Value>>, Evidence), String> {
     let p = ctx.printings;
     let tn = norm_name(title);
@@ -783,7 +783,7 @@ impl History {
         let eid = format!("{slug}-{}-{}", py_str(set_code), py_str(num));
         if let Some(i) = self.entries.iter().position(|c| c.get("scryfall_id") == Some(id)) {
             let mut c = self.entries.remove(i);
-            let count = c.get("count").and_then(|v| v.as_i64()).unwrap_or(1) + 1;
+            let count = c.get("count").and_then(Value::as_i64).unwrap_or(1) + 1;
             c.insert("count".into(), json!(count));
             c.insert("last_seen".into(), json!(ts));
             for (k, v) in [("image", image), ("set", set_name), ("rarity", rarity), ("scryfall_id", id), ("set_code", set_code), ("collector_number", num)] {
@@ -916,9 +916,19 @@ fn resolve_scene_printing(ctx: &Ctx<'_>, req: ScenePrintingResolution<'_>) -> Re
     Ok(resolved)
 }
 
+/// Why a card failed to match, feeding the retry error ladder.
+#[derive(Debug, Clone, Copy)]
+struct RetryCause {
+    /// The scan ran past the client-visible deadline.
+    deadline: bool,
+    /// An oracle card whose exact printing never resolved.
+    unresolved: bool,
+}
+
 /// The retry payload's error string for a card that failed to match (the
 /// error ladder of the Python `scan_image` early return).
-fn scene_retry_error(deadline: bool, unresolved: bool, footer: &Evidence) -> &'static str {
+fn scene_retry_error(cause: RetryCause, footer: &Evidence) -> &'static str {
+    let RetryCause { deadline, unresolved } = cause;
     if deadline {
         "scan exceeded 900 ms deadline"
     } else if unresolved && footer.get("choices").is_some_and(truthy) {
@@ -1066,7 +1076,7 @@ fn scan_image_scene(ctx: &Ctx<'_>, card: &SceneCardScan<'_>) -> Result<Map<Strin
     let deadline = t0.elapsed().as_secs_f64() > SCAN_DEADLINE_S;
     let mut out = Map::new();
     if card.name.is_empty() || exact.is_none() || deadline {
-        let err = scene_retry_error(deadline, unresolved, &footer);
+        let err = scene_retry_error(RetryCause { deadline, unresolved }, &footer);
         scene_retry_payload(card, &marks, &mut footer, err, &mut out);
         out.insert("timings".into(), json!({"pick_ms": 0, "prepare_ms": ms_of(marks.ready), "detect_ms": ms_between(marks.detect, marks.ready), "crop_ms": ms_between(marks.crop, marks.detect),
                "ocr_ms": ms_between(marks.ocr, marks.ocr_start), "total_ms": ms(t0)}));
@@ -1173,7 +1183,7 @@ pub fn scan_scene_batch(ctx: &Ctx<'_>, payload: &Value) -> Result<Map<String, Va
             if flat.len() != 8 {
                 return Err(format!("cannot reshape array of size {} into shape (4,2)", flat.len()));
             }
-            let pts: [[f64; 2]; 4] = std::array::from_fn(|i| [(flat[2 * i] as f32) as f64, (flat[2 * i + 1] as f32) as f64]);
+            let pts: [[f64; 2]; 4] = std::array::from_fn(|i| [f64::from(flat[2 * i] as f32), f64::from(flat[2 * i + 1] as f32)]);
             if pts.iter().any(|p| p[0] < 0.0 || p[1] < 0.0 || p[0] >= image.w as f64 || p[1] >= image.h as f64) {
                 return Err("invalid scene card quadrilateral".into());
             }
@@ -1190,7 +1200,7 @@ pub fn scan_scene_batch(ctx: &Ctx<'_>, payload: &Value) -> Result<Map<String, Va
             crop(&image, x, y, w, h)
         };
         prepared.push(img);
-        let n = item.get("number").filter(|v| truthy(v)).and_then(|v| v.as_f64()).map(|f| f as i64).unwrap_or(numbers.len() as i64 + 1);
+        let n = item.get("number").filter(|v| truthy(v)).and_then(Value::as_f64).map_or(numbers.len() as i64 + 1, |f| f as i64);
         numbers.push(n);
     }
     scan_prepared_scene(ctx, prepared, &numbers, started)
@@ -1224,7 +1234,7 @@ fn sig_sim(a: &[i64], b: &[i64]) -> f64 {
 }
 
 fn sig_of(c: &Map<String, Value>) -> Vec<i64> {
-    c.get("signature").and_then(|s| s.as_array()).map(|a| a.iter().filter_map(|v| v.as_i64()).collect()).unwrap_or_default()
+    c.get("signature").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default()
 }
 
 fn centre(b: &Value) -> (f64, f64) {
