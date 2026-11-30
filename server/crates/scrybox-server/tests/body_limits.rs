@@ -5,7 +5,7 @@
 //! must stop on accumulated size) through a counting request stream and
 //! asserts BOTH the Node-parity status AND that the handler stopped
 //! consuming at (cap + one frame of slack) — pre-fix the shared
-//! read_parts/read_body helpers ran to_bytes(.., usize::MAX) and buffered
+//! `read_parts`/`read_body` helpers ran `to_bytes(.., usize::MAX)` and buffered
 //! the entire hostile stream first, which is exactly the memory the
 //! review flagged. The consumed-bytes assertion is the red-before-fix leg;
 //! the status legs pin the parity behaviour (413 custom body for the
@@ -62,13 +62,13 @@ impl Stream for CountingStream {
     }
 }
 
-fn counting_body(data: Vec<u8>, frame_len: usize, consumed: &Arc<AtomicUsize>) -> Body {
+fn counting_body(payload: Vec<u8>, frame_len: usize, consumed: &Arc<AtomicUsize>) -> Body {
     let pos = 0;
     Body::new(http_body_util::StreamBody::new(CountingStream {
-        data,
+        data: payload,
         pos,
         frame_len,
-        consumed: consumed.clone(),
+        consumed: Arc::clone(consumed),
     }))
 }
 
@@ -109,31 +109,37 @@ fn seeded_db(dir: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
-async fn send_stream(
+/// One hostile-stream request leg: which app slice to build and what to
+/// stream at it (chunked, no content-length — see `send_stream`).
+struct StreamRequest {
     db_path: std::path::PathBuf,
-    routes: &[&str],
+    routes: &'static [&'static str],
     method: Method,
-    path: &str,
-    ct: &str,
-    data: Vec<u8>,
+    path: &'static str,
+    content_type: &'static str,
+    payload: Vec<u8>,
     frame_len: usize,
+}
+
+async fn send_stream(
+    req: StreamRequest,
 ) -> (StatusCode, Vec<u8>, usize, Option<String>) {
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: "http://127.0.0.1:1".to_string(), // dead: a proxy leg would 502
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect(),
-        db_path: Some(db_path),
+        rust_routes: req.routes.iter().map(ToString::to_string).collect(),
+        db_path: Some(req.db_path),
         sidecar_url: None,
     };
     let consumed = Arc::new(AtomicUsize::new(0));
-    let body = counting_body(data, frame_len, &consumed);
+    let body = counting_body(req.payload, req.frame_len, &consumed);
     // NOTE: deliberately NO content-length header — chunked semantics, so
     // the cap must be enforced on ACCUMULATED bytes, not the size hint.
     let mut req = Request::builder()
-        .method(method)
-        .uri(path)
-        .header(header::CONTENT_TYPE, HeaderValue::from_str(ct).unwrap())
+        .method(req.method)
+        .uri(req.path)
+        .header(header::CONTENT_TYPE, HeaderValue::from_str(req.content_type).unwrap())
         .body(body)
         .unwrap();
     // search::handle extracts ConnectInfo (rate-limiter sibling wiring);
@@ -164,15 +170,15 @@ const SLACK: usize = 3 * MB; // cap + generous frame-granularity headroom
 async fn cardlist_get_json_oversize_413_before_auth_bounded_read() {
     let dir = tempfile::tempdir().unwrap();
     let db = seeded_db(dir.path());
-    let (s, body, consumed, _ct) = send_stream(
-        db,
-        &["collection_writes"],
-        Method::GET,
-        "/api/collection/cardlist",
-        "application/json",
-        vec![b'x'; HOSTILE * MB],
-        MB,
-    )
+    let (s, body, consumed, _ct) = send_stream(StreamRequest {
+        db_path: db,
+        routes: &["collection_writes"],
+        method: Method::GET,
+        path: "/api/collection/cardlist",
+        content_type: "application/json",
+        payload: vec![b'x'; HOSTILE * MB],
+        frame_len: MB,
+    })
     .await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "body: {}/{} B", String::from_utf8_lossy(&body), body.len());
     assert!(
@@ -188,15 +194,15 @@ async fn cardlist_get_json_oversize_413_before_auth_bounded_read() {
 async fn bulk_post_json_oversize_413_before_auth_bounded_read() {
     let dir = tempfile::tempdir().unwrap();
     let db = seeded_db(dir.path());
-    let (s, body, consumed, _ct) = send_stream(
-        db,
-        &["collection_writes"],
-        Method::POST,
-        "/api/collection/bulk",
-        "application/json",
-        vec![b'x'; HOSTILE * MB],
-        MB,
-    )
+    let (s, body, consumed, _ct) = send_stream(StreamRequest {
+        db_path: db,
+        routes: &["collection_writes"],
+        method: Method::POST,
+        path: "/api/collection/bulk",
+        content_type: "application/json",
+        payload: vec![b'x'; HOSTILE * MB],
+        frame_len: MB,
+    })
     .await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "body: {}", String::from_utf8_lossy(&body));
     assert!(consumed <= SLACK, "buffered {consumed} bytes past the 1 MiB normalJson ceiling");
@@ -212,15 +218,15 @@ async fn bulk_post_json_oversize_413_before_auth_bounded_read() {
 async fn bulk_post_json_at_limit_not_413() {
     let dir = tempfile::tempdir().unwrap();
     let db = seeded_db(dir.path());
-    let (s, body, consumed, _ct) = send_stream(
-        db,
-        &["collection_writes"],
-        Method::POST,
-        "/api/collection/bulk",
-        "application/json",
-        json_of_len(MB), // exactly 1 MiB == limit → parser passes, auth answers
-        MB,
-    )
+    let (s, body, consumed, _ct) = send_stream(StreamRequest {
+        db_path: db,
+        routes: &["collection_writes"],
+        method: Method::POST,
+        path: "/api/collection/bulk",
+        content_type: "application/json",
+        payload: json_of_len(MB), // exactly 1 MiB == limit → parser passes, auth answers
+        frame_len: MB,
+    })
     .await;
     assert_ne!(s, StatusCode::PAYLOAD_TOO_LARGE, "1 MiB == limit must pass the parser ({})", String::from_utf8_lossy(&body));
     assert_eq!(s, StatusCode::UNAUTHORIZED, "at-limit body must reach the auth arm");
@@ -235,15 +241,15 @@ async fn bulk_post_json_at_limit_not_413() {
 async fn bulk_post_nonjson_oversize_is_not_413() {
     let dir = tempfile::tempdir().unwrap();
     let db = seeded_db(dir.path());
-    let (s, _body, consumed, _ct) = send_stream(
-        db,
-        &["collection_writes"],
-        Method::POST,
-        "/api/collection/bulk",
-        "text/plain",
-        vec![b'x'; HOSTILE * MB],
-        MB,
-    )
+    let (s, _body, consumed, _ct) = send_stream(StreamRequest {
+        db_path: db,
+        routes: &["collection_writes"],
+        method: Method::POST,
+        path: "/api/collection/bulk",
+        content_type: "text/plain",
+        payload: vec![b'x'; HOSTILE * MB],
+        frame_len: MB,
+    })
     .await;
     assert_ne!(s, StatusCode::PAYLOAD_TOO_LARGE, "parser-skipped content-type must never 413");
     assert!(consumed <= SLACK, "stream must still be abandoned at the cap ({consumed} B read)");
@@ -261,15 +267,15 @@ async fn bulk_post_nonjson_oversize_is_not_413() {
 async fn search_post_unauth_oversize_401_not_413_bounded_read() {
     let dir = tempfile::tempdir().unwrap();
     let db = seeded_db(dir.path());
-    let (s, _body, consumed, _ct) = send_stream(
-        db,
-        &["search"],
-        Method::POST,
-        "/api/search",
-        "application/json",
-        vec![b'x'; 20 * MB],
-        MB,
-    )
+    let (s, _body, consumed, _ct) = send_stream(StreamRequest {
+        db_path: db,
+        routes: &["search"],
+        method: Method::POST,
+        path: "/api/search",
+        content_type: "application/json",
+        payload: vec![b'x'; 20 * MB],
+        frame_len: MB,
+    })
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED, "bigJson paths authenticate before parsing");
     assert!(

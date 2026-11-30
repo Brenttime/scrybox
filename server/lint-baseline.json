@@ -452,56 +452,11 @@
   "unused_imports": 2
  },
  "server/crates/scrybox-server/tests/./auth_common.rs": {
-  "clippy::map_unwrap_or": 1,
-  "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
   "clippy::too_many_arguments": 1,
-  "clippy::unwrap_used": 11,
   "dead_code": 4
  },
- "server/crates/scrybox-server/tests/auth.rs": {
-  "clippy::assert_is_empty": 1,
-  "clippy::doc_markdown": 2,
-  "clippy::redundant_clone": 1,
-  "clippy::too_many_lines": 3,
-  "clippy::unreadable_literal": 2,
-  "unused_variables": 1
- },
  "server/crates/scrybox-server/tests/auth_common.rs": {
-  "clippy::map_unwrap_or": 1,
-  "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_arguments": 1,
-  "clippy::unwrap_used": 11
- },
- "server/crates/scrybox-server/tests/auth_register.rs": {
-  "clippy::doc_markdown": 1,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::too_many_lines": 1
- },
- "server/crates/scrybox-server/tests/authsweep_park.rs": {
-  "clippy::clone_on_ref_ptr": 3,
-  "clippy::doc_markdown": 15,
-  "clippy::let_underscore_must_use": 4,
-  "clippy::redundant_clone": 1,
-  "clippy::too_many_arguments": 1,
-  "clippy::too_many_lines": 1,
-  "let_underscore_drop": 1
- },
- "server/crates/scrybox-server/tests/body_limits.rs": {
-  "clippy::clone_on_ref_ptr": 1,
-  "clippy::disallowed_names": 2,
-  "clippy::doc_markdown": 3,
-  "clippy::redundant_closure_for_method_calls": 1,
   "clippy::too_many_arguments": 1
- },
- "server/crates/scrybox-server/tests/cards_meta_route.rs": {
-  "clippy::assert_is_empty": 3,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 3,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::many_single_char_names": 2,
-  "clippy::redundant_closure_for_method_calls": 1
  },
  "server/crates/scrybox-server/tests/lsf_differential.rs": {
   "clippy::doc_markdown": 1

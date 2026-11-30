@@ -1,7 +1,7 @@
 //! Node-parity tests for the native /api/auth port (iter 20).
 //! Every expectation was transcribed from backend/src/routes/auth.js and
 //! backend/src/utils/oidc.js source and cross-checked against the live Node
-//! instance on :3312. Register-success lives in tests/auth_register.rs
+//! instance on :3312. Register-success lives in `tests/auth_register.rs`
 //! (env-var lifetimes are per test binary).
 #![expect(
     clippy::unwrap_used,
@@ -23,7 +23,58 @@ use scrybox_server::{
 mod auth_common;
 use auth_common::{build_router, bearer, json_ct, merge, peer, request};
 
-/// hashlib.pbkdf2_hmac('sha512') vectors (python), both iteration tiers.
+/// POST /api/auth/login with the standard JSON payload shape.
+async fn login(
+    r: &axum::Router,
+    username: &str,
+    password: &str,
+) -> (StatusCode, HeaderMap, String) {
+    request(
+        r,
+        peer(),
+        "POST",
+        "/api/auth/login",
+        &json_ct(),
+        Some(format!("{{\"username\":\"{username}\",\"password\":\"{password}\"}}")),
+    )
+    .await
+}
+
+/// POST /api/auth/bootstrap with a raw JSON body (validation arms need
+/// exact payloads, so the body is passed verbatim).
+async fn post_bootstrap(
+    r: &axum::Router,
+    body_json: &str,
+) -> (StatusCode, HeaderMap, String) {
+    request(
+        r,
+        peer(),
+        "POST",
+        "/api/auth/bootstrap",
+        &json_ct(),
+        Some(body_json.to_string()),
+    )
+    .await
+}
+
+/// PUT /api/auth/settings as a bearer-authenticated JSON write.
+async fn put_settings(
+    r: &axum::Router,
+    token: &str,
+    body_json: &str,
+) -> (StatusCode, HeaderMap, String) {
+    request(
+        r,
+        peer(),
+        "PUT",
+        "/api/auth/settings",
+        &merge(&bearer(token), &json_ct()),
+        Some(body_json.to_string()),
+    )
+    .await
+}
+
+/// `hashlib.pbkdf2_hmac('sha512')` vectors (python), both iteration tiers.
 fn seed_password_users(pool: &scrybox_server::db::DbPool) {
     pool.get()
         .unwrap()
@@ -53,7 +104,7 @@ fn crypto_primitives_match_node() {
     );
     // hashlib.pbkdf2_hmac('sha512', dklen=64) vector
     assert_eq!(
-        hex_lower(&pbkdf2_sha512(b"supersecret1", b"0123456789abcdef", 210000)),
+        hex_lower(&pbkdf2_sha512(b"supersecret1", b"0123456789abcdef", 210_000)),
         "8380d69e1f4e0f9bd1f5c206cea28b3d8fb14be3f5a310ef8d182043d1ad792b827e554af044f01937052a0ff6ee3ccae2a03eb5648da39b5ec5ad7857011511"
     );
     // base64url (Buffer.toString('base64url') — no padding, -_ alphabet);
@@ -99,7 +150,7 @@ fn password_verifier_matches_node_hash_format() {
 #[test]
 fn session_expiry_matches_js_date_format() {
     // python: datetime.fromtimestamp(1762790400123/1000 + 7*86400, utc)
-    assert_eq!(scrybox_server::auth_routes::session_expiry_str(1762790400123), "2025-11-17 16:00:00");
+    assert_eq!(scrybox_server::auth_routes::session_expiry_str(1_762_790_400_123), "2025-11-17 16:00:00");
 }
 
 #[test]
@@ -295,7 +346,7 @@ fn oidc_username_extraction_matches_node_ladder() {
     assert_eq!(extract_user_identity(&json!({"sub": "s", "email": "a.b+tag@d.io"})).unwrap().1, "a-b-tag");
     // sub alone sanitises; long names slice at 32
     let long = "a".repeat(40);
-    assert_eq!(extract_user_identity(&json!({"sub": long.clone()})).unwrap().1.len(), 32);
+    assert_eq!(extract_user_identity(&json!({"sub": long})).unwrap().1.len(), 32);
     // sub required
     assert_eq!(
         extract_user_identity(&json!({})).unwrap_err(),
@@ -328,7 +379,7 @@ async fn config_reports_flags_with_weak_etag() {
         request(&r, peer(), "GET", "/api/auth/config", &[("if-none-match", etag.clone())], None)
             .await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);
-    assert!(body.is_empty());
+    assert_eq!(body, String::new());
 }
 
 #[tokio::test]
@@ -378,15 +429,7 @@ async fn login_success_legacy_and_parser_quirks() {
     let (r, pool) = build_router(&["auth"]);
     seed_password_users(&pool);
 
-    let (status, headers, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"User2\",\"password\":\"supersecret1\"}".into()),
-    )
-    .await;
+    let (status, headers, body) = login(&r, "User2", "supersecret1").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["ratelimit-limit"], "20");
     assert_eq!(headers["ratelimit-remaining"], "19");
@@ -401,38 +444,14 @@ async fn login_success_legacy_and_parser_quirks() {
     assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
 
     // legacy 10000-iteration hash verifies
-    let (status, _, _) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"user3\",\"password\":\"legacypw\"}".into()),
-    )
-    .await;
+    let (status, _, _) = login(&r, "user3", "legacypw").await;
     assert_eq!(status, StatusCode::OK);
 
     // wrong password and unknown user share one 401
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"user2\",\"password\":\"wrong\"}".into()),
-    )
-    .await;
+    let (status, _, body) = login(&r, "user2", "wrong").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body, "{\"error\":\"Invalid username or password\"}");
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"ghost\",\"password\":\"whatever1\"}".into()),
-    )
-    .await;
+    let (status, _, body) = login(&r, "ghost", "whatever1").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body, "{\"error\":\"Invalid username or password\"}");
 
@@ -503,15 +522,7 @@ async fn bootstrap_creates_owner_and_adopts_orphans() {
         )
         .unwrap();
 
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/bootstrap",
-        &json_ct(),
-        Some("{\"password\":\"ownerpass123\"}".into()),
-    )
-    .await;
+    let (status, _, body) = post_bootstrap(&r, "{\"password\":\"ownerpass123\"}").await;
     assert_eq!(status, StatusCode::CREATED);
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["message"], "Setup complete");
@@ -538,45 +549,20 @@ async fn bootstrap_creates_owner_and_adopts_orphans() {
     assert_eq!(uid, admin_id);
 
     // second attempt → 409
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/bootstrap",
-        &json_ct(),
-        Some("{\"password\":\"ownerpass123\"}".into()),
-    )
-    .await;
+    let (status, _, body) = post_bootstrap(&r, "{\"password\":\"ownerpass123\"}").await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body, "{\"error\":\"This instance is already set up. Log in instead.\"}");
 
     // validations run BEFORE the count check (password first in source order)
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/bootstrap",
-        &json_ct(),
-        Some("{\"password\":\"short\"}".into()),
-    )
-    .await;
+    let (status, _, body) = post_bootstrap(&r, "{\"password\":\"short\"}").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, "{\"error\":\"Password must be at least 8 characters\"}");
-    let (status, _, body) =
-        request(&r, peer(), "POST", "/api/auth/bootstrap", &json_ct(), Some("{}".into())).await;
+    let (status, _, body) = post_bootstrap(&r, "{}").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, "{\"error\":\"A password is required\"}");
 
     // the owner can log in and read /me
-    let (status, _, _) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"ADMIN\",\"password\":\"ownerpass123\"}".into()),
-    )
-    .await;
+    let (status, _, _) = login(&r, "ADMIN", "ownerpass123").await;
     assert_eq!(status, StatusCode::OK);
     let (status, _, _) = request(&r, peer(), "GET", "/api/auth/me", &bearer(&token), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -586,15 +572,7 @@ async fn bootstrap_creates_owner_and_adopts_orphans() {
 async fn logout_and_api_key_round_trip() {
     let (r, pool) = build_router(&["auth"]);
     seed_password_users(&pool);
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"user2\",\"password\":\"supersecret1\"}".into()),
-    )
-    .await;
+    let (status, _, body) = login(&r, "user2", "supersecret1").await;
     assert_eq!(status, StatusCode::OK);
     let token = serde_json::from_str::<Value>(&body).unwrap()["token"].as_str().unwrap().to_string();
 
@@ -643,63 +621,32 @@ async fn logout_and_api_key_round_trip() {
 async fn settings_password_share_and_readonly_gating() {
     let (r, pool) = build_router(&["auth"]);
     seed_password_users(&pool);
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"user2\",\"password\":\"supersecret1\"}".into()),
-    )
-    .await;
+    let (_, _, body) = login(&r, "user2", "supersecret1").await;
     let token = serde_json::from_str::<Value>(&body).unwrap()["token"].as_str().unwrap().to_string();
 
     // write with an API key → read-only 403 (no limiter, authenticateToken only)
-    let (status, _, _) = request(
-        &r,
-        peer(),
-        "PUT",
-        "/api/auth/settings",
-        &merge(&bearer("tok-api"), &json_ct()),
-        Some("{\"share_enabled\":true}".into()),
-    )
-    .await;
+    let (status, _, _) = put_settings(&r, "tok-api", "{\"share_enabled\":true}").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // wrong current password
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "PUT",
-        "/api/auth/settings",
-        &merge(&bearer(&token), &json_ct()),
-        Some("{\"password\":\"brandnewpass1\",\"current_password\":\"nope\"}".into()),
-    )
-    .await;
+    let (status, _, body) =
+        put_settings(&r, &token, "{\"password\":\"brandnewpass1\",\"current_password\":\"nope\"}")
+            .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(body, "{\"error\":\"Current password is incorrect\"}");
 
     // short new password
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "PUT",
-        "/api/auth/settings",
-        &merge(&bearer(&token), &json_ct()),
-        Some("{\"password\":\"short\",\"current_password\":\"supersecret1\"}".into()),
-    )
-    .await;
+    let (status, _, body) =
+        put_settings(&r, &token, "{\"password\":\"short\",\"current_password\":\"supersecret1\"}")
+            .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(body, "{\"error\":\"Password must be at least 8 characters\"}");
 
     // successful change
-    let (status, _, body) = request(
+    let (status, _, body) = put_settings(
         &r,
-        peer(),
-        "PUT",
-        "/api/auth/settings",
-        &merge(&bearer(&token), &json_ct()),
-        Some("{\"password\":\"brandnewpass1\",\"current_password\":\"supersecret1\"}".into()),
+        &token,
+        "{\"password\":\"brandnewpass1\",\"current_password\":\"supersecret1\"}",
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -713,37 +660,14 @@ async fn settings_password_share_and_readonly_gating() {
     let (status, _, _) = request(&r, peer(), "GET", "/api/auth/me", &bearer(&token), None).await;
     assert_eq!(status, StatusCode::OK);
     // new password works, old one does not
-    let (status, _, _) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"user2\",\"password\":\"brandnewpass1\"}".into()),
-    )
-    .await;
+    let (status, _, _) = login(&r, "user2", "brandnewpass1").await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _, _) = request(
-        &r,
-        peer(),
-        "POST",
-        "/api/auth/login",
-        &json_ct(),
-        Some("{\"username\":\"user2\",\"password\":\"supersecret1\"}".into()),
-    )
-    .await;
+    let (status, _, _) = login(&r, "user2", "supersecret1").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // share_enabled coerces by JS truthiness; regenerate rotates the token
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "PUT",
-        "/api/auth/settings",
-        &merge(&bearer(&token), &json_ct()),
-        Some("{\"share_enabled\":\"yes\",\"regenerate_share_token\":1}".into()),
-    )
-    .await;
+    let (status, _, body) =
+        put_settings(&r, &token, "{\"share_enabled\":\"yes\",\"regenerate_share_token\":1}").await;
     assert_eq!(status, StatusCode::OK);
     let v: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["user"]["share_enabled"], 1);
@@ -751,15 +675,7 @@ async fn settings_password_share_and_readonly_gating() {
     assert_eq!(v["user"]["share_token"].as_str().unwrap().len(), 32);
 
     // falsy share_enabled → 0
-    let (status, _, body) = request(
-        &r,
-        peer(),
-        "PUT",
-        "/api/auth/settings",
-        &merge(&bearer(&token), &json_ct()),
-        Some("{\"share_enabled\":0}".into()),
-    )
-    .await;
+    let (status, _, body) = put_settings(&r, &token, "{\"share_enabled\":0}").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["user"]["share_enabled"], 0);
 }
