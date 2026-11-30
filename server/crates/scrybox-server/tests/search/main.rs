@@ -1,4 +1,3 @@
-
 //! Contract tests for the Rust `/api/search` — the native port of
 //! `routes/searchCards.js`: bare JSON `parseCardRow` arrays with
 //! `owned_qty`, X-Source: cache / X-Total-Count headers, the Express body

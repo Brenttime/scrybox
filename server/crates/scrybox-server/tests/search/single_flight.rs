@@ -1,4 +1,3 @@
-
 use crate::harness::next_peer;
 use crate::harness::{burst, seeded_db, sidecar_state};
 use crate::stubs::{spawn_fake_node, spawn_fake_sidecar};
