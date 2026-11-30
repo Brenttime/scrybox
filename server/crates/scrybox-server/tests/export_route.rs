@@ -61,7 +61,8 @@ async fn spawn_fake_node() -> SocketAddr {
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'adm','x','admin','tok-a',0,NULL),
@@ -97,13 +98,21 @@ async fn fixture(routes: &[&str]) -> Fix {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: format!("http://{node}"),
         static_dir: None,
-        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db.clone()),
         sidecar_url: None,
     };
     let mut st = AppState::new(cfg);
     st.scry = Arc::new(mock_scryfall::scry_for(scry_addr, 0.0));
-    Fix { router: app(st), scry, db_path: db, _tmp: sandbox }
+    Fix {
+        router: app(st),
+        scry,
+        db_path: db,
+        _tmp: sandbox,
+    }
 }
 
 async fn request(
@@ -121,7 +130,10 @@ async fn request(
     let resp = r.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -140,8 +152,10 @@ async fn post_import(f: &Fix, body: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
 }
 
 const MEMBER: [(&str, &str); 1] = [("authorization", "Bearer sess-member")];
-const MEMBER_JSON: [(&str, &str); 2] =
-    [("authorization", "Bearer sess-member"), ("content-type", "application/json")];
+const MEMBER_JSON: [(&str, &str); 2] = [
+    ("authorization", "Bearer sess-member"),
+    ("content-type", "application/json"),
+];
 
 // ---------------------------------------------------------------------------
 // GET /api/export
@@ -153,9 +167,15 @@ async fn get_export_csv_internal_bytes_and_headers() {
     let (st, hd, body) = request(&f.router, "GET", "/api/export", &MEMBER, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["content-type"], "text/csv; charset=utf-8");
-    assert_eq!(hd["content-disposition"], "attachment; filename=scrybox_collection_internal.csv");
+    assert_eq!(
+        hd["content-disposition"],
+        "attachment; filename=scrybox_collection_internal.csv"
+    );
     let etag = hd["etag"].to_str().unwrap().to_string();
-    assert!(etag.starts_with("W/\""), "express default body tag, got {etag}");
+    assert!(
+        etag.starts_with("W/\""),
+        "express default body tag, got {etag}"
+    );
     let text = String::from_utf8(body).unwrap();
     let lines: Vec<&str> = text.split('\n').collect();
     assert_eq!(
@@ -176,8 +196,7 @@ async fn get_export_csv_internal_bytes_and_headers() {
         "\"mtg-aaa2\",\"Proxy Card\",\"Tenth Edition\",\"10e\",\"2\",\"Common\",\"1\",\"Damaged\",\"Holofoil\",\"English\",\"0\",\"0\",\"2026-01-02 10:00:00\""
     );
     // 304 replay of our own tag: no body, keeps disposition + etag, no CT.
-    let inm: Vec<(&str, &str)> =
-        MEMBER.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>();
+    let inm: Vec<(&str, &str)> = MEMBER.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>();
     let (st2, hd2, body2) = {
         let mut rb = Request::builder().method("GET").uri("/api/export");
         for &(k, v) in &inm {
@@ -188,30 +207,43 @@ async fn get_export_csv_internal_bytes_and_headers() {
         let resp = f.router.clone().oneshot(req).await.unwrap();
         let status = resp.status();
         let headers = resp.headers().clone();
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec();
         (status, headers, bytes)
     };
     assert_eq!(st2, StatusCode::NOT_MODIFIED);
     assert!(body2.is_empty(), "304 must answer with an empty body");
     assert_eq!(hd2["etag"], etag.as_str());
-    assert_eq!(hd2["content-disposition"], "attachment; filename=scrybox_collection_internal.csv");
+    assert_eq!(
+        hd2["content-disposition"],
+        "attachment; filename=scrybox_collection_internal.csv"
+    );
     assert!(hd2.get("content-type").is_none());
 }
 
 #[tokio::test]
 async fn get_export_json_key_order_and_market_price_omission() {
     let f = fixture(&["export"]).await;
-    let (st, hd, body) =
-        request(&f.router, "GET", "/api/export?format=json", &MEMBER, None).await;
+    let (st, hd, body) = request(&f.router, "GET", "/api/export?format=json", &MEMBER, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["content-type"], "application/json; charset=utf-8");
-    assert_eq!(hd["content-disposition"], "attachment; filename=scrybox_collection_internal.json");
+    assert_eq!(
+        hd["content-disposition"],
+        "attachment; filename=scrybox_collection_internal.json"
+    );
     let v = json_body(&body);
     let rows = v.as_array().unwrap();
     assert_eq!(rows.len(), 2);
     // destructure order: SELECT columns minus entry_id/price_* + market_price
     // (resolveCardPrice ALWAYS returns → the key is always present).
-    let keys: Vec<&str> = rows[0].as_object().unwrap().keys().map(String::as_str).collect();
+    let keys: Vec<&str> = rows[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(
         keys,
         vec![
@@ -250,22 +282,49 @@ async fn get_export_ecosystem_selects_target_format() {
     // branch: format=csv + ecosystem=json → CSV bytes named .json? No —
     // sendExport picks the branch by FORMAT, so this is CSV with the csv
     // name; ecosystem=json only renames CSV content.
-    let (st, hd, body) =
-        request(&f.router, "GET", "/api/export?ecosystem=json&format=csv", &MEMBER, None).await;
+    let (st, hd, body) = request(
+        &f.router,
+        "GET",
+        "/api/export?ecosystem=json&format=csv",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(hd["content-disposition"], "attachment; filename=scrybox_collection_json.csv");
+    assert_eq!(
+        hd["content-disposition"],
+        "attachment; filename=scrybox_collection_json.csv"
+    );
     assert!(String::from_utf8_lossy(&body).starts_with("Card ID,"));
     // ecosystem=manabox renames + reverse-maps the condition column.
-    let (_, hd, body) =
-        request(&f.router, "GET", "/api/export?ecosystem=MANABOX", &MEMBER, None).await;
-    assert_eq!(hd["content-disposition"], "attachment; filename=scrybox_collection_manabox.csv");
+    let (_, hd, body) = request(
+        &f.router,
+        "GET",
+        "/api/export?ecosystem=MANABOX",
+        &MEMBER,
+        None,
+    )
+    .await;
+    assert_eq!(
+        hd["content-disposition"],
+        "attachment; filename=scrybox_collection_manabox.csv"
+    );
     let text = String::from_utf8_lossy(&body);
     assert!(text.starts_with("Name,Set code,Card number,Quantity,Condition,Foil\n"));
     assert!(text.contains("\"near_mint\""), "{text}");
     // empty ecosystem falls through to format; empty format → 'internal'.
-    let (_, hd, _) =
-        request(&f.router, "GET", "/api/export?ecosystem=&format=", &MEMBER, None).await;
-    assert_eq!(hd["content-disposition"], "attachment; filename=scrybox_collection_internal.csv");
+    let (_, hd, _) = request(
+        &f.router,
+        "GET",
+        "/api/export?ecosystem=&format=",
+        &MEMBER,
+        None,
+    )
+    .await;
+    assert_eq!(
+        hd["content-disposition"],
+        "attachment; filename=scrybox_collection_internal.csv"
+    );
 }
 
 #[tokio::test]
@@ -273,7 +332,10 @@ async fn get_export_requires_auth_and_proxies_other_methods() {
     let f = fixture(&["export"]).await;
     let (st, _, body) = request(&f.router, "GET", "/api/export", &[], None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
-    assert_eq!(json_body(&body)["error"], json!("Access denied. No token provided."));
+    assert_eq!(
+        json_body(&body)["error"],
+        json!("Access denied. No token provided.")
+    );
     // DELETE on an owned path: handler self-checks, whole request proxies.
     let (st, hd, _) = request(&f.router, "DELETE", "/api/export", &MEMBER, None).await;
     assert_eq!(st, StatusCode::OK);
@@ -290,10 +352,16 @@ async fn post_export_view_order_dedup_and_validation() {
     // reversed order + duplicate id → dedup, request order kept.
     let (st, hd, body) = post_export(&f, r#"{"entry_ids":[900002,900001,900002]}"#).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(hd["content-disposition"], "attachment; filename=scrybox_view_internal.csv");
+    assert_eq!(
+        hd["content-disposition"],
+        "attachment; filename=scrybox_view_internal.csv"
+    );
     let text = String::from_utf8_lossy(&body);
     let lines: Vec<&str> = text.split('\n').collect();
-    assert!(lines[1].starts_with("\"mtg-aaa2\""), "reversed order: {text}");
+    assert!(
+        lines[1].starts_with("\"mtg-aaa2\""),
+        "reversed order: {text}"
+    );
     assert!(lines[2].starts_with("\"mtg-aaa1\""));
     assert_eq!(lines.len(), 3);
 
@@ -305,7 +373,10 @@ async fn post_export_view_order_dedup_and_validation() {
     // non-array → 400 non-empty array
     let (st, _, body) = post_export(&f, r"{}").await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&body)["error"], json!("entry_ids must be a non-empty array"));
+    assert_eq!(
+        json_body(&body)["error"],
+        json!("entry_ids must be a non-empty array")
+    );
     // Node FILTERS non-integers (map Number, filter isInteger): null→0 and
     // true→1 SURVIVE (no rows match → empty CSV), {} drops. 400 only when
     // the filtered list is EMPTY.
@@ -314,14 +385,23 @@ async fn post_export_view_order_dedup_and_validation() {
     assert!(body.is_empty(), "rows [] → res.send(''): {body:?}");
     let (st2, _, body2) = post_export(&f, r#"{"entry_ids":["a",{}]}"#).await;
     assert_eq!(st2, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&body2)["error"], json!("entry_ids must be integers"));
+    assert_eq!(
+        json_body(&body2)["error"],
+        json!("entry_ids must be integers")
+    );
 
     // format:json branch keyed by body.format; ecosystem String() coercion.
-    let (st, hd, body) =
-        post_export(&f, r#"{"entry_ids":[900001],"format":"JSON","ecosystem":5}"#).await;
+    let (st, hd, body) = post_export(
+        &f,
+        r#"{"entry_ids":[900001],"format":"JSON","ecosystem":5}"#,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["content-type"], "application/json; charset=utf-8");
-    assert_eq!(hd["content-disposition"], "attachment; filename=scrybox_view_5.json");
+    assert_eq!(
+        hd["content-disposition"],
+        "attachment; filename=scrybox_view_5.json"
+    );
     assert_eq!(json_body(&body).as_array().unwrap().len(), 1);
 }
 
@@ -357,10 +437,12 @@ async fn import_validation_rejections() {
     assert_eq!(json_body(&body)["error"], json!("Invalid data payload"));
 
     // csv with one line → empty
-    let (st, _, body) =
-        post_import(&f, r#"{"format":"tcgplayer","data":"Card Name\n"}"#).await;
+    let (st, _, body) = post_import(&f, r#"{"format":"tcgplayer","data":"Card Name\n"}"#).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&body)["error"], json!("CSV file is empty or missing headers"));
+    assert_eq!(
+        json_body(&body)["error"],
+        json!("CSV file is empty or missing headers")
+    );
 
     // csv: rows go through the strategy ONCE, then the Scryfall gate —
     // unrecognized names all rejected, verbatim reason.
@@ -390,14 +472,23 @@ async fn import_validation_rejections() {
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     let v = json_body(&body);
     assert_eq!(v["error"], json!("Import failed"));
-    assert_eq!(v["message"], json!("Cannot read properties of null (reading 'game')"));
+    assert_eq!(
+        v["message"],
+        json!("Cannot read properties of null (reading 'game')")
+    );
 
     // format null / non-string → pinned toLowerCase throws.
     let (st, _, body) = post_import(&f, r#"{"format":null,"data":"a,b\nc,d"}"#).await;
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(json_body(&body)["message"], json!("Cannot read properties of null (reading 'toLowerCase')"));
+    assert_eq!(
+        json_body(&body)["message"],
+        json!("Cannot read properties of null (reading 'toLowerCase')")
+    );
     let (_, _, body) = post_import(&f, r#"{"format":5,"data":"a,b\nc,d"}"#).await;
-    assert_eq!(json_body(&body)["message"], json!("format.toLowerCase is not a function"));
+    assert_eq!(
+        json_body(&body)["message"],
+        json!("format.toLowerCase is not a function")
+    );
 
     // json mode with a STRING data that fails JSON.parse → forwarded (V8
     // parse-error text is unreproducible).
@@ -416,16 +507,26 @@ async fn import_rejects_bad_game_and_printing_shapes() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let v = json_body(&body);
-    assert_eq!(v["error"], json!("Import rejected: 3 of 3 row(s) are not valid MTG printings. No rows were imported."));
+    assert_eq!(
+        v["error"],
+        json!("Import rejected: 3 of 3 row(s) are not valid MTG printings. No rows were imported.")
+    );
     assert_eq!(
         v["rejected"][0]["reason"],
         json!("game 'Pokemon' is not supported (this install is MTG-only)")
     );
-    assert_eq!(v["rejected"][1]["reason"], json!("printing 'Foil-ish' is not supported"));
-    assert_eq!(v["rejected"][2]["reason"], json!("printing 'null' is not supported"));
+    assert_eq!(
+        v["rejected"][1]["reason"],
+        json!("printing 'Foil-ish' is not supported")
+    );
+    assert_eq!(
+        v["rejected"][2]["reason"],
+        json!("printing 'null' is not supported")
+    );
 
     // no identifier at all (name '' + no id/set/number) → identifier gate.
-    let (st, _, body) = post_import(&f, r#"{"format":"json","data":[{"game":null,"name":""}]}"#).await;
+    let (st, _, body) =
+        post_import(&f, r#"{"format":"json","data":[{"game":null,"name":""}]}"#).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         json_body(&body)["rejected"][0]["reason"],
@@ -464,11 +565,16 @@ async fn import_success_cache_hit_writes_and_replies() {
     assert_eq!((q, c.as_str(), pp), (3, "Lightly Played", 0.5));
     assert!(!added.is_empty(), "CURRENT_TIMESTAMP must be set");
     // no Scryfall traffic for cache hits
-    assert!(f.scry.hits_for("POST /cards/collection").is_empty(), "cache hits must not hit Scryfall");
+    assert!(
+        f.scry.hits_for("POST /cards/collection").is_empty(),
+        "cache hits must not hit Scryfall"
+    );
     // the cached card_cache row is used VERBATIM — never rewritten by
     // cacheCards (Node only caches bulk-resolved matches).
     let name: String = conn
-        .query_row("SELECT name FROM card_cache WHERE id='mtg-aaa1'", [], |r| r.get(0))
+        .query_row("SELECT name FROM card_cache WHERE id='mtg-aaa1'", [], |r| {
+            r.get(0)
+        })
         .unwrap();
     assert_eq!(name, "Test Card");
 }
@@ -486,15 +592,27 @@ async fn import_success_uncached_goes_through_shared_bulk_resolver() {
     // one bulk call per uncached row, sn: key from set_code/number
     let hits = f.scry.hits_for("POST /cards/collection");
     assert_eq!(hits.len(), 1);
-    assert!(hits[0].1.contains("\"set\":\"10e\"") && hits[0].1.contains("\"collector_number\":\"5\""), "{}", hits[0].1);
+    assert!(
+        hits[0].1.contains("\"set\":\"10e\"") && hits[0].1.contains("\"collector_number\":\"5\""),
+        "{}",
+        hits[0].1
+    );
     // cacheCards wrote the normalized card (mtg- prefixed) + the entry row.
     let conn = Connection::open(&f.db_path).unwrap();
     let n: i64 = conn
-        .query_row("SELECT COUNT(*) FROM card_cache WHERE id='mtg-bbb-1'", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM card_cache WHERE id='mtg-bbb-1'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(n, 1);
     let n: i64 = conn
-        .query_row("SELECT COUNT(*) FROM collection WHERE card_id='mtg-bbb-1' AND user_id=2", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM collection WHERE card_id='mtg-bbb-1' AND user_id=2",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(n, 1);
 }
@@ -504,7 +622,11 @@ async fn import_rejects_unrecognized_and_non_mtg_cached() {
     let f = fixture(&["export"]).await;
     // unrecognized (empty collection response)
     *f.scry.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": 1})];
-    let (st, _, body) = post_import(&f, r#"{"format":"json","data":[{"game":"mtg","name":"Nope Card"}]}"#).await;
+    let (st, _, body) = post_import(
+        &f,
+        r#"{"format":"json","data":[{"game":"mtg","name":"Nope Card"}]}"#,
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         json_body(&body)["rejected"][0]["reason"],
@@ -512,7 +634,11 @@ async fn import_rejects_unrecognized_and_non_mtg_cached() {
     );
 
     // cached row whose id is not mtg- prefixed
-    let (st, _, body) = post_import(&f, r#"{"format":"json","data":[{"game":"mtg","name":"X","card_id":"not-mtg"}]}"#).await;
+    let (st, _, body) = post_import(
+        &f,
+        r#"{"format":"json","data":[{"game":"mtg","name":"X","card_id":"not-mtg"}]}"#,
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         json_body(&body)["rejected"][0]["reason"],
@@ -521,16 +647,24 @@ async fn import_rejects_unrecognized_and_non_mtg_cached() {
 
     // 'Foil' is NOT on the allowed list (['Normal','Holofoil'] only) →
     // gate rejection, not a CHECK violation — nothing reaches the DB.
-    let (st, _, body) = post_import(&f, r#"{"format":"json","data":[{"game":"mtg","name":"Foil Card","printing":"Foil"}]}"#).await;
+    let (st, _, body) = post_import(
+        &f,
+        r#"{"format":"json","data":[{"game":"mtg","name":"Foil Card","printing":"Foil"}]}"#,
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(
         json_body(&body)["rejected"][0]["reason"],
         json!("printing 'Foil' is not supported")
     );
     let conn = Connection::open(&f.db_path).unwrap();
-    let n: i64 =
-        conn.query_row("SELECT COUNT(*) FROM collection WHERE card_id='mtg-ccc-1'", [], |r| r.get(0))
-            .unwrap();
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM collection WHERE card_id='mtg-ccc-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(n, 0, "rejected rows never reach the DB");
 }
 
@@ -539,7 +673,11 @@ async fn import_bulk_client_error_forwards_whole_request() {
     let f = fixture(&["export"]).await;
     *f.scry.statuses.lock().unwrap() =
         std::collections::HashMap::from([("POST /cards/collection".to_string(), vec![500u16])]);
-    let (st, hd, _) = post_import(&f, r#"{"format":"json","data":[{"game":"mtg","name":"Retry Card"}]}"#).await;
+    let (st, hd, _) = post_import(
+        &f,
+        r#"{"format":"json","data":[{"game":"mtg","name":"Retry Card"}]}"#,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["x-node"], "1");
 }
@@ -550,8 +688,7 @@ async fn off_switch_proxies_everything() {
     let (st, hd, _) = request(&f.router, "GET", "/api/export", &MEMBER, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["x-node"], "1");
-    let (st, hd, _) =
-        request(&f.router, "POST", "/api/import", &MEMBER_JSON, Some("{}")).await;
+    let (st, hd, _) = request(&f.router, "POST", "/api/import", &MEMBER_JSON, Some("{}")).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["x-node"], "1");
 }

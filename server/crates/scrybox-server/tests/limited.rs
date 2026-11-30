@@ -23,17 +23,22 @@ use serde_json::{json, Value};
 use scrybox_server::{auth_support::uuid_v4, AppState, Config};
 
 #[path = "./auth_common.rs"]
-#[expect(dead_code, reason = "shared #[path] helper module; this test binary uses only a subset of its helpers")]
+#[expect(
+    dead_code,
+    reason = "shared #[path] helper module; this test binary uses only a subset of its helpers"
+)]
 mod auth_common;
-use auth_common::{TestRequest, bearer, json_ct, merge, request};
+use auth_common::{bearer, json_ct, merge, request, TestRequest};
 
 #[path = "mock_scryfall.rs"]
 mod mock_scryfall;
 use mock_scryfall::{spawn_mock, MockState};
 
 const TOK: &str = concat!("tok-", "lim-member-1");
-const KEY: &str =
-    concat!("bnd_", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+const KEY: &str = concat!(
+    "bnd_",
+    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+);
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -44,7 +49,10 @@ async fn spawn_fake_node() -> SocketAddr {
         let (parts, body) = req.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
         (
             StatusCode::OK,
             out,
@@ -88,7 +96,10 @@ async fn build() -> Fix {
     // Face the scripted mock; gap scale ~0 keeps the limiter inert in-suite.
     st.scry = Arc::new(mock_scryfall::scry_for(mock_addr, 0.001));
     let pool = st.db.clone().unwrap();
-    pool.get().unwrap().execute_batch(auth_common::schema_fixture()).unwrap();
+    pool.get()
+        .unwrap()
+        .execute_batch(auth_common::schema_fixture())
+        .unwrap();
     pool.get()
         .unwrap()
         .execute_batch(
@@ -98,7 +109,10 @@ async fn build() -> Fix {
              VALUES ('tok-lim-member-1',1,'2030-01-01 00:00:00');",
         )
         .unwrap();
-    Fix { router: scrybox_server::app(st), mock }
+    Fix {
+        router: scrybox_server::app(st),
+        mock,
+    }
 }
 
 fn auth() -> Vec<(&'static str, String)> {
@@ -106,7 +120,17 @@ fn auth() -> Vec<(&'static str, String)> {
 }
 
 async fn post_json(fix: &Fix, body: &str) -> (StatusCode, HeaderMap, String) {
-    request(&fix.router, TestRequest { peer: peer_n(11), method: "POST", uri: "/api/limited/analyze", headers: &merge(&auth(), &json_ct()), body: Some(body.to_string()) }).await
+    request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(11),
+            method: "POST",
+            uri: "/api/limited/analyze",
+            headers: &merge(&auth(), &json_ct()),
+            body: Some(body.to_string()),
+        },
+    )
+    .await
 }
 
 /// The raw decklist text the JSON `list` field carries: one
@@ -121,7 +145,10 @@ fn decklist_text<I: IntoIterator<Item = String>>(lines: I) -> String {
 }
 
 fn peer_n(n: u64) -> SocketAddr {
-    SocketAddr::from((std::net::Ipv4Addr::new(10, 198, (n / 250) as u8, (n % 250) as u8 + 1), 45000))
+    SocketAddr::from((
+        std::net::Ipv4Addr::new(10, 198, (n / 250) as u8, (n % 250) as u8 + 1),
+        45000,
+    ))
 }
 
 fn land(name: &str, type_line: &str, oracle: &str, produced: &[&str]) -> Value {
@@ -176,7 +203,9 @@ fn parse_set_code_and_foil_strip() {
 #[test]
 fn parse_comments_headers_and_sections() {
     use scrybox_server::limited::parse_decklist;
-    let e = parse_decklist("// comment\n# also comment\ndeck\nMainboard:\n1 Island\n\nSideboard\n1 Sol Ring");
+    let e = parse_decklist(
+        "// comment\n# also comment\ndeck\nMainboard:\n1 Island\n\nSideboard\n1 Sol Ring",
+    );
     assert_eq!(e.len(), 1);
     assert_eq!(e[0].name, "Island");
     // Section keyword must stand as a word: "Commander's Palace" (leading
@@ -213,7 +242,10 @@ fn parse_crlf_and_untouched_lone_cr() {
 fn cost_pips_symbols() {
     use scrybox_server::limited::cost_pips;
     let p = cost_pips("{1}{B}");
-    assert_eq!((p[0], p[1], p[2], p[3], p[4], p[5]), (0.0, 0.0, 1.0, 0.0, 0.0, 0.0));
+    assert_eq!(
+        (p[0], p[1], p[2], p[3], p[4], p[5]),
+        (0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+    );
     let p = cost_pips("{W/U}{W/U}"); // hybrid: half to each, twice
     assert_eq!((p[0], p[1]), (1.0, 1.0));
     let p = cost_pips("{B/P}"); // Phyrexian: whole to its color
@@ -240,8 +272,14 @@ fn card_slice(cards: &[(i64, Value)]) -> Value {
 #[test]
 fn analyze_basics_and_lands() {
     let out = card_slice(&[
-        (4, json!({"name": "Island", "type_line": "Basic Land — Island"})),
-        (1, json!({"name": "Snow-Covered Plains", "type_line": "Basic Land — Plains"})),
+        (
+            4,
+            json!({"name": "Island", "type_line": "Basic Land — Island"}),
+        ),
+        (
+            1,
+            json!({"name": "Snow-Covered Plains", "type_line": "Basic Land — Plains"}),
+        ),
         (
             2,
             land(
@@ -264,7 +302,16 @@ fn analyze_basics_and_lands() {
     let keys: Vec<&String> = out.as_object().unwrap().keys().collect();
     assert_eq!(
         keys,
-        vec!["pips", "colorCards", "basics", "lands", "spells", "landCount", "basicCount", "deckSize"]
+        vec![
+            "pips",
+            "colorCards",
+            "basics",
+            "lands",
+            "spells",
+            "landCount",
+            "basicCount",
+            "deckSize"
+        ]
     );
 }
 
@@ -272,9 +319,15 @@ fn analyze_basics_and_lands() {
 fn analyze_spell_pips_and_colorcards() {
     // Two copies of a {W/U}{W/U} spell: 1.0 pip per color per card → 2/2,
     // and colorCards counts CARDS needing the color (2 each).
-    let out = card_slice(&[(2, json!({"name": "Spell", "type_line": "Creature", "mana_cost": "{W/U}{W/U}"}))]);
+    let out = card_slice(&[(
+        2,
+        json!({"name": "Spell", "type_line": "Creature", "mana_cost": "{W/U}{W/U}"}),
+    )]);
     assert_eq!(out["pips"], json!({"W":2,"U":2,"B":0,"R":0,"G":0,"C":0}));
-    assert_eq!(out["colorCards"], json!({"W":2,"U":2,"B":0,"R":0,"G":0,"C":0}));
+    assert_eq!(
+        out["colorCards"],
+        json!({"W":2,"U":2,"B":0,"R":0,"G":0,"C":0})
+    );
     assert_eq!(out["spells"], json!(2));
     // Front face only: card_faces[0] carries the counted cost/type.
     let out = card_slice(&[(
@@ -312,16 +365,43 @@ fn analyze_land_flags() {
     // "unless" cancels the tapped credit; fetch lands get no fixing credit;
     // "enters tapped" (without "the battlefield") still counts.
     let out = card_slice(&[
-        (1, land("Karakas", "Legendary Land", "Tap: ... unless you control a Legend", &[])),
-        (1, land("Flooded Strand", "Land", "Sacrifice Flooded Strand: Search your library for a Plains or Island card", &["W", "U"])),
-        (1, land("Ghost Quarter", "Land", "Ghost Quarter enters tapped.", &["W"])),
+        (
+            1,
+            land(
+                "Karakas",
+                "Legendary Land",
+                "Tap: ... unless you control a Legend",
+                &[],
+            ),
+        ),
+        (
+            1,
+            land(
+                "Flooded Strand",
+                "Land",
+                "Sacrifice Flooded Strand: Search your library for a Plains or Island card",
+                &["W", "U"],
+            ),
+        ),
+        (
+            1,
+            land(
+                "Ghost Quarter",
+                "Land",
+                "Ghost Quarter enters tapped.",
+                &["W"],
+            ),
+        ),
     ]);
     assert_eq!(out["lands"][0]["tapped"], json!(false)); // unless
     assert_eq!(out["lands"][1]["conditional"], json!(true)); // search your library
     assert_eq!(out["lands"][2]["tapped"], json!(true));
     // \bLand\b is case-sensitive ASCII word: "Legendary Land" matches, a
     // spell with "Land" inside a word does not.
-    let out = card_slice(&[(1, json!({"name": "X", "type_line": "Enchantment — Landwalk", "mana_cost": "{G}"}))]);
+    let out = card_slice(&[(
+        1,
+        json!({"name": "X", "type_line": "Enchantment — Landwalk", "mana_cost": "{G}"}),
+    )]);
     assert_eq!(out["spells"], json!(1));
 }
 
@@ -334,27 +414,65 @@ async fn malformed_json_and_oversize_answer_before_auth() {
     let fix = build().await;
     // Probe-verified: normalJson sits above authenticateToken — no token at
     // all still gets the global handler's 500 / 413.
-    let (s, _, b) = request(&fix.router, TestRequest { peer: peer_n(21), method: "POST", uri: "/api/limited/analyze", headers: &json_ct(), body: Some("notjson".into()) })
+    let (s, _, b) = request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(21),
+            method: "POST",
+            uri: "/api/limited/analyze",
+            headers: &json_ct(),
+            body: Some("notjson".into()),
+        },
+    )
     .await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(b, "{\"error\":\"Internal server error\"}");
     let huge = format!("{{\"list\":\"{}\"}}", "a".repeat(1024 * 1024));
-    let (s, _, b) =
-        request(&fix.router, TestRequest { peer: peer_n(22), method: "POST", uri: "/api/limited/analyze", headers: &json_ct(), body: Some(huge) })
-            .await;
+    let (s, _, b) = request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(22),
+            method: "POST",
+            uri: "/api/limited/analyze",
+            headers: &json_ct(),
+            body: Some(huge),
+        },
+    )
+    .await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(b, "{\"error\":\"Upload too large. Try exporting/importing in smaller batches.\"}");
+    assert_eq!(
+        b,
+        "{\"error\":\"Upload too large. Try exporting/importing in smaller batches.\"}"
+    );
 }
 
 #[tokio::test]
 async fn auth_gates() {
     let fix = build().await;
-    let (s, _, b) = request(&fix.router, TestRequest { peer: peer_n(31), method: "POST", uri: "/api/limited/analyze", headers: &json_ct(), body: Some("{\"list\":\"1 Island\"}".into()) })
+    let (s, _, b) = request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(31),
+            method: "POST",
+            uri: "/api/limited/analyze",
+            headers: &json_ct(),
+            body: Some("{\"list\":\"1 Island\"}".into()),
+        },
+    )
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(b, "{\"error\":\"Access denied. No token provided.\"}");
     // API keys are GET-only reads: POST + Bearer 60-char key → 403.
-    let (s, _, _) = request(&fix.router, TestRequest { peer: peer_n(32), method: "POST", uri: "/api/limited/analyze", headers: &merge(&bearer(KEY), &json_ct()), body: Some("{\"list\":\"1 Island\"}".into()) })
+    let (s, _, _) = request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(32),
+            method: "POST",
+            uri: "/api/limited/analyze",
+            headers: &merge(&bearer(KEY), &json_ct()),
+            body: Some("{\"list\":\"1 Island\"}".into()),
+        },
+    )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
@@ -371,9 +489,22 @@ async fn body_shape_gates() {
         ("array body", true, "[\"1 Island\"]"),
         ("text/plain", false, "{\"list\":\"1 Island\"}"),
     ] {
-        let headers = if ct { merge(&auth(), &json_ct()) } else { merge(&auth(), &[("content-type", "text/plain".into())]) };
-        let (s, _, b) =
-            request(&fix.router, TestRequest { peer: peer_n(41), method: "POST", uri: "/api/limited/analyze", headers: &headers, body: Some(body.into()) }).await;
+        let headers = if ct {
+            merge(&auth(), &json_ct())
+        } else {
+            merge(&auth(), &[("content-type", "text/plain".into())])
+        };
+        let (s, _, b) = request(
+            &fix.router,
+            TestRequest {
+                peer: peer_n(41),
+                method: "POST",
+                uri: "/api/limited/analyze",
+                headers: &headers,
+                body: Some(body.into()),
+            },
+        )
+        .await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{label}");
         assert_eq!(b, "{\"error\":\"No cards found in the list\"}", "{label}");
     }
@@ -394,7 +525,10 @@ async fn distinct_cap_and_batching() {
     let (s, _, b) = post_json(&fix, &format!("{{\"list\":{list:?}}}")).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(b, "{\"error\":\"Too many distinct cards (max 120)\"}");
-    assert!(fix.mock.hits_for("POST /cards/collection").is_empty(), "cap check must fire before any Scryfall call");
+    assert!(
+        fix.mock.hits_for("POST /cards/collection").is_empty(),
+        "cap check must fire before any Scryfall call"
+    );
     // 120 distinct → two 75-sized batches, identifiers = first-seen names.
     let list = decklist_text((0..120).map(|i| format!("1 fake card {i}\nFake Card {i}")));
     let (s, _, _) = post_json(&fix, &format!("{{\"list\":{list:?}}}")).await;
@@ -429,11 +563,20 @@ async fn analyze_ok_end_to_end() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h[axum::http::header::CONTENT_TYPE], "application/json; charset=utf-8");
-    assert!(h[axum::http::header::ETAG].to_str().unwrap().starts_with("W/\""));
+    assert_eq!(
+        h[axum::http::header::CONTENT_TYPE],
+        "application/json; charset=utf-8"
+    );
+    assert!(h[axum::http::header::ETAG]
+        .to_str()
+        .unwrap()
+        .starts_with("W/\""));
     let v: Value = serde_json::from_str(&b).unwrap();
     assert_eq!(v["pips"], json!({"W":0,"U":1,"B":2,"R":1,"G":0,"C":0}));
-    assert_eq!(v["colorCards"], json!({"W":0,"U":1,"B":2,"R":1,"G":0,"C":0}));
+    assert_eq!(
+        v["colorCards"],
+        json!({"W":0,"U":1,"B":2,"R":1,"G":0,"C":0})
+    );
     assert_eq!(v["basics"], json!({"W":0,"U":4,"B":0,"R":0,"G":0,"C":0}));
     assert_eq!(v["lands"][0]["produces"], json!(["B", "W"]));
     assert_eq!(v["spells"], json!(3)); // 2 Doom Blade + Fire (front of Fire // Ice)
@@ -445,7 +588,17 @@ async fn analyze_ok_end_to_end() {
     let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
     assert_eq!(
         keys,
-        vec!["pips", "colorCards", "basics", "lands", "spells", "landCount", "basicCount", "deckSize", "notFound"]
+        vec![
+            "pips",
+            "colorCards",
+            "basics",
+            "lands",
+            "spells",
+            "landCount",
+            "basicCount",
+            "deckSize",
+            "notFound"
+        ]
     );
 }
 
@@ -460,7 +613,10 @@ async fn scryfall_failure_and_retry_ladder() {
         .insert("POST /cards/collection".to_string(), vec![500]);
     let (s, _, b) = post_json(&fix, "{\"list\":\"1 Island\"}").await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
-    assert_eq!(b, "{\"error\":\"Card lookup failed. Try again in a moment.\"}");
+    assert_eq!(
+        b,
+        "{\"error\":\"Card lookup failed. Try again in a moment.\"}"
+    );
 
     // 429 re-queues then succeeds (scryPostRetried, 4 attempts). Retry-After
     // 0 keeps the shared cooldown instant (a bare 429 would arm 60 s,
@@ -472,8 +628,9 @@ async fn scryfall_failure_and_retry_ladder() {
         .lock()
         .unwrap()
         .insert("POST /cards/collection".to_string(), vec![429, 429, 200]);
-    *fix.mock.collection_batches.lock().unwrap() =
-        vec![json!({"data": [{"name":"Island","type_line":"Basic Land — Island"}], "not_found": []})];
+    *fix.mock.collection_batches.lock().unwrap() = vec![
+        json!({"data": [{"name":"Island","type_line":"Basic Land — Island"}], "not_found": []}),
+    ];
     let (s, _, _) = post_json(&fix, "{\"list\":\"1 Island\"}").await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(fix.mock.hits_for("POST /cards/collection").len(), 3);
@@ -495,8 +652,17 @@ async fn not_found_without_name_key_becomes_null() {
 #[tokio::test]
 async fn get_rides_the_proxy() {
     let fix = build().await;
-    let (s, h, b) = request(&fix.router, TestRequest { peer: peer_n(51), method: "GET", uri: "/api/limited/analyze", headers: &auth(), body: None })
-        .await;
+    let (s, h, b) = request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(51),
+            method: "GET",
+            uri: "/api/limited/analyze",
+            headers: &auth(),
+            body: None,
+        },
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h["x-node"], "1");
     assert!(b.contains("\"GET\""));

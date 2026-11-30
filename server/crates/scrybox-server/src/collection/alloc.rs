@@ -10,7 +10,10 @@ fn card_key(alias: &str) -> String {
 
 /// Step 1 of `checkedOutAllocation`: the per-card requirement totals of the
 /// user's checked-out decks (basic lands excluded).
-fn query_required_quantities(conn: &rusqlite::Connection, user_id: i64) -> rusqlite::Result<Vec<(String, f64)>> {
+fn query_required_quantities(
+    conn: &rusqlite::Connection,
+    user_id: i64,
+) -> rusqlite::Result<Vec<(String, f64)>> {
     let key = card_key("needed_cc");
     let required_sql = format!(
         "
@@ -27,7 +30,10 @@ fn query_required_quantities(conn: &rusqlite::Connection, user_id: i64) -> rusql
     );
     let mut stmt = conn.prepare_cached(&required_sql)?;
     let rows = stmt.query_map([user_id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Option<f64>>(1)?.unwrap_or(0.0)))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<f64>>(1)?.unwrap_or(0.0),
+        ))
     })?;
     rows.collect()
 }
@@ -59,7 +65,11 @@ fn accumulate_allocation(
     );
     let mut stmt = conn.prepare_cached(&entries_sql)?;
     let rows = stmt.query_map(rusqlite::params![user_id, keys_json], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, Option<f64>>(1)?.unwrap_or(0.0), r.get::<_, String>(2)?))
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, Option<f64>>(1)?.unwrap_or(0.0),
+            r.get::<_, String>(2)?,
+        ))
     })?;
     let mut alloc = HashMap::new();
     for row in rows {
@@ -80,7 +90,10 @@ fn accumulate_allocation(
 
 /// `checkedOutAllocation` from `utils/collectionHelpers.js` (SQL expanded
 /// from `sqlCardKey`/`sqlIsBasicLand` verbatim).
-pub(crate) fn checked_out_allocation(conn: &rusqlite::Connection, user_id: i64) -> rusqlite::Result<HashMap<i64, f64>> {
+pub(crate) fn checked_out_allocation(
+    conn: &rusqlite::Connection,
+    user_id: i64,
+) -> rusqlite::Result<HashMap<i64, f64>> {
     let required = query_required_quantities(conn, user_id)?;
     if required.is_empty() {
         return Ok(HashMap::new());
@@ -89,4 +102,3 @@ pub(crate) fn checked_out_allocation(conn: &rusqlite::Connection, user_id: i64) 
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     accumulate_allocation(conn, user_id, &keys_json, required.into_iter().collect())
 }
-

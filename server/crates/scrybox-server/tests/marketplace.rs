@@ -14,7 +14,10 @@
 //! it), and the proxy fallback for everything unregistered (never 405).
 //! The `ManaPool` leg is exercised through an injected stub client, exactly
 //! like the Node unit tests inject `httpGet`.
-#![expect(clippy::panic, reason = "integration test crate: panic! is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)")]
+#![expect(
+    clippy::panic,
+    reason = "integration test crate: panic! is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -26,20 +29,26 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 
 use scrybox_server::marketplace::{
-    self, mask_email, mask_secret, map_condition, order_lines, MpHttp, MpResponse,
+    self, map_condition, mask_email, mask_secret, order_lines, MpHttp, MpResponse,
 };
 use scrybox_server::{AppState, Config};
 use serde_json::{json, Value};
 
 #[path = "./auth_common.rs"]
-#[expect(dead_code, reason = "shared #[path] helper module; this test binary uses only a subset of its helpers")]
+#[expect(
+    dead_code,
+    reason = "shared #[path] helper module; this test binary uses only a subset of its helpers"
+)]
 mod auth_common;
-use auth_common::{TestRequest, bearer, json_ct, merge, peer, request};
+use auth_common::{bearer, json_ct, merge, peer, request, TestRequest};
 
 // concat! on purpose — survives the transcript redactor (see admin_users).
 const MEMBER_TOK: &str = concat!("tok-", "mp-member-1");
 const OTHER_TOK: &str = concat!("tok-", "mp-other-1");
-const KEY: &str = concat!("bnd_", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee");
+const KEY: &str = concat!(
+    "bnd_",
+    "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+);
 const STUB_BASE: &str = "http://stub.invalid/api/v1";
 
 fn stub_base_once() {
@@ -93,13 +102,19 @@ pub struct StubHttp {
 
 impl StubHttp {
     fn new(responses: Vec<(u16, Value)>) -> Arc<Self> {
-        Arc::new(Self { script: Mutex::new(responses.into()), log: Mutex::new(Vec::new()) })
+        Arc::new(Self {
+            script: Mutex::new(responses.into()),
+            log: Mutex::new(Vec::new()),
+        })
     }
     fn urls(&self) -> Vec<String> {
         shared(&self.log).iter().map(|(u, _)| u.clone()).collect()
     }
     fn last_headers(&self) -> HeaderPairs {
-        shared(&self.log).last().map(|(_, h)| h.clone()).unwrap_or_default()
+        shared(&self.log)
+            .last()
+            .map(|(_, h)| h.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -148,16 +163,19 @@ fn seed_mp_users(pool: &scrybox_server::db::DbPool) {
 
 fn build(stub: Arc<StubHttp>) -> Fix {
     stub_base_once();
-    let dir = std::env::temp_dir().join(format!("scrybox-mp-it-{}", scrybox_server::auth_support::uuid_v4()));
+    let dir = std::env::temp_dir().join(format!(
+        "scrybox-mp-it-{}",
+        scrybox_server::auth_support::uuid_v4()
+    ));
     fixture(std::fs::create_dir_all(&dir));
     fixture(std::fs::write(dir.join("bindarr.db"), []));
     let cfg = Config {
         bind: fixture("127.0.0.1:0".parse()),
         node_upstream: "http://127.0.0.1:1".to_string(),
         static_dir: None, // matches restart-rust.sh (SCRYBOX_STATIC_DIR empty):
-                          // the fallback is then proxy(), like the live box.
-                          // (ServeDir-as-fallback answers unregistered POSTs
-                          // with 405 — a lane-B static-mount nuance.)
+        // the fallback is then proxy(), like the live box.
+        // (ServeDir-as-fallback answers unregistered POSTs
+        // with 405 — a lane-B static-mount nuance.)
         rust_routes: ["marketplace".to_string()].into_iter().collect(),
         db_path: Some(dir.join("bindarr.db")),
         sidecar_url: None,
@@ -167,7 +185,10 @@ fn build(stub: Arc<StubHttp>) -> Fix {
     let pool = given(st.db.clone());
     fixture(fixture(pool.get()).execute_batch(auth_common::schema_fixture()));
     seed_mp_users(&pool);
-    Fix { router: scrybox_server::app(st), pool }
+    Fix {
+        router: scrybox_server::app(st),
+        pool,
+    }
 }
 
 async fn rq(
@@ -177,7 +198,17 @@ async fn rq(
     headers: &[(&'static str, String)],
     body: Option<&str>,
 ) -> (axum::http::StatusCode, String) {
-    let (st, _h, b) = request(&f.router, TestRequest { peer: peer(), method, uri, headers, body: body.map(str::to_string) }).await;
+    let (st, _h, b) = request(
+        &f.router,
+        TestRequest {
+            peer: peer(),
+            method,
+            uri,
+            headers,
+            body: body.map(str::to_string),
+        },
+    )
+    .await;
     (st, b)
 }
 
@@ -217,7 +248,14 @@ fn detail_body() -> Value {
 #[tokio::test]
 async fn accounts_get_masked_byte_exact() {
     let f = build(StubHttp::new(vec![]));
-    let (st, body) = rq(&f, "GET", "/api/marketplace/accounts", &bearer(MEMBER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/accounts",
+        &bearer(MEMBER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(st, 200);
     assert_eq!(
         body,
@@ -234,7 +272,14 @@ async fn accounts_get_masked_byte_exact() {
 #[tokio::test]
 async fn accounts_get_unconfigured_and_gates() {
     let f = build(StubHttp::new(vec![]));
-    let (st, body) = rq(&f, "GET", "/api/marketplace/accounts", &bearer(OTHER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/accounts",
+        &bearer(OTHER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(st, 200);
     assert_eq!(
         body,
@@ -245,10 +290,23 @@ async fn accounts_get_unconfigured_and_gates() {
     );
     let (st, body) = rq(&f, "GET", "/api/marketplace/accounts", &[], None).await;
     assert_eq!(st, 401);
-    assert_eq!(body, json!({ "error": "Access denied. No token provided." }).to_string());
-    let (st, body) = rq(&f, "GET", "/api/marketplace/accounts", &bearer("bogus"), None).await;
+    assert_eq!(
+        body,
+        json!({ "error": "Access denied. No token provided." }).to_string()
+    );
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/accounts",
+        &bearer("bogus"),
+        None,
+    )
+    .await;
     assert_eq!(st, 401);
-    assert_eq!(body, json!({ "error": "Invalid or expired session token." }).to_string());
+    assert_eq!(
+        body,
+        json!({ "error": "Invalid or expired session token." }).to_string()
+    );
     // API keys pass on GET (no admin gate on this router).
     let (st, _b) = rq(&f, "GET", "/api/marketplace/accounts", &bearer(KEY), None).await;
     assert_eq!(st, 200);
@@ -267,10 +325,23 @@ async fn put_body_parser_precedes_auth() {
     )
     .await;
     assert_eq!(st, 500);
-    assert_eq!(body, json!({ "error": "Internal server error" }).to_string());
+    assert_eq!(
+        body,
+        json!({ "error": "Internal server error" }).to_string()
+    );
     // Oversize: 413 before auth.
-    let big = format!("{{\"manapool\":{{\"token\":\"{}\"}}}}", "x".repeat(2 * 1024 * 1024));
-    let (st, body) = rq(&f, "PUT", "/api/marketplace/accounts", &json_ct(), Some(&big)).await;
+    let big = format!(
+        "{{\"manapool\":{{\"token\":\"{}\"}}}}",
+        "x".repeat(2 * 1024 * 1024)
+    );
+    let (st, body) = rq(
+        &f,
+        "PUT",
+        "/api/marketplace/accounts",
+        &json_ct(),
+        Some(&big),
+    )
+    .await;
     assert_eq!(st, 413);
     assert!(body.contains("too large"));
 }
@@ -293,9 +364,14 @@ async fn put_api_key_readonly_and_nothing_to_save() {
             .to_string()
     );
     // Key absent → 400 before the row load (works for a real user anyway).
-    let (st, body) =
-        rq(&f, "PUT", "/api/marketplace/accounts", &merge(&bearer(MEMBER_TOK), &json_ct()), Some("{}"))
-            .await;
+    let (st, body) = rq(
+        &f,
+        "PUT",
+        "/api/marketplace/accounts",
+        &merge(&bearer(MEMBER_TOK), &json_ct()),
+        Some("{}"),
+    )
+    .await;
     assert_eq!(st, 400);
     assert_eq!(body, json!({ "error": "Nothing to save" }).to_string());
     // Explicit null is NOT undefined: it runs the clear arm.
@@ -338,7 +414,10 @@ async fn put_validation_order_and_enabled_only() {
     )
     .await;
     assert_eq!(st, 400);
-    assert_eq!(body, json!({ "error": "ManaPool email is not valid" }).to_string());
+    assert_eq!(
+        body,
+        json!({ "error": "ManaPool email is not valid" }).to_string()
+    );
     // Missing token.
     let (st, body) = rq(
         &f,
@@ -349,7 +428,10 @@ async fn put_validation_order_and_enabled_only() {
     )
     .await;
     assert_eq!(st, 400);
-    assert_eq!(body, json!({ "error": "A ManaPool access token is required" }).to_string());
+    assert_eq!(
+        body,
+        json!({ "error": "A ManaPool access token is required" }).to_string()
+    );
     // Enabled-only: row already configured → keep credential + savedAt.
     let (st, body) = rq(
         &f,
@@ -363,20 +445,28 @@ async fn put_validation_order_and_enabled_only() {
     let v: Value = fixture(serde_json::from_str(&body));
     assert_eq!(v["accounts"]["manapool"]["enabled"], json!(false));
     assert_eq!(v["accounts"]["manapool"]["configured"], json!(true));
-    assert_eq!(v["accounts"]["manapool"]["savedAt"], json!("2026-01-02T03:04:05.000Z"));
+    assert_eq!(
+        v["accounts"]["manapool"]["savedAt"],
+        json!("2026-01-02T03:04:05.000Z")
+    );
     // Save a fresh credential: persisted + reloaded, savedAt stamped.
     let (st, body) = rq(
         &f,
         "PUT",
         "/api/marketplace/accounts",
         &merge(&bearer(MEMBER_TOK), &json_ct()),
-        Some("{\"manapool\":{\"email\":\" new@ex.com \",\"token\":\"tok123456\",\"enabled\":false}}"),
+        Some(
+            "{\"manapool\":{\"email\":\" new@ex.com \",\"token\":\"tok123456\",\"enabled\":false}}",
+        ),
     )
     .await;
     assert_eq!(st, 200);
     let v: Value = fixture(serde_json::from_str(&body));
     assert_eq!(v["ok"], json!(true));
-    assert_eq!(v["accounts"]["manapool"]["email"], json!("ne\u{2022}\u{2022}@ex.com"));
+    assert_eq!(
+        v["accounts"]["manapool"]["email"],
+        json!("ne\u{2022}\u{2022}@ex.com")
+    );
     let (email, token, enabled, saved): (String, String, i64, String) = fixture(
         fixture(f.pool.get()).query_row(
             "SELECT manapool_email, manapool_token, manapool_enabled, manapool_saved_at FROM users WHERE id=1",
@@ -400,11 +490,19 @@ async fn dangling_session_answers_401() {
         "PRAGMA foreign_keys=OFF;
          INSERT INTO sessions (token, user_id, expires_at) VALUES ('tok-dangling-1', 99, '2030-01-01 00:00:00');",
     ));
-    let (st, body) =
-        rq(&f, "PUT", "/api/marketplace/accounts", &merge(&bearer(concat!("tok-", "dangling-1")), &json_ct()), Some("{\"manapool\":{\"clear\":true}}"))
-            .await;
+    let (st, body) = rq(
+        &f,
+        "PUT",
+        "/api/marketplace/accounts",
+        &merge(&bearer(concat!("tok-", "dangling-1")), &json_ct()),
+        Some("{\"manapool\":{\"clear\":true}}"),
+    )
+    .await;
     assert_eq!(st, 401);
-    assert_eq!(body, json!({ "error": "Invalid or expired session token." }).to_string());
+    assert_eq!(
+        body,
+        json!({ "error": "Invalid or expired session token." }).to_string()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -417,15 +515,35 @@ async fn recent_gates_order() {
     // Auth precedes the source gate.
     let (st, body) = rq(&f, "GET", "/api/marketplace/recent/bogus", &[], None).await;
     assert_eq!(st, 401);
-    assert_eq!(body, json!({ "error": "Access denied. No token provided." }).to_string());
+    assert_eq!(
+        body,
+        json!({ "error": "Access denied. No token provided." }).to_string()
+    );
     // Source gate (uppercase lowercases through).
-    let (st, body) = rq(&f, "GET", "/api/marketplace/recent/TCGPlayer", &bearer(OTHER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/recent/TCGPlayer",
+        &bearer(OTHER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(st, 400);
     assert_eq!(body, json!({ "error": "unknown source" }).to_string());
     // Creds gate.
-    let (st, body) = rq(&f, "GET", "/api/marketplace/recent/ManaPool", &bearer(OTHER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/recent/ManaPool",
+        &bearer(OTHER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(st, 400);
-    assert_eq!(body, json!({ "error": "ManaPool is not configured or is turned off" }).to_string());
+    assert_eq!(
+        body,
+        json!({ "error": "ManaPool is not configured or is turned off" }).to_string()
+    );
 }
 
 #[tokio::test]
@@ -437,12 +555,16 @@ async fn recent_sort_slice_and_upgrade() {
         row("1004", "2026-01-04", None),
         row("1005", "2026-01-02", None),
     ];
-    let stub = StubHttp::new(vec![
-        (200, list_body(rows)),
-        (200, detail_body()),
-    ]);
+    let stub = StubHttp::new(vec![(200, list_body(rows)), (200, detail_body())]);
     let f = build(Arc::clone(&stub));
-    let (st, body) = rq(&f, "GET", "/api/marketplace/recent/manapool", &bearer(MEMBER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/recent/manapool",
+        &bearer(MEMBER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(st, 200);
     let v: Value = fixture(serde_json::from_str(&body));
     assert_eq!(v["source"], json!("manapool"));
@@ -456,8 +578,21 @@ async fn recent_sort_slice_and_upgrade() {
     assert_eq!(orders[1]["number"], json!("1004"));
     assert_eq!(orders[2]["number"], json!("1003"));
     // Summary key order is the Node literal's.
-    let keys: Vec<&str> = given(orders[0].as_object()).keys().map(String::as_str).collect();
-    assert_eq!(keys, ["number", "placedAt", "status", "cardCount", "lineCount", "total_cents"]);
+    let keys: Vec<&str> = given(orders[0].as_object())
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "number",
+            "placedAt",
+            "status",
+            "cardCount",
+            "lineCount",
+            "total_cents"
+        ]
+    );
     // UUID row upgraded from the detail: 2 copies of 1 real line; the
     // booster box (sealed) and the name-less line (junk) are excluded.
     assert_eq!(orders[0]["cardCount"], json!(2));
@@ -472,8 +607,14 @@ async fn recent_sort_slice_and_upgrade() {
     assert_eq!(urls[0], format!("{STUB_BASE}/buyer/orders"));
     assert_eq!(urls[1], format!("{STUB_BASE}/buyer/orders/{UUID_A}"));
     let h = stub.last_headers();
-    assert!(h.contains(&("X-ManaPool-Email".to_string(), "player@example.com".to_string())));
-    assert!(h.contains(&("X-ManaPool-Access-Token".to_string(), "abcdefghij".to_string())));
+    assert!(h.contains(&(
+        "X-ManaPool-Email".to_string(),
+        "player@example.com".to_string()
+    )));
+    assert!(h.contains(&(
+        "X-ManaPool-Access-Token".to_string(),
+        "abcdefghij".to_string()
+    )));
 }
 
 #[tokio::test]
@@ -491,7 +632,14 @@ async fn recent_offset_pages_and_offset_parsing() {
         (200, list_body(rows)),
     ]);
     let f = build(Arc::clone(&stub));
-    let (st, body) = rq(&f, "GET", "/api/marketplace/recent/manapool?offset=3", &bearer(MEMBER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/recent/manapool?offset=3",
+        &bearer(MEMBER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(st, 200);
     let v: Value = fixture(serde_json::from_str(&body));
     assert_eq!(v["offset"], json!(3));
@@ -499,14 +647,34 @@ async fn recent_offset_pages_and_offset_parsing() {
     assert_eq!(given(v["orders"].as_array()).len(), 2);
     assert_eq!(v["orders"][0]["number"], json!("1005"));
     // Junk offsets fold to 0; negatives clamp to 0.
-    let (st, body) = rq(&f, "GET", "/api/marketplace/recent/manapool?offset=abc", &bearer(MEMBER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/recent/manapool?offset=abc",
+        &bearer(MEMBER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(
-        (st, fixture(serde_json::from_str::<Value>(&body))["offset"].clone()),
+        (
+            st,
+            fixture(serde_json::from_str::<Value>(&body))["offset"].clone()
+        ),
         (axum::http::StatusCode::OK, json!(0))
     );
-    let (st, body) = rq(&f, "GET", "/api/marketplace/recent/manapool?offset=-5", &bearer(MEMBER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/recent/manapool?offset=-5",
+        &bearer(MEMBER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(
-        (st, fixture(serde_json::from_str::<Value>(&body))["offset"].clone()),
+        (
+            st,
+            fixture(serde_json::from_str::<Value>(&body))["offset"].clone()
+        ),
         (axum::http::StatusCode::OK, json!(0))
     );
 }
@@ -516,7 +684,14 @@ async fn recent_guard_arms() {
     // 401/429 from the list are AUTH problems: no list_unavailable.
     let stub = StubHttp::new(vec![(401, json!({ "message": "nope" }))]);
     let f = build(Arc::clone(&stub));
-    let (st, body) = rq(&f, "GET", "/api/marketplace/recent/manapool", &bearer(MEMBER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/recent/manapool",
+        &bearer(MEMBER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(st, 401);
     assert_eq!(
         body,
@@ -524,16 +699,31 @@ async fn recent_guard_arms() {
     );
     let stub = StubHttp::new(vec![(429, json!({}))]);
     let f = build(Arc::clone(&stub));
-    let (st, body) = rq(&f, "GET", "/api/marketplace/recent/manapool", &bearer(MEMBER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/recent/manapool",
+        &bearer(MEMBER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(st, 429);
     assert_eq!(
         body,
-        json!({ "error": marketplace::MP_RATE_LIMIT_MESSAGE, "list_unavailable": false }).to_string()
+        json!({ "error": marketplace::MP_RATE_LIMIT_MESSAGE, "list_unavailable": false })
+            .to_string()
     );
     // Any other non-2xx: 502 + list_unavailable.
     let stub = StubHttp::new(vec![(500, json!({}))]);
     let f = build(Arc::clone(&stub));
-    let (st, body) = rq(&f, "GET", "/api/marketplace/recent/manapool", &bearer(MEMBER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/recent/manapool",
+        &bearer(MEMBER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(st, 502);
     assert_eq!(
         body,
@@ -541,9 +731,22 @@ async fn recent_guard_arms() {
             .to_string()
     );
     // A detail failure keeps the list's own counts (summary still 200).
-    let stub = StubHttp::new(vec![(200, list_body(vec![row("1002", "2026-01-05", Some(UUID_A))])), (500, json!({}))]);
+    let stub = StubHttp::new(vec![
+        (
+            200,
+            list_body(vec![row("1002", "2026-01-05", Some(UUID_A))]),
+        ),
+        (500, json!({})),
+    ]);
     let f = build(Arc::clone(&stub));
-    let (st, body) = rq(&f, "GET", "/api/marketplace/recent/manapool", &bearer(MEMBER_TOK), None).await;
+    let (st, body) = rq(
+        &f,
+        "GET",
+        "/api/marketplace/recent/manapool",
+        &bearer(MEMBER_TOK),
+        None,
+    )
+    .await;
     assert_eq!(st, 200);
     let v: Value = fixture(serde_json::from_str(&body));
     assert_eq!(v["orders"][0]["cardCount"], json!(4));
@@ -565,13 +768,29 @@ async fn unregistered_methods_and_preview_add_proxy() {
         ("DELETE", "/api/marketplace/accounts"),
         ("POST", "/api/marketplace/recent/manapool"),
     ] {
-        let (st, _b) = rq(&f, m, p, &merge(&bearer(MEMBER_TOK), &json_ct()), Some("{}")).await;
+        let (st, _b) = rq(
+            &f,
+            m,
+            p,
+            &merge(&bearer(MEMBER_TOK), &json_ct()),
+            Some("{}"),
+        )
+        .await;
         let (st2, b2) = rq(&f, m, p, &[], None).await;
-        assert_eq!(st, 502, "{m} {p} must proxy, never 404/405; got {st} / {st2} body2={b2}");
+        assert_eq!(
+            st, 502,
+            "{m} {p} must proxy, never 404/405; got {st} / {st2} body2={b2}"
+        );
     }
     // A POST without a token hits the NATIVE auth gate (401), not the proxy.
-    let (st, _b) =
-        rq(&f, "POST", "/api/marketplace/preview", &json_ct(), Some("{}")).await;
+    let (st, _b) = rq(
+        &f,
+        "POST",
+        "/api/marketplace/preview",
+        &json_ct(),
+        Some("{}"),
+    )
+    .await;
     assert_eq!(st, 401);
     let (st, _b) = rq(&f, "POST", "/api/marketplace/add", &json_ct(), Some("{}")).await;
     assert_eq!(st, 401);
@@ -584,11 +803,20 @@ async fn unregistered_methods_and_preview_add_proxy() {
 #[test]
 fn mask_ladders() {
     assert_eq!(mask_secret(Some(&json!(""))), "");
-    assert_eq!(mask_secret(Some(&json!("12345678"))), "\u{2022}\u{2022}\u{2022}\u{2022}");
-    assert_eq!(mask_secret(Some(&json!("123456789"))), "123\u{2026}6789 (9 chars)");
+    assert_eq!(
+        mask_secret(Some(&json!("12345678"))),
+        "\u{2022}\u{2022}\u{2022}\u{2022}"
+    );
+    assert_eq!(
+        mask_secret(Some(&json!("123456789"))),
+        "123\u{2026}6789 (9 chars)"
+    );
     assert_eq!(mask_email(Some(&json!(""))), "");
     assert_eq!(mask_email(Some(&json!("at.example.com"))), "a\u{2026}"); // no '@'
-    assert_eq!(mask_email(Some(&json!("ab@x.io"))), "ab\u{2022}\u{2022}@x.io");
+    assert_eq!(
+        mask_email(Some(&json!("ab@x.io"))),
+        "ab\u{2022}\u{2022}@x.io"
+    );
     assert_eq!(mask_email(Some(&json!("@x.io"))), "@\u{2026}"); // indexOf('@')=0 is falsy in JS
 }
 
@@ -619,12 +847,17 @@ async fn human_number_resolves_uuid_through_list() {
     // fetchManapoolOrder with a human number: list lookup first, detail
     // rides the row's UUID id.
     let stub = StubHttp::new(vec![
-        (200, list_body(vec![json!({ "order_number": "MP-77", "id": UUID_A })])),
+        (
+            200,
+            list_body(vec![json!({ "order_number": "MP-77", "id": UUID_A })]),
+        ),
         (200, detail_body()),
     ]);
-    let creds = marketplace::Creds { email: "e@x.io".into(), token: "t".into() };
-    let r =
-        fixture(marketplace::fetch_manapool_order(stub.as_ref(), &creds, "MP-77").await);
+    let creds = marketplace::Creds {
+        email: "e@x.io".into(),
+        token: "t".into(),
+    };
+    let r = fixture(marketplace::fetch_manapool_order(stub.as_ref(), &creds, "MP-77").await);
     assert_eq!(r.status, 200);
     let urls = stub.urls();
     assert_eq!(urls.len(), 2);
@@ -665,7 +898,11 @@ async fn build_scry_mode(
     fixture(std::fs::write(dir.join("bindarr.db"), []));
     let cfg = Config {
         bind: fixture("127.0.0.1:0".parse()),
-        node_upstream: if node == NodeUpstream::Absent { String::new() } else { "http://127.0.0.1:1".to_string() },
+        node_upstream: if node == NodeUpstream::Absent {
+            String::new()
+        } else {
+            "http://127.0.0.1:1".to_string()
+        },
         static_dir: None,
         rust_routes: ["marketplace".to_string()].into_iter().collect(),
         db_path: Some(dir.join("bindarr.db")),
@@ -678,7 +915,13 @@ async fn build_scry_mode(
     seed_mp_users(&pool);
     let (addr, scry) = mock_scryfall::spawn_mock().await;
     st.scry = Arc::new(mock_scryfall::scry_for(addr, 0.0));
-    (Fix { router: scrybox_server::app(st), pool }, scry)
+    (
+        Fix {
+            router: scrybox_server::app(st),
+            pool,
+        },
+        scry,
+    )
 }
 
 /// A member's collection stack (`card_cache` row first — the FK).
@@ -725,7 +968,12 @@ fn mp_post_body(number: &str, extra: Option<&str>) -> String {
     format!("{{\"source\":\"manapool\",\"order_number\":\"{number}\"{e}}}")
 }
 
-async fn post(f: &Fix, path: &str, tok: &'static str, body: &str) -> (axum::http::StatusCode, String) {
+async fn post(
+    f: &Fix,
+    path: &str,
+    tok: &'static str,
+    body: &str,
+) -> (axum::http::StatusCode, String) {
     let h = merge(&bearer(tok), &json_ct());
     rq(f, "POST", path, &h, Some(body)).await
 }
@@ -736,7 +984,14 @@ async fn preview_body_parser_runs_before_auth() {
     // token answers the generic 500 (never 401), and an oversize body 413s
     // without ever reaching the credential lookup.
     let f = build(StubHttp::new(vec![]));
-    let (st, body) = rq(&f, "POST", "/api/marketplace/preview", &json_ct(), Some("{")).await;
+    let (st, body) = rq(
+        &f,
+        "POST",
+        "/api/marketplace/preview",
+        &json_ct(),
+        Some("{"),
+    )
+    .await;
     assert_eq!(st, 500);
     assert!(body.contains("Internal server error"), "{body}");
     let h = merge(&bearer(MEMBER_TOK), &json_ct());
@@ -756,27 +1011,78 @@ async fn preview_gate_order_no_network() {
     let stub = StubHttp::new(vec![]);
     let f = build(Arc::clone(&stub));
     // no token -> 401 (auth before the source gate).
-    let (st, _) = rq(&f, "POST", "/api/marketplace/preview", &json_ct(), Some("{}")).await;
+    let (st, _) = rq(
+        &f,
+        "POST",
+        "/api/marketplace/preview",
+        &json_ct(),
+        Some("{}"),
+    )
+    .await;
     assert_eq!(st, 401);
     // API keys are GET-only on this router.
-    let (st, _) =
-        post(&f, "/api/marketplace/preview", KEY, &mp_post_body("MP-1", None)).await;
+    let (st, _) = post(
+        &f,
+        "/api/marketplace/preview",
+        KEY,
+        &mp_post_body("MP-1", None),
+    )
+    .await;
     assert_eq!(st, 403);
     // source gate first, then shape, then credentials.
-    let (st, b) = post(&f, "/api/marketplace/preview", MEMBER_TOK, "{\"source\":\"tcgplayer\",\"order_number\":\"MP-1\"}").await;
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/preview",
+        MEMBER_TOK,
+        "{\"source\":\"tcgplayer\",\"order_number\":\"MP-1\"}",
+    )
+    .await;
     assert_eq!(st, 400);
-    assert_eq!(b, json!({ "error": "source must be one of: manapool" }).to_string());
-    let (st, b) = post(&f, "/api/marketplace/preview", MEMBER_TOK, "{\"source\":\"manapool\"}").await;
+    assert_eq!(
+        b,
+        json!({ "error": "source must be one of: manapool" }).to_string()
+    );
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/preview",
+        MEMBER_TOK,
+        "{\"source\":\"manapool\"}",
+    )
+    .await;
     assert_eq!(st, 400);
-    assert_eq!(b, json!({ "error": "order_number is required" }).to_string());
-    let (st, b) = post(&f, "/api/marketplace/preview", MEMBER_TOK, "{\"source\":\"manapool\",\"order_number\":\"#12\"}").await;
+    assert_eq!(
+        b,
+        json!({ "error": "order_number is required" }).to_string()
+    );
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/preview",
+        MEMBER_TOK,
+        "{\"source\":\"manapool\",\"order_number\":\"#12\"}",
+    )
+    .await;
     assert_eq!(st, 400);
-    assert_eq!(b, json!({ "error": "order_number is required" }).to_string());
+    assert_eq!(
+        b,
+        json!({ "error": "order_number is required" }).to_string()
+    );
     // Disabled/absent credentials -> the not-configured arm.
-    let (st, b) = post(&f, "/api/marketplace/preview", OTHER_TOK, &mp_post_body("MP-1", None)).await;
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/preview",
+        OTHER_TOK,
+        &mp_post_body("MP-1", None),
+    )
+    .await;
     assert_eq!(st, 400);
-    assert_eq!(b, json!({ "error": "ManaPool is not configured or is turned off" }).to_string());
-    assert!(stub.urls().is_empty(), "no provider call before the gates pass");
+    assert_eq!(
+        b,
+        json!({ "error": "ManaPool is not configured or is turned off" }).to_string()
+    );
+    assert!(
+        stub.urls().is_empty(),
+        "no provider call before the gates pass"
+    );
 }
 
 #[tokio::test]
@@ -784,33 +1090,56 @@ async fn preview_provider_error_arms() {
     // 401 -> the saved-credentials message, status echoed.
     let stub = StubHttp::new(vec![(401, json!({}))]);
     let f = build(Arc::clone(&stub));
-    let (st, b) = post(&f, "/api/marketplace/preview", MEMBER_TOK, &mp_post_body(UUID_A, None)).await;
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/preview",
+        MEMBER_TOK,
+        &mp_post_body(UUID_A, None),
+    )
+    .await;
     assert_eq!(st, 401);
-    assert_eq!(b, json!({ "error": marketplace::MP_UNAUTH_MESSAGE }).to_string());
+    assert_eq!(
+        b,
+        json!({ "error": marketplace::MP_UNAUTH_MESSAGE }).to_string()
+    );
     // 404 (human number: list leg first, then the id-less detail).
     let stub = StubHttp::new(vec![
-        (200, list_body(vec![row("MP-99", "2026-01-01T00:00:00Z", None)])),
+        (
+            200,
+            list_body(vec![row("MP-99", "2026-01-01T00:00:00Z", None)]),
+        ),
         (404, json!({ "message": "gone" })),
     ]);
     let f = build(Arc::clone(&stub));
-    let (st, b) = post(&f, "/api/marketplace/preview", MEMBER_TOK, &mp_post_body("MP-77", None)).await;
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/preview",
+        MEMBER_TOK,
+        &mp_post_body("MP-77", None),
+    )
+    .await;
     assert_eq!(st, 404);
     let v: Value = fixture(serde_json::from_str(&b));
     assert!(
-        given(v["error"].as_str())
-            .starts_with("ManaPool has no order MP-77 for this account."),
+        given(v["error"].as_str()).starts_with("ManaPool has no order MP-77 for this account."),
         "{b}"
     );
     // 422 from parseOrderPayload carries observedKeys.
     let stub = StubHttp::new(vec![(200, json!({ "foo": 1, "bar": "x" }))]);
     let f = build(stub);
-    let (st, b) = post(&f, "/api/marketplace/preview", MEMBER_TOK, &mp_post_body(UUID_A, None)).await;
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/preview",
+        MEMBER_TOK,
+        &mp_post_body(UUID_A, None),
+    )
+    .await;
     assert_eq!(st, 422);
     assert_eq!(
         b,
         json!({ "error": "The order response did not include any usable line items.",
                 "observedKeys": ["foo", "bar"] })
-            .to_string()
+        .to_string()
     );
 }
 
@@ -821,7 +1150,13 @@ async fn preview_ok_byte_exact_with_owned_and_extras() {
     *shared(&scry.collection_batches) = card_batches();
     seed_owned(&f.pool, "mtg-aaa", 1, 3);
     seed_owned(&f.pool, "mtg-ccc", 2, 9); // other user — must not leak
-    let (st, b) = post(&f, "/api/marketplace/preview", MEMBER_TOK, &mp_post_body(UUID_A, None)).await;
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/preview",
+        MEMBER_TOK,
+        &mp_post_body(UUID_A, None),
+    )
+    .await;
     assert_eq!(st, 200);
     assert_eq!(
         b,
@@ -869,7 +1204,10 @@ async fn preview_ok_byte_exact_with_owned_and_extras() {
     // Non-UUID scryfall ids drop to the set/number identifier arm; the
     // _line back-pointer never leaves Rust.
     let body = &scry.hits_for("POST /cards/collection")[0].1;
-    assert!(body.contains("\"set\":\"10e\"") && !body.contains("_line"), "{body}");
+    assert!(
+        body.contains("\"set\":\"10e\"") && !body.contains("_line"),
+        "{body}"
+    );
     assert!(!body.contains("aaa") && !body.contains("ccc"), "{body}");
 }
 
@@ -905,7 +1243,13 @@ async fn preview_early_answer_omits_totals_when_no_lines() {
     ] } });
     let stub = StubHttp::new(vec![(200, order)]);
     let (f, scry) = build_scry(stub).await;
-    let (st, b) = post(&f, "/api/marketplace/preview", MEMBER_TOK, &mp_post_body(UUID_A, None)).await;
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/preview",
+        MEMBER_TOK,
+        &mp_post_body(UUID_A, None),
+    )
+    .await;
     assert_eq!(st, 200);
     assert_eq!(
         b,
@@ -913,7 +1257,7 @@ async fn preview_early_answer_omits_totals_when_no_lines() {
                 "total_cents": null, "lines": [], "lineCount": 0,
                 "cards": [], "totalListed": 0, "resolvedCount": 0, "unresolved": 0,
                 "extras": 0, "sealedCount": 0 })
-            .to_string()
+        .to_string()
     );
     assert_eq!(scry.hits_for("POST /cards/collection").len(), 0);
 }
@@ -923,24 +1267,20 @@ type FiledRow = (String, i64, String, String, f64, String);
 
 fn filed_rows(pool: &scrybox_server::db::DbPool) -> Vec<FiledRow> {
     let conn = fixture(pool.get());
-    let mut stmt = fixture(
-        conn.prepare(
-            "SELECT card_id, quantity, condition, printing, purchase_price, language
+    let mut stmt = fixture(conn.prepare(
+        "SELECT card_id, quantity, condition, printing, purchase_price, language
                FROM collection ORDER BY id",
-        ),
-    );
-    fixture(
-        stmt.query_map([], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
-        }),
-    )
+    ));
+    fixture(stmt.query_map([], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+        ))
+    }))
     .map(fixture)
     .collect()
 }
@@ -978,8 +1318,22 @@ async fn add_ok_files_stacks_with_copies_and_prices() {
     assert_eq!(
         filed_rows(&f.pool),
         vec![
-            ("mtg-aaa".into(), 4, "Near Mint".into(), "Normal".into(), 1.5, "English".into()),
-            ("mtg-ccc".into(), 2, "Near Mint".into(), "Normal".into(), 25.0, "English".into()),
+            (
+                "mtg-aaa".into(),
+                4,
+                "Near Mint".into(),
+                "Normal".into(),
+                1.5,
+                "English".into()
+            ),
+            (
+                "mtg-ccc".into(),
+                2,
+                "Near Mint".into(),
+                "Normal".into(),
+                25.0,
+                "English".into()
+            ),
         ]
     );
 }
@@ -1002,20 +1356,29 @@ async fn add_printing_mode_and_language_override() {
         &f,
         "/api/marketplace/add",
         MEMBER_TOK,
-        &mp_post_body(UUID_A, Some("\"printing_mode\":\"foil\",\"language\":\"German\"")),
+        &mp_post_body(
+            UUID_A,
+            Some("\"printing_mode\":\"foil\",\"language\":\"German\""),
+        ),
     )
     .await;
     assert_eq!(st, 200);
     let v: Value = fixture(serde_json::from_str(&b));
-    assert_eq!(v["added"], 2, "localized filing counts 1 copy per row (Node qtyById miss): {b}");
+    assert_eq!(
+        v["added"], 2,
+        "localized filing counts 1 copy per row (Node qtyById miss): {b}"
+    );
     assert_eq!(v["message"], "Added 2 cards from order MP-9.");
     let conn = fixture(f.pool.get());
-    let rows: Vec<(String, i64, String, String)> = fixture(
-        fixture(conn.prepare("SELECT card_id, quantity, printing, language FROM collection ORDER BY id"))
+    let rows: Vec<(String, i64, String, String)> =
+        fixture(
+            fixture(conn.prepare(
+                "SELECT card_id, quantity, printing, language FROM collection ORDER BY id",
+            ))
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))),
-    )
-    .map(fixture)
-    .collect();
+        )
+        .map(fixture)
+        .collect();
     assert_eq!(
         rows,
         vec![
@@ -1033,7 +1396,13 @@ async fn add_nothing_to_add_message() {
     ] } });
     let stub = StubHttp::new(vec![(200, order)]);
     let (f, scry) = build_scry(stub).await;
-    let (st, b) = post(&f, "/api/marketplace/add", MEMBER_TOK, &mp_post_body(UUID_A, None)).await;
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/add",
+        MEMBER_TOK,
+        &mp_post_body(UUID_A, None),
+    )
+    .await;
     assert_eq!(st, 200);
     assert_eq!(
         b,
@@ -1049,9 +1418,10 @@ async fn add_nothing_to_add_message() {
         .to_string()
     );
     assert_eq!(scry.hits_for("POST /cards/collection").len(), 0);
-    let n: i64 = fixture(
-        fixture(f.pool.get()).query_row("SELECT COUNT(*) FROM collection", [], |r| r.get(0)),
-    );
+    let n: i64 =
+        fixture(
+            fixture(f.pool.get()).query_row("SELECT COUNT(*) FROM collection", [], |r| r.get(0)),
+        );
     assert_eq!(n, 0);
 }
 
@@ -1067,9 +1437,16 @@ async fn add_numeric_scryfall_id_is_the_node_typeerror() {
     ] } });
     let stub = StubHttp::new(vec![(200, order.clone()), (200, order)]);
     let (f, scry) = build_scry(stub).await;
-    *shared(&scry.collection_batches) =
-        vec![json!({ "data": [raw_card("123", "Card A", "10e", "1", Some(1.5))], "not_found": [] })];
-    let (st, b) = post(&f, "/api/marketplace/add", MEMBER_TOK, &mp_post_body(UUID_A, None)).await;
+    *shared(&scry.collection_batches) = vec![
+        json!({ "data": [raw_card("123", "Card A", "10e", "1", Some(1.5))], "not_found": [] }),
+    ];
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/add",
+        MEMBER_TOK,
+        &mp_post_body(UUID_A, None),
+    )
+    .await;
     assert_eq!(st, 500);
     assert_eq!(
         b,
@@ -1078,7 +1455,13 @@ async fn add_numeric_scryfall_id_is_the_node_typeerror() {
     // The throw happens BEFORE the resolver is touched.
     assert_eq!(scry.hits_for("POST /cards/collection").len(), 0);
     // Preview rides String(scryfall_id) and resolves fine.
-    let (st, b) = post(&f, "/api/marketplace/preview", MEMBER_TOK, &mp_post_body(UUID_A, None)).await;
+    let (st, b) = post(
+        &f,
+        "/api/marketplace/preview",
+        MEMBER_TOK,
+        &mp_post_body(UUID_A, None),
+    )
+    .await;
     assert_eq!(st, 200);
     let v: Value = fixture(serde_json::from_str(&b));
     assert_eq!(v["cards"][0]["card_id"], "mtg-123");
@@ -1150,8 +1533,17 @@ async fn standalone_add_localized_miss_hydrates_natively() {
     )
     .map(fixture)
     .collect();
-    assert_eq!(rows, vec![("mtg-aaa".into(), "German".into()), ("mtg-ccc".into(), "German".into())]);
-    assert!(!scry.hits_for("GET /cards/10e/1/de").is_empty(), "printing-in-language lookup ran");
+    assert_eq!(
+        rows,
+        vec![
+            ("mtg-aaa".into(), "German".into()),
+            ("mtg-ccc".into(), "German".into())
+        ]
+    );
+    assert!(
+        !scry.hits_for("GET /cards/10e/1/de").is_empty(),
+        "printing-in-language lookup ran"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1206,7 +1598,10 @@ fn parked_probe_scoped(
     providers: Providers,
 ) -> (u16, Vec<u8>, Arc<scrybox_server::db::DbPool>) {
     stub_base_once();
-    let dir = std::env::temp_dir().join(format!("scrybox-mp-park-{}", scrybox_server::auth_support::uuid_v4()));
+    let dir = std::env::temp_dir().join(format!(
+        "scrybox-mp-park-{}",
+        scrybox_server::auth_support::uuid_v4()
+    ));
     fixture(std::fs::create_dir_all(&dir));
     let db_path = dir.join("bindarr.db");
     fixture(std::fs::write(&db_path, []));
@@ -1230,7 +1625,11 @@ fn parked_probe_scoped(
         providers,
     };
     std::thread::spawn(move || {
-        let rt = fixture(tokio::runtime::Builder::new_current_thread().enable_all().build());
+        let rt = fixture(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build(),
+        );
         rt.block_on(parked_request(run, tx, release_rx));
     });
 
@@ -1246,7 +1645,10 @@ fn parked_probe_scoped(
         // is red-before-green by design, a parked worker is an unrecoverable
         // livelock no production path may take, and the panic is the red signal.
         .unwrap_or_else(|_| panic!("{method} {uri} never completed: the handler parked the runtime worker on the DbPool live cap (synchronous pool.get()/authenticate inline on the worker)"));
-    assert_eq!(status, expected, "{method} {uri} answered {status}, expected {expected}");
+    assert_eq!(
+        status, expected,
+        "{method} {uri} answered {status}, expected {expected}"
+    );
     (status, bytes, pool)
 }
 
@@ -1255,7 +1657,12 @@ fn parked_probe_scoped(
 fn parked_member_pool(db_path: &Path) -> Arc<scrybox_server::db::DbPool> {
     let pool = Arc::new(fixture(scrybox_server::db::DbPool::open_with(
         db_path,
-        scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
+        scrybox_server::db::PoolConfig {
+            max: 1,
+            cache_kb: 1024,
+            mmap_kb: 0,
+            live_max: 1,
+        },
     )));
     fixture(fixture(pool.get()).execute_batch(auth_common::schema_fixture()));
     fixture(fixture(pool.get()).execute_batch(MP_MEMBER_SQL));
@@ -1328,10 +1735,21 @@ fn accounts_get_does_not_park_the_runtime_worker_at_the_live_cap() {
     let (_s, bytes, pool) = parked_probe("GET", "/api/marketplace/accounts", None, 200);
     let v: Value = fixture(serde_json::from_slice(&bytes));
     let mp = &v["manapool"];
-    assert_eq!(mp["configured"], json!(true), "masked accountView expected, got {v}");
+    assert_eq!(
+        mp["configured"],
+        json!(true),
+        "masked accountView expected, got {v}"
+    );
     assert_eq!(mp["enabled"], json!(true));
-    assert!(mp["email"].as_str().is_some_and(|e| e.contains('•')), "email must be masked: {v}");
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert!(
+        mp["email"].as_str().is_some_and(|e| e.contains('•')),
+        "email must be masked: {v}"
+    );
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -1345,7 +1763,11 @@ fn accounts_put_does_not_park_the_runtime_worker_at_the_live_cap() {
     let v: Value = fixture(serde_json::from_slice(&bytes));
     assert_eq!(v["ok"], json!(true), "clear-arm ok body expected, got {v}");
     assert_eq!(v["accounts"]["manapool"]["configured"], json!(false));
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -1357,7 +1779,11 @@ fn recent_not_configured_does_not_park_the_runtime_worker_at_the_live_cap() {
     // stub_base_once points MANAPOOL_API_BASE at stub.invalid; the real
     // client cannot resolve it, so the configured arm answers the 502 twin
     // after the DB hop proved the park property.
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -1375,9 +1801,17 @@ fn preview_ok_does_not_park_the_runtime_worker_at_the_live_cap() {
         Providers::Scripted,
     );
     let v: Value = fixture(serde_json::from_slice(&bytes));
-    assert_eq!(v["resolvedCount"], json!(2), "two-card fold expected, got {v}");
+    assert_eq!(
+        v["resolvedCount"],
+        json!(2),
+        "two-card fold expected, got {v}"
+    );
     assert_eq!(v["cards"].as_array().map(Vec::len), Some(2));
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -1394,9 +1828,15 @@ fn add_ok_does_not_park_the_runtime_worker_at_the_live_cap() {
     );
     let v: Value = fixture(serde_json::from_slice(&bytes));
     assert_eq!(v["added"], json!(3), "2+1 copies expected, got {v}");
-    let n: i64 = fixture(
-        fixture(pool.get()).query_row("SELECT COUNT(*) FROM collection WHERE user_id = 1", [], |r| r.get(0)),
-    );
+    let n: i64 = fixture(fixture(pool.get()).query_row(
+        "SELECT COUNT(*) FROM collection WHERE user_id = 1",
+        [],
+        |r| r.get(0),
+    ));
     assert_eq!(n, 2, "both stacks must be filed");
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }

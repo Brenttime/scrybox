@@ -94,7 +94,9 @@ mod jemalloc_cap {
     /// operator-set when a token starts with `key:` (exact key match —
     /// `narenas:` must not be shadowed by e.g. a `min_narenas:` token).
     fn conf_sets(malloc_conf: &str, key: &str) -> bool {
-        malloc_conf.split(',').any(|kv| kv.trim_start().starts_with(key))
+        malloc_conf
+            .split(',')
+            .any(|kv| kv.trim_start().starts_with(key))
     }
 
     pub(super) fn plan(malloc_conf: Option<&str>) -> Plan {
@@ -238,7 +240,9 @@ mod jemalloc_cap {
         };
         // Only reached if exec() failed: boot on jemalloc defaults rather
         // than die.
-        tracing::warn!("scrybox-server: jemalloc tuning re-exec FAILED ({err}); continuing untuned");
+        tracing::warn!(
+            "scrybox-server: jemalloc tuning re-exec FAILED ({err}); continuing untuned"
+        );
     }
 }
 
@@ -269,8 +273,7 @@ fn init_logging() {
         // lines/s during the hot bench — iter 6). Route errors still log
         // (they are scrybox_server:: events at warn/error).
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "scrybox_server=info".into()),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| "scrybox_server=info".into()),
         )
         .init();
 }
@@ -337,7 +340,10 @@ async fn run() {
 /// Run the nightly one-shot CLI arm and exit when argv[1] selects one;
 /// returns without effect for plain server boots.
 async fn exit_if_one_shot_requested(argv: &[String]) {
-    if !matches!(argv.get(1).map(String::as_str), Some("build-client-index" | "scan-index-refresh")) {
+    if !matches!(
+        argv.get(1).map(String::as_str),
+        Some("build-client-index" | "scan-index-refresh")
+    ) {
         return;
     }
     std::process::exit(match one_shot(argv).await {
@@ -416,9 +422,12 @@ fn spawn_optional_warms(state: &scrybox_server::AppState) {
 /// successful bind is fatal (used to panic) — log through tracing (SB002)
 /// and exit 6.
 async fn serve_or_exit(listener: tokio::net::TcpListener, router: axum::Router) {
-    let served = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
+    let served = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await;
     if let Err(e) = served {
         tracing::error!("scrybox-server: server error: {e}");
         std::process::exit(6);
@@ -445,7 +454,9 @@ fn run_rust_migrations(cfg: &Config) {
 /// `CV_MODEL_DIR`).
 fn migration_opts_from_env() -> scrybox_server::migrations::MigOpts {
     let opts = scrybox_server::migrations::MigOpts {
-        admin_password: std::env::var("DEFAULT_ADMIN_PASSWORD").ok().filter(|s| !s.is_empty()),
+        admin_password: std::env::var("DEFAULT_ADMIN_PASSWORD")
+            .ok()
+            .filter(|s| !s.is_empty()),
         model_dir: std::env::var_os("CV_MODEL_DIR").map(std::path::PathBuf::from),
         user_art_dir: None,
     };
@@ -525,7 +536,11 @@ fn start_rust_jobs(state: &scrybox_server::AppState, cfg: &Config) {
         return;
     };
     tracing::info!(db = %path.display(), ?jobs, "Rust background jobs enabled (RUST_JOBS)");
-    scrybox_server::scry_jobs::start_job_timers_with(path, std::sync::Arc::clone(&state.scryfall_sets), jobs);
+    scrybox_server::scry_jobs::start_job_timers_with(
+        path,
+        std::sync::Arc::clone(&state.scryfall_sets),
+        jobs,
+    );
 }
 
 /// Lane B unit 5c: optional HTTPS listener (utils/tls.js twin). A failure
@@ -565,8 +580,7 @@ fn spawn_https_listener(router: &axum::Router, cfg: &Config) {
 async fn shutdown_signal() {
     let term = async {
         #[cfg(unix)]
-        if let Ok(mut s) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         {
             s.recv().await;
         } else {
@@ -612,20 +626,31 @@ async fn one_shot(argv: &[String]) -> Result<(), String> {
         drop(r);
         return Ok(());
     }
-    let out = std::path::PathBuf::from(argv.get(2).ok_or("usage: build-client-index OUT_DIR [--model PATH]")?);
+    let out = std::path::PathBuf::from(
+        argv.get(2)
+            .ok_or("usage: build-client-index OUT_DIR [--model PATH]")?,
+    );
     let dir = scrybox_server::scan_ocr::data_dir().ok_or("SCRYBOX_CARDSCAN_DATA unset")?;
     let model = match argv.iter().position(|a| a == "--model") {
         Some(i) => std::path::PathBuf::from(argv.get(i + 1).ok_or("--model PATH")?),
-        None => scrybox_server::scan_ocr::rec::model_dir().ok_or("no OCR model dir")?.join(scrybox_server::scan_ocr::rec::REC_MODEL_FILE),
+        None => scrybox_server::scan_ocr::rec::model_dir()
+            .ok_or("no OCR model dir")?
+            .join(scrybox_server::scan_ocr::rec::REC_MODEL_FILE),
     };
     let (oracle, printings) = scan_engine::load_indexes(&dir)?;
     let meta_path = std::env::var("CARDSCAN_DEFAULT_CARDS")
         .ok()
         .filter(|s| !s.is_empty())
-        .map_or_else(|| dir.join("default-cards.jsonl.gz"), std::path::PathBuf::from);
+        .map_or_else(
+            || dir.join("default-cards.jsonl.gz"),
+            std::path::PathBuf::from,
+        );
     let meta = nightly::load_card_meta(&meta_path)?;
     let idx = nightly::build_client_index(&oracle, &printings, &meta)?;
-    let rec = nightly::RecAssets::new(&model, &scrybox_server::scan_ocr::rec::model_character(&model)?)?;
+    let rec = nightly::RecAssets::new(
+        &model,
+        &scrybox_server::scan_ocr::rec::model_character(&model)?,
+    )?;
     let stem = model
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().to_string());
@@ -647,31 +672,64 @@ mod blocking_cap_tests {
     fn blocking_threads_env_parse_contract() {
         let clear = || std::env::remove_var("SCRYBOX_BLOCKING_THREADS");
         clear();
-        assert_eq!(blocking_threads_from_env(), DEFAULT_BLOCKING_THREADS, "unset -> in-code default");
-        assert_eq!(DEFAULT_BLOCKING_THREADS, 16, "owner-bound top of MEMORY.md #8 range 8-16");
+        assert_eq!(
+            blocking_threads_from_env(),
+            DEFAULT_BLOCKING_THREADS,
+            "unset -> in-code default"
+        );
+        assert_eq!(
+            DEFAULT_BLOCKING_THREADS, 16,
+            "owner-bound top of MEMORY.md #8 range 8-16"
+        );
 
         std::env::set_var("SCRYBOX_BLOCKING_THREADS", "6");
         assert_eq!(blocking_threads_from_env(), 6, "legal value honoured");
         std::env::set_var("SCRYBOX_BLOCKING_THREADS", " 42 ");
-        assert_eq!(blocking_threads_from_env(), 42, "value is trimmed; >16 allowed as operator override");
+        assert_eq!(
+            blocking_threads_from_env(),
+            42,
+            "value is trimmed; >16 allowed as operator override"
+        );
         std::env::set_var("SCRYBOX_BLOCKING_THREADS", "1");
-        assert_eq!(blocking_threads_from_env(), 1, "1 is legal (single-slot pool, debug use)");
+        assert_eq!(
+            blocking_threads_from_env(),
+            1,
+            "1 is legal (single-slot pool, debug use)"
+        );
 
         std::env::set_var("SCRYBOX_BLOCKING_THREADS", "0");
-        assert_eq!(blocking_threads_from_env(), DEFAULT_BLOCKING_THREADS, "0 would panic the tokio builder -> default");
+        assert_eq!(
+            blocking_threads_from_env(),
+            DEFAULT_BLOCKING_THREADS,
+            "0 would panic the tokio builder -> default"
+        );
         std::env::set_var("SCRYBOX_BLOCKING_THREADS", "-4");
-        assert_eq!(blocking_threads_from_env(), DEFAULT_BLOCKING_THREADS, "negative is nonsense");
+        assert_eq!(
+            blocking_threads_from_env(),
+            DEFAULT_BLOCKING_THREADS,
+            "negative is nonsense"
+        );
         std::env::set_var("SCRYBOX_BLOCKING_THREADS", "many");
-        assert_eq!(blocking_threads_from_env(), DEFAULT_BLOCKING_THREADS, "garbage -> default");
+        assert_eq!(
+            blocking_threads_from_env(),
+            DEFAULT_BLOCKING_THREADS,
+            "garbage -> default"
+        );
         std::env::set_var("SCRYBOX_BLOCKING_THREADS", "");
-        assert_eq!(blocking_threads_from_env(), DEFAULT_BLOCKING_THREADS, "empty -> default");
+        assert_eq!(
+            blocking_threads_from_env(),
+            DEFAULT_BLOCKING_THREADS,
+            "empty -> default"
+        );
         clear();
     }
 }
 
 #[cfg(all(test, feature = "jemalloc"))]
 mod jemalloc_cap_tests {
-    use super::jemalloc_cap::{plan, Plan, DEFAULT_DIRTY_DECAY_MS, DEFAULT_MUZZY_DECAY_MS, DEFAULT_NARENAS};
+    use super::jemalloc_cap::{
+        plan, Plan, DEFAULT_DIRTY_DECAY_MS, DEFAULT_MUZZY_DECAY_MS, DEFAULT_NARENAS,
+    };
 
     /// The MEMORY.md #5 owner bound pinned in code, and the operator-
     /// precedence contract: an explicit `MALLOC_CONF` key must survive
@@ -680,38 +738,66 @@ mod jemalloc_cap_tests {
     #[test]
     fn malloc_conf_parse_contract() {
         assert_eq!(
-            (DEFAULT_NARENAS, DEFAULT_DIRTY_DECAY_MS, DEFAULT_MUZZY_DECAY_MS),
+            (
+                DEFAULT_NARENAS,
+                DEFAULT_DIRTY_DECAY_MS,
+                DEFAULT_MUZZY_DECAY_MS
+            ),
             (2, 1_000, 0),
             "owner bound: narenas=2, dirty decay 1 s, muzzy 0"
         );
         assert_eq!(
             plan(None),
-            Plan { narenas: Some(2), dirty_decay_ms: Some(1_000), muzzy_decay_ms: Some(0) },
+            Plan {
+                narenas: Some(2),
+                dirty_decay_ms: Some(1_000),
+                muzzy_decay_ms: Some(0)
+            },
             "unset MALLOC_CONF -> full in-code default"
         );
         assert_eq!(
             plan(Some("")),
-            Plan { narenas: Some(2), dirty_decay_ms: Some(1_000), muzzy_decay_ms: Some(0) },
+            Plan {
+                narenas: Some(2),
+                dirty_decay_ms: Some(1_000),
+                muzzy_decay_ms: Some(0)
+            },
             "empty MALLOC_CONF -> full in-code default"
         );
         assert_eq!(
             plan(Some("narenas:8,dirty_decay_ms:10000")),
-            Plan { narenas: None, dirty_decay_ms: None, muzzy_decay_ms: Some(0) },
+            Plan {
+                narenas: None,
+                dirty_decay_ms: None,
+                muzzy_decay_ms: Some(0)
+            },
             "operator keys untouched; unset key still gets the default"
         );
         assert_eq!(
             plan(Some("muzzy_decay_ms:5000,background_thread:true")),
-            Plan { narenas: Some(2), dirty_decay_ms: Some(1_000), muzzy_decay_ms: None },
+            Plan {
+                narenas: Some(2),
+                dirty_decay_ms: Some(1_000),
+                muzzy_decay_ms: None
+            },
             "key match is per-token: muzzy_decay_ms does NOT shadow dirty_decay_ms"
         );
         assert_eq!(
             plan(Some(" tcache_max:65536 , narenas:4 ")),
-            Plan { narenas: None, dirty_decay_ms: Some(1_000), muzzy_decay_ms: Some(0) },
+            Plan {
+                narenas: None,
+                dirty_decay_ms: Some(1_000),
+                muzzy_decay_ms: Some(0)
+            },
             "tokens are trimmed before the key match"
         );
         assert_eq!(
             plan(Some("prof:false,lg_prof_sample:19")),
-            Plan { narenas: Some(2), dirty_decay_ms: Some(1_000), muzzy_decay_ms: Some(0) },
+            Plan {
+                narenas: Some(2),
+                dirty_decay_ms: Some(1_000),
+                muzzy_decay_ms: Some(0)
+            },
             "unrelated keys leave every default in place"
         );
     }
@@ -744,17 +830,14 @@ mod jemalloc_cap_tests {
             "only the missing key is appended"
         );
         assert_eq!(
-            super::jemalloc_cap::build_conf(
-                Some("narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0")),
+            super::jemalloc_cap::build_conf(Some("narenas:2,dirty_decay_ms:1000,muzzy_decay_ms:0")),
             None,
             "operator pins everything -> nothing to add, no re-exec"
         );
         assert_eq!(
-            super::jemalloc_cap::build_conf(
-                Some("muzzy_decay_ms:0,narenas:2,dirty_decay_ms:1000")),
+            super::jemalloc_cap::build_conf(Some("muzzy_decay_ms:0,narenas:2,dirty_decay_ms:1000")),
             None,
             "order in the operator string does not matter"
         );
     }
 }
-

@@ -31,10 +31,10 @@
 
 use super::printings::Printings;
 use crate::scan_ocr::names::{norm_name, Oracle};
+use libz_sys as z;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use libz_sys as z;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{BufRead, Read, Write};
@@ -45,8 +45,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
-pub const INDEX_FILES: [&str; 5] =
-    ["oracle_index.json", "oracle_index.meta.json", "oracle_titles.json", "printing_index.json", "printing_index.meta.json"];
+pub const INDEX_FILES: [&str; 5] = [
+    "oracle_index.json",
+    "oracle_index.meta.json",
+    "oracle_titles.json",
+    "printing_index.json",
+    "printing_index.meta.json",
+];
 
 // ---------------------------------------------------------------------------
 // build_client_index.py
@@ -78,7 +83,10 @@ fn truthy(v: &Value) -> bool {
 /// A `BufRead` over a jsonl file, transparently gunzip-ing `.gz` inputs.
 fn jsonl_reader(file: std::fs::File, path: &Path) -> Box<dyn BufRead> {
     if path.extension().is_some_and(|e| e == "gz") {
-        Box::new(std::io::BufReader::with_capacity(1 << 20, flate2::read::MultiGzDecoder::new(file)))
+        Box::new(std::io::BufReader::with_capacity(
+            1 << 20,
+            flate2::read::MultiGzDecoder::new(file),
+        ))
     } else {
         Box::new(std::io::BufReader::with_capacity(1 << 20, file))
     }
@@ -91,7 +99,10 @@ fn parse_meta_row(c: &Value) -> (Option<String>, MetaRow) {
     let null = Value::Null;
     let g = |k: &str| c.get(k).unwrap_or(&null);
     let promo_types: Vec<String> = match g("promo_types") {
-        Value::Array(a) => a.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string)).collect(),
+        Value::Array(a) => a
+            .iter()
+            .map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string))
+            .collect(),
         _ => vec![],
     };
     let finishes = match g("finishes") {
@@ -117,7 +128,10 @@ fn parse_meta_row(c: &Value) -> (Option<String>, MetaRow) {
 pub fn load_card_meta(path: &Path) -> Result<CardMeta, String> {
     let mut out = CardMeta::new();
     if !path.exists() {
-        tracing::warn!("client-scan index: {} missing; printing flags without frame/promo_types", path.display());
+        tracing::warn!(
+            "client-scan index: {} missing; printing flags without frame/promo_types",
+            path.display()
+        );
         return Ok(out);
     }
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -129,7 +143,8 @@ pub fn load_card_meta(path: &Path) -> Result<CardMeta, String> {
         if !line.as_bytes().starts_with(b"{") {
             continue;
         }
-        let c: Value = serde_json::from_str(line).map_err(|e| format!("{}: {e}", path.display()))?;
+        let c: Value =
+            serde_json::from_str(line).map_err(|e| format!("{}: {e}", path.display()))?;
         let (id, row) = parse_meta_row(&c);
         out.insert(id, row);
     }
@@ -138,8 +153,21 @@ pub fn load_card_meta(path: &Path) -> Result<CardMeta, String> {
 
 const VARIANT_FX: [&str; 5] = ["showcase", "extendedart", "inverted", "etched", "fullart"];
 const PROMO_SET: [&str; 15] = [
-    "promo", "secret lair", "the list", "mystery booster", "playtest", "judge", "prerelease", "league", "arena",
-    "championship", "store", "play network", "magicfest", "gift", "bundle",
+    "promo",
+    "secret lair",
+    "the list",
+    "mystery booster",
+    "playtest",
+    "judge",
+    "prerelease",
+    "league",
+    "arena",
+    "championship",
+    "store",
+    "play network",
+    "magicfest",
+    "gift",
+    "bundle",
 ];
 const OLD_FRAMES: [&str; 3] = ["1993", "1997", "2003"];
 
@@ -158,12 +186,18 @@ fn released(v: &Value) -> i64 {
 
 /// `re.fullmatch(r"ff[ivx]+|fftactics|ffcc", t)`.
 fn ff_tag(t: &str) -> bool {
-    t == "fftactics" || t == "ffcc" || (t.len() > 2 && t.starts_with("ff") && t[2..].chars().all(|c| matches!(c, 'i' | 'v' | 'x')))
+    t == "fftactics"
+        || t == "ffcc"
+        || (t.len() > 2
+            && t.starts_with("ff")
+            && t[2..].chars().all(|c| matches!(c, 'i' | 'v' | 'x')))
 }
 
 /// `_treatment_tags(promo_types)` non-empty.
 fn has_treatment(promo: &[String]) -> bool {
-    promo.iter().any(|t| t != "universesbeyond" && t != "sourcematerial" && !ff_tag(t))
+    promo
+        .iter()
+        .any(|t| t != "universesbeyond" && t != "sourcematerial" && !ff_tag(t))
 }
 
 #[derive(Default)]
@@ -177,16 +211,25 @@ struct PrintingCols {
 
 impl PrintingCols {
     fn parse(raw: &str) -> Result<PrintingCols, String> {
-        let mut m: serde_json::Map<String, Value> = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        let mut m: serde_json::Map<String, Value> =
+            serde_json::from_str(raw).map_err(|e| e.to_string())?;
         let mut t = |k: &str| m.remove(k).unwrap_or(Value::Null);
-        Ok(PrintingCols { released_at: t("released_at"), frame_effects: t("frame_effects"), border_color: t("border_color"), set_name: t("set_name"), set: t("set") })
+        Ok(PrintingCols {
+            released_at: t("released_at"),
+            frame_effects: t("frame_effects"),
+            border_color: t("border_color"),
+            set_name: t("set_name"),
+            set: t("set"),
+        })
     }
 }
 
 /// `_variant_flags(p)`.
 fn variant_flags(p: &PrintingCols, id: Option<&str>, meta: &CardMeta) -> i64 {
     let fx_hit = match &p.frame_effects {
-        Value::Array(a) => a.iter().any(|x| x.as_str().is_some_and(|s| VARIANT_FX.contains(&s))),
+        Value::Array(a) => a
+            .iter()
+            .any(|x| x.as_str().is_some_and(|s| VARIANT_FX.contains(&s))),
         _ => false,
     };
     // The meta map is keyed by owned Option<String>; building the lookup
@@ -214,7 +257,9 @@ fn variant_flags(p: &PrintingCols, id: Option<&str>, meta: &CardMeta) -> i64 {
         v => v.to_string().to_lowercase(),
     };
     let code = p.set.as_str().unwrap_or("");
-    if PROMO_SET.iter().any(|w| name.contains(w)) || (code.chars().count() == 4 && code.starts_with('p')) {
+    if PROMO_SET.iter().any(|w| name.contains(w))
+        || (code.chars().count() == 4 && code.starts_with('p'))
+    {
         flags |= 2;
     }
     flags
@@ -247,7 +292,11 @@ pub struct ClientIndex {
 /// # Errors
 ///
 /// Index assembly failures (only structural ones; row building is total).
-pub fn build_index_json(oracle: &Oracle, printings: &Printings, meta: &CardMeta) -> Result<(Vec<u8>, usize, usize), String> {
+pub fn build_index_json(
+    oracle: &Oracle,
+    printings: &Printings,
+    meta: &CardMeta,
+) -> Result<(Vec<u8>, usize, usize), String> {
     let names = &oracle.norm_list;
     let mut table = RowTable::default();
     let by_title = by_title_json(printings, &mut table, meta)?;
@@ -271,7 +320,10 @@ pub fn build_index_json(oracle: &Oracle, printings: &Printings, meta: &CardMeta)
             }
             first = false;
             // INFALLIBLE: writing formatted ints to a String never fails.
-            #[expect(clippy::unwrap_in_result, reason = "infallible String write per standards (INFALLIBLE + expect message); early return would change nothing")]
+            #[expect(
+                clippy::unwrap_in_result,
+                reason = "infallible String write per standards (INFALLIBLE + expect message); early return would change nothing"
+            )]
             write!(&mut o, "\"{i}\":").expect("writing to a String cannot fail");
             js(&mut o, &c);
         }
@@ -311,7 +363,12 @@ struct RowTable {
 }
 
 impl RowTable {
-    fn index_of(&mut self, printings: &Printings, i: u32, meta: &CardMeta) -> Result<usize, String> {
+    fn index_of(
+        &mut self,
+        printings: &Printings,
+        i: u32,
+        meta: &CardMeta,
+    ) -> Result<usize, String> {
         let p = &printings.list[i as usize];
         if let Some(&n) = self.pid.get(&p.id) {
             return Ok(n);
@@ -328,8 +385,17 @@ impl RowTable {
         r.push(',');
         js(&mut r, p.num.as_deref().unwrap_or(""));
         // INFALLIBLE: writing formatted numbers to a String never fails.
-        #[expect(clippy::unwrap_in_result, reason = "infallible String write per standards (INFALLIBLE + expect message); early return would change nothing")]
-        write!(&mut r, ",{},{}]", released(&cols.released_at), variant_flags(&cols, p.id.as_deref(), meta)).expect("writing to a String cannot fail");
+        #[expect(
+            clippy::unwrap_in_result,
+            reason = "infallible String write per standards (INFALLIBLE + expect message); early return would change nothing"
+        )]
+        write!(
+            &mut r,
+            ",{},{}]",
+            released(&cols.released_at),
+            variant_flags(&cols, p.id.as_deref(), meta)
+        )
+        .expect("writing to a String cannot fail");
         self.pid.insert(p.id.clone(), self.rows.len());
         self.rows.push(r);
         Ok(self.rows.len() - 1)
@@ -337,7 +403,11 @@ impl RowTable {
 }
 
 /// The `"byTitle"` map: title -> printing row indices.
-fn by_title_json(printings: &Printings, table: &mut RowTable, meta: &CardMeta) -> Result<String, String> {
+fn by_title_json(
+    printings: &Printings,
+    table: &mut RowTable,
+    meta: &CardMeta,
+) -> Result<String, String> {
     let mut out = String::with_capacity(8 << 20);
     out.push('{');
     for (k, (title, ids)) in printings.by_title.iter().enumerate() {
@@ -359,7 +429,11 @@ fn by_title_json(printings: &Printings, table: &mut RowTable, meta: &CardMeta) -
 }
 
 /// The `"uniqueAlias"` map: canon -> [alias, printingIndex] lists.
-fn unique_alias_json(printings: &Printings, table: &mut RowTable, meta: &CardMeta) -> Result<String, String> {
+fn unique_alias_json(
+    printings: &Printings,
+    table: &mut RowTable,
+    meta: &CardMeta,
+) -> Result<String, String> {
     let mut out = String::with_capacity(1 << 20);
     out.push('{');
     for (k, (c, lst)) in printings.unique_aliases.iter().enumerate() {
@@ -430,7 +504,18 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
     let zver = unsafe { z::zlibVersion() };
     // SAFETY: fresh field-by-field z_stream (state null); the asserted Z_OK
     // from deflateInit2_ is what makes state valid for the calls below.
-    let rc = unsafe { z::deflateInit2_(sp, 9, z::Z_DEFLATED, 31, 8, z::Z_DEFAULT_STRATEGY, zver, size_of::<z::z_stream>() as i32) };
+    let rc = unsafe {
+        z::deflateInit2_(
+            sp,
+            9,
+            z::Z_DEFLATED,
+            31,
+            8,
+            z::Z_DEFAULT_STRATEGY,
+            zver,
+            size_of::<z::z_stream>() as i32,
+        )
+    };
     assert_eq!(rc, z::Z_OK, "deflateInit2");
     // SAFETY: exclusive write through `sp` (see its derivation); `raw`
     // outlives the whole deflate loop below.
@@ -500,10 +585,19 @@ fn digest12(bytes: &[u8]) -> String {
     hex
 }
 
-pub fn build_client_index(oracle: &Oracle, printings: &Printings, meta: &CardMeta) -> Result<ClientIndex, String> {
+pub fn build_client_index(
+    oracle: &Oracle,
+    printings: &Printings,
+    meta: &CardMeta,
+) -> Result<ClientIndex, String> {
     let (raw, names, n_printings) = build_index_json(oracle, printings, meta)?;
     let gz = gzip_py(&raw);
-    Ok(ClientIndex { name: format!("scan-index.{}.json.gz", digest12(&gz)), gz, names, printings: n_printings })
+    Ok(ClientIndex {
+        name: format!("scan-index.{}.json.gz", digest12(&gz)),
+        gz,
+        names,
+        printings: n_printings,
+    })
 }
 
 /// The recogniser files the manifest names (`<stem>.<hash>.onnx`,
@@ -517,15 +611,26 @@ pub struct RecAssets {
 
 impl RecAssets {
     pub fn new(model_path: &Path, dict_raw: &str) -> Result<RecAssets, String> {
-        let model = std::fs::read(model_path).map_err(|e| format!("{}: {e}", model_path.display()))?;
-        let stem = model_path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let model =
+            std::fs::read(model_path).map_err(|e| format!("{}: {e}", model_path.display()))?;
+        let stem = model_path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
         let dict = dict_raw.as_bytes().to_vec();
-        Ok(RecAssets { model_name: format!("{stem}.{}.onnx", digest12(&model)), dict_name: format!("rec-dict.{}.txt", digest12(&dict)), model, dict })
+        Ok(RecAssets {
+            model_name: format!("{stem}.{}.onnx", digest12(&model)),
+            dict_name: format!("rec-dict.{}.txt", digest12(&dict)),
+            model,
+            dict,
+        })
     }
 
     /// The image's recogniser (`SCRYBOX_OCR_MODEL_DIR/PP-OCRv6_rec_small.onnx`).
     pub fn from_env() -> Result<RecAssets, String> {
-        let p = crate::scan_ocr::rec::model_dir().ok_or("no OCR model dir")?.join(crate::scan_ocr::rec::REC_MODEL_FILE);
+        let p = crate::scan_ocr::rec::model_dir()
+            .ok_or("no OCR model dir")?
+            .join(crate::scan_ocr::rec::REC_MODEL_FILE);
         let d = crate::scan_ocr::rec::model_character(&p)?;
         RecAssets::new(&p, &d)
     }
@@ -535,11 +640,22 @@ impl RecAssets {
 pub fn manifest_json(index: &str, rec: &str, dict: &str, bytes: u64) -> String {
     // INFALLIBLE: serialising a &str to JSON cannot fail.
     let q = |s: &str| serde_json::to_string(s).expect("string serialises");
-    format!("{{\n \"v\": 1,\n \"index\": {},\n \"rec\": {},\n \"dict\": {},\n \"bytes\": {bytes}\n}}", q(index), q(rec), q(dict))
+    format!(
+        "{{\n \"v\": 1,\n \"index\": {},\n \"rec\": {},\n \"dict\": {},\n \"bytes\": {bytes}\n}}",
+        q(index),
+        q(rec),
+        q(dict)
+    )
 }
 
 /// `_hashed(out_dir, stem, ext, data)`: drop same-stem files, write `name`.
-fn write_hashed(dir: &Path, name: &str, stem: &str, ext: &str, payload: &[u8]) -> Result<(), String> {
+fn write_hashed(
+    dir: &Path,
+    name: &str,
+    stem: &str,
+    ext: &str,
+    payload: &[u8],
+) -> Result<(), String> {
     for e in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
         let f = e.file_name().to_string_lossy().to_string();
         if f.starts_with(&format!("{stem}.")) && f.ends_with(ext) && f != name {
@@ -551,7 +667,12 @@ fn write_hashed(dir: &Path, name: &str, stem: &str, ext: &str, payload: &[u8]) -
 
 /// `build_client_index.py` `main()` into `out_dir` (the CLI twin used by the
 /// differential): index + model + dict + manifest.json.
-pub fn write_out_dir(out_dir: &Path, idx: &ClientIndex, rec: &RecAssets, model_stem: &str) -> Result<String, String> {
+pub fn write_out_dir(
+    out_dir: &Path,
+    idx: &ClientIndex,
+    rec: &RecAssets,
+    model_stem: &str,
+) -> Result<String, String> {
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     write_hashed(out_dir, &idx.name, "scan-index", ".json.gz", &idx.gz)?;
     write_hashed(out_dir, &rec.dict_name, "rec-dict", ".txt", &rec.dict)?;
@@ -580,16 +701,34 @@ pub struct Manifest {
 /// `manifest.json` read/parse failure (path-prefixed).
 pub fn live_client(scan_dir: &Path) -> Result<Option<(Manifest, usize, usize)>, String> {
     let mp = scan_dir.join("manifest.json");
-    let Ok(b) = std::fs::read(&mp) else { return Ok(None) };
+    let Ok(b) = std::fs::read(&mp) else {
+        return Ok(None);
+    };
     let v: Value = serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", mp.display()))?;
-    let f = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string).ok_or_else(|| format!("{}: no {k}", mp.display()));
-    let m = Manifest { index: f("index")?, rec: f("rec")?, dict: f("dict")? };
+    let f = |k: &str| {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| format!("{}: no {k}", mp.display()))
+    };
+    let m = Manifest {
+        index: f("index")?,
+        rec: f("rec")?,
+        dict: f("dict")?,
+    };
     let ip = scan_dir.join(&m.index);
     let f = std::fs::File::open(&ip).map_err(|e| format!("{}: {e}", ip.display()))?;
     let mut raw = Vec::new();
-    flate2::read::GzDecoder::new(f).read_to_end(&mut raw).map_err(|e| format!("{}: {e}", ip.display()))?;
-    let ix: HashMap<String, &RawValue> = serde_json::from_slice(&raw).map_err(|e| format!("{}: {e}", ip.display()))?;
-    let len = |k: &str| ix.get(k).and_then(|r| serde_json::from_str::<Vec<&RawValue>>(r.get()).ok()).map_or(0, |v| v.len());
+    flate2::read::GzDecoder::new(f)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("{}: {e}", ip.display()))?;
+    let ix: HashMap<String, &RawValue> =
+        serde_json::from_slice(&raw).map_err(|e| format!("{}: {e}", ip.display()))?;
+    let len = |k: &str| {
+        ix.get(k)
+            .and_then(|r| serde_json::from_str::<Vec<&RawValue>>(r.get()).ok())
+            .map_or(0, |v| v.len())
+    };
     Ok(Some((m, len("names"), len("printings"))))
 }
 
@@ -597,11 +736,19 @@ pub fn live_client(scan_dir: &Path) -> Result<Option<(Manifest, usize, usize)>, 
 pub fn counts(dir: &Path) -> (usize, usize) {
     let t = std::fs::read(dir.join("oracle_titles.json"))
         .ok()
-        .and_then(|b| serde_json::from_slice::<Vec<&RawValue>>(&b).ok().map(|v| v.len()))
+        .and_then(|b| {
+            serde_json::from_slice::<Vec<&RawValue>>(&b)
+                .ok()
+                .map(|v| v.len())
+        })
         .unwrap_or(0);
     let p = std::fs::read(dir.join("printing_index.json"))
         .ok()
-        .and_then(|b| serde_json::from_slice::<HashMap<String, &RawValue>>(&b).ok().map(|v| v.len()))
+        .and_then(|b| {
+            serde_json::from_slice::<HashMap<String, &RawValue>>(&b)
+                .ok()
+                .map(|v| v.len())
+        })
         .unwrap_or(0);
     (t, p)
 }
@@ -616,7 +763,11 @@ pub enum Force {
 
 impl From<bool> for Force {
     fn from(yes: bool) -> Self {
-        if yes { Self::Yes } else { Self::No }
+        if yes {
+            Self::Yes
+        } else {
+            Self::No
+        }
     }
 }
 
@@ -637,7 +788,10 @@ pub enum Outcome {
     Skipped,
     /// Indexes swapped; the rebuilt client index hashes like the live one.
     Unchanged,
-    Published { index: String, backup: Option<String> },
+    Published {
+        index: String,
+        backup: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -674,11 +828,13 @@ pub fn swap_files(data_dir: &Path, staging: &Path) -> Result<(), String> {
         }
         for f in INDEX_FILES {
             if data_dir.join(f).exists() {
-                std::fs::rename(data_dir.join(f), prev.join(f)).map_err(|e| format!("backup {f}: {e}"))?;
+                std::fs::rename(data_dir.join(f), prev.join(f))
+                    .map_err(|e| format!("backup {f}: {e}"))?;
                 moved_old.push(f);
             }
             fail_point(f)?;
-            std::fs::rename(staging.join(f), data_dir.join(f)).map_err(|e| format!("install {f}: {e}"))?;
+            std::fs::rename(staging.join(f), data_dir.join(f))
+                .map_err(|e| format!("install {f}: {e}"))?;
             placed.push(f);
         }
         Ok(())
@@ -702,19 +858,34 @@ thread_local! {
 
 #[cfg(test)]
 fn fail_point(f: &str) -> Result<(), String> {
-    FAIL_AT.with(|x| if *x.borrow() == Some(f) { Err(format!("injected failure at {f}")) } else { Ok(()) })
+    FAIL_AT.with(|x| {
+        if *x.borrow() == Some(f) {
+            Err(format!("injected failure at {f}"))
+        } else {
+            Ok(())
+        }
+    })
 }
 
 #[cfg(not(test))]
-#[expect(clippy::unnecessary_wraps, reason = "must mirror the cfg(test) twin's Err-carrying signature so call sites use `?` uniformly")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "must mirror the cfg(test) twin's Err-carrying signature so call sites use `?` uniformly"
+)]
 fn fail_point(_: &str) -> Result<(), String> {
     Ok(())
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().ok_or_else(|| format!("{}: no file name", path.display()))?;
-    let tmp_path = dir.join(format!(".{}.{}.tmp", name.to_string_lossy(), std::process::id()));
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{}: no file name", path.display()))?;
+    let tmp_path = dir.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
     let r = (|| {
         let mut f = std::fs::File::create(&tmp_path)?;
         f.write_all(bytes)?;
@@ -732,14 +903,22 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// # Errors
 ///
 /// Any file copy/write/rename failure (path-prefixed).
-pub fn publish(scan_dir: &Path, idx: &ClientIndex, rec: Option<&RecAssets>, live: Option<&(Manifest, usize, usize)>) -> Result<Outcome, String> {
+pub fn publish(
+    scan_dir: &Path,
+    idx: &ClientIndex,
+    rec: Option<&RecAssets>,
+    live: Option<&(Manifest, usize, usize)>,
+) -> Result<Outcome, String> {
     std::fs::create_dir_all(scan_dir).map_err(|e| e.to_string())?;
     if let Some((m, names, prints)) = live {
         if m.index == idx.name {
             return Ok(Outcome::Unchanged);
         }
         if idx.names < *names || idx.printings < *prints {
-            return Err(format!("REFUSED: new index smaller ({}/{} vs {names}/{prints})", idx.names, idx.printings));
+            return Err(format!(
+                "REFUSED: new index smaller ({}/{} vs {names}/{prints})",
+                idx.names, idx.printings
+            ));
         }
         if let Some(r) = rec {
             if r.model_name != m.rec || r.dict_name != m.dict {
@@ -776,9 +955,15 @@ pub fn publish(scan_dir: &Path, idx: &ClientIndex, rec: Option<&RecAssets>, live
         std::fs::copy(&man, scan_dir.join(&b)).map_err(|e| format!("backup manifest: {e}"))?;
         backup = Some(b);
     }
-    atomic_write(&man, manifest_json(&idx.name, &rec_name, &dict_name, bytes).as_bytes())?;
+    atomic_write(
+        &man,
+        manifest_json(&idx.name, &rec_name, &dict_name, bytes).as_bytes(),
+    )?;
     // keep the live index + the previous one (rollback); drop older ones
-    let keep: HashSet<String> = [Some(idx.name.clone()), live.map(|l| l.0.index.clone())].into_iter().flatten().collect();
+    let keep: HashSet<String> = [Some(idx.name.clone()), live.map(|l| l.0.index.clone())]
+        .into_iter()
+        .flatten()
+        .collect();
     if let Ok(rd) = std::fs::read_dir(scan_dir) {
         for e in rd.flatten() {
             let f = e.file_name().to_string_lossy().to_string();
@@ -787,7 +972,10 @@ pub fn publish(scan_dir: &Path, idx: &ClientIndex, rec: Option<&RecAssets>, live
             }
         }
     }
-    Ok(Outcome::Published { index: idx.name.clone(), backup })
+    Ok(Outcome::Published {
+        index: idx.name.clone(),
+        backup,
+    })
 }
 
 /// One refresh pass (blocking). `install` receives the freshly loaded
@@ -796,7 +984,10 @@ pub fn publish(scan_dir: &Path, idx: &ClientIndex, rec: Option<&RecAssets>, live
 /// # Errors
 ///
 /// The pipeline failure string: fetch, index build, or file IO.
-pub fn run_blocking(cfg: &RunCfg, install: &dyn Fn(Oracle, Printings) -> Result<bool, String>) -> Result<Report, String> {
+pub fn run_blocking(
+    cfg: &RunCfg,
+    install: &dyn Fn(Oracle, Printings) -> Result<bool, String>,
+) -> Result<Report, String> {
     let staging = cfg.data_dir.join(".nightly-staging");
     rm_rf(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
@@ -807,10 +998,16 @@ pub fn run_blocking(cfg: &RunCfg, install: &dyn Fn(Oracle, Printings) -> Result<
 
 type Counts = (usize, usize);
 
-fn run_inner(cfg: &RunCfg, staging: &Path, install: &dyn Fn(Oracle, Printings) -> Result<bool, String>) -> Result<Report, String> {
+fn run_inner(
+    cfg: &RunCfg,
+    staging: &Path,
+    install: &dyn Fn(Oracle, Printings) -> Result<bool, String>,
+) -> Result<Report, String> {
     let (before, after) = rebuild_sidecar(cfg, staging)?;
     let live = live_client(&cfg.scan_dir).unwrap_or_else(|e| {
-        tracing::warn!("scan-index refresh: live client index unreadable ({e}); treating as absent");
+        tracing::warn!(
+            "scan-index refresh: live client index unreadable ({e}); treating as absent"
+        );
         None
     });
     let client_before = live.as_ref().map(|(m, n, p)| (m.index.clone(), *n, *p));
@@ -818,22 +1015,39 @@ fn run_inner(cfg: &RunCfg, staging: &Path, install: &dyn Fn(Oracle, Printings) -
     let stale = lagging || after.0 > before.0 || after.1 > before.1;
     if !(stale || cfg.force == Force::Yes) {
         tracing::info!("scan-index refresh: no new cards; nothing to do");
-        return Ok(Report { outcome: Outcome::Skipped, before, after, client_before: client_before.clone(), client_after: client_before, engine_swapped: false });
+        return Ok(Report {
+            outcome: Outcome::Skipped,
+            before,
+            after,
+            client_before: client_before.clone(),
+            client_after: client_before,
+            engine_swapped: false,
+        });
     }
     // Candidate engine data: a load failure here keeps files + engine.
-    let (oracle, printings) = super::load_indexes(staging).map_err(|e| format!("candidate indexes failed to load (old kept): {e}"))?;
+    let (oracle, printings) = super::load_indexes(staging)
+        .map_err(|e| format!("candidate indexes failed to load (old kept): {e}"))?;
     let meta = load_card_meta(&cfg.printing_src)?;
     let idx = build_client_index(&oracle, &printings, &meta)?;
     swap_files(&cfg.data_dir, staging)?;
     place_bulk(cfg);
     let installed = install(oracle, printings);
     if let Err(e) = &installed {
-        tracing::warn!("scan-index refresh: engine hot-swap failed ({e}); new indexes load on next start");
+        tracing::warn!(
+            "scan-index refresh: engine hot-swap failed ({e}); new indexes load on next start"
+        );
     }
     let engine_swapped = installed.unwrap_or(false);
     let outcome = publish(&cfg.scan_dir, &idx, cfg.rec.as_ref(), live.as_ref())?;
     log_outcome(&outcome, live.as_ref(), &idx);
-    Ok(Report { outcome, before, after, client_before, client_after: Some((idx.name.clone(), idx.names, idx.printings)), engine_swapped })
+    Ok(Report {
+        outcome,
+        before,
+        after,
+        client_before,
+        client_after: Some((idx.name.clone(), idx.names, idx.printings)),
+        engine_swapped,
+    })
 }
 
 /// Rebuild the two cardscan indexes into `staging` and enforce the
@@ -841,14 +1055,24 @@ fn run_inner(cfg: &RunCfg, staging: &Path, install: &dyn Fn(Oracle, Printings) -
 /// Returns the (titles, printings) counts before and after.
 fn rebuild_sidecar(cfg: &RunCfg, staging: &Path) -> Result<(Counts, Counts), String> {
     let before = counts(&cfg.data_dir);
-    super::jobs::build_oracle_index(&cfg.oracle_src, &staging.join("oracle_index.json"), &staging.join("oracle_index.meta.json"))
-        .map_err(|e| format!("oracle index build failed (old kept): {e}"))?;
-    super::jobs::build_printing_index(&cfg.printing_src, &staging.join("printing_index.json"), &staging.join("printing_index.meta.json"))
-        .map_err(|e| format!("printing index build failed (old kept): {e}"))?;
+    super::jobs::build_oracle_index(
+        &cfg.oracle_src,
+        &staging.join("oracle_index.json"),
+        &staging.join("oracle_index.meta.json"),
+    )
+    .map_err(|e| format!("oracle index build failed (old kept): {e}"))?;
+    super::jobs::build_printing_index(
+        &cfg.printing_src,
+        &staging.join("printing_index.json"),
+        &staging.join("printing_index.meta.json"),
+    )
+    .map_err(|e| format!("printing index build failed (old kept): {e}"))?;
     let after = counts(staging);
     tracing::info!("scan-index refresh: sidecar titles/printings {before:?} -> {after:?}");
     if (after.0 < before.0 || after.1 < before.1) && cfg.force != Force::Yes {
-        return Err(format!("REFUSED: rebuilt cardscan indexes smaller ({after:?} vs live {before:?}); old kept"));
+        return Err(format!(
+            "REFUSED: rebuilt cardscan indexes smaller ({after:?} vs live {before:?}); old kept"
+        ));
     }
     Ok((before, after))
 }
@@ -856,7 +1080,10 @@ fn rebuild_sidecar(cfg: &RunCfg, staging: &Path) -> Result<(Counts, Counts), Str
 /// Keep the bulk beside the indexes like the sidecar does (rollback to
 /// the Python sidecar sees consistent data). Best effort.
 fn place_bulk(cfg: &RunCfg) {
-    for (src, name) in [(&cfg.oracle_src, "oracle-cards.jsonl.gz"), (&cfg.printing_src, "default-cards.jsonl.gz")] {
+    for (src, name) in [
+        (&cfg.oracle_src, "oracle-cards.jsonl.gz"),
+        (&cfg.printing_src, "default-cards.jsonl.gz"),
+    ] {
         let dst = cfg.data_dir.join(name);
         if src.as_path() == dst.as_path() || !src.exists() {
             continue;
@@ -864,7 +1091,12 @@ fn place_bulk(cfg: &RunCfg) {
         let tmp_path = cfg.data_dir.join(format!(".{name}.nightly.tmp"));
         // Only our own downloads move; the lsf bulk (or an override) is copied.
         let ours = src.starts_with(cfg.data_dir.join(".nightly-bulk"));
-        let r = (if ours { std::fs::rename(src, &tmp_path) } else { std::fs::copy(src, &tmp_path).map(|_| ()) }).and_then(|()| std::fs::rename(&tmp_path, &dst));
+        let r = (if ours {
+            std::fs::rename(src, &tmp_path)
+        } else {
+            std::fs::copy(src, &tmp_path).map(|_| ())
+        })
+        .and_then(|()| std::fs::rename(&tmp_path, &dst));
         if let Err(e) = r {
             std::fs::remove_file(&tmp_path).ok();
             tracing::warn!("scan-index refresh: could not place {name}: {e}");
@@ -900,12 +1132,18 @@ fn env_nonempty(k: &str) -> Option<String> {
 }
 
 pub fn enabled() -> bool {
-    !matches!(env_nonempty("SCRYBOX_SCAN_INDEX_REFRESH").as_deref(), Some("off" | "0" | "false"))
+    !matches!(
+        env_nonempty("SCRYBOX_SCAN_INDEX_REFRESH").as_deref(),
+        Some("off" | "0" | "false")
+    )
 }
 
 fn lsf_refresh_on() -> bool {
     crate::lsf::configured_data_dir().is_some()
-        && !matches!(std::env::var("SCRYBOX_LSF_REFRESH_AT").as_deref(), Ok("off" | "0" | "false" | ""))
+        && !matches!(
+            std::env::var("SCRYBOX_LSF_REFRESH_AT").as_deref(),
+            Ok("off" | "0" | "false" | "")
+        )
 }
 
 /// `after-lsf` or `HH:MM`.
@@ -943,7 +1181,9 @@ fn scan_dir() -> PathBuf {
     if let Some(d) = env_nonempty("CLIENT_SCAN_DIR") {
         return PathBuf::from(d);
     }
-    env_nonempty("CV_MODEL_DIR").map_or_else(|| PathBuf::from("/app/database/models"), PathBuf::from).join("client-scan")
+    env_nonempty("CV_MODEL_DIR")
+        .map_or_else(|| PathBuf::from("/app/database/models"), PathBuf::from)
+        .join("client-scan")
 }
 
 /// Resolve the bulk sources (download when needed) into `staging_bulk`.
@@ -955,7 +1195,9 @@ async fn sources(data_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
         let c = c.clone();
         let bulk = bulk.clone();
         async move {
-            let url = crate::lsf_data::live_url(&c, ty).await.ok_or_else(|| format!("Scryfall did not provide a {ty} download URI"))?;
+            let url = crate::lsf_data::live_url(&c, ty)
+                .await
+                .ok_or_else(|| format!("Scryfall did not provide a {ty} download URI"))?;
             let part = bulk.join(format!("{file}.part"));
             crate::lsf_data::download(&c, &url, &part).await?;
             if !crate::lsf_data::gzip_ok(&part) {
@@ -980,7 +1222,10 @@ async fn sources(data_dir: &Path) -> Result<(PathBuf, PathBuf), String> {
     };
     let printing = match env_nonempty("SCRYBOX_SCAN_INDEX_PRINTING_SRC") {
         Some(p) => PathBuf::from(p),
-        None => match crate::lsf::configured_data_dir().map(|d| d.join("default-cards.jsonl.gz")).filter(|p| p.exists()) {
+        None => match crate::lsf::configured_data_dir()
+            .map(|d| d.join("default-cards.jsonl.gz"))
+            .filter(|p| p.exists())
+        {
             Some(p) => p,
             None => fetch("default_cards", "default-cards.jsonl.gz").await?,
         },
@@ -996,7 +1241,9 @@ fn install_live(oracle: Oracle, printings: Printings) -> Result<bool, String> {
     let (t, n) = (oracle.norm_list.len(), printings.len());
     let e = super::Engine::from_parts(oracle, printings)?;
     super::install_engine(e);
-    tracing::info!("scan-index refresh: scan engine hot-swapped ({t} titles, {n} printings; no restart)");
+    tracing::info!(
+        "scan-index refresh: scan engine hot-swapped ({t} titles, {n} printings; no restart)"
+    );
     Ok(true)
 }
 
@@ -1020,14 +1267,19 @@ pub async fn run_now(force: impl Into<Force>, trigger: &str) -> Result<Report, S
     }
 
     let force = force.into();
-    let Some(data_dir) = crate::scan_ocr::data_dir() else { return Err("SCRYBOX_CARDSCAN_DATA unset".into()) };
+    let Some(data_dir) = crate::scan_ocr::data_dir() else {
+        return Err("SCRYBOX_CARDSCAN_DATA unset".into());
+    };
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("a scan-index refresh is already running".into());
     }
     let _clear = Clear;
     let t0 = Instant::now();
     let started = chrono::Local::now().to_rfc3339();
-    tracing::info!("scan-index refresh: start (trigger={trigger}, force={})", force == Force::Yes);
+    tracing::info!(
+        "scan-index refresh: start (trigger={trigger}, force={})",
+        force == Force::Yes
+    );
     let r = async {
         let (oracle_src, printing_src) = sources(&data_dir).await?;
         let rec = match tokio::task::spawn_blocking(RecAssets::from_env).await.map_err(|e| e.to_string())? {
@@ -1076,7 +1328,11 @@ fn failed_status_json(trigger: &str, started: &str, ms: u64, e: &str) -> Value {
 
 /// lsf hook: a successful daily bulk refresh just landed.
 pub fn after_lsf_refresh() {
-    if !enabled() || schedule() != "after-lsf" || crate::scan_ocr::data_dir().is_none() || super::http_mode() {
+    if !enabled()
+        || schedule() != "after-lsf"
+        || crate::scan_ocr::data_dir().is_none()
+        || super::http_mode()
+    {
         return;
     }
     tokio::spawn(async {
@@ -1097,12 +1353,20 @@ pub fn spawn_scheduler() {
             run_now(Force::No, "boot").await.ok();
         });
     }
-    let Some((h, m)) = sched.split_once(':').and_then(|(h, m)| Some((h.parse::<u32>().ok()?.min(23), m.parse::<u32>().ok()?.min(59)))) else {
+    let Some((h, m)) = sched.split_once(':').and_then(|(h, m)| {
+        Some((
+            h.parse::<u32>().ok()?.min(23),
+            m.parse::<u32>().ok()?.min(59),
+        ))
+    }) else {
         return;
     };
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(crate::lsf_data::secs_until(h, m))).await;
+            tokio::time::sleep(std::time::Duration::from_secs(crate::lsf_data::secs_until(
+                h, m,
+            )))
+            .await;
             run_now(Force::No, "daily").await.ok();
             tokio::time::sleep(std::time::Duration::from_secs(61)).await;
         }

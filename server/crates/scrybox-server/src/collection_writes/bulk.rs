@@ -9,8 +9,8 @@ use serde_json::{json, Map, Value};
 
 use crate::auth::authenticate_async;
 use crate::auth::bearer_token;
-use crate::collection::json_num;
 use crate::collection::js_parse_int;
+use crate::collection::json_num;
 use crate::db::DbPool;
 use crate::stats;
 use crate::AppState;
@@ -21,18 +21,19 @@ use super::helpers::defined;
 use super::helpers::get_row_map;
 use super::helpers::get_rows_map;
 use super::helpers::internal_error;
+use super::helpers::is_json_ct;
 use super::helpers::js_fixed2;
 use super::helpers::js_parse_float;
 use super::helpers::js_parse_int_v;
-use super::helpers::math_round;
 use super::helpers::js_to_number;
 use super::helpers::js_to_string;
 use super::helpers::json_error;
-use super::helpers::node_exact;
 use super::helpers::json_response;
 use super::helpers::json_to_sql;
 use super::helpers::json_to_sql_value;
 use super::helpers::logical_inventory_status;
+use super::helpers::math_round;
+use super::helpers::node_exact;
 use super::helpers::parse_body;
 use super::helpers::placeholders;
 use super::helpers::read_parts;
@@ -40,14 +41,13 @@ use super::helpers::sql_card_key;
 use super::helpers::too_large;
 use super::helpers::tr;
 use super::helpers::unowned;
+use super::helpers::BodyOutcome;
+use super::helpers::Tx;
+use super::helpers::WriteError;
 use super::helpers::BASIC_NAMES;
 use super::helpers::BULK_ACTIONS;
 use super::helpers::BULK_CONDITIONS;
 use super::helpers::BULK_PRINTINGS;
-use super::helpers::Tx;
-use super::helpers::WriteError;
-use super::helpers::is_json_ct;
-use super::helpers::BodyOutcome;
 use super::BODY_NORMAL;
 use axum::http::StatusCode;
 
@@ -56,12 +56,16 @@ pub async fn handle_bulk(State(st): State<AppState>, req: Request) -> Response {
     if req.method() != Method::POST {
         // Express: `PUT|DELETE /collection/:id` also matches this literal
         // segment (id = 'bulk'). Standalone answers that route natively.
-        if st.cfg.node_upstream.is_empty() && (req.method() == Method::PUT || req.method() == Method::DELETE) {
+        if st.cfg.node_upstream.is_empty()
+            && (req.method() == Method::PUT || req.method() == Method::DELETE)
+        {
             return handle_entry(Path("bulk".to_string()), State(st), req).await;
         }
         return unowned(st, req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
     if oversize && is_json_ct(&parts.headers) {
         return too_large();
@@ -99,7 +103,9 @@ pub async fn handle_bulk(State(st): State<AppState>, req: Request) -> Response {
 async fn bulk(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Result<Response, WriteError> {
     // const { entry_ids = [], action, value } = req.body — a missing key
     // takes the [] default; an explicit null fails Array.isArray.
-    let entry_ids_val = defined(body, "entry_ids").cloned().unwrap_or_else(|| Value::Array(Vec::new()));
+    let entry_ids_val = defined(body, "entry_ids")
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
     let entry_ids: Vec<Value> = match &entry_ids_val {
         Value::Array(a) if !a.is_empty() => a.clone(),
         _ => return Ok(json_error(StatusCode::BAD_REQUEST, "entry_ids is required")),
@@ -111,7 +117,10 @@ async fn bulk(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Result<Response
     let value = defined(body, "value").cloned();
 
     // entry_ids.map(n => parseInt(n, 10)).filter(Number.isInteger)
-    let ids: Vec<i64> = entry_ids.iter().filter_map(|n| js_parse_int_v(Some(n))).collect();
+    let ids: Vec<i64> = entry_ids
+        .iter()
+        .filter_map(|n| js_parse_int_v(Some(n)))
+        .collect();
     if ids.is_empty() {
         return Ok(json_error(StatusCode::BAD_REQUEST, "No valid entry_ids"));
     }
@@ -137,10 +146,20 @@ async fn bulk(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Result<Response
             ))
         }
         "condition" | "printing" => {
-            let allowed: &[&str] = if action == "condition" { BULK_CONDITIONS } else { BULK_PRINTINGS };
-            let ok = value.as_ref().and_then(Value::as_str).is_some_and(|v| allowed.contains(&v));
+            let allowed: &[&str] = if action == "condition" {
+                BULK_CONDITIONS
+            } else {
+                BULK_PRINTINGS
+            };
+            let ok = value
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|v| allowed.contains(&v));
             if !ok {
-                return Ok(json_error(StatusCode::BAD_REQUEST, &format!("Invalid {action}")));
+                return Ok(json_error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("Invalid {action}"),
+                ));
             }
             // withAllocationLock around the single stack-key UPDATE.
             let _guard = alloc_lock().lock().await;
@@ -157,14 +176,21 @@ async fn bulk(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Result<Response
                 &json!({ "message": format!("Set {action} on {changes} card(s)"), "affected": changes }),
             ))
         }
-        "purchase_split" => bulk_purchase_split(pool, user_id, value.as_ref(), &id_params, &ph).await,
+        "purchase_split" => {
+            bulk_purchase_split(pool, user_id, value.as_ref(), &id_params, &ph).await
+        }
         // Every BULK_ACTION has a branch above; anything reaching here would
         // be one Node itself has no branch for → falls to Unknown action.
         _ => Ok(json_error(StatusCode::BAD_REQUEST, "Unknown action")),
     }
 }
 
-async fn bulk_delete(pool: &Arc<DbPool>, user_id: i64, id_params: &[SqlValue], ph: &str) -> Result<Response, WriteError> {
+async fn bulk_delete(
+    pool: &Arc<DbPool>,
+    user_id: i64,
+    id_params: &[SqlValue],
+    ph: &str,
+) -> Result<Response, WriteError> {
     let _guard = alloc_lock().lock().await;
     let conn = pool.get_async().await?;
     let mut tx = Tx::begin(&conn)?;
@@ -183,7 +209,11 @@ async fn bulk_delete(pool: &Arc<DbPool>, user_id: i64, id_params: &[SqlValue], p
         &params,
     )?;
     for removal in &removals {
-        let status = logical_inventory_status(&conn, user_id, removal.get("card_id").unwrap_or(&Value::Null))?;
+        let status = logical_inventory_status(
+            &conn,
+            user_id,
+            removal.get("card_id").unwrap_or(&Value::Null),
+        )?;
         let conflict = match &status {
             None => true,
             Some(s) => {
@@ -218,7 +248,10 @@ fn split_price(prices: &[f64], total: f64, method: &str) -> Vec<f64> {
         return Vec::new();
     }
     let cents = math_round(total * 100.0);
-    let sum: f64 = prices.iter().map(|p| if p.is_nan() || *p == 0.0 { 0.0 } else { *p }).sum();
+    let sum: f64 = prices
+        .iter()
+        .map(|p| if p.is_nan() || *p == 0.0 { 0.0 } else { *p })
+        .sum();
     let weighted = method == "weighted" && sum > 0.0;
     let mut allocated = 0.0f64;
     prices
@@ -256,7 +289,11 @@ fn purchase_total(value: Option<&Value>) -> f64 {
 /// `value.method === 'equal' ? 'equal' : 'weighted'`.
 fn purchase_method(value: Option<&Value>) -> &'static str {
     match value {
-        Some(v) if tr(Some(v)) && v.is_object() && v.get("method") == Some(&Value::String("equal".into())) => {
+        Some(v)
+            if tr(Some(v))
+                && v.is_object()
+                && v.get("method") == Some(&Value::String("equal".into())) =>
+        {
             "equal"
         }
         _ => "weighted",
@@ -289,7 +326,10 @@ async fn bulk_purchase_split(
     // NaN-safe negation: parseFloat of a non-numeric total is NaN, and
     // !(NaN >= 0.0) is true while NaN < 0.0 is false — matching Node's
     // `!(total >= 0)` guard exactly.
-    #[expect(clippy::neg_cmp_op_on_partial_ord, reason = "NaN semantics: !(NaN >= 0) must be true, unlike NaN < 0")]
+    #[expect(
+        clippy::neg_cmp_op_on_partial_ord,
+        reason = "NaN semantics: !(NaN >= 0) must be true, unlike NaN < 0"
+    )]
     if !(total >= 0.0) {
         return Ok(json_error(
             StatusCode::BAD_REQUEST,
@@ -354,8 +394,7 @@ pub(crate) fn is_basic_land(card: &Map<String, Value>) -> bool {
     let has = |needle: &str| subs.iter().any(|s| s == &Value::String(needle.into()));
     let supertype_land = card.get("supertype") == Some(&Value::String("Land".into()));
     let name = js_to_string(card.get("name"));
-    (has("Land") || supertype_land)
-        && (has("Basic") || BASIC_NAMES.contains(&name.as_str()))
+    (has("Land") || supertype_land) && (has("Basic") || BASIC_NAMES.contains(&name.as_str()))
 }
 
 /// deckRules.js validateDeckAddition — returns Err(message) for the reject
@@ -379,7 +418,8 @@ pub(crate) fn validate_deck_addition(
         conn,
         "SELECT id, name, supertype, subtypes FROM card_cache WHERE id = ?1",
         &[json_to_sql_value(card_id)],
-    )? else {
+    )?
+    else {
         return Ok(Err("Card not found".to_string()));
     };
     let name = card.get("name").cloned().unwrap_or(Value::Null);
@@ -395,10 +435,16 @@ pub(crate) fn validate_deck_addition(
         ),
         &[SqlValue::Integer(user_id), json_to_sql_value(&name)],
     )?;
-    let owned: Value = owned_row.and_then(|r| r.get("owned").cloned()).unwrap_or(Value::from(0));
+    let owned: Value = owned_row
+        .and_then(|r| r.get("owned").cloned())
+        .unwrap_or(Value::from(0));
     let owned_num = js_to_number(Some(&owned));
     if (qty as f64) > owned_num {
-        let unit = if owned.as_f64() == Some(1.0) { "copy" } else { "copies" };
+        let unit = if owned.as_f64() == Some(1.0) {
+            "copy"
+        } else {
+            "copies"
+        };
         let owned_display = js_to_string(Some(&owned));
         return Ok(Err(format!(
             "You only own {owned_display} {unit} of {}.",
@@ -464,11 +510,7 @@ impl DeckRewrite {
     }
 
     /// Current deck quantity across every printing equivalent to `effective`.
-    fn current_quantity(
-        &self,
-        conn: &Connection,
-        effective: &Value,
-    ) -> Result<f64, WriteError> {
+    fn current_quantity(&self, conn: &Connection, effective: &Value) -> Result<f64, WriteError> {
         let ek = &self.existing_key;
         let tk = &self.target_key;
         Ok(get_row_map(
@@ -481,7 +523,10 @@ impl DeckRewrite {
                  WHERE dc.deck_id = ?2
                    AND {ek} = {tk}"
             ),
-            &[json_to_sql_value(effective), SqlValue::Integer(self.deck_id)],
+            &[
+                json_to_sql_value(effective),
+                SqlValue::Integer(self.deck_id),
+            ],
         )?
         .as_ref()
         .map_or(0.0, |e| js_to_number(e.get("quantity"))))
@@ -614,7 +659,12 @@ async fn bulk_add_to_deck(
 
     let ek = sql_card_key("existing_cc");
     let tk = sql_card_key("target_cc");
-    let rewrite = DeckRewrite { deck_id, user_id, existing_key: ek, target_key: tk };
+    let rewrite = DeckRewrite {
+        deck_id,
+        user_id,
+        existing_key: ek,
+        target_key: tk,
+    };
 
     let mut added: f64 = 0.0;
     let mut rejected: Vec<String> = Vec::new();

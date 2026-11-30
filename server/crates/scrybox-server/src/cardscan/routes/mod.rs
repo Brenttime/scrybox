@@ -21,7 +21,7 @@ use crate::db::DbPool;
 use crate::AppState;
 
 use super::body::oversize_ct_is_parsed;
-use super::hydrate::{Hydrate, MissPolicy, hydrate};
+use super::hydrate::{hydrate, Hydrate, MissPolicy};
 use super::js::truthy;
 
 /// Node-zero: a forward site's replacement when no Node upstream exists.
@@ -47,13 +47,23 @@ pub(super) enum Access {
     Write,
 }
 
-#[expect(clippy::result_large_err, reason = "the Err is the final HTTP response, returned once per request; matches post_auth()")]
-pub(super) async fn authed(st: &AppState, headers: &HeaderMap, access: Access) -> Result<i64, Response> {
+#[expect(
+    clippy::result_large_err,
+    reason = "the Err is the final HTTP response, returned once per request; matches post_auth()"
+)]
+pub(super) async fn authed(
+    st: &AppState,
+    headers: &HeaderMap,
+    access: Access,
+) -> Result<i64, Response> {
     // M5 (REVIEW) same-class (iter-55): authenticate via get_async (idle-pop /
     // blocking-pool hop, never a worker park) — marketplace iter-83/84 shape,
     // cardscan_park status/detect/telemetry pins (red-before-fix measured).
     let Some(pool) = st.db.clone() else {
-        return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"));
+        return Err(json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal server error",
+        ));
     };
     let token = bearer_token(headers).map(str::to_string);
     let id = crate::auth::authenticate_async(&pool, token.as_deref(), access == Access::ReadOnly)
@@ -71,13 +81,19 @@ pub(super) async fn authed(st: &AppState, headers: &HeaderMap, access: Access) -
 /// checkout via `get_async` (idle-pop / blocking-pool hop, never a worker
 /// park) + the statsCache.`invalidateOnWrite` twin. Returns the pool and the
 /// user id, or the auth/pool error response for `node_exact`.
-#[expect(clippy::result_large_err, reason = "the Err is the final HTTP response, returned once per request; matches authed()")]
+#[expect(
+    clippy::result_large_err,
+    reason = "the Err is the final HTTP response, returned once per request; matches authed()"
+)]
 pub(super) async fn post_auth(
     st: &AppState,
     headers: &HeaderMap,
 ) -> Result<(Arc<DbPool>, i64), Response> {
     let Some(pool) = st.db.clone() else {
-        return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"));
+        return Err(json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal server error",
+        ));
     };
     let token = bearer_token(headers).map(str::to_string);
     let uid = crate::auth::authenticate_async(&pool, token.as_deref(), false)
@@ -112,19 +128,30 @@ impl PostBody {
 /// The POST routes' shared read: capped stream read at the route's Node
 /// parser ceiling (REVIEW-auth H1), answering 413 when the outer parser
 /// would have owned the oversize body.
-#[expect(clippy::result_large_err, reason = "the Err is the final HTTP response, returned once per request; matches authed()")]
+#[expect(
+    clippy::result_large_err,
+    reason = "the Err is the final HTTP response, returned once per request; matches authed()"
+)]
 pub(super) async fn read_post_body(req: Request) -> Result<PostBody, Response> {
     let (parts, bytes, oversize) = read_body(req, crate::collection_writes::BODY_BIG).await;
     if oversize && oversize_ct_is_parsed(&parts.headers) {
         return Err(crate::collection_writes::too_large());
     }
     let headers = parts.headers.clone();
-    Ok(PostBody { parts, bytes, headers })
+    Ok(PostBody {
+        parts,
+        bytes,
+        headers,
+    })
 }
 
 /// Re-attach the retained headers + body onto the original request parts so
 /// the untouched request can be replayed to Node.
-pub(super) fn replay(parts: axum::http::request::Parts, bytes: Vec<u8>, headers: HeaderMap) -> Request {
+pub(super) fn replay(
+    parts: axum::http::request::Parts,
+    bytes: Vec<u8>,
+    headers: HeaderMap,
+) -> Request {
     let mut req = Request::from_parts(parts, Body::from(bytes));
     *req.headers_mut() = headers;
     req
@@ -162,7 +189,9 @@ pub(super) async fn hydrate_results_leg(
     cached: CachedMark,
 ) -> ScanLeg {
     tokio::task::spawn_blocking(move || -> ScanLeg {
-        let Ok(conn) = pool.get() else { return ScanLeg::Pool };
+        let Ok(conn) = pool.get() else {
+            return ScanLeg::Pool;
+        };
         let mut results: Vec<Value> = Vec::new();
         for x in &results_in {
             match hydrate(&conn, x, miss) {
@@ -186,8 +215,12 @@ pub(super) async fn hydrate_results_leg(
 /// through with the sidecar status; a 200-that-is-not-ok downgrades to 422
 /// the way Node's falsy-`ok` arm did; an unparsed body is the 502 arm.
 pub(super) fn sidecar_reject(status: u16, json: Option<Value>) -> Response {
-    use super::upstream::{Up, upstream_error};
-    let out_status = if status == 200 { StatusCode::UNPROCESSABLE_ENTITY } else { StatusCode::from_u16(status).unwrap_or(StatusCode::OK) };
+    use super::upstream::{upstream_error, Up};
+    let out_status = if status == 200 {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::from_u16(status).unwrap_or(StatusCode::OK)
+    };
     match json {
         Some(v) => super::respond::res_json(out_status, &v),
         None => upstream_error(&Up::Failed),

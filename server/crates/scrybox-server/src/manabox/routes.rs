@@ -16,11 +16,9 @@ use crate::collection_writes::{node_exact, Tx};
 use crate::stats;
 use crate::AppState;
 
-use crate::cards_tags::{json_error, json_response, read_body};
 use super::export::ListEntry;
-use super::plan::{
-    build_plan, q, report, BuildOutcome, IncludeLists, Plan, ReportMode,
-};
+use super::plan::{build_plan, q, report, BuildOutcome, IncludeLists, Plan, ReportMode};
+use crate::cards_tags::{json_error, json_response, read_body};
 
 /// Whether the caller authenticated via GET (twin of Node's
 /// `authenticateToken(token, isGet)` second argument).
@@ -49,19 +47,31 @@ fn js_number(v: &Value) -> f64 {
     match v {
         Value::Null => 0.0,
         Value::Bool(b) => i64::from(*b) as f64,
-        Value::Number(n) => n.as_f64().or_else(|| n.as_i64().map(|i| i as f64)).unwrap_or(f64::NAN),
+        Value::Number(n) => n
+            .as_f64()
+            .or_else(|| n.as_i64().map(|i| i as f64))
+            .unwrap_or(f64::NAN),
         Value::String(s) => {
             let t = s.trim();
             if t.is_empty() {
                 return 0.0;
             }
-            let sign = if t.starts_with('+') || t.starts_with('-') { &t[..1] } else { "" };
+            let sign = if t.starts_with('+') || t.starts_with('-') {
+                &t[..1]
+            } else {
+                ""
+            };
             let body = if sign.is_empty() { t } else { &t[1..] };
             if body == "Infinity" {
-                return if sign == "-" { f64::NEG_INFINITY } else { f64::INFINITY };
+                return if sign == "-" {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                };
             }
             if body.starts_with("0x") || body.starts_with("0X") {
-                return i64::from_str_radix(&body[2..], 16).map_or(f64::NAN, |v| (if sign == "-" { -v } else { v }) as f64);
+                return i64::from_str_radix(&body[2..], 16)
+                    .map_or(f64::NAN, |v| (if sign == "-" { -v } else { v }) as f64);
             }
             // JS StringNumericLiteral is strict about the WHOLE string.
             let ok = !body.is_empty()
@@ -87,10 +97,18 @@ fn js_number(v: &Value) -> f64 {
 /// `app.use('/api', authenticateToken)`) — /api/manabox-sync has NO
 /// requireAdmin: any logged-in session may sync their own collection.
 /// Response is large; the Err payload is boxed (`clippy::result_large_err`).
-fn authed(st: &AppState, headers: &HeaderMap, access: Access) -> Result<crate::auth::AuthUser, Box<Response>> {
-    let pool = st.db.as_ref().ok_or_else(|| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"))?;
+fn authed(
+    st: &AppState,
+    headers: &HeaderMap,
+    access: Access,
+) -> Result<crate::auth::AuthUser, Box<Response>> {
+    let pool = st
+        .db
+        .as_ref()
+        .ok_or_else(|| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"))?;
     let token = bearer_token(headers).map(ToString::to_string);
-    let user = authenticate(pool, token.as_deref(), access == Access::ReadOnly).map_err(Box::new)?;
+    let user =
+        authenticate(pool, token.as_deref(), access == Access::ReadOnly).map_err(Box::new)?;
     // statsCache.invalidateOnWrite twin: authenticated non-GET bumps the
     // user's stats gen before the handler body (REVIEW-writes L1).
     if access == Access::Write {
@@ -112,7 +130,13 @@ fn is_json_ct(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
+        .is_some_and(|ct| {
+            ct.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("application/json")
+        })
 }
 
 fn parse_body_40mb(headers: &HeaderMap, bytes: &[u8]) -> BigOutcome {
@@ -171,14 +195,23 @@ async fn gate_sync_request(
     // Non-JSON content-types skip the parser entirely — empty body is the
     // equivalent (content-length was cleared with the abandoned stream).
     if size == PayloadSize::Oversize && is_json_ct(headers) {
-        return Err(Box::new(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches.")));
+        return Err(Box::new(json_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Upload too large. Try exporting/importing in smaller batches.",
+        )));
     }
     let body = match parse_body_40mb(headers, bytes) {
         BigOutcome::TooLarge => {
-            return Err(Box::new(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches.")))
+            return Err(Box::new(json_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Upload too large. Try exporting/importing in smaller batches.",
+            )))
         }
         BigOutcome::Invalid => {
-            return Err(Box::new(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")))
+            return Err(Box::new(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error",
+            )))
         }
         BigOutcome::Parsed(v) => v,
     };
@@ -189,7 +222,11 @@ async fn gate_sync_request(
     } else {
         IncludeLists::Yes
     };
-    Ok(SyncRequest { user, body, include_lists })
+    Ok(SyncRequest {
+        user,
+        body,
+        include_lists,
+    })
 }
 
 pub async fn handle_preview(State(st): State<AppState>, req: Request) -> Response {
@@ -205,12 +242,25 @@ pub async fn handle_preview(State(st): State<AppState>, req: Request) -> Respons
         &st,
         &headers,
         &bytes,
-        if oversize { PayloadSize::Oversize } else { PayloadSize::Within },
-    ).await {
+        if oversize {
+            PayloadSize::Oversize
+        } else {
+            PayloadSize::Within
+        },
+    )
+    .await
+    {
         Ok(g) => g,
         Err(res) => return *res,
     };
-    match build_plan(&st, gate.user.id, gate.body.get("csv").cloned().unwrap_or(Value::Null), gate.include_lists).await {
+    match build_plan(
+        &st,
+        gate.user.id,
+        gate.body.get("csv").cloned().unwrap_or(Value::Null),
+        gate.include_lists,
+    )
+    .await
+    {
         BuildOutcome::BadRequest(e) => json_response(StatusCode::BAD_REQUEST, &err_body(&e)),
         BuildOutcome::ServerError(e) => {
             tracing::error!("[manabox-sync] preview {e}");
@@ -242,8 +292,14 @@ pub async fn handle_apply(State(st): State<AppState>, req: Request) -> Response 
         &st,
         &headers,
         &bytes,
-        if oversize { PayloadSize::Oversize } else { PayloadSize::Within },
-    ).await {
+        if oversize {
+            PayloadSize::Oversize
+        } else {
+            PayloadSize::Within
+        },
+    )
+    .await
+    {
         Ok(g) => g,
         Err(res) => return *res,
     };
@@ -253,11 +309,23 @@ pub async fn handle_apply(State(st): State<AppState>, req: Request) -> Response 
 /// The apply body past the auth gate: plan build, stale-preview check, the
 /// off-runtime transaction, and the response.
 async fn apply_synced_plan(st: &AppState, gate: SyncRequest, headers: &HeaderMap) -> Response {
-    let plan = match build_plan(st, gate.user.id, gate.body.get("csv").cloned().unwrap_or(Value::Null), gate.include_lists).await {
-        BuildOutcome::BadRequest(e) => return json_response(StatusCode::BAD_REQUEST, &err_body(&e)),
+    let plan = match build_plan(
+        st,
+        gate.user.id,
+        gate.body.get("csv").cloned().unwrap_or(Value::Null),
+        gate.include_lists,
+    )
+    .await
+    {
+        BuildOutcome::BadRequest(e) => {
+            return json_response(StatusCode::BAD_REQUEST, &err_body(&e))
+        }
         BuildOutcome::ServerError(e) => {
             tracing::error!("[manabox-sync] apply {e}");
-            return json_response(StatusCode::INTERNAL_SERVER_ERROR, &err_body("Sync failed; nothing was changed."));
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &err_body("Sync failed; nothing was changed."),
+            );
         }
         BuildOutcome::Plan(p) => p,
     };
@@ -277,7 +345,10 @@ async fn apply_synced_plan(st: &AppState, gate: SyncRequest, headers: &HeaderMap
         Ok(done) => done,
         Err(e) => {
             tracing::error!("[manabox-sync] apply {e}");
-            return json_response(StatusCode::INTERNAL_SERVER_ERROR, &err_body("Sync failed; nothing was changed."));
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &err_body("Sync failed; nothing was changed."),
+            );
         }
     };
     let mut m = Map::new();
@@ -291,7 +362,10 @@ async fn apply_synced_plan(st: &AppState, gate: SyncRequest, headers: &HeaderMap
 /// Node: `req.body?.expectBefore != null && Number(expectBefore) !== before`.
 /// IEEE `!=` is the exact complement of `==`, so NaN stays unequal to
 /// everything (including `before`).
-#[expect(clippy::float_cmp, reason = "JS !== parity: NaN must compare unequal (Node twin)")]
+#[expect(
+    clippy::float_cmp,
+    reason = "JS !== parity: NaN must compare unequal (Node twin)"
+)]
 fn stale_expectation(expect_before: Option<&Value>, before: i64) -> bool {
     expect_before
         .filter(|v| !v.is_null())
@@ -324,7 +398,13 @@ async fn apply_off_runtime(
     applied.map(|()| (plan, md))
 }
 
-fn apply_plan(conn: &Connection, uid: i64, plan: &Plan, summary_json: &str, md: &str) -> Result<(), String> {
+fn apply_plan(
+    conn: &Connection,
+    uid: i64,
+    plan: &Plan,
+    summary_json: &str,
+    md: &str,
+) -> Result<(), String> {
     let mut tx = Tx::begin(conn).map_err(|e| format!("{e:?}"))?;
     let r = (|| -> Result<(), String> {
         delete_removed_rows(conn, uid, plan)?;
@@ -361,7 +441,11 @@ fn redate_kept_rows(conn: &Connection, uid: i64, plan: &Plan) -> Result<(), Stri
     for (id, d) in &plan.coll.redate {
         conn.execute(
             "UPDATE collection SET added_at = ? WHERE id = ? AND user_id = ?",
-            q(&[SqlValue::Text(d.clone()), SqlValue::Integer(*id), SqlValue::Integer(uid)]),
+            q(&[
+                SqlValue::Text(d.clone()),
+                SqlValue::Integer(*id),
+                SqlValue::Integer(uid),
+            ]),
         )
         .map_err(|e| e.to_string())?;
     }
@@ -403,8 +487,11 @@ fn create_synced_lists(conn: &Connection, uid: i64, plan: &Plan) -> Result<(), S
 
 fn rewrite_updated_lists(conn: &Connection, plan: &Plan) -> Result<(), String> {
     for (id, _, cards) in &plan.lists.update {
-        conn.execute("DELETE FROM list_cards WHERE list_id = ?", q(&[SqlValue::Integer(*id)]))
-            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM list_cards WHERE list_id = ?",
+            q(&[SqlValue::Integer(*id)]),
+        )
+        .map_err(|e| e.to_string())?;
         insert_list_cards(conn, *id, cards)?;
     }
     Ok(())
@@ -415,17 +502,30 @@ fn insert_list_cards(conn: &Connection, list_id: i64, cards: &[ListEntry]) -> Re
     for c in cards {
         conn.execute(
             "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (?, ?, ?)",
-            q(&[SqlValue::Integer(list_id), SqlValue::Text(c.card_id.clone()), SqlValue::Integer(c.quantity)]),
+            q(&[
+                SqlValue::Integer(list_id),
+                SqlValue::Text(c.card_id.clone()),
+                SqlValue::Integer(c.quantity),
+            ]),
         )
         .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
-fn record_sync_run(conn: &Connection, uid: i64, summary_json: &str, md: &str) -> Result<(), String> {
+fn record_sync_run(
+    conn: &Connection,
+    uid: i64,
+    summary_json: &str,
+    md: &str,
+) -> Result<(), String> {
     conn.execute(
         "INSERT INTO manabox_sync_runs (user_id, summary, report) VALUES (?, ?, ?)",
-        q(&[SqlValue::Integer(uid), SqlValue::Text(summary_json.to_string()), SqlValue::Text(md.to_string())]),
+        q(&[
+            SqlValue::Integer(uid),
+            SqlValue::Text(summary_json.to_string()),
+            SqlValue::Text(md.to_string()),
+        ]),
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -471,12 +571,17 @@ pub async fn handle_runs(State(st): State<AppState>, req: Request) -> Response {
                 // rejection); the port answers the global handler's 500.
                 // A NULL column is JSON.parse(null) -> null in Node, so the
                 // text defaults to "null", not "".
-                let Ok(parsed) = serde_json::from_str::<Value>(&summary.unwrap_or_else(|| "null".into())) else {
+                let Ok(parsed) =
+                    serde_json::from_str::<Value>(&summary.unwrap_or_else(|| "null".into()))
+                else {
                     return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
                 };
                 let mut m = Map::new();
                 m.insert("id".into(), Value::from(id));
-                m.insert("created_at".into(), created_at.map_or(Value::Null, Value::String));
+                m.insert(
+                    "created_at".into(),
+                    created_at.map_or(Value::Null, Value::String),
+                );
                 m.insert("summary".into(), parsed);
                 v.push(Value::Object(m));
             }
@@ -487,7 +592,11 @@ pub async fn handle_runs(State(st): State<AppState>, req: Request) -> Response {
     json_response(StatusCode::OK, &Value::Array(out))
 }
 
-pub async fn handle_report(State(st): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
+pub async fn handle_report(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
     if !owns_manabox(&st) {
         return crate::proxy(State(st), req).await;
     }
@@ -522,7 +631,10 @@ pub async fn handle_report(State(st): State<AppState>, Path(id): Path<String>, r
     let cd = format!("attachment; filename=\"{name}\"");
     let mut resp = (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, HeaderValue::from_static("text/markdown; charset=utf-8"))],
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/markdown; charset=utf-8"),
+        )],
         axum::body::Body::from(report),
     )
         .into_response();

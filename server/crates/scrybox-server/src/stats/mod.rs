@@ -35,24 +35,24 @@ use axum::http::Method;
 
 use crate::AppState;
 
+pub(crate) use crate::util::now_ms;
 pub use cache::StatsCache;
 pub(crate) use cache::StatsEntry;
 pub use handler::handle;
 pub(crate) use jsnum::js_fixed_parsed;
 pub(crate) use jsnum::js_math_round;
 pub(crate) use jsnum::js_to_num;
-pub use query::QueryRows;
 pub use query::fetch_all;
+pub use query::QueryRows;
 pub(crate) use sql::apply_proxy_rarity;
 pub(crate) use sql::row_to_object;
 pub(crate) use time::iso_utc_ms;
 pub use time::parse_sqlite_utc;
-pub use warm::BootWarmMode;
 pub use warm::boot_warm_mode;
 pub use warm::boot_warm_requested;
 pub use warm::spawn_boot_warm;
 pub use warm::spawn_refresher;
-pub(crate) use crate::util::now_ms;
+pub use warm::BootWarmMode;
 
 /// Background refresher (iter 13, owner ruling #1): poll the revision
 /// counter and pre-build the post-bump body for recently-active users so a

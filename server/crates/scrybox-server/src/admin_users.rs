@@ -190,14 +190,7 @@ async fn handle_get(State(st): State<AppState>, req: Request) -> Response {
     };
     let headers = req.headers().clone();
     drop(req);
-    let user = match authorize(
-        &st,
-        &pool,
-        &headers,
-        auth::ApiKeyPolicy::Allowed,
-    )
-    .await
-    {
+    let user = match authorize(&st, &pool, &headers, auth::ApiKeyPolicy::Allowed).await {
         Ok(u) => u,
         Err(res) => return res,
     };
@@ -260,9 +253,9 @@ fn user_list_rows(
         m.insert(
             "total_value".into(),
             match stats.get("total_value") {
-                Some(Value::Number(n)) => n
-                    .as_f64()
-                    .map_or(Value::from(0), |f| js_fixed_parsed(f, 2)),
+                Some(Value::Number(n)) => {
+                    n.as_f64().map_or(Value::from(0), |f| js_fixed_parsed(f, 2))
+                }
                 _ => Value::from(0),
             },
         );
@@ -807,14 +800,7 @@ async fn handle_delete(State(st): State<AppState>, id: String, req: Request) -> 
     };
     let headers = req.headers().clone();
     drop(req);
-    let user = match authorize(
-        &st,
-        &pool,
-        &headers,
-        auth::ApiKeyPolicy::Forbidden,
-    )
-    .await
-    {
+    let user = match authorize(&st, &pool, &headers, auth::ApiKeyPolicy::Forbidden).await {
         Ok(u) => u,
         Err(res) => return res,
     };

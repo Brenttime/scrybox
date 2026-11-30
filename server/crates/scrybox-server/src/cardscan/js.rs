@@ -53,4 +53,3 @@ pub(super) fn sanitize(s: &str, pattern: &dyn Fn(char) -> bool, max: usize) -> S
 pub(super) fn is_word_or(c: char, extra: &[char]) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || extra.contains(&c)
 }
-

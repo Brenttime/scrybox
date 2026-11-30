@@ -45,7 +45,14 @@ impl Built {
     fn from_body(body: Bytes, total: Option<u64>, source: &'static str) -> Self {
         let etag = body_etag(&body);
         let gz = gzip_bytes(&body);
-        Self { body, gz, etag, total, source, stale: Vec::new() }
+        Self {
+            body,
+            gz,
+            etag,
+            total,
+            source,
+            stale: Vec::new(),
+        }
     }
 
     fn into_entry(self, rev: i64) -> SearchEntry {
@@ -97,7 +104,12 @@ pub(super) async fn coalesced(
     let cache = Arc::clone(&st.search_cache);
     let slot_key = format!("{key}\u{0}{rev_i}");
     let (slot, slot_guard) = crate::flight::slot_guarded(&cache, &slot_key);
-    let ctx = BuildCtx { st: st.clone(), pool: Arc::clone(pool), p, rev_i };
+    let ctx = BuildCtx {
+        st: st.clone(),
+        pool: Arc::clone(pool),
+        p,
+        rev_i,
+    };
     let res: Result<&Result<Option<Arc<SearchEntry>>, String>, String> =
         slot.get_or_try_init(move || build_entry(ctx, key)).await;
     drop(slot_guard);
@@ -119,7 +131,11 @@ async fn build_entry(
     // scope=internet skips queryLocal entirely (Node's
     // `if (scope !== 'internet')` gate at scryfallApi.js:752) — the live
     // merge below is its first leg.
-    let built = if ctx.p.internet { None } else { build_from_cache(&ctx).await? };
+    let built = if ctx.p.internet {
+        None
+    } else {
+        build_from_cache(&ctx).await?
+    };
     let built = match built {
         Some(b) => b,
         // The local cache had nothing. Node's next leg is the sidecar walk;
@@ -141,7 +157,9 @@ async fn build_entry(
     // someone else before this read still invalidates as intended; the
     // build itself performed no other writes.
     let store_rev = probe_revision(&ctx.pool).await.unwrap_or(ctx.rev_i);
-    Ok(Ok(Some(ctx.st.search_cache.insert(key, built.into_entry(store_rev)))))
+    Ok(Ok(Some(
+        ctx.st.search_cache.insert(key, built.into_entry(store_rev)),
+    )))
 }
 
 /// The queryLocal leg. Budget-gated CPU leg (iter 25): the permit is held
@@ -231,14 +249,23 @@ async fn live_leg(ctx: &BuildCtx) -> Result<Option<Built>, String> {
     let outcome = match live_merge(&ctx.st, &ctx.p, &mut meta).await {
         Ok(o) => o,
         Err(LiveErr(rate_limited)) => {
-            let sentinel = if rate_limited { LIVE_RATE_LIMIT } else { LIVE_UNAVAILABLE };
+            let sentinel = if rate_limited {
+                LIVE_RATE_LIMIT
+            } else {
+                LIVE_UNAVAILABLE
+            };
             match live_fallback(ctx, sentinel, meta).await? {
                 Some(o) => o,
                 None => return Ok(None),
             }
         }
     };
-    let LiveOutcome { cards, total, source, cache: do_cache } = outcome;
+    let LiveOutcome {
+        cards,
+        total,
+        source,
+        cache: do_cache,
+    } = outcome;
     let attach = OwnedAttach::new(ctx);
     let mut cards = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, String> {
         let mut cards = cards;
@@ -286,7 +313,12 @@ async fn live_fallback(
     if rows.is_empty() {
         return proxy_or_sentinel(ctx, sentinel, "live merge failed, no cache rows → proxy");
     }
-    Ok(Some(LiveOutcome { cards: rows, total: meta, source: "cache", cache: false }))
+    Ok(Some(LiveOutcome {
+        cards: rows,
+        total: meta,
+        source: "cache",
+        cache: false,
+    }))
 }
 
 fn proxy_or_sentinel(
@@ -303,7 +335,10 @@ fn proxy_or_sentinel(
 
 /// cacheNormalizedCards over the answer rows; failure logs and continues.
 fn write_card_cache(conn: &Connection, cards: &[Value], leg: &str) {
-    let maps: Vec<Map<String, Value>> = cards.iter().filter_map(|c| c.as_object().cloned()).collect();
+    let maps: Vec<Map<String, Value>> = cards
+        .iter()
+        .filter_map(|c| c.as_object().cloned())
+        .collect();
     if let Err(e) = crate::card_cache::cache_normalized_cards(conn, &maps) {
         tracing::error!("search {leg} cache write failed: {e}");
     }
@@ -334,7 +369,8 @@ impl OwnedAttach {
         } else {
             None
         };
-        let attached = snapshot.is_some_and(|map| name_index::attach_owned_from_snapshot(cards, &map));
+        let attached =
+            snapshot.is_some_and(|map| name_index::attach_owned_from_snapshot(cards, &map));
         if !attached {
             attach_owned_qty(conn, cards, self.user_id)?;
         }

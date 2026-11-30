@@ -16,17 +16,17 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use axum::body::HttpBody;
 use axum::{
     body::Body,
     extract::{ConnectInfo, Request, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri},
     middleware,
     response::{IntoResponse, Response},
-    routing::{any, get, post},
     routing::MethodRouter,
+    routing::{any, get, post},
     Router,
 };
-use axum::body::HttpBody;
 use http_body_util::BodyExt;
 use hyper_util::{
     client::legacy::{connect::HttpConnector, Client},
@@ -34,71 +34,71 @@ use hyper_util::{
 };
 use tower_http::services::ServeDir;
 
+pub mod admin_users;
 pub mod auth;
 pub mod auth_routes;
 pub mod auth_support;
-pub mod admin_users;
 pub mod backup;
-pub mod cards_meta;
-pub mod card_cache;
-pub mod card_sets;
-pub mod catalog_build;
-pub mod card_norm;
-pub mod cardscan;
 pub mod card_art;
+pub mod card_cache;
+pub mod card_norm;
+pub mod card_sets;
+pub mod cards_meta;
 pub mod cards_tags;
+pub mod cardscan;
+pub mod catalog_build;
 pub mod catalog_read;
-pub mod collq;
-pub mod scryq;
-pub mod cvscan;
-pub mod scan_ocr;
-pub mod scan_engine;
-pub mod ip_limit;
-pub mod oidc;
-pub mod oracle_tags;
 pub mod collection;
 pub mod collection_writes;
+pub mod collq;
+pub mod cvscan;
 pub mod db;
-pub mod decks_writes;
-pub mod decks_reads;
 pub mod decks_combos;
+pub mod decks_reads;
+pub mod decks_writes;
 pub mod export;
 pub mod flight;
-pub mod npz;
-pub mod settings;
+pub mod health;
+pub mod ip_limit;
 pub mod limited;
-pub mod lsf;
-pub mod lsf_data;
 pub mod lists_body_writes;
 pub mod lists_reads;
 pub mod lists_writes;
-pub mod health;
+pub mod lsf;
+pub mod lsf_data;
 pub mod manabox;
 pub mod marketplace;
-pub mod migrations;
 pub mod mfx_payload;
+pub mod migrations;
+pub mod model_assets;
 pub mod moxfield;
 pub mod moxfield_api;
-pub mod model_assets;
 pub mod name_index;
+pub mod npz;
+pub mod oidc;
+pub mod oracle_tags;
 pub mod poison;
 pub mod precons;
 pub mod rules;
-pub mod scryfall;
-pub mod secheaders;
+pub mod scan_engine;
+pub mod scan_ocr;
 pub mod scry_jobs;
+pub mod scryfall;
+pub mod scryq;
 pub mod search;
+pub mod search_history;
+pub mod secheaders;
 pub mod secret_lair;
 pub mod seed_cards;
 pub mod sets;
+pub mod settings;
+pub mod shared;
 pub mod sidecar;
+pub mod spa;
+pub mod static_assets;
 pub mod stats;
 mod stats_sql;
 pub mod stats_subs;
-pub mod search_history;
-pub mod shared;
-pub mod spa;
-pub mod static_assets;
 pub mod tls;
 pub mod util;
 
@@ -156,7 +156,19 @@ impl Config {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
-        Ok(Self { bind, node_upstream, static_dir, rust_routes, db_path: std::env::var_os("SCRYBOX_DB_PATH").map(PathBuf::from), sidecar_url: lsf::resolve_sidecar_url(std::env::var("SCRYBOX_SIDECAR_URL").ok().map(|s| s.trim_end_matches('/').to_string()).filter(|s| !s.is_empty())) })
+        Ok(Self {
+            bind,
+            node_upstream,
+            static_dir,
+            rust_routes,
+            db_path: std::env::var_os("SCRYBOX_DB_PATH").map(PathBuf::from),
+            sidecar_url: lsf::resolve_sidecar_url(
+                std::env::var("SCRYBOX_SIDECAR_URL")
+                    .ok()
+                    .map(|s| s.trim_end_matches('/').to_string())
+                    .filter(|s| !s.is_empty()),
+            ),
+        })
     }
 }
 
@@ -173,7 +185,10 @@ type MemJson = Mutex<Option<serde_json::Value>>;
 #[derive(Clone)]
 // Mixed field visibility is intentional: config/caches are public for
 // mount helpers and tests, the HTTP client and traffic gate are crate-only.
-#[expect(clippy::partial_pub_fields, reason = "cfg/caches public by design; client + traffic gate crate-internal")]
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "cfg/caches public by design; client + traffic gate crate-internal"
+)]
 pub struct AppState {
     pub cfg: Config,
     pub(crate) client: HttpClient,
@@ -325,17 +340,64 @@ impl AppState {
         let rules_cache_path = std::env::var("RULES_CACHE")
             .ok()
             .filter(|s| !s.is_empty())
-            .map_or_else(|| rules::default_cache_path(cfg.db_path.as_ref()), PathBuf::from);
+            .map_or_else(
+                || rules::default_cache_path(cfg.db_path.as_ref()),
+                PathBuf::from,
+            );
         let edhrec_cache_dir = std::env::var_os("EDHREC_CACHE_DIR")
             .map(PathBuf::from)
             .filter(|p| !p.as_os_str().is_empty())
             .or_else(|| precons_index_path.parent().map(|d| d.join("edhrec-cache")));
-        Self { cfg, client, db, collection_cache: Arc::new(collection::CollectionCache::new()), search_cache: Arc::new(search::SearchCache::new()), name_index: Arc::new(name_index::NameIndex::new()), owned_index: Arc::new(name_index::OwnedCache::new()), stats_cache: Arc::new(stats::StatsCache::new()), collq_cache: Arc::new(collq::CollQCache::new()), prewarm_min_cost_ms: std::env::var("SCRYBOX_PREWARM_MIN_COST_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(collection::PREWARM_MIN_COST_MS_DEFAULT), stale_refresh: !std::env::var("SCRYBOX_DISABLE_STALE_REFRESH").is_ok_and(|v| v == "true" || v == "1"), health_cache: Arc::new(health::HealthCache::new_from_env()), trust_proxy: std::env::var("TRUST_PROXY").map_or(ip_limit::Trust::None, |v| ip_limit::Trust::from_env_value(&v)), local_scrayfall: std::env::var("LOCAL_SCRYFALL_ENABLED").is_ok_and(|v| v == "true"), auth_limiter: Arc::new(ip_limit::FixedWindowLimiter::new(20, 15 * 60 * 1000)), scry: Arc::new(scryfall::Scry::new(scryfall::ScryEnv::from_env())), mfx: Arc::new(moxfield_api::MfxApi::from_env()), scryfall_sets: Arc::new(Mutex::new(None)), mp_http: Arc::new(marketplace::RealHttp), shared_dir: std::env::var_os("SCRYBOX_SHARED_DIR").map(PathBuf::from), model_dir: std::env::var_os("CV_MODEL_DIR").map(PathBuf::from), deck_list_cache: Arc::new(Mutex::new(HashMap::new())), deck_http: Arc::new(decks_combos::RealDecksProviders), edhrec_mem: Arc::new(Mutex::new(HashMap::new())), edhrec_cache_dir, precons_index_path, mtgjson_base, rules_cache_path, rules_index_url: rules::DEFAULT_INDEX_URL.to_string(), rules_commander_url: rules::DEFAULT_COMMANDER_URL.to_string(), rules_cr_base: rules::DEFAULT_CR_BASE.to_string(), rules_mem: Arc::new(Mutex::new(None)), kw_mem: Arc::new(Mutex::new(None)), rules_build: Arc::new(tokio::sync::Mutex::new(())), traffic_seen: Arc::new(std::sync::atomic::AtomicBool::new(false)), traffic_notify: Arc::new(tokio::sync::Notify::new()) }
+        Self {
+            cfg,
+            client,
+            db,
+            collection_cache: Arc::new(collection::CollectionCache::new()),
+            search_cache: Arc::new(search::SearchCache::new()),
+            name_index: Arc::new(name_index::NameIndex::new()),
+            owned_index: Arc::new(name_index::OwnedCache::new()),
+            stats_cache: Arc::new(stats::StatsCache::new()),
+            collq_cache: Arc::new(collq::CollQCache::new()),
+            prewarm_min_cost_ms: std::env::var("SCRYBOX_PREWARM_MIN_COST_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(collection::PREWARM_MIN_COST_MS_DEFAULT),
+            stale_refresh: !std::env::var("SCRYBOX_DISABLE_STALE_REFRESH")
+                .is_ok_and(|v| v == "true" || v == "1"),
+            health_cache: Arc::new(health::HealthCache::new_from_env()),
+            trust_proxy: std::env::var("TRUST_PROXY").map_or(ip_limit::Trust::None, |v| {
+                ip_limit::Trust::from_env_value(&v)
+            }),
+            local_scrayfall: std::env::var("LOCAL_SCRYFALL_ENABLED").is_ok_and(|v| v == "true"),
+            auth_limiter: Arc::new(ip_limit::FixedWindowLimiter::new(20, 15 * 60 * 1000)),
+            scry: Arc::new(scryfall::Scry::new(scryfall::ScryEnv::from_env())),
+            mfx: Arc::new(moxfield_api::MfxApi::from_env()),
+            scryfall_sets: Arc::new(Mutex::new(None)),
+            mp_http: Arc::new(marketplace::RealHttp),
+            shared_dir: std::env::var_os("SCRYBOX_SHARED_DIR").map(PathBuf::from),
+            model_dir: std::env::var_os("CV_MODEL_DIR").map(PathBuf::from),
+            deck_list_cache: Arc::new(Mutex::new(HashMap::new())),
+            deck_http: Arc::new(decks_combos::RealDecksProviders),
+            edhrec_mem: Arc::new(Mutex::new(HashMap::new())),
+            edhrec_cache_dir,
+            precons_index_path,
+            mtgjson_base,
+            rules_cache_path,
+            rules_index_url: rules::DEFAULT_INDEX_URL.to_string(),
+            rules_commander_url: rules::DEFAULT_COMMANDER_URL.to_string(),
+            rules_cr_base: rules::DEFAULT_CR_BASE.to_string(),
+            rules_mem: Arc::new(Mutex::new(None)),
+            kw_mem: Arc::new(Mutex::new(None)),
+            rules_build: Arc::new(tokio::sync::Mutex::new(())),
+            traffic_seen: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            traffic_notify: Arc::new(tokio::sync::Notify::new()),
+        }
     }
 
     /// Kill-switch decision for a route name (`collection`, `stats`, ...).
     pub fn owns(&self, route: &str) -> bool {
-        self.db.is_some() && (self.cfg.rust_routes.contains("*") || self.cfg.rust_routes.contains(route))
+        self.db.is_some()
+            && (self.cfg.rust_routes.contains("*") || self.cfg.rust_routes.contains(route))
     }
 
     /// Memory queue item 6 (MEMORY.md #9): record that the process has seen
@@ -365,7 +427,10 @@ impl AppState {
 /// Resolve once `note_traffic` has fired (immediately if it already has).
 /// Takes the two gate Arcs (not `&AppState`) so spawned `'static` tasks and
 /// tests can share the exact same code path.
-pub(crate) async fn wait_traffic(seen: &Arc<std::sync::atomic::AtomicBool>, notify: &Arc<tokio::sync::Notify>) {
+pub(crate) async fn wait_traffic(
+    seen: &Arc<std::sync::atomic::AtomicBool>,
+    notify: &Arc<tokio::sync::Notify>,
+) {
     use std::sync::atomic::Ordering;
     // The bool is the source of truth; the Notify is the wake-up edge
     // (notify_waiters for parked waiters + one stored permit in
@@ -466,12 +531,18 @@ pub async fn proxy(State(st): State<AppState>, mut req: Request) -> Response {
     // bumps that user's stats generation so their cached /stats body is
     // dropped (best-effort; never delays or fails the proxied request).
     stats::on_proxied_write(&st, req.method(), req.uri().path(), req.headers());
-    let pq = req.uri().path_and_query().map_or("/", axum::http::uri::PathAndQuery::as_str);
+    let pq = req
+        .uri()
+        .path_and_query()
+        .map_or("/", axum::http::uri::PathAndQuery::as_str);
     let uri: Uri = match format!("{}{}", st.cfg.node_upstream, pq).parse() {
         Ok(u) => u,
         Err(_) => return json_error(StatusCode::BAD_REQUEST, "Bad request URI"),
     };
-    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip());
     *req.uri_mut() = uri;
     *req.version_mut() = hyper::Version::HTTP_11;
     let h = req.headers_mut();
@@ -512,7 +583,10 @@ pub async fn proxy(State(st): State<AppState>, mut req: Request) -> Response {
 /// goes to the log, never to the client.
 // CatchPanicLayer invokes this as `fn(Box<dyn Any + Send>) -> Response` and
 // tests mount it directly, so the by-value signature is pinned.
-#[expect(clippy::needless_pass_by_value, reason = "CatchPanicLayer custom-handler signature")]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "CatchPanicLayer custom-handler signature"
+)]
 pub fn node_panic_500(err: Box<dyn std::any::Any + Send>) -> Response {
     let msg = if let Some(s) = err.downcast_ref::<&str>() {
         (*s).to_string()
@@ -636,11 +710,22 @@ pub(crate) fn express_canonical_path(path: &str, pats: &[String]) -> Option<Stri
         return None;
     }
     let exact: Vec<&str> = path.split('/').skip(1).collect();
-    let parsed: Vec<Vec<Seg<'_>>> = pats.iter().filter(|p| p.starts_with("/api")).map(|p| pat_segs(p)).collect();
-    if parsed.iter().any(|p| seg_match(p, &exact, CaseFold::Sensitive).is_some()) {
+    let parsed: Vec<Vec<Seg<'_>>> = pats
+        .iter()
+        .filter(|p| p.starts_with("/api"))
+        .map(|p| pat_segs(p))
+        .collect();
+    if parsed
+        .iter()
+        .any(|p| seg_match(p, &exact, CaseFold::Sensitive).is_some())
+    {
         return None;
     }
-    let trimmed = if path.len() > 1 && path.ends_with('/') { &path[..path.len() - 1] } else { path };
+    let trimmed = if path.len() > 1 && path.ends_with('/') {
+        &path[..path.len() - 1]
+    } else {
+        path
+    };
     let segs: Vec<&str> = trimmed.split('/').skip(1).collect();
     let best = parsed
         .iter()
@@ -694,7 +779,9 @@ async fn express_routing(
     let (mut parts, body) = res.into_parts();
     if !parts.headers.contains_key(header::CONTENT_LENGTH) {
         if let Some(n) = HttpBody::size_hint(&body).exact() {
-            parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from(n));
+            parts
+                .headers
+                .insert(header::CONTENT_LENGTH, HeaderValue::from(n));
         }
     }
     Response::from_parts(parts, Body::empty())
@@ -752,7 +839,10 @@ fn mount_core_routes(router: Router<AppState>, state: &AppState) -> Router<AppSt
     // would hydrate it from Scryfall), are proxied to Node untouched.
     let router = if state.owns("collection_writes") {
         router
-            .rroute("/api/collection/cardlist", any(collection_writes::handle_cardlist))
+            .rroute(
+                "/api/collection/cardlist",
+                any(collection_writes::handle_cardlist),
+            )
             .rroute("/api/collection/bulk", any(collection_writes::handle_bulk))
             .rroute("/api/collection/{id}", any(collection_writes::handle_entry))
     } else {
@@ -776,9 +866,10 @@ fn mount_core_routes(router: Router<AppState>, state: &AppState) -> Router<AppSt
         } else {
             post(collection_writes::handle_add).fallback(proxy)
         };
-        router
-            .rroute("/api/collection", adds)
-            .rroute("/api/collection/bulk-add", any(collection_writes::handle_bulk_add))
+        router.rroute("/api/collection", adds).rroute(
+            "/api/collection/bulk-add",
+            any(collection_writes::handle_bulk_add),
+        )
     } else {
         router
     };
@@ -833,7 +924,10 @@ fn mount_stats_auth_routes(router: Router<AppState>, state: &AppState) -> Router
     let router = if state.owns("cards_tags") {
         router
             .rroute("/api/cards/{id}/oracle", any(cards_tags::handle_oracle))
-            .rroute("/api/cards/{id}/oracle-tags", any(cards_tags::handle_oracle_tags))
+            .rroute(
+                "/api/cards/{id}/oracle-tags",
+                any(cards_tags::handle_oracle_tags),
+            )
             .rroute("/api/cards/role-tags", any(cards_tags::handle_role_tags))
             .rroute("/api/cards/tag-stats", any(cards_tags::handle_tag_stats))
     } else {
@@ -905,7 +999,10 @@ fn mount_catalog_routes(router: Router<AppState>, state: &AppState) -> Router<Ap
             // `/:cardId.png`; route_card dispatches GET/POST/DELETE on the
             // decoded id and proxies anything outside the group's shapes.
             .rroute("/api/card-art/{cardId}", any(card_art::route_card))
-            .rroute("/api/admin/catalogs/languages", any(catalog_read::handle_catalog_languages))
+            .rroute(
+                "/api/admin/catalogs/languages",
+                any(catalog_read::handle_catalog_languages),
+            )
             .rroute("/api/scan-sets", any(catalog_read::handle_scan_sets))
     } else {
         router
@@ -916,13 +1013,31 @@ fn mount_catalog_routes(router: Router<AppState>, state: &AppState) -> Router<Ap
     let router = if state.owns("catalog_build") {
         router
             .rroute("/api/admin/catalogs", any(catalog_build::handle_catalogs))
-            .rroute("/api/admin/catalogs/progress", any(catalog_build::handle_catalogs))
-            .rroute("/api/admin/catalogs/build", any(catalog_build::handle_catalogs))
-            .rroute("/api/admin/catalogs/stop", any(catalog_build::handle_catalogs))
+            .rroute(
+                "/api/admin/catalogs/progress",
+                any(catalog_build::handle_catalogs),
+            )
+            .rroute(
+                "/api/admin/catalogs/build",
+                any(catalog_build::handle_catalogs),
+            )
+            .rroute(
+                "/api/admin/catalogs/stop",
+                any(catalog_build::handle_catalogs),
+            )
             .rroute("/api/admin/models", any(model_assets::handle_models))
-            .rroute("/api/admin/models/download", any(model_assets::handle_models))
-            .rroute("/api/admin/models/scan-index", any(model_assets::handle_models))
-            .rroute("/api/admin/models/scan-index/refresh", any(model_assets::handle_models))
+            .rroute(
+                "/api/admin/models/download",
+                any(model_assets::handle_models),
+            )
+            .rroute(
+                "/api/admin/models/scan-index",
+                any(model_assets::handle_models),
+            )
+            .rroute(
+                "/api/admin/models/scan-index/refresh",
+                any(model_assets::handle_models),
+            )
     } else {
         router
     };
@@ -950,8 +1065,14 @@ fn mount_decks_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
     // never 405 here.
     let router = if state.owns("decks_reads") {
         router
-            .rroute("/api/decks/card-matches", any(lists_reads::handle_deck_card_matches))
-            .rroute("/api/decks/{id}/locations", any(decks_reads::handle_locations))
+            .rroute(
+                "/api/decks/card-matches",
+                any(lists_reads::handle_deck_card_matches),
+            )
+            .rroute(
+                "/api/decks/{id}/locations",
+                any(decks_reads::handle_locations),
+            )
     } else {
         router
     };
@@ -981,10 +1102,19 @@ fn mount_decks_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
     };
     if state.owns("decks_writes") {
         router
-            .rroute("/api/decks/{id}/cards/{card_id}", any(decks_writes::handle_card))
+            .rroute(
+                "/api/decks/{id}/cards/{card_id}",
+                any(decks_writes::handle_card),
+            )
             .rroute("/api/decks/{id}/cards", any(decks_writes::handle_add_card))
-            .rroute("/api/decks/{id}/register-collection", any(decks_writes::handle_register))
-            .rroute("/api/decks/{id}/checkout", any(decks_writes::handle_checkout))
+            .rroute(
+                "/api/decks/{id}/register-collection",
+                any(decks_writes::handle_register),
+            )
+            .rroute(
+                "/api/decks/{id}/checkout",
+                any(decks_writes::handle_checkout),
+            )
             .rroute("/api/decks/{id}/return", any(decks_writes::handle_return))
     } else {
         router
@@ -1018,7 +1148,10 @@ fn mount_reads_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
     // Handlers self-check owns+method and proxy everything else.
     let router = if state.owns("export") {
         router
-            .rroute("/api/export", any(export::route_export).post(export::route_export_post))
+            .rroute(
+                "/api/export",
+                any(export::route_export).post(export::route_export_post),
+            )
             .rroute("/api/import", any(export::route_import))
     } else {
         router
@@ -1032,8 +1165,14 @@ fn mount_reads_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
         router
             .rroute("/api/cards/highlight", any(cards_meta::handle_highlight))
             .rroute("/api/cards/{id}/decks", any(cards_meta::handle_card_decks))
-            .rroute("/api/cards/{id}/price-history", any(cards_meta::handle_price_history))
-            .rroute("/api/stats/commander-of-the-day", any(cards_meta::handle_cotd))
+            .rroute(
+                "/api/cards/{id}/price-history",
+                any(cards_meta::handle_price_history),
+            )
+            .rroute(
+                "/api/stats/commander-of-the-day",
+                any(cards_meta::handle_cotd),
+            )
             .rroute("/api/suggest", any(cards_meta::handle_suggest))
     } else {
         router
@@ -1064,8 +1203,14 @@ fn mount_marketplace_routes(router: Router<AppState>, state: &AppState) -> Route
     // methods ride the catch-all proxy, never a local 404/405.
     if state.owns("marketplace") {
         router
-            .rroute("/api/marketplace/accounts", any(marketplace::route_accounts))
-            .rroute("/api/marketplace/recent/{source}", any(marketplace::route_recent))
+            .rroute(
+                "/api/marketplace/accounts",
+                any(marketplace::route_accounts),
+            )
+            .rroute(
+                "/api/marketplace/recent/{source}",
+                any(marketplace::route_recent),
+            )
             .rroute("/api/marketplace/preview", any(marketplace::route_preview))
             .rroute("/api/marketplace/add", any(marketplace::route_add))
     } else {
@@ -1097,11 +1242,26 @@ fn mount_moxfield_manabox_routes(router: Router<AppState>, state: &AppState) -> 
         router
             .rroute("/api/moxfield", any(moxfield::handle_status))
             .rroute("/api/moxfield/authors", any(moxfield::handle_add_author))
-            .rroute("/api/moxfield/authors/{id}", any(moxfield::handle_delete_author))
-            .rroute("/api/moxfield/authors/{id}/sync-decklist", any(moxfield::handle_sync_decklist))
-            .rroute("/api/moxfield/authors/{id}/sync-contents", any(moxfield::handle_sync_contents))
-            .rroute("/api/moxfield/decks/{publicId}/sync", any(moxfield::handle_deck_sync))
-            .rroute("/api/moxfield/decks/{publicId}", any(moxfield::handle_deck_update))
+            .rroute(
+                "/api/moxfield/authors/{id}",
+                any(moxfield::handle_delete_author),
+            )
+            .rroute(
+                "/api/moxfield/authors/{id}/sync-decklist",
+                any(moxfield::handle_sync_decklist),
+            )
+            .rroute(
+                "/api/moxfield/authors/{id}/sync-contents",
+                any(moxfield::handle_sync_contents),
+            )
+            .rroute(
+                "/api/moxfield/decks/{publicId}/sync",
+                any(moxfield::handle_deck_sync),
+            )
+            .rroute(
+                "/api/moxfield/decks/{publicId}",
+                any(moxfield::handle_deck_update),
+            )
     } else {
         router
     };
@@ -1112,8 +1272,8 @@ fn mount_moxfield_manabox_routes(router: Router<AppState>, state: &AppState) -> 
     // (docker-cp overlay on server.js). Set the env to 1 to quiesce this
     // instance for a quiesced-DB run.
     let router = if state.owns("manabox_backup") {
-        let backup_off = std::env::var("SCRYBOX_DISABLE_AUTO_BACKUP")
-            .is_ok_and(|v| v == "true" || v == "1");
+        let backup_off =
+            std::env::var("SCRYBOX_DISABLE_AUTO_BACKUP").is_ok_and(|v| v == "true" || v == "1");
         if backup_off {
             tracing::info!("Auto-backup disabled (SCRYBOX_DISABLE_AUTO_BACKUP) — no timer runs on this instance");
         } else {
@@ -1123,9 +1283,15 @@ fn mount_moxfield_manabox_routes(router: Router<AppState>, state: &AppState) -> 
             .rroute("/api/manabox-sync/preview", any(manabox::handle_preview))
             .rroute("/api/manabox-sync/apply", any(manabox::handle_apply))
             .rroute("/api/manabox-sync/runs", any(manabox::handle_runs))
-            .rroute("/api/manabox-sync/runs/{id}/report", any(manabox::handle_report))
+            .rroute(
+                "/api/manabox-sync/runs/{id}/report",
+                any(manabox::handle_report),
+            )
             .rroute("/api/admin/backups", any(backup::handle_backups_collection))
-            .rroute("/api/admin/backups/{file}/download", any(backup::handle_backup_download))
+            .rroute(
+                "/api/admin/backups/{file}/download",
+                any(backup::handle_backup_download),
+            )
     } else {
         router
     };
@@ -1141,9 +1307,15 @@ fn mount_lists_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
     // other method, so shapes are never 405'd here.
     let router = if state.owns("lists_reads") {
         let router = router
-            .rroute("/api/lists/card-matches", any(lists_reads::handle_card_matches))
+            .rroute(
+                "/api/lists/card-matches",
+                any(lists_reads::handle_card_matches),
+            )
             .rroute("/api/lists/{id}", any(lists_reads::route_entry))
-            .rroute("/api/lists/{id}/cardlist", any(lists_reads::handle_cardlist));
+            .rroute(
+                "/api/lists/{id}/cardlist",
+                any(lists_reads::handle_cardlist),
+            );
         if state.owns("lists_writes") {
             // iter-32: /api/lists POST + /order are native under lists_writes;
             // the collection dispatcher keeps GET with lists_reads.
@@ -1169,13 +1341,34 @@ fn mount_lists_routes(router: Router<AppState>, state: &AppState) -> Router<AppS
     // group and the method, forwarding anything else to Node (never 405).
     if state.owns("lists_writes") {
         router
-            .rroute("/api/lists/{id}/cards", any(lists_body_writes::handle_add_card))
-            .rroute("/api/lists/{id}/cards/bulk", any(lists_body_writes::handle_bulk_add))
-            .rroute("/api/lists/{id}/cards/bulk-remove", any(lists_body_writes::handle_bulk_remove))
-            .rroute("/api/lists/{id}/remove-from-collection", any(lists_body_writes::handle_remove_from_collection))
-            .rroute("/api/lists/{id}/cheapest-printings", any(lists_body_writes::handle_cheapest_printings))
-            .rroute("/api/lists/{id}/cards/{card_id}/printing", any(lists_body_writes::handle_printing))
-            .rroute("/api/lists/{id}/cards/{card_id}", any(lists_body_writes::handle_remove_card))
+            .rroute(
+                "/api/lists/{id}/cards",
+                any(lists_body_writes::handle_add_card),
+            )
+            .rroute(
+                "/api/lists/{id}/cards/bulk",
+                any(lists_body_writes::handle_bulk_add),
+            )
+            .rroute(
+                "/api/lists/{id}/cards/bulk-remove",
+                any(lists_body_writes::handle_bulk_remove),
+            )
+            .rroute(
+                "/api/lists/{id}/remove-from-collection",
+                any(lists_body_writes::handle_remove_from_collection),
+            )
+            .rroute(
+                "/api/lists/{id}/cheapest-printings",
+                any(lists_body_writes::handle_cheapest_printings),
+            )
+            .rroute(
+                "/api/lists/{id}/cards/{card_id}/printing",
+                any(lists_body_writes::handle_printing),
+            )
+            .rroute(
+                "/api/lists/{id}/cards/{card_id}",
+                any(lists_body_writes::handle_remove_card),
+            )
     } else {
         router
     }
@@ -1194,7 +1387,10 @@ fn mount_static_routes(router: Router<AppState>, state: &AppState) -> Router<App
             // match an empty tail, and under static_spa the SPA wildcard
             // would otherwise swallow these (live :3312-vs-:3320 diff).
             .rroute("/scan-assets/", any(static_assets::handle_scan_assets))
-            .rroute("/scan-assets/{*rest}", any(static_assets::handle_scan_assets))
+            .rroute(
+                "/scan-assets/{*rest}",
+                any(static_assets::handle_scan_assets),
+            )
             .rroute("/models/cornelius.onnx", any(static_assets::handle_model))
     } else {
         router
@@ -1205,7 +1401,10 @@ fn mount_static_routes(router: Router<AppState>, state: &AppState) -> Router<App
         router
             .rroute("/scryfall-portal", any(static_assets::handle_portal))
             .rroute("/scryfall-portal/", any(static_assets::handle_portal))
-            .rroute("/scryfall-portal/{*rest}", any(static_assets::handle_portal))
+            .rroute(
+                "/scryfall-portal/{*rest}",
+                any(static_assets::handle_portal),
+            )
     } else {
         router
     };
@@ -1310,7 +1509,10 @@ fn apply_native_layers(router: Router<AppState>, state: AppState) -> Router<AppS
         // type: an inline `|| async { panic!(..) }` closure leaves the
         // future's Output = ! and trips the (deny-by-default)
         // never-type-fallback rust_2024_compat lint.
-        #[expect(clippy::panic, reason = "deliberate red-before-fix panic; route exists only under SCRYBOX_TEST_PANIC_ROUTE for tests/panic_500.rs")]
+        #[expect(
+            clippy::panic,
+            reason = "deliberate red-before-fix panic; route exists only under SCRYBOX_TEST_PANIC_ROUTE for tests/panic_500.rs"
+        )]
         async fn boom() -> StatusCode {
             // INFALLIBLE: deliberate panic; route mounted only when SCRYBOX_TEST_PANIC_ROUTE is set for the panic->500 test
             panic!("SCRYBOX_TEST_PANIC_ROUTE: intentional handler panic (REVIEW-errors H2 test)")
@@ -1395,6 +1597,9 @@ pub fn app(state: AppState) -> Router {
     }
     // URI rewrite must happen BEFORE routing, so the layer wraps the whole
     // inner Router as a service under an empty outer Router.
-    let svc = tower::Layer::layer(&middleware::from_fn_with_state(pats, express_routing), router);
+    let svc = tower::Layer::layer(
+        &middleware::from_fn_with_state(pats, express_routing),
+        router,
+    );
     Router::new().fallback_service(svc)
 }

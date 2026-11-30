@@ -53,7 +53,11 @@ impl Job {
 }
 
 #[tokio::main]
-#[expect( clippy::print_stderr, clippy::print_stdout, reason = "one-shot CLI binary: stdout is the JSON summary line contract, stderr is the diagnostics channel (no subscriber); docs/RUST-STANDARDS.md exempts src/bin/*" )]
+#[expect(
+    clippy::print_stderr,
+    clippy::print_stdout,
+    reason = "one-shot CLI binary: stdout is the JSON summary line contract, stderr is the diagnostics channel (no subscriber); docs/RUST-STANDARDS.md exempts src/bin/*"
+)]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
     let prog = args.first().map_or("scrybox-jobs", String::as_str);
@@ -90,7 +94,10 @@ async fn main() {
 
 /// CLI diagnostics channel: this binary has no tracing subscriber and its
 /// stdout is the JSON summary line contract, so errors go to stderr verbatim.
-#[expect( clippy::print_stderr, reason = "one-shot CLI binary: stderr is the human diagnostics channel (no subscriber); docs/RUST-STANDARDS.md exempts src/bin/*" )]
+#[expect(
+    clippy::print_stderr,
+    reason = "one-shot CLI binary: stderr is the human diagnostics channel (no subscriber); docs/RUST-STANDARDS.md exempts src/bin/*"
+)]
 fn exit_with(prog: &str, code: i32, msg: &str) -> ! {
     eprintln!("{prog}: {msg}");
     std::process::exit(code);

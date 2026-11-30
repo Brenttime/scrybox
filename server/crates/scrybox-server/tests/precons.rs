@@ -46,7 +46,10 @@ async fn spawn_fake_node() -> SocketAddr {
         let (parts, body) = req.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
         (
             StatusCode::OK,
             out,
@@ -144,7 +147,8 @@ fn idx_deck(name: &str, code: &str, type_: &str) -> Value {
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'adm','x','admin','tok-a',0,NULL),
@@ -202,7 +206,10 @@ async fn fixture_mode(routes: &[&str], upstream: NodeUpstream) -> Fix {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.config_value(node),
         static_dir: None,
-        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db.clone()),
         sidecar_url: None,
     };
@@ -211,10 +218,23 @@ async fn fixture_mode(routes: &[&str], upstream: NodeUpstream) -> Fix {
     st.mtgjson_base = format!("http://{mtg_addr}/api/v5");
     let index_path = work_dir.path().join("precons.json");
     st.precons_index_path.clone_from(&index_path);
-    Fix { router: app(st), mtg, scry, index_path, db_path: db, _tmp: work_dir }
+    Fix {
+        router: app(st),
+        mtg,
+        scry,
+        index_path,
+        db_path: db,
+        _tmp: work_dir,
+    }
 }
 
-async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+async fn request(
+    r: &Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut rb = Request::builder().method(method).uri(path);
     for &(k, v) in headers {
         rb = rb.header(k, v);
@@ -223,7 +243,10 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)],
     let resp = r.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -236,8 +259,10 @@ fn json_body(b: &[u8]) -> Value {
 
 const ADMIN: [(&str, &str); 1] = [("authorization", "Bearer sess-admin")];
 const MEMBER: [(&str, &str); 1] = [("authorization", "Bearer sess-member")];
-const ADMIN_JSON: [(&str, &str); 2] =
-    [("authorization", "Bearer sess-admin"), ("content-type", "application/json")];
+const ADMIN_JSON: [(&str, &str); 2] = [
+    ("authorization", "Bearer sess-admin"),
+    ("content-type", "application/json"),
+];
 
 // ---------------------------------------------------------------------------
 // Pure-semantics pins
@@ -276,7 +301,12 @@ fn rank_score_ladder_and_sort() {
     let names: Vec<&str> = ranked.iter().map(|d| d["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        vec!["Sol Ring", "Sol Ring Promo", "Commander's Ball", "Solar Ring Legacy"]
+        vec![
+            "Sol Ring",
+            "Sol Ring Promo",
+            "Commander's Ball",
+            "Solar Ring Legacy"
+        ]
     );
     assert_eq!(ranked[0]["_score"], 0);
     assert_eq!(ranked[1]["_score"], 0);
@@ -314,7 +344,14 @@ async fn kill_switch_off_proxies() {
     assert_eq!(s, 200);
     assert_eq!(h.get("x-node").unwrap(), "1");
     assert_eq!(json_body(&b)["pq"], "/api/precons?q=x");
-    let (s, h, _) = request(&f.router, "POST", "/api/precons/import", &ADMIN_JSON, Some("{}")).await;
+    let (s, h, _) = request(
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
+        Some("{}"),
+    )
+    .await;
     assert_eq!(s, 200);
     assert_eq!(h.get("x-node").unwrap(), "1");
 }
@@ -351,7 +388,10 @@ async fn q_required_fold() {
     // 'zzz,alpha' searches for the joined needle (last-wins would match).
     let (s, _, b) = request(&f.router, "GET", "/api/precons?q=zzz&q=alpha", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), NO_VALUES);
+    assert_eq!(
+        json_body(&b)["results"].as_array().unwrap().as_slice(),
+        NO_VALUES
+    );
     // Single key behaves normally.
     let (s, _, b) = request(&f.router, "GET", "/api/precons?q=alpha", &ADMIN, None).await;
     assert_eq!(s, 200);
@@ -361,23 +401,50 @@ async fn q_required_fold() {
     // 200 with an empty result set, NOT a 400.
     let (s, _, b) = request(&f.router, "GET", "/api/precons?q=%zz", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), NO_VALUES);
+    assert_eq!(
+        json_body(&b)["results"].as_array().unwrap().as_slice(),
+        NO_VALUES
+    );
     // Bracket forms (live qs probe): `q[0]=` builds an array slot -> needle
     // 'alpha' matches; `q[k]=` is an object -> '[object Object]' searches
     // empty. Both 200.
-    let (s, _, b) = request(&f.router, "GET", "/api/precons?q%5B0%5D=alpha", &ADMIN, None).await;
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/precons?q%5B0%5D=alpha",
+        &ADMIN,
+        None,
+    )
+    .await;
     assert_eq!(s, 200);
     assert_eq!(json_body(&b)["results"].as_array().unwrap().len(), 1);
-    let (s, _, b) = request(&f.router, "GET", "/api/precons?q%5Bk%5D=alpha", &ADMIN, None).await;
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/precons?q%5Bk%5D=alpha",
+        &ADMIN,
+        None,
+    )
+    .await;
     assert_eq!(s, 200);
-    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), NO_VALUES);
+    assert_eq!(
+        json_body(&b)["results"].as_array().unwrap().as_slice(),
+        NO_VALUES
+    );
 }
 
 #[tokio::test]
 async fn fresh_download_mirror_filter_rank_cap() {
     let f = fixture(&["precons"]).await;
-    let mut decks: Vec<Value> =
-        (0..60).map(|i| idx_deck(&format!("Testdeck {i:02}"), &format!("td{i:02}"), "Commander Deck")).collect();
+    let mut decks: Vec<Value> = (0..60)
+        .map(|i| {
+            idx_deck(
+                &format!("Testdeck {i:02}"),
+                &format!("td{i:02}"),
+                "Commander Deck",
+            )
+        })
+        .collect();
     decks.push(idx_deck("Jumpstuff", "js", "Jumpstart Deck")); // filtered out
     decks.push(idx_deck("Tokend", "tk", "Token Pack")); // filtered out
     decks.push({
@@ -386,19 +453,28 @@ async fn fresh_download_mirror_filter_rank_cap() {
         d["fileName"] = Value::Null;
         d
     });
-    *f.mtg.deck_list.lock().unwrap() = json!({"meta":{"date":"2026-11-01T00:00:00.000Z"},"data":decks});
+    *f.mtg.deck_list.lock().unwrap() =
+        json!({"meta":{"date":"2026-11-01T00:00:00.000Z"},"data":decks});
     *f.mtg.set_list.lock().unwrap() =
         json!({"data":[{"code":"TD00","name":"Test Deck Zero Zero"},{"code":"td01","name":null}]});
     let (s, h, b) = request(&f.router, "GET", "/api/precons?q=testdeck", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "application/json; charset=utf-8");
+    assert_eq!(
+        h.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
     let body = json_body(&b);
     assert_eq!(body["stale"], false);
     assert_eq!(body["mtgjsonDate"], "2026-11-01T00:00:00.000Z");
     assert_eq!(body["results"].as_array().unwrap().len(), 50); // slice(0, 50)
-    // writeIndex six-key shape, order pinned.
+                                                               // writeIndex six-key shape, order pinned.
     assert_eq!(
-        body["results"][0].as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+        body["results"][0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
         vec!["name", "code", "setName", "type", "releaseDate", "fileName"]
     );
     assert_eq!(body["results"][0]["name"], "Testdeck 00");
@@ -408,7 +484,12 @@ async fn fresh_download_mirror_filter_rank_cap() {
     // Mirror written like writeIndex: key order + ISO fetchedAt.
     let mirror: Value = serde_json::from_slice(&std::fs::read(&f.index_path).unwrap()).unwrap();
     assert_eq!(
-        mirror.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+        mirror
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
         vec!["fetchedAt", "mtgjsonDate", "decks"]
     );
     assert!(mirror["fetchedAt"].as_str().unwrap().ends_with('Z'));
@@ -433,7 +514,10 @@ async fn setlist_failure_is_best_effort() {
     let before = f.mtg.hits.lock().unwrap().len();
     let (s, _, _) = request(&f.router, "GET", "/api/precons?q=alpha", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert!(f.mtg.hits.lock().unwrap().len() > before, "no-setName mirror must not cache");
+    assert!(
+        f.mtg.hits.lock().unwrap().len() > before,
+        "no-setName mirror must not cache"
+    );
 }
 
 #[tokio::test]
@@ -525,21 +609,33 @@ async fn ok_import_fix_mode(upstream: NodeUpstream) -> Fix {
 async fn import_happy_shape_and_db() {
     let f = ok_import_fix().await;
     let (s, h, b) = request(
-        &f.router, "POST", "/api/precons/import", &ADMIN_JSON,
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
         Some(r#"{"fileName":"tcd_Deck"}"#),
     )
     .await;
     assert_eq!(s, 201);
-    assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "application/json; charset=utf-8");
+    assert_eq!(
+        h.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
     let body = json_body(&b);
     assert_eq!(
-        body.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+        body.as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
         vec!["message", "id", "cards", "notFound"]
     );
     assert_eq!(body["message"], "Precon imported: 3 card types in the deck");
     assert_eq!(body["cards"], 3);
     assert_eq!(body["notFound"], 0);
-    let deck_id = body["id"].as_i64().unwrap_or_else(|| panic!("import forwarded: {body}"));
+    let deck_id = body["id"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("import forwarded: {body}"));
     assert_eq!(deck_id, 1);
     let conn = Connection::open(&f.db_path).unwrap();
     let row: (String, String, String, Option<String>, String, i64, String) = conn
@@ -574,7 +670,11 @@ async fn import_happy_shape_and_db() {
     );
     // cacheCards ran BEFORE deck writes (all three printings cached).
     let cached: i64 = conn
-        .query_row("SELECT COUNT(*) FROM card_cache WHERE id IN ('mtg-aaa','mtg-bbb','mtg-ccc')", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM card_cache WHERE id IN ('mtg-aaa','mtg-bbb','mtg-ccc')",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(cached, 3);
 }
@@ -600,7 +700,14 @@ async fn import_reprint_fold_by_card_name() {
         ],
         "not_found": []
     })];
-    let (s, _, b) = request(&f.router, "POST", "/api/precons/import", &ADMIN_JSON, Some(r#"{"fileName":"rp"}"#)).await;
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
+        Some(r#"{"fileName":"rp"}"#),
+    )
+    .await;
     assert_eq!(s, 201);
     assert_eq!(json_body(&b)["cards"], 1);
     let conn = Connection::open(&f.db_path).unwrap();
@@ -625,8 +732,9 @@ async fn import_shape_fallbacks_and_overrides() {
         "name":null,"code":null,"type":"Duel Deck",
         "mainBoard":[{"setCode":"10E","number":"1","count":1}]
     }});
-    *f.scry.collection_batches.lock().unwrap() =
-        vec![json!({"data":[mock_scryfall::raw_card("aaa","Card A","10e","1",None)],"not_found":[]})];
+    *f.scry.collection_batches.lock().unwrap() = vec![
+        json!({"data":[mock_scryfall::raw_card("aaa","Card A","10e","1",None)],"not_found":[]}),
+    ];
     let (s, _, _) = request(
         &f.router, "POST", "/api/precons/import", &ADMIN_JSON,
         Some(r##"{"fileName":"dd","name":"","format":"Pauper","category":"Tournament","accentColor":"#123456","targetSize":"40"}"##),
@@ -643,15 +751,24 @@ async fn import_shape_fallbacks_and_overrides() {
     assert_eq!(row.3, "Tournament"); // `category || shape.category` — truthy body value flows
     assert_eq!(row.4, "#123456");
     assert_eq!(row.5, 40); // Number('40') finite override
-    // An EXPLICIT null targetSize is Number(null) === 0 — finite → 0 sticks
-    // (absent key would keep the Duel Deck default of 60).
+                           // An EXPLICIT null targetSize is Number(null) === 0 — finite → 0 sticks
+                           // (absent key would keep the Duel Deck default of 60).
     let f2 = fixture(&["precons"]).await;
     *f2.mtg.deck.lock().unwrap() = f.mtg.deck.lock().unwrap().clone();
     *f2.scry.collection_batches.lock().unwrap() = f.scry.collection_batches.lock().unwrap().clone();
-    let (s, _, _) = request(&f2.router, "POST", "/api/precons/import", &ADMIN_JSON, Some(r#"{"fileName":"dd","targetSize":null}"#)).await;
+    let (s, _, _) = request(
+        &f2.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
+        Some(r#"{"fileName":"dd","targetSize":null}"#),
+    )
+    .await;
     assert_eq!(s, 201);
     let conn = Connection::open(&f2.db_path).unwrap();
-    let size: i64 = conn.query_row("SELECT target_size FROM decks WHERE id=1", [], |r| r.get(0)).unwrap();
+    let size: i64 = conn
+        .query_row("SELECT target_size FROM decks WHERE id=1", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(size, 0);
 }
 
@@ -659,16 +776,22 @@ async fn import_shape_fallbacks_and_overrides() {
 async fn import_include_commander_gates() {
     let f = ok_import_fix().await;
     let (s, _, b) = request(
-        &f.router, "POST", "/api/precons/import", &ADMIN_JSON,
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
         Some(r#"{"fileName":"tcd_Deck","includeCommander":false}"#),
     )
     .await;
     assert_eq!(s, 201);
     assert_eq!(json_body(&b)["cards"], 2); // commander row dropped
-    // Explicit null is falsy (destructuring default fires only on undefined).
+                                           // Explicit null is falsy (destructuring default fires only on undefined).
     let f2 = ok_import_fix().await;
     let (_, _, b) = request(
-        &f2.router, "POST", "/api/precons/import", &ADMIN_JSON,
+        &f2.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
         Some(r#"{"fileName":"tcd_Deck","includeCommander":null}"#),
     )
     .await;
@@ -679,28 +802,74 @@ async fn import_include_commander_gates() {
 async fn import_guard_order_and_guards() {
     let f = fixture(&["precons"]).await;
     // parse-before-auth: malformed JSON answers the generic 500 WITHOUT a token.
-    let (s, _, b) = request(&f.router, "POST", "/api/precons/import", &[("content-type", "application/json")], Some("{oops")).await;
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &[("content-type", "application/json")],
+        Some("{oops"),
+    )
+    .await;
     assert_eq!(s, 500);
     assert_eq!(json_body(&b)["error"], "Internal server error");
     // >1 MiB: the 413 shape, also before auth.
     let big = format!(r#"{{"fileName":"x","pad":"{}"}}"#, "a".repeat(1024 * 1024));
-    let (s, _, b) = request(&f.router, "POST", "/api/precons/import", &[("content-type", "application/json")], Some(&big)).await;
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &[("content-type", "application/json")],
+        Some(&big),
+    )
+    .await;
     assert_eq!(s, 413);
-    assert_eq!(json_body(&b)["error"], "Upload too large. Try exporting/importing in smaller batches.");
+    assert_eq!(
+        json_body(&b)["error"],
+        "Upload too large. Try exporting/importing in smaller batches."
+    );
     // No token → auth 401 (body parsed fine).
-    let (s, _, _) = request(&f.router, "POST", "/api/precons/import", &[("content-type", "application/json")], Some(r#"{"fileName":"x"}"#)).await;
+    let (s, _, _) = request(
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &[("content-type", "application/json")],
+        Some(r#"{"fileName":"x"}"#),
+    )
+    .await;
     assert_eq!(s, 401);
     // fileName guard AFTER auth.
-    for body in ["{}", r#"{"fileName":""}"#, r#"{"fileName":5}"#, r#"{"fileName":null}"#] {
-        let (s, _, b) = request(&f.router, "POST", "/api/precons/import", &ADMIN_JSON, Some(body)).await;
+    for body in [
+        "{}",
+        r#"{"fileName":""}"#,
+        r#"{"fileName":5}"#,
+        r#"{"fileName":null}"#,
+    ] {
+        let (s, _, b) = request(
+            &f.router,
+            "POST",
+            "/api/precons/import",
+            &ADMIN_JSON,
+            Some(body),
+        )
+        .await;
         assert_eq!(s, 400, "{body}");
         assert_eq!(json_body(&b)["error"], "fileName is required");
     }
     // All-stripped fileName → cleanFileName '' → the 400 wrapper + notFound 0.
-    let (s, _, b) = request(&f.router, "POST", "/api/precons/import", &ADMIN_JSON, Some(r#"{"fileName":"///"}"#)).await;
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
+        Some(r#"{"fileName":"///"}"#),
+    )
+    .await;
     assert_eq!(s, 400);
     let body = json_body(&b);
-    assert_eq!(body["error"], "Precon import failed: Invalid precon file name");
+    assert_eq!(
+        body["error"],
+        "Precon import failed: Invalid precon file name"
+    );
     assert_eq!(body["notFound"], 0);
 }
 
@@ -711,22 +880,50 @@ async fn import_deck_fetch_errors() {
     // so the route's `err.status ? err.status : 500` answers 404 with the
     // verbatim axios message (live-pinned via parity pc_import_missing_deck).
     *f.mtg.deck_status.lock().unwrap() = 404;
-    let (s, _, b) = request(&f.router, "POST", "/api/precons/import", &ADMIN_JSON, Some(r#"{"fileName":"nope"}"#)).await;
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
+        Some(r#"{"fileName":"nope"}"#),
+    )
+    .await;
     assert_eq!(s, 404);
     let body = json_body(&b);
-    assert_eq!(body["error"], "Precon import failed: Request failed with status code 404");
+    assert_eq!(
+        body["error"],
+        "Precon import failed: Request failed with status code 404"
+    );
     assert_eq!(body["notFound"], 0);
     // 200 without data.mainBoard → Malformed 502.
     *f.mtg.deck_status.lock().unwrap() = 200;
     *f.mtg.deck.lock().unwrap() = json!({"data":{"name":"no mainboard"}});
-    let (s, _, b) = request(&f.router, "POST", "/api/precons/import", &ADMIN_JSON, Some(r#"{"fileName":"nope"}"#)).await;
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
+        Some(r#"{"fileName":"nope"}"#),
+    )
+    .await;
     assert_eq!(s, 502);
-    assert_eq!(json_body(&b)["error"], "Precon import failed: Malformed MTGJSON deck file");
+    assert_eq!(
+        json_body(&b)["error"],
+        "Precon import failed: Malformed MTGJSON deck file"
+    );
     // A pathy fileName SANITISES and reaches the decks route (not rejected);
     // empty mainBoard → no rows → the 422 local path.
     f.mtg.hits.lock().unwrap().clear();
-    *f.mtg.deck.lock().unwrap() = json!({"data":{"name":"x","code":"x","type":"Commander Deck","mainBoard":[]}});
-    let (s, _, b) = request(&f.router, "POST", "/api/precons/import", &ADMIN_JSON, Some(r#"{"fileName":"../x/zz"}"#)).await;
+    *f.mtg.deck.lock().unwrap() =
+        json!({"data":{"name":"x","code":"x","type":"Commander Deck","mainBoard":[]}});
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
+        Some(r#"{"fileName":"../x/zz"}"#),
+    )
+    .await;
     assert_eq!(s, 422);
     assert_eq!(
         json_body(&b)["error"],
@@ -746,13 +943,22 @@ async fn import_all_unresolvable_422() {
         "data": [mock_scryfall::raw_card("aaa", "   ", "10e", "1", None)],
         "not_found": ["one"]
     })];
-    let (s, _, b) = request(&f.router, "POST", "/api/precons/import", &ADMIN_JSON, Some(r#"{"fileName":"x"}"#)).await;
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
+        Some(r#"{"fileName":"x"}"#),
+    )
+    .await;
     assert_eq!(s, 422);
     let body = json_body(&b);
     assert_eq!(body["error"], "Precon import failed: None of this preconstructed deck's cards could be resolved to card printings");
     assert_eq!(body["notFound"], 1);
     let conn = Connection::open(&f.db_path).unwrap();
-    let decks: i64 = conn.query_row("SELECT COUNT(*) FROM decks", [], |r| r.get(0)).unwrap();
+    let decks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM decks", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(decks, 0);
 }
 
@@ -767,7 +973,10 @@ async fn import_partial_miss_forwards_whole_request() {
         "not_found": ["m19/9"]
     })];
     let (s, h, b) = request(
-        &f.router, "POST", "/api/precons/import", &ADMIN_JSON,
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
         Some(r#"{"fileName":"tcd_Deck","name":"Replay Me"}"#),
     )
     .await;
@@ -778,7 +987,9 @@ async fn import_partial_miss_forwards_whole_request() {
     assert_eq!(fwd["pq"], "/api/precons/import");
     assert_eq!(fwd["body"], r#"{"fileName":"tcd_Deck","name":"Replay Me"}"#);
     let conn = Connection::open(&f.db_path).unwrap();
-    let decks: i64 = conn.query_row("SELECT COUNT(*) FROM decks", [], |r| r.get(0)).unwrap();
+    let decks: i64 = conn
+        .query_row("SELECT COUNT(*) FROM decks", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(decks, 0);
 }
 
@@ -786,9 +997,16 @@ async fn import_partial_miss_forwards_whole_request() {
 async fn import_scryfall_client_error_forwards() {
     let f = ok_import_fix().await;
     // Persistent 5xx on /cards/collection (post_retried exhausts) → forward.
-    f.scry.statuses.lock().unwrap().insert("POST /cards/collection".into(), vec![503]);
+    f.scry
+        .statuses
+        .lock()
+        .unwrap()
+        .insert("POST /cards/collection".into(), vec![503]);
     let (s, h, b) = request(
-        &f.router, "POST", "/api/precons/import", &ADMIN_JSON,
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
         Some(r#"{"fileName":"tcd_Deck"}"#),
     )
     .await;
@@ -806,18 +1024,32 @@ async fn import_batching_over_75() {
     *f.mtg.deck.lock().unwrap() =
         json!({"data":{"name":"big","code":"bg","type":"Commander Deck","mainBoard":cards}});
     let data: Vec<Value> = (0..80)
-        .map(|i| mock_scryfall::raw_card(&format!("b{i:02}"), &format!("B{i}"), "10e", &(i + 1).to_string(), None))
+        .map(|i| {
+            mock_scryfall::raw_card(
+                &format!("b{i:02}"),
+                &format!("B{i}"),
+                "10e",
+                &(i + 1).to_string(),
+                None,
+            )
+        })
         .collect();
     *f.scry.collection_batches.lock().unwrap() = vec![
         json!({"data": &data[..75], "not_found": []}),
         json!({"data": &data[75..], "not_found": []}),
     ];
-    let (s, _, b) = request(&f.router, "POST", "/api/precons/import", &ADMIN_JSON, Some(r#"{"fileName":"bg"}"#)).await;
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
+        Some(r#"{"fileName":"bg"}"#),
+    )
+    .await;
     assert_eq!(s, 201);
     assert_eq!(json_body(&b)["cards"], 80);
     assert_eq!(f.scry.hits_for("POST /cards/collection").len(), 2);
 }
-
 
 // ---------------------------------------------------------------------------
 // Node-free (SCRYBOX_NODE_UPSTREAM empty): the former forward legs answer
@@ -832,7 +1064,10 @@ async fn standalone_import_partial_miss_is_native_partial_deck() {
         "not_found": [{"set":"m19","collector_number":"9"}, {"set":"m19","collector_number":"1"}]
     })];
     let (s, _h, b) = request(
-        &f.router, "POST", "/api/precons/import", &ADMIN_JSON,
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
         Some(r#"{"fileName":"tcd_Deck","name":"Partial"}"#),
     )
     .await;
@@ -846,9 +1081,16 @@ async fn standalone_import_partial_miss_is_native_partial_deck() {
 #[tokio::test]
 async fn standalone_import_scryfall_client_error_is_route_catch() {
     let f = ok_import_fix_mode(NodeUpstream::Standalone).await;
-    f.scry.statuses.lock().unwrap().insert("POST /cards/collection".into(), vec![503]);
+    f.scry
+        .statuses
+        .lock()
+        .unwrap()
+        .insert("POST /cards/collection".into(), vec![503]);
     let (s, _h, b) = request(
-        &f.router, "POST", "/api/precons/import", &ADMIN_JSON,
+        &f.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
         Some(r#"{"fileName":"tcd_Deck"}"#),
     )
     .await;

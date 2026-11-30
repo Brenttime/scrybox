@@ -63,7 +63,12 @@ async fn suggest_sidecar(st: &AppState, base: &str, clipped: &str) -> Option<Vec
     let uri = format!("{base}/api/suggest?q={}", encode_uri_component(clipped));
     let uri = uri.parse::<hyper::Uri>().ok()?;
     let hreq = hyper::Request::get(uri).body(Body::empty()).ok()?;
-    let Ok(Ok(res)) = tokio::time::timeout(std::time::Duration::from_millis(2500), crate::lsf::send(&st.client, hreq)).await else {
+    let Ok(Ok(res)) = tokio::time::timeout(
+        std::time::Duration::from_millis(2500),
+        crate::lsf::send(&st.client, hreq),
+    )
+    .await
+    else {
         return None;
     };
     if !res.status().is_success() {
@@ -71,7 +76,10 @@ async fn suggest_sidecar(st: &AppState, base: &str, clipped: &str) -> Option<Vec
     }
     let bytes = BodyExt::collect(res.into_body()).await.ok()?.to_bytes();
     let body_json: Value = serde_json::from_slice(&bytes).ok()?;
-    body_json.get("suggestions").and_then(|v| v.as_array()).cloned()
+    body_json
+        .get("suggestions")
+        .and_then(|v| v.as_array())
+        .cloned()
 }
 
 /// `filter`: s && s.name && !seen.has(lower) && seen.add(lower); slice 8;
@@ -96,7 +104,10 @@ fn suggestion_entries(sugg: Vec<Value>) -> Option<Vec<Value>> {
         if !seen.insert(key) {
             continue;
         }
-        out.push((name_v.clone().unwrap_or(Value::String(String::new())), s.as_object().cloned().unwrap_or_default()));
+        out.push((
+            name_v.clone().unwrap_or(Value::String(String::new())),
+            s.as_object().cloned().unwrap_or_default(),
+        ));
         if out.len() == 8 {
             break;
         }

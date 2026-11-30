@@ -33,7 +33,8 @@ fn seeded_db(dir: &std::path::Path) -> PathBuf {
     // INFALLIBLE: checked-in fixture SQL + fixed INSERTs against a brand-new
     // tempdir DB; a failure here is a fixture bug, named by the expect.
     let conn = Connection::open(&path).expect("open test sqlite db");
-    conn.execute_batch(include_str!("schema_fixture.sql")).expect("apply schema_fixture.sql");
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .expect("apply schema_fixture.sql");
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'u1','x','member','tok-1',1,NULL);
@@ -57,7 +58,13 @@ async fn harness(url: &str) -> Harness {
         let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
         let a = fixture(l.local_addr());
         tokio::spawn(async move {
-            fixture(axum::serve(l, Router::new().fallback(any(|| async { (StatusCode::OK, "node") }))).await);
+            fixture(
+                axum::serve(
+                    l,
+                    Router::new().fallback(any(|| async { (StatusCode::OK, "node") })),
+                )
+                .await,
+            );
         });
         a
     };
@@ -67,7 +74,10 @@ async fn harness(url: &str) -> Harness {
             bind: "127.0.0.1:0".parse().expect("literal bind addr"),
             node_upstream: format!("http://{node}"),
             static_dir: None,
-            rust_routes: ["cardscan"].into_iter().map(String::from).collect::<BTreeSet<_>>(),
+            rust_routes: ["cardscan"]
+                .into_iter()
+                .map(String::from)
+                .collect::<BTreeSet<_>>(),
             db_path: Some(db),
             sidecar_url: None,
         })),
@@ -86,12 +96,22 @@ async fn dns_failure_is_503_unavailable() {
         .body(Body::empty())
         .expect("build fixed status request");
     // INFALLIBLE: in-memory oneshot over an owned body — no transport layer.
-    let resp = h.router.clone().oneshot(req).await.expect("oneshot status route");
+    let resp = h
+        .router
+        .clone()
+        .oneshot(req)
+        .await
+        .expect("oneshot status route");
     let st = resp.status();
     // INFALLIBLE: reading an owned in-memory body cannot fail.
-    let b = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("read status body");
+    let b = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("read status body");
     let v: Value = serde_json::from_slice(&b).unwrap_or(Value::Null);
     // status GET also maps through upstreamError on DNS failure.
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(v, serde_json::json!({"ok":false,"unavailable":true,"error":"Scanner service is not running"}));
+    assert_eq!(
+        v,
+        serde_json::json!({"ok":false,"unavailable":true,"error":"Scanner service is not running"})
+    );
 }

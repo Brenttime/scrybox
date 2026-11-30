@@ -24,16 +24,27 @@ pub(crate) use crate::util::{json_error_express as json_error, json_response};
 pub(crate) const PRINTING_VALUES: &[&str] = &["Normal", "Holofoil"];
 /// routes/collection.js `BULK_ACTIONS` (line 852 — favorite is NOT in it).
 pub(crate) const BULK_ACTIONS: &[&str] = &[
-    "delete", "trade", "untrade", "condition", "printing", "purchase_split", "add_to_deck",
+    "delete",
+    "trade",
+    "untrade",
+    "condition",
+    "printing",
+    "purchase_split",
+    "add_to_deck",
 ];
 /// routes/collection.js `BULK_CONDITIONS`.
 pub(crate) const BULK_CONDITIONS: &[&str] = &[
-    "Near Mint", "Lightly Played", "Moderately Played", "Heavily Played", "Damaged",
+    "Near Mint",
+    "Lightly Played",
+    "Moderately Played",
+    "Heavily Played",
+    "Damaged",
 ];
 /// routes/collection.js `BULK_PRINTINGS`.
 pub(crate) const BULK_PRINTINGS: &[&str] = &["Normal", "Holofoil"];
 /// deckRules.js `isBasicLand` canonical basic names.
-pub(crate) const BASIC_NAMES: &[&str] = &["Plains", "Island", "Swamp", "Mountain", "Forest", "Wastes"];
+pub(crate) const BASIC_NAMES: &[&str] =
+    &["Plains", "Island", "Swamp", "Mountain", "Forest", "Wastes"];
 
 /// Node's withAllocationLock is a per-process FIFO mutex. Rust mirrors it with
 /// one async mutex around every allocation-guarded section (plus BEGIN
@@ -53,13 +64,14 @@ pub(crate) fn alloc_lock() -> &'static tokio::sync::Mutex<()> {
 /// keeping the JSON body byte-identical.
 pub(crate) async fn node_exact(res: Response) -> Response {
     let status = res.status();
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap_or_default();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap_or_default();
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(v) => json_response(status, &v),
         Err(_) => (status, Body::from(bytes)).into_response(),
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // JS semantics helpers
@@ -261,8 +273,9 @@ pub(crate) fn sql_is_basic_land_expr(alias: &str) -> String {
 
 fn sql_is_basic_land(alias: &str) -> String {
     let subtypes = format!("LOWER(COALESCE({alias}.subtypes, ''))");
-    let is_land =
-        format!("(LOWER(COALESCE({alias}.supertype, '')) = 'land' OR INSTR({subtypes}, '\"land\"') > 0)");
+    let is_land = format!(
+        "(LOWER(COALESCE({alias}.supertype, '')) = 'land' OR INSTR({subtypes}, '\"land\"') > 0)"
+    );
     let is_basic_type = format!(
         "({key} IN ('plains', 'island', 'swamp', 'mountain', 'forest', 'wastes') OR INSTR({subtypes}, '\"basic\"') > 0)",
         key = sql_card_key(alias)
@@ -295,9 +308,17 @@ impl std::fmt::Debug for WriteError {
     }
 }
 
-pub(crate) fn get_row_map(conn: &Connection, sql: &str, params: &[SqlValue]) -> Result<Option<Map<String, Value>>, WriteError> {
+pub(crate) fn get_row_map(
+    conn: &Connection,
+    sql: &str,
+    params: &[SqlValue],
+) -> Result<Option<Map<String, Value>>, WriteError> {
     let mut stmt = conn.prepare_cached(sql)?;
-    let cols: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
+    let cols: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
     match rows.next()? {
         None => Ok(None),
@@ -311,9 +332,17 @@ pub(crate) fn get_row_map(conn: &Connection, sql: &str, params: &[SqlValue]) -> 
     }
 }
 
-pub(crate) fn get_rows_map(conn: &Connection, sql: &str, params: &[SqlValue]) -> Result<Vec<Map<String, Value>>, WriteError> {
+pub(crate) fn get_rows_map(
+    conn: &Connection,
+    sql: &str,
+    params: &[SqlValue],
+) -> Result<Vec<Map<String, Value>>, WriteError> {
     let mut stmt = conn.prepare_cached(sql)?;
-    let cols: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
+    let cols: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
@@ -326,7 +355,11 @@ pub(crate) fn get_rows_map(conn: &Connection, sql: &str, params: &[SqlValue]) ->
     Ok(out)
 }
 
-pub(crate) fn get_i64(conn: &Connection, sql: &str, params: &[SqlValue]) -> Result<Option<i64>, WriteError> {
+pub(crate) fn get_i64(
+    conn: &Connection,
+    sql: &str,
+    params: &[SqlValue],
+) -> Result<Option<i64>, WriteError> {
     Ok(get_row_map(conn, sql, params)?
         .and_then(|m| m.values().next().cloned())
         .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))))
@@ -403,15 +436,22 @@ pub(crate) fn logical_inventory_status(
                AND {locked_key} = {key}
            ) AS locked_qty
          FROM card_cache target
-         WHERE target.id = ?3"
-    ,
+         WHERE target.id = ?3",
         key = sql_card_key("target"),
         basic = sql_is_basic_land("target"),
         owned_key = sql_card_key("owned_cc"),
         locked_basic = sql_is_basic_land("locked_cc"),
         locked_key = sql_card_key("locked_cc"),
     );
-    get_row_map(conn, &sql, &[SqlValue::Integer(user_id), SqlValue::Integer(user_id), json_to_sql_value(card_id)])
+    get_row_map(
+        conn,
+        &sql,
+        &[
+            SqlValue::Integer(user_id),
+            SqlValue::Integer(user_id),
+            json_to_sql_value(card_id),
+        ],
+    )
 }
 
 pub(crate) fn placeholders(n: usize) -> String {
@@ -437,7 +477,12 @@ pub(crate) fn is_json_ct(headers: &HeaderMap) -> bool {
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| {
-            let main = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            let main = ct
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             main == "application/json"
         })
 }
@@ -505,10 +550,23 @@ pub(crate) async fn standalone_unmatched(st: &AppState, req: Request) -> Respons
     // server.js largeJsonPaths middleware: exact-case req.path test.
     let skip_normal = LARGE.iter().any(|(p, _)| path_under(p, &path));
     // app.use('/api/import', bigJson) etc.: case-insensitive mounts.
-    let big = LARGE.iter().find(|(p, _)| path_under(p, &lower)).map(|(_, cap)| *cap);
-    let read_cap = if skip_normal { big.unwrap_or(BODY_NORMAL) } else { BODY_NORMAL };
+    let big = LARGE
+        .iter()
+        .find(|(p, _)| path_under(p, &lower))
+        .map(|(_, cap)| *cap);
+    let read_cap = if skip_normal {
+        big.unwrap_or(BODY_NORMAL)
+    } else {
+        BODY_NORMAL
+    };
     let (parts, bytes, oversize) = read_parts(req, read_cap).await;
-    let probe = |cap: usize| if oversize { Probe::Oversized } else { Probe::Within(cap) };
+    let probe = |cap: usize| {
+        if oversize {
+            Probe::Oversized
+        } else {
+            Probe::Within(cap)
+        }
+    };
     if !skip_normal {
         if let Some(r) = json_parse_probe(&parts.headers, &bytes, probe(BODY_NORMAL)) {
             return r;
@@ -541,7 +599,10 @@ fn path_under(base: &str, p: &str) -> bool {
 /// content-type, empty body, or a legal object/array); Some = the parser's
 /// failure response (413 over-cap / 500 malformed), matching the old
 /// normalJson/bigJson probes.
-#[expect(clippy::needless_pass_by_value, reason = "small by-value budget marker (Copy-shaped enum); taking &Probe only adds deref noise at the match")]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "small by-value budget marker (Copy-shaped enum); taking &Probe only adds deref noise at the match"
+)]
 fn json_parse_probe(headers: &HeaderMap, bytes: &[u8], probe: Probe) -> Option<Response> {
     if !is_json_ct(headers) {
         return None;
@@ -565,18 +626,33 @@ fn json_parse_probe(headers: &HeaderMap, bytes: &[u8], probe: Probe) -> Option<R
 /// `None` means no DB — the auth gate itself is skipped (the original
 /// `if let Some(pool)` shape), but the caller still runs the post-auth
 /// big-body probe afterwards, as it did outside the pool block.
-async fn api_gate(st: &AppState, method: &Method, lower: &str, headers: &HeaderMap) -> Option<Result<(), Response>> {
+async fn api_gate(
+    st: &AppState,
+    method: &Method,
+    lower: &str,
+    headers: &HeaderMap,
+) -> Option<Result<(), Response>> {
     let pool = st.db.as_ref()?;
     let is_get = method == Method::GET;
     if path_under("/api/admin", lower) {
-        let user = match authenticate_async(pool, bearer_token(headers).map(ToString::to_string).as_deref(), is_get).await {
+        let user = match authenticate_async(
+            pool,
+            bearer_token(headers).map(ToString::to_string).as_deref(),
+            is_get,
+        )
+        .await
+        {
             Ok(u) => u,
             Err(r) => return Some(Err(r)),
         };
         Some(crate::settings::admin_gate(&user).map_or(Ok(()), Err))
     } else {
         let token = bearer_token(headers).map(ToString::to_string);
-        Some(authenticate_async(pool, token.as_deref(), is_get).await.map(|_| ()))
+        Some(
+            authenticate_async(pool, token.as_deref(), is_get)
+                .await
+                .map(|_| ()),
+        )
     }
 }
 
@@ -621,7 +697,10 @@ pub(crate) const BODY_TELEMETRY: usize = 512 * 1024; // cardscan telemetry
 /// under the original length (Node's parser abandons the stream here too;
 /// a downstream that ignores the body — Node's behaviour for a content-type
 /// its parser skips — sees an equivalent body-less request).
-pub(crate) async fn read_parts(req: Request, cap: usize) -> (axum::http::request::Parts, Vec<u8>, bool) {
+pub(crate) async fn read_parts(
+    req: Request,
+    cap: usize,
+) -> (axum::http::request::Parts, Vec<u8>, bool) {
     let (parts, body) = req.into_parts();
     if let Ok(b) = axum::body::to_bytes(body, cap.saturating_add(1)).await {
         (parts, b.to_vec(), false)
@@ -671,8 +750,10 @@ mod tx_tests {
     /// the transaction OPEN exactly like a BUSY/IO commit failure).
     fn begin_failing_commit(conn: &Connection) -> Tx<'_> {
         let mut tx = Tx::begin(conn).unwrap();
-        conn.execute_batch("PRAGMA defer_foreign_keys = ON;").unwrap();
-        conn.execute("INSERT INTO child (parent_id) VALUES (42)", []).unwrap();
+        conn.execute_batch("PRAGMA defer_foreign_keys = ON;")
+            .unwrap();
+        conn.execute("INSERT INTO child (parent_id) VALUES (42)", [])
+            .unwrap();
         assert!(tx.commit().is_err(), "deferred FK must fail the COMMIT");
         tx
     }
@@ -684,7 +765,10 @@ mod tx_tests {
         // The failed COMMIT must NOT have disarmed the guard: rollback()
         // now has to actually issue the ROLLBACK.
         tx.rollback();
-        assert!(conn.is_autocommit(), "conn still inside a transaction after rollback()");
+        assert!(
+            conn.is_autocommit(),
+            "conn still inside a transaction after rollback()"
+        );
     }
 
     #[test]
@@ -693,7 +777,10 @@ mod tx_tests {
         {
             let _tx = begin_failing_commit(&conn);
         } // Drop must roll the failed commit back.
-        assert!(conn.is_autocommit(), "conn still inside a transaction after Drop");
+        assert!(
+            conn.is_autocommit(),
+            "conn still inside a transaction after Drop"
+        );
         // And the connection is usable for the next BEGIN IMMEDIATE — the
         // pool-leak signature was every later writer hitting it.
         let mut tx2 = Tx::begin(&conn).unwrap();
@@ -706,7 +793,8 @@ mod tx_tests {
         // the happy path must COMMIT (row visible) AND leave autocommit ON.
         let conn = fk_conn();
         let mut tx = Tx::begin(&conn).unwrap();
-        conn.execute("INSERT INTO parent (id) VALUES (7)", []).unwrap();
+        conn.execute("INSERT INTO parent (id) VALUES (7)", [])
+            .unwrap();
         tx.commit().unwrap();
         assert!(conn.is_autocommit());
         let n: i64 = conn
@@ -744,6 +832,10 @@ mod defined_tests {
     fn absent_key_is_undefined() {
         let body = json!({ "notes": "keep" });
         assert_eq!(defined(&body, "notes"), Some(&Value::String("keep".into())));
-        assert_eq!(defined(&body, "condition"), None, "missing key is undefined");
+        assert_eq!(
+            defined(&body, "condition"),
+            None,
+            "missing key is undefined"
+        );
     }
 }

@@ -12,11 +12,22 @@ fn no_second_tokenizer_in_scrybox() {
     let scryq_src = include_str!("../src/scryq.rs");
     let collq_src = include_str!("../src/collq.rs");
     for (name, src) in [("scryq.rs", scryq_src), ("collq.rs", collq_src)] {
-        for needle in ["fn tokenize", "fn read_quoted", "fn read_bare", "fn op_match", "fn op_shape", "fn local_leaf", "struct Parser"] {
+        for needle in [
+            "fn tokenize",
+            "fn read_quoted",
+            "fn read_bare",
+            "fn op_match",
+            "fn op_shape",
+            "fn local_leaf",
+            "struct Parser",
+        ] {
             assert!(!src.contains(needle), "{name} still contains `{needle}`");
         }
     }
-    assert!(scryq_src.contains("lsq::parse_syntax"), "scryq must parse via local-scryfall");
+    assert!(
+        scryq_src.contains("lsq::parse_syntax"),
+        "scryq must parse via local-scryfall"
+    );
 }
 
 #[test]
@@ -41,7 +52,10 @@ fn walk_base_refuses_queries_node_cannot_parse() {
     // never sends.
     assert!(scryq::parse("is:land c:white-blue").is_err());
     assert_eq!(collq::walk_base("is:land c:white-blue"), None);
-    assert_eq!(collq::walk_base("is:land c:g").as_deref(), Some("t:land c:g"));
+    assert_eq!(
+        collq::walk_base("is:land c:g").as_deref(),
+        Some("t:land c:g")
+    );
 }
 
 #[test]

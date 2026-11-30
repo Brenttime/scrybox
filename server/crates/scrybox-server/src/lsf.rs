@@ -158,11 +158,20 @@ impl InProcessEngine {
         let ix = local_scryfall::load_index(&opts)?;
         let cards = ix.cards.len();
         let router = local_scryfall::router(local_scryfall::state(ix), &self.static_dir);
-        Some(Loaded { router, cards, fingerprint: fp, built_ms: t.elapsed().as_millis() })
+        Some(Loaded {
+            router,
+            cards,
+            fingerprint: fp,
+            built_ms: t.elapsed().as_millis(),
+        })
     }
 
     pub fn install(&self, l: Loaded) {
-        tracing::info!(cards = l.cards, built_ms = l.built_ms as u64, "local scryfall: index installed (in-process)");
+        tracing::info!(
+            cards = l.cards,
+            built_ms = l.built_ms as u64,
+            "local scryfall: index installed (in-process)"
+        );
         let prev = match self.live.write() {
             Ok(mut g) => g.replace(Arc::new(l)),
             Err(_) => None,
@@ -192,25 +201,35 @@ impl InProcessEngine {
 
     /// Install a router directly (tests).
     pub fn install_router(&self, router: Router, cards: usize) {
-        self.install(Loaded { router, cards, fingerprint: Vec::new(), built_ms: 0 });
+        self.install(Loaded {
+            router,
+            cards,
+            fingerprint: Vec::new(),
+            built_ms: 0,
+        });
     }
 }
 
 /// (path, len, mtime) of the bulk inputs that shape the index.
 pub fn fingerprint(dir: &std::path::Path) -> DataFingerprint {
-    ["default-cards.jsonl.gz", "oracle-tags.jsonl.gz", "lang_map_full.json.gz", "all-cards.jsonl.gz"]
-        .iter()
-        .filter_map(|f| {
-            let p = dir.join(f);
-            let m = std::fs::metadata(&p).ok()?;
-            let mt = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_millis() as i64);
-            Some((p, m.len(), mt))
-        })
-        .collect()
+    [
+        "default-cards.jsonl.gz",
+        "oracle-tags.jsonl.gz",
+        "lang_map_full.json.gz",
+        "all-cards.jsonl.gz",
+    ]
+    .iter()
+    .filter_map(|f| {
+        let p = dir.join(f);
+        let m = std::fs::metadata(&p).ok()?;
+        let mt = m
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as i64);
+        Some((p, m.len(), mt))
+    })
+    .collect()
 }
 
 impl ScryfallEngine for InProcessEngine {
@@ -233,7 +252,12 @@ impl ScryfallEngine for InProcessEngine {
             // runtime; hand the front door a fully buffered response.
             let job = handle.spawn(async move {
                 use tower::ServiceExt;
-                let resp = live.router.clone().oneshot(req).await.map_err(|e| EngineError::Transport(e.to_string()))?;
+                let resp = live
+                    .router
+                    .clone()
+                    .oneshot(req)
+                    .await
+                    .map_err(|e| EngineError::Transport(e.to_string()))?;
                 let (parts, body) = resp.into_parts();
                 let bytes = body
                     .collect()
@@ -242,7 +266,8 @@ impl ScryfallEngine for InProcessEngine {
                     .to_bytes();
                 Ok::<_, EngineError>(Response::from_parts(parts, Body::from(bytes)))
             });
-            job.await.map_err(|e| EngineError::Transport(format!("engine task: {e}")))?
+            job.await
+                .map_err(|e| EngineError::Transport(format!("engine task: {e}")))?
         })
     }
 }
@@ -265,7 +290,10 @@ pub fn inproc() -> Option<&'static Arc<InProcessEngine>> {
 // ---------------------------------------------------------------------------
 
 fn env_nonempty(k: &str) -> Option<String> {
-    std::env::var(k).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    std::env::var(k)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 /// Data dir of the in-process engine, or None when it is switched off.
@@ -273,10 +301,15 @@ fn env_nonempty(k: &str) -> Option<String> {
 /// sidecar's own `SCRYFALL_DATA_DIR`. Nothing configured = no in-process
 /// engine (bare dev/test runs keep their old behaviour).
 pub fn configured_data_dir() -> Option<PathBuf> {
-    if matches!(env_nonempty("SCRYBOX_LSF").as_deref(), Some("off" | "0" | "false" | "none")) {
+    if matches!(
+        env_nonempty("SCRYBOX_LSF").as_deref(),
+        Some("off" | "0" | "false" | "none")
+    ) {
         return None;
     }
-    env_nonempty("SCRYBOX_LSF_DATA_DIR").or_else(|| env_nonempty("SCRYFALL_DATA_DIR")).map(PathBuf::from)
+    env_nonempty("SCRYBOX_LSF_DATA_DIR")
+        .or_else(|| env_nonempty("SCRYFALL_DATA_DIR"))
+        .map(PathBuf::from)
 }
 
 pub fn inproc_configured() -> bool {
@@ -302,7 +335,8 @@ pub fn local_scryfall_url() -> String {
 }
 
 pub fn is_inproc_uri(uri: &Uri) -> bool {
-    uri.authority().is_some_and(|a| a.as_str().eq_ignore_ascii_case(INPROC_HOST))
+    uri.authority()
+        .is_some_and(|a| a.as_str().eq_ignore_ascii_case(INPROC_HOST))
 }
 
 pub fn is_inproc_url(url: &str) -> bool {
@@ -312,7 +346,10 @@ pub fn is_inproc_url(url: &str) -> bool {
 
 /// THE dispatch: in-process engine for sentinel URIs, the HTTP fallback for
 /// everything else (explicit external engine URLs, test mocks).
-pub async fn send(client: &Client<HttpConnector, Body>, req: Request<Body>) -> Result<Response<Body>, EngineError> {
+pub async fn send(
+    client: &Client<HttpConnector, Body>,
+    req: Request<Body>,
+) -> Result<Response<Body>, EngineError> {
     if is_inproc_uri(req.uri()) {
         match inproc() {
             Some(e) => e.call(req).await,
@@ -348,15 +385,26 @@ fn engine_runtime(threads: usize) -> Option<tokio::runtime::Runtime> {
 /// The build runs inside [`OnceLock::get_or_init`], so concurrent callers
 /// share exactly one runtime and a failed build is remembered (no retry,
 /// no leaked loser runtimes). Does NOT load anything — see [`start_from_env`].
-pub fn init(data_dir: PathBuf, static_dir: String, vendored_dir: Option<PathBuf>) -> Option<&'static Arc<InProcessEngine>> {
+pub fn init(
+    data_dir: PathBuf,
+    static_dir: String,
+    vendored_dir: Option<PathBuf>,
+) -> Option<&'static Arc<InProcessEngine>> {
     INPROC
         .get_or_init(|| build_engine(data_dir, static_dir, vendored_dir))
         .as_ref()
 }
 
 /// The one-shot engine construction behind [`init`] (runs at most once).
-fn build_engine(data_dir: PathBuf, static_dir: String, vendored_dir: Option<PathBuf>) -> Option<Arc<InProcessEngine>> {
-    let threads = env_nonempty("SCRYBOX_LSF_THREADS").and_then(|v| v.parse().ok()).filter(|n: &usize| *n > 0).unwrap_or(4);
+fn build_engine(
+    data_dir: PathBuf,
+    static_dir: String,
+    vendored_dir: Option<PathBuf>,
+) -> Option<Arc<InProcessEngine>> {
+    let threads = env_nonempty("SCRYBOX_LSF_THREADS")
+        .and_then(|v| v.parse().ok())
+        .filter(|n: &usize| *n > 0)
+        .unwrap_or(4);
     let rt = engine_runtime(threads)?;
     let handle = rt.handle().clone();
     // The runtime lives for the whole process: park it on its own thread.
@@ -383,11 +431,16 @@ fn build_engine(data_dir: PathBuf, static_dir: String, vendored_dir: Option<Path
 /// engine is not configured (or cannot be created — init logs the reason).
 pub fn start_from_env() {
     let Some(data_dir) = configured_data_dir() else {
-        tracing::info!("local scryfall: in-process engine off (no SCRYBOX_LSF_DATA_DIR / SCRYFALL_DATA_DIR)");
+        tracing::info!(
+            "local scryfall: in-process engine off (no SCRYBOX_LSF_DATA_DIR / SCRYFALL_DATA_DIR)"
+        );
         return;
     };
-    let static_dir = env_nonempty("SCRYBOX_LSF_STATIC_DIR").unwrap_or_else(|| "/app/scryfall/static".into());
-    let vendored = env_nonempty("SCRYBOX_LSF_VENDORED_DIR").map(PathBuf::from).or_else(|| Some(PathBuf::from("/app/scryfall/data")));
+    let static_dir =
+        env_nonempty("SCRYBOX_LSF_STATIC_DIR").unwrap_or_else(|| "/app/scryfall/static".into());
+    let vendored = env_nonempty("SCRYBOX_LSF_VENDORED_DIR")
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from("/app/scryfall/data")));
     let Some(eng) = init(data_dir.clone(), static_dir, vendored) else {
         return;
     };

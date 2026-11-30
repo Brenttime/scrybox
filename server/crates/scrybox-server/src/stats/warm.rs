@@ -1,8 +1,8 @@
 //! Blocking compute (the five queries + body render), the debounced
 //! background refresher, and the boot-warm prebuild.
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use bytes::Bytes;
 use tokio::sync::OnceCell;
@@ -37,7 +37,11 @@ pub(super) fn compute_and_store(
     let entry = Arc::new(StatsEntry { raw, gz, etag });
     cache.set(user_id, key, Arc::clone(&entry));
     cache.computes.fetch_add(1, Ordering::Relaxed);
-    tracing::info!(user_id, elapsed_ms = t_build.elapsed().as_secs_f64() * 1000.0, "stats build");
+    tracing::info!(
+        user_id,
+        elapsed_ms = t_build.elapsed().as_secs_f64() * 1000.0,
+        "stats build"
+    );
     Ok(entry)
 }
 
@@ -76,11 +80,14 @@ pub fn spawn_refresher(state: &AppState) {
             let Ok(rev) = tokio::task::spawn_blocking(move || {
                 pool2.get().ok().and_then(|c| StatsCache::db_revision(&c))
             })
-            .await else {
+            .await
+            else {
                 continue;
             };
             for user_id in users {
-                let Some(key) = cache.refresh_due(user_id, rev.as_deref()) else { continue };
+                let Some(key) = cache.refresh_due(user_id, rev.as_deref()) else {
+                    continue;
+                };
                 let (slot, guard) = crate::flight::slot_guarded(&cache, &key);
                 tokio::spawn(run_refresher_build(
                     RefresherBuild {
@@ -111,7 +118,12 @@ struct RefresherBuild {
 /// single-flight slot for `key`, then settle the backoff on failure. The
 /// build runs on the blocking pool through the same budget as requests.
 async fn run_refresher_build(job: RefresherBuild, user_id: i64, key: String) {
-    let RefresherBuild { cache, pool, slot, guard } = job;
+    let RefresherBuild {
+        cache,
+        pool,
+        slot,
+        guard,
+    } = job;
     let init_key = key.clone();
     let init_cache = Arc::clone(&cache);
     let init_pool = Arc::clone(&pool);
@@ -217,7 +229,10 @@ pub fn spawn_boot_warm(state: &AppState) {
     // stay clean until real traffic faults them on demand.
     let cache = Arc::clone(&state.stats_cache);
     let traffic = (mode == BootWarmMode::Traffic).then(|| {
-        (Arc::clone(&state.traffic_seen), Arc::clone(&state.traffic_notify))
+        (
+            Arc::clone(&state.traffic_seen),
+            Arc::clone(&state.traffic_notify),
+        )
     });
     tokio::spawn(run_boot_warm(pool, cache, traffic));
 }
@@ -282,10 +297,11 @@ async fn warm_targets(pool: Arc<DbPool>) -> Option<Vec<i64>> {
 /// to retry (no backoff needed — this runs once).
 async fn warm_one_user(cache: &Arc<StatsCache>, pool: &Arc<DbPool>, user_id: i64) {
     let p = Arc::clone(pool);
-    let rev = tokio::task::spawn_blocking(move || p.get().ok().and_then(|c| StatsCache::db_revision(&c)))
-        .await
-        .ok()
-        .flatten();
+    let rev =
+        tokio::task::spawn_blocking(move || p.get().ok().and_then(|c| StatsCache::db_revision(&c)))
+            .await
+            .ok()
+            .flatten();
     let key = StatsCache::key_for(user_id, cache.gen_of(user_id), rev.as_deref());
     if cache.get_entry(&key).is_some() {
         return;
@@ -324,20 +340,36 @@ mod boot_warm_gate {
         // stay the pure-lazy kill switch. Unknown values fall to Traffic:
         // the safe direction (no eager boot work) for a typo'd setting.
         std::env::remove_var("SCRYBOX_STATS_PREWARM");
-        assert_eq!(boot_warm_mode(), BootWarmMode::Traffic, "default must defer to first traffic");
+        assert_eq!(
+            boot_warm_mode(),
+            BootWarmMode::Traffic,
+            "default must defer to first traffic"
+        );
         assert!(boot_warm_requested(), "deferred is still 'on'");
         for v in ["boot", "eager", "1", "true", "TRUE", " Boot "] {
             std::env::set_var("SCRYBOX_STATS_PREWARM", v);
-            assert_eq!(boot_warm_mode(), BootWarmMode::Eager, "{v} must restore the iter-58 boot shape");
+            assert_eq!(
+                boot_warm_mode(),
+                BootWarmMode::Eager,
+                "{v} must restore the iter-58 boot shape"
+            );
         }
         for v in ["0", "false", "FALSE", "off", "none", " 0 "] {
             std::env::set_var("SCRYBOX_STATS_PREWARM", v);
-            assert_eq!(boot_warm_mode(), BootWarmMode::Off, "{v} must restore pure lazy");
+            assert_eq!(
+                boot_warm_mode(),
+                BootWarmMode::Off,
+                "{v} must restore pure lazy"
+            );
             assert!(!boot_warm_requested());
         }
         for v in ["", "garbage", "traffic", "auto", "lazy"] {
             std::env::set_var("SCRYBOX_STATS_PREWARM", v);
-            assert_eq!(boot_warm_mode(), BootWarmMode::Traffic, "{v} must fall to the deferred default");
+            assert_eq!(
+                boot_warm_mode(),
+                BootWarmMode::Traffic,
+                "{v} must fall to the deferred default"
+            );
         }
         std::env::remove_var("SCRYBOX_STATS_PREWARM");
     }
@@ -359,13 +391,19 @@ mod boot_warm_gate {
 
         // Late-arriving waiter: gate already fired -> returns immediately.
         st.note_traffic();
-        tokio::time::timeout(Duration::from_millis(50), crate::wait_traffic(&st.traffic_seen, &st.traffic_notify))
-            .await
-            .expect("wait_traffic must resolve after note_traffic");
+        tokio::time::timeout(
+            Duration::from_millis(50),
+            crate::wait_traffic(&st.traffic_seen, &st.traffic_notify),
+        )
+        .await
+        .expect("wait_traffic must resolve after note_traffic");
 
         // Fresh state: waiter parks until notified mid-flight.
         let st2 = AppState::new(cfg);
-        let (seen2, notify2) = (Arc::clone(&st2.traffic_seen), Arc::clone(&st2.traffic_notify));
+        let (seen2, notify2) = (
+            Arc::clone(&st2.traffic_seen),
+            Arc::clone(&st2.traffic_notify),
+        );
         let w = tokio::spawn(async move { crate::wait_traffic(&seen2, &notify2).await });
         tokio::time::sleep(Duration::from_millis(20)).await;
         // (Red-before-fix hook: with the swap/notify neutered this hangs
@@ -377,8 +415,11 @@ mod boot_warm_gate {
             .unwrap();
         // Second note_traffic is a no-op (no panic, still true).
         st2.note_traffic();
-        tokio::time::timeout(Duration::from_millis(50), crate::wait_traffic(&st2.traffic_seen, &st2.traffic_notify))
-            .await
-            .expect("idempotent note_traffic keeps the gate open");
+        tokio::time::timeout(
+            Duration::from_millis(50),
+            crate::wait_traffic(&st2.traffic_seen, &st2.traffic_notify),
+        )
+        .await
+        .expect("idempotent note_traffic keeps the gate open");
     }
 }

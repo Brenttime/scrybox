@@ -54,9 +54,12 @@ fn shared<T>(mutex: &std::sync::Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[path = "./auth_common.rs"]
-#[expect(dead_code, reason = "shared #[path] helper module; this test binary uses only a subset of its helpers")]
+#[expect(
+    dead_code,
+    reason = "shared #[path] helper module; this test binary uses only a subset of its helpers"
+)]
 mod auth_common;
-use auth_common::{TestRequest, bearer, json_ct, merge, request};
+use auth_common::{bearer, json_ct, merge, request, TestRequest};
 
 #[path = "mock_scryfall.rs"]
 mod mock_scryfall;
@@ -64,8 +67,10 @@ use mock_scryfall::{spawn_mock, MockState};
 
 const ADMIN_TOK: &str = concat!("tok-", "seed-admin-1");
 const MEM_TOK: &str = concat!("tok-", "seed-mem-1");
-const KEY: &str =
-    concat!("bnd_", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+const KEY: &str = concat!(
+    "bnd_",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+);
 
 const PATH: &str = "/api/admin/seed-cards";
 
@@ -74,7 +79,10 @@ async fn spawn_fake_node() -> SocketAddr {
         let (parts, body) = req.into_parts();
         let body = fixture(axum::body::to_bytes(body, usize::MAX).await);
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
         let path_and_query = given(parts.uri.path_and_query()).as_str().to_string();
         (
             StatusCode::OK,
@@ -87,7 +95,8 @@ async fn spawn_fake_node() -> SocketAddr {
         )
             .into_response()
     });
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status": "ok"}))) });
+    let health =
+        axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status": "ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
     let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
     let addr = fixture(l.local_addr());
@@ -138,19 +147,40 @@ async fn build() -> Fix {
                     ('mtg-b1',3,'Near Mint','Normal','English',1.0,1);",
             ),
     );
-    Fix { router: scrybox_server::app(st), mock, pool }
+    Fix {
+        router: scrybox_server::app(st),
+        mock,
+        pool,
+    }
 }
 
 fn admin() -> Vec<(&'static str, String)> {
     bearer(ADMIN_TOK)
 }
 
-async fn post(fix: &Fix, headers: Vec<(&'static str, String)>, body: Option<&str>) -> (StatusCode, HeaderMap, String) {
-    request(&fix.router, TestRequest { peer: peer_n(11), method: "POST", uri: PATH, headers: &merge(&headers, &json_ct()), body: body.map(str::to_string) }).await
+async fn post(
+    fix: &Fix,
+    headers: Vec<(&'static str, String)>,
+    body: Option<&str>,
+) -> (StatusCode, HeaderMap, String) {
+    request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(11),
+            method: "POST",
+            uri: PATH,
+            headers: &merge(&headers, &json_ct()),
+            body: body.map(str::to_string),
+        },
+    )
+    .await
 }
 
 fn peer_n(n: u64) -> SocketAddr {
-    SocketAddr::from((std::net::Ipv4Addr::new(10, 198, (n / 250) as u8, (n % 250) as u8 + 1), 45000))
+    SocketAddr::from((
+        std::net::Ipv4Addr::new(10, 198, (n / 250) as u8, (n % 250) as u8 + 1),
+        45000,
+    ))
 }
 
 /// The mock /cards/search body both set calls share: one lea + one mh3
@@ -171,13 +201,36 @@ fn search_body() -> Value {
 #[tokio::test]
 async fn malformed_and_oversize_answer_before_auth() {
     let fix = build().await;
-    let (s, _, b) = request(&fix.router, TestRequest { peer: peer_n(21), method: "POST", uri: PATH, headers: &json_ct(), body: Some("notjson".to_string()) }).await;
+    let (s, _, b) = request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(21),
+            method: "POST",
+            uri: PATH,
+            headers: &json_ct(),
+            body: Some("notjson".to_string()),
+        },
+    )
+    .await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(b, "{\"error\":\"Internal server error\"}");
     let huge = format!("{{\"x\":\"{}\"}}", "a".repeat(1024 * 1024));
-    let (s, _, b) = request(&fix.router, TestRequest { peer: peer_n(22), method: "POST", uri: PATH, headers: &json_ct(), body: Some(huge) }).await;
+    let (s, _, b) = request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(22),
+            method: "POST",
+            uri: PATH,
+            headers: &json_ct(),
+            body: Some(huge),
+        },
+    )
+    .await;
     assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(b, "{\"error\":\"Upload too large. Try exporting/importing in smaller batches.\"}");
+    assert_eq!(
+        b,
+        "{\"error\":\"Upload too large. Try exporting/importing in smaller batches.\"}"
+    );
     // The mock was never touched: both answers precede the handler AND Scryfall.
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 0);
 }
@@ -185,24 +238,50 @@ async fn malformed_and_oversize_answer_before_auth() {
 #[tokio::test]
 async fn auth_and_admin_gates() {
     let fix = build().await;
-    let (s, _, b) = request(&fix.router, TestRequest { peer: peer_n(31), method: "POST", uri: PATH, headers: &json_ct(), body: Some("{}".to_string()) }).await;
+    let (s, _, b) = request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(31),
+            method: "POST",
+            uri: PATH,
+            headers: &json_ct(),
+            body: Some("{}".to_string()),
+        },
+    )
+    .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(b, "{\"error\":\"Access denied. No token provided.\"}");
     // Member session: requireAdmin twin.
     let (s, _, b) = post(&fix, bearer(MEM_TOK), Some("{}")).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    assert_eq!(b, "{\"error\":\"Access denied. Administrator privileges required.\"}");
+    assert_eq!(
+        b,
+        "{\"error\":\"Access denied. Administrator privileges required.\"}"
+    );
     // API key on POST: auth's read-only leg fires before requireAdmin.
     let (s, _, b) = post(&fix, bearer(KEY), Some("{}")).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    assert_eq!(b, "{\"error\":\"API keys are read-only. Use a login session for this request.\"}");
+    assert_eq!(
+        b,
+        "{\"error\":\"API keys are read-only. Use a login session for this request.\"}"
+    );
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 0);
 }
 
 #[tokio::test]
 async fn non_post_rides_the_proxy() {
     let fix = build().await;
-    let (s, h, _) = request(&fix.router, TestRequest { peer: peer_n(41), method: "GET", uri: PATH, headers: &bearer(ADMIN_TOK), body: None }).await;
+    let (s, h, _) = request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(41),
+            method: "GET",
+            uri: PATH,
+            headers: &bearer(ADMIN_TOK),
+            body: None,
+        },
+    )
+    .await;
     assert_eq!(s, StatusCode::OK); // fake node echoes 200
     assert_eq!(given(h.get("x-node").map(|v| fixture(v.to_str()))), "1");
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 0);
@@ -232,19 +311,41 @@ struct SeededRow {
 fn assert_seeded_row_predicates(row: &SeededRow) {
     assert!([1, 2].contains(&row.quantity), "qty {}", row.quantity);
     assert!(
-        ["Near Mint", "Lightly Played", "Moderately Played", "Heavily Played"].contains(&row.condition.as_str()),
+        [
+            "Near Mint",
+            "Lightly Played",
+            "Moderately Played",
+            "Heavily Played"
+        ]
+        .contains(&row.condition.as_str()),
         "condition {}",
         row.condition
     );
-    assert!(["English", "Japanese"].contains(&row.language.as_str()), "language {}", row.language);
-    assert!(["Normal", "Holofoil"].contains(&row.printing.as_str()), "printing {}", row.printing);
-    assert!((0.0..=10.0).contains(&row.purchase_price), "price {}", row.purchase_price);
+    assert!(
+        ["English", "Japanese"].contains(&row.language.as_str()),
+        "language {}",
+        row.language
+    );
+    assert!(
+        ["Normal", "Holofoil"].contains(&row.printing.as_str()),
+        "printing {}",
+        row.printing
+    );
+    assert!(
+        (0.0..=10.0).contains(&row.purchase_price),
+        "price {}",
+        row.purchase_price
+    );
     assert!(
         (row.purchase_price * 100.0 - (row.purchase_price * 100.0).round()).abs() < 1e-6,
         "price {} cents",
         row.purchase_price
     );
-    assert!(["lea", "mh3"].contains(&row.set_id.as_str()), "set {}", row.set_id);
+    assert!(
+        ["lea", "mh3"].contains(&row.set_id.as_str()),
+        "set {}",
+        row.set_id
+    );
     // printsForCard: Holofoil only where price_holofoil > 0 (mtg-a1).
     if row.printing == "Holofoil" {
         assert_eq!(row.card_id, "mtg-a1", "holofoil on a hololess printing");
@@ -257,14 +358,19 @@ async fn seed_end_to_end_shape() {
     *shared(&fix.mock.search) = search_body();
     let (status, headers, body) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(given(headers.get("content-type").map(|v| fixture(v.to_str()))), "application/json; charset=utf-8");
+    assert_eq!(
+        given(headers.get("content-type").map(|v| fixture(v.to_str()))),
+        "application/json; charset=utf-8"
+    );
     assert!(headers.get("etag").is_some(), "res.json ETag twin");
     let payload: Value = fixture(serde_json::from_str(&body));
-    assert_eq!(given(payload.as_object()).keys().collect::<Vec<_>>(), vec!["message"]);
+    assert_eq!(
+        given(payload.as_object()).keys().collect::<Vec<_>>(),
+        vec!["message"]
+    );
     let msg = given(payload["message"].as_str());
     let seeded_total: i64 = fixture(
-        msg
-            .strip_prefix("Successfully seeded a large test collection: ")
+        msg.strip_prefix("Successfully seeded a large test collection: ")
             .and_then(|r| r.strip_suffix(" cards for admin user."))
             // INFALLIBLE: the handler's fixed message envelope; a mismatch
             // is the harness reporting a contract break — red test, no prod.
@@ -276,7 +382,11 @@ async fn seed_end_to_end_shape() {
 
     let conn = fixture(fix.pool.get());
     // Pre-existing mh3/lea row removed, brc row KEPT.
-    let kept: i64 = fixture(conn.query_row("SELECT quantity FROM collection WHERE card_id='mtg-b1' AND user_id=1", [], |row| row.get(0)));
+    let kept: i64 = fixture(conn.query_row(
+        "SELECT quantity FROM collection WHERE card_id='mtg-b1' AND user_id=1",
+        [],
+        |row| row.get(0),
+    ));
     assert_eq!(kept, 3);
     // (The seeded rows themselves may legitimately re-use mtg-a1/mtg-a3 —
     // the total-count + kept-row checks below pin that the DELETE landed.)
@@ -315,7 +425,10 @@ async fn seed_end_to_end_shape() {
             seen_printing.push(row.printing.as_str());
         }
     }
-    assert_eq!(sum_qty, seeded_total, "message count == SUM(quantity) of the seeded rows");
+    assert_eq!(
+        sum_qty, seeded_total,
+        "message count == SUM(quantity) of the seeded rows"
+    );
     // Random draws over 208 entries: both printings must show up
     // (P(all-Normal) = 2^-208; a deterministic regression would trip this).
     assert_eq!(seen_printing.len(), 2, "printing variety");
@@ -347,12 +460,20 @@ async fn scryfall_429_ladder_then_failure_falls_back_to_cache() {
     // absence proves the DELETE landed even though mtg-b1 rows reappear as
     // random seed entries.
     assert_eq!(
-        fixture(conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM collection WHERE card_id='mtg-b1' AND quantity=3 AND user_id=1", [], |r| r.get(0))),
+        fixture(conn.query_row::<i64, _, _>(
+            "SELECT COUNT(*) FROM collection WHERE card_id='mtg-b1' AND quantity=3 AND user_id=1",
+            [],
+            |r| r.get(0)
+        )),
         0,
         "fallback pool spans ALL sets — the brc delete is Node-faithful"
     );
     assert_eq!(
-        fixture(conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM collection WHERE user_id=1", [], |r| r.get(0))),
+        fixture(conn.query_row::<i64, _, _>(
+            "SELECT COUNT(*) FROM collection WHERE user_id=1",
+            [],
+            |r| r.get(0)
+        )),
         208
     );
 }
@@ -362,7 +483,9 @@ async fn empty_pool_and_empty_cache_is_502() {
     let fix = build().await;
     // Upstream answers 500 (non-429 does NOT retry) and the cache is empty.
     shared(&fix.mock.statuses).insert("GET /cards/search".into(), vec![500]);
-    fixture(fixture(fix.pool.get()).execute_batch("DELETE FROM collection; DELETE FROM card_cache;"));
+    fixture(
+        fixture(fix.pool.get()).execute_batch("DELETE FROM collection; DELETE FROM card_cache;"),
+    );
     let (s, _, b) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     assert_eq!(
@@ -393,11 +516,19 @@ async fn allocation_conflict_409_rolls_everything_back() {
     // seeded rows, and the DELETE never landed.
     let conn = fixture(fix.pool.get());
     assert_eq!(
-        fixture(conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM collection WHERE user_id=1", [], |r| r.get(0))),
+        fixture(conn.query_row::<i64, _, _>(
+            "SELECT COUNT(*) FROM collection WHERE user_id=1",
+            [],
+            |r| r.get(0)
+        )),
         2
     );
     assert_eq!(
-        fixture(conn.query_row::<i64, _, _>("SELECT quantity FROM collection WHERE card_id='mtg-a1' AND user_id=1", [], |r| r.get(0))),
+        fixture(conn.query_row::<i64, _, _>(
+            "SELECT quantity FROM collection WHERE card_id='mtg-a1' AND user_id=1",
+            [],
+            |r| r.get(0)
+        )),
         2
     );
 }
@@ -410,7 +541,16 @@ async fn body_is_ignored_but_must_parse() {
     let (s, _, _) = post(&fix, admin(), Some("[1,2,3]")).await;
     assert_eq!(s, StatusCode::OK);
     // text/plain skips body-parser's typeIs (req.body undefined, unused) → 200.
-    let (s, _, _) = request(&fix.router, TestRequest { peer: peer_n(51), method: "POST", uri: PATH, headers: &merge(&admin(), &[("content-type", "text/plain".into())]), body: Some("nonsense".to_string()) })
+    let (s, _, _) = request(
+        &fix.router,
+        TestRequest {
+            peer: peer_n(51),
+            method: "POST",
+            uri: PATH,
+            headers: &merge(&admin(), &[("content-type", "text/plain".into())]),
+            body: Some("nonsense".to_string()),
+        },
+    )
     .await;
     assert_eq!(s, StatusCode::OK);
 }

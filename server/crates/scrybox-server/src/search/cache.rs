@@ -94,7 +94,8 @@ pub(super) const STALE_ROW_BYTES: u64 = 1024;
 const COUNT_CAP_ENTRIES: usize = 64;
 
 pub(super) fn search_store_max_bytes() -> u64 {
-    std::env::var("SCRYBOX_SEARCH_CACHE_MAX_MB").ok()
+    std::env::var("SCRYBOX_SEARCH_CACHE_MAX_MB")
+        .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|v| *v > 0)
         .map_or(SEARCH_STORE_MAX_BYTES_DEFAULT, |mb| mb << 20)
@@ -290,7 +291,10 @@ impl SearchCache {
     pub async fn build_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
         // acquire() only fails on close(), which never happens here.
         // INFALLIBLE: the builds semaphore is never closed, so acquire cannot fail
-        Arc::clone(&self.builds).acquire_owned().await.expect("build semaphore")
+        Arc::clone(&self.builds)
+            .acquire_owned()
+            .await
+            .expect("build semaphore")
     }
     /// Observability + budget guard tests.
     pub fn build_permits_available(&self) -> usize {
@@ -309,7 +313,14 @@ impl crate::flight::FlightCache for SearchCache {
     }
     fn flight_remove(&self, key: &str, slot: &Arc<Self::Slot>) {
         // INFALLIBLE: mutex poisoning only follows a panic while held; crashing on it is the deliberate policy
-        if self.inner.lock().expect("search cache lock poisoned").inflight.get(key).is_some_and(|c| Arc::ptr_eq(c, slot)) {
+        if self
+            .inner
+            .lock()
+            .expect("search cache lock poisoned")
+            .inflight
+            .get(key)
+            .is_some_and(|c| Arc::ptr_eq(c, slot))
+        {
             self.finish(key);
         }
     }

@@ -250,7 +250,8 @@ async fn standalone_miss(st: &AppState, req: Request, surface: RouteSurface) -> 
 
 /// express answers HEAD through router.get; in Node-zero mode nobody else will.
 fn get_like(st: &AppState, m: &axum::http::Method) -> bool {
-    m == axum::http::Method::GET || (m == axum::http::Method::HEAD && st.cfg.node_upstream.is_empty())
+    m == axum::http::Method::GET
+        || (m == axum::http::Method::HEAD && st.cfg.node_upstream.is_empty())
 }
 
 /// Shared bearer auth for the two GET handlers: authenticate the extracted
@@ -259,7 +260,10 @@ fn get_like(st: &AppState, m: &axum::http::Method) -> bool {
 /// await) so the future never borrows the request across an await point —
 /// `Request<Body>` is `Send` but not `Sync`, so a borrow there would make
 /// the handler future `!Send` and axum would reject it.
-#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Err is the route's ready-made HTTP reply"
+)]
 async fn authorize_get(pool: Arc<DbPool>, token: Option<String>) -> Result<AuthUser, Response> {
     let outcome = authenticate(&pool, token.as_deref(), true);
     match outcome {
@@ -303,7 +307,11 @@ pub async fn handle_catalog_languages(State(st): State<AppState>, req: Request) 
         return res;
     }
     let game_raw = query_param(query.as_deref(), "game").unwrap_or_default();
-    let game = if game_raw.is_empty() { "mtg".to_string() } else { game_raw };
+    let game = if game_raw.is_empty() {
+        "mtg".to_string()
+    } else {
+        game_raw
+    };
     if game != "mtg" {
         return languages_response(Vec::new());
     }
@@ -322,7 +330,10 @@ pub async fn handle_catalog_languages(State(st): State<AppState>, req: Request) 
         Ok(list) => languages_response(list),
         Err(e) => {
             tracing::error!(error = %e, "catalog languages listing failed");
-            json_error(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "Could not list languages")
+            json_error(
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not list languages",
+            )
         }
     }
 }
@@ -517,9 +528,7 @@ fn built_langs(langs: &[LangEntry], model: &Path) -> Vec<Value> {
         .filter(|n| has_local(model, "mtg", n))
         .map(Value::String)
         .collect();
-    if !built.iter().any(|v| v.as_str() == Some("English"))
-        && model.join("milo-mtg.npz").exists()
-    {
+    if !built.iter().any(|v| v.as_str() == Some("English")) && model.join("milo-mtg.npz").exists() {
         built.insert(0, Value::String("English".into()));
     }
     built

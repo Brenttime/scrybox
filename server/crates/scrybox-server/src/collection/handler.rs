@@ -75,9 +75,15 @@ fn route_revision_etag(tag: &RouteTag<'_>, extra_headers: &mut ExtraHeaders) -> 
     };
     let etag = collection_etag(rev, tag.user_id, qh_input);
     // INFALLIBLE: tags are ASCII (`W/"col-..."` over base36/base64url only)
-    extra_headers.push((header::ETAG, HeaderValue::from_str(&etag).expect("ascii etag")));
+    extra_headers.push((
+        header::ETAG,
+        HeaderValue::from_str(&etag).expect("ascii etag"),
+    ));
     // INFALLIBLE: static ASCII literal
-    extra_headers.push((header::CACHE_CONTROL, HeaderValue::from_str("private, no-cache").expect("ascii literal")));
+    extra_headers.push((
+        header::CACHE_CONTROL,
+        HeaderValue::from_str("private, no-cache").expect("ascii literal"),
+    ));
     if !etag_matches(tag.inm, &etag) {
         return None;
     }
@@ -93,17 +99,27 @@ fn route_revision_etag(tag: &RouteTag<'_>, extra_headers: &mut ExtraHeaders) -> 
 /// GET replays as a 304 from cache instead of resending (for the full
 /// collection, ~27 MB). Node's `res.json()` does the same, minus the cost.
 /// The tag is appended to `extra_headers` (consumed on 304).
-fn body_etag_304(entry: &CacheEntry, inm: Option<&str>, extra_headers: &mut ExtraHeaders) -> Option<Response> {
+fn body_etag_304(
+    entry: &CacheEntry,
+    inm: Option<&str>,
+    extra_headers: &mut ExtraHeaders,
+) -> Option<Response> {
     let tag = entry.etag.clone();
     // INFALLIBLE: stored tags are ASCII (body_etag output)
-    extra_headers.push((header::ETAG, HeaderValue::from_str(&tag).expect("ascii etag")));
+    extra_headers.push((
+        header::ETAG,
+        HeaderValue::from_str(&tag).expect("ascii etag"),
+    ));
     if !etag_matches(inm, &tag) {
         return None;
     }
     // INFALLIBLE: empty body with an ASCII static tag
     Response::builder()
         .status(StatusCode::NOT_MODIFIED)
-        .header(header::ETAG, HeaderValue::from_str(&tag).expect("ascii etag"))
+        .header(
+            header::ETAG,
+            HeaderValue::from_str(&tag).expect("ascii etag"),
+        )
         .body(Body::empty())
         .ok()
 }
@@ -174,7 +190,11 @@ enum RawFailure {
 /// `Accept-Encoding` offers it and the body clears the threshold, raw
 /// otherwise; a gzip failure falls back to raw. `None` = even the raw body
 /// failed (route 500).
-async fn serve_body(st: &AppState, entry: &CacheEntry, ae: Option<&str>) -> Option<(Bytes, Option<&'static str>)> {
+async fn serve_body(
+    st: &AppState,
+    entry: &CacheEntry,
+    ae: Option<&str>,
+) -> Option<(Bytes, Option<&'static str>)> {
     if wants_encoding(ae, "gzip", entry.raw_len) {
         // Compressed on first demand (small shapes), then shared by every
         // later hit; large shapes already hold the stored gz copy (M4).
@@ -197,8 +217,12 @@ async fn serve_raw(entry: &CacheEntry, why: RawFailure) -> Option<(Bytes, Option
         Ok(raw) => Some((raw, None)),
         Err(e) => {
             match why {
-                RawFailure::AfterGzip => tracing::error!(error = %e, "collection raw fallback failed"),
-                RawFailure::IdentityInflate => tracing::error!(error = %e, "collection identity inflate failed"),
+                RawFailure::AfterGzip => {
+                    tracing::error!(error = %e, "collection raw fallback failed")
+                }
+                RawFailure::IdentityInflate => {
+                    tracing::error!(error = %e, "collection identity inflate failed")
+                }
             }
             None
         }
@@ -208,13 +232,19 @@ async fn serve_raw(entry: &CacheEntry, why: RawFailure) -> Option<(Bytes, Option
 /// The 200 assembly: JSON content type, the optional encoding pair (gz copy
 /// or lazily compressed), the leftover headers the 304 helpers emitted, and
 /// the conditional `X-Total-Count` pair.
-fn ok_response(body: Bytes, encoding: Option<&'static str>, total: Option<u64>, extra_headers: ExtraHeaders) -> Response {
+fn ok_response(
+    body: Bytes,
+    encoding: Option<&'static str>,
+    total: Option<u64>,
+    extra_headers: ExtraHeaders,
+) -> Response {
     let mut b = Response::builder().status(StatusCode::OK).header(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/json; charset=utf-8"),
     );
     if let Some(enc) = encoding {
-        b = b.header(header::CONTENT_ENCODING, HeaderValue::from_static(enc))
+        b = b
+            .header(header::CONTENT_ENCODING, HeaderValue::from_static(enc))
             .header(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }
     for (k, v) in extra_headers {
@@ -223,8 +253,14 @@ fn ok_response(body: Bytes, encoding: Option<&'static str>, total: Option<u64>, 
     if let Some(total) = total {
         b = b
             // INFALLIBLE: decimal digits are a valid header value
-            .header("x-total-count", HeaderValue::from_str(&total.to_string()).expect("decimal total"))
-            .header("access-control-expose-headers", HeaderValue::from_static("X-Total-Count"));
+            .header(
+                "x-total-count",
+                HeaderValue::from_str(&total.to_string()).expect("decimal total"),
+            )
+            .header(
+                "access-control-expose-headers",
+                HeaderValue::from_static("X-Total-Count"),
+            );
     }
     // INFALLIBLE: Body::from(Vec<u8>/Bytes) never fails to build
     b.body(Body::from(body)).expect("infallible response body")
@@ -251,8 +287,14 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
 
     let raw_query = uri.query().map(str::to_string);
     let p = parse_params(user.id, raw_query.as_deref());
-    let inm = headers.get("if-none-match").and_then(|v| v.to_str().ok()).map(str::to_string);
-    let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let inm = headers
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let ae = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
 
     let (rev, deck_rev) = probe_revisions(&pool, &p).await;
 
@@ -260,7 +302,14 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
     // True when the route's own revision tag was emitted; Express's default
     // body tag must not shadow it (Node sets ETag once, route-first).
     let route_tagged = p.paginated && !p.alloc && rev.is_some();
-    let tag = RouteTag { p: &p, rev, user_id: user.id, uri: &uri, raw_query: raw_query.as_deref(), inm: inm.as_deref() };
+    let tag = RouteTag {
+        p: &p,
+        rev,
+        user_id: user.id,
+        uri: &uri,
+        raw_query: raw_query.as_deref(),
+        inm: inm.as_deref(),
+    };
     if let Some(not_mod) = route_revision_etag(&tag, &mut extra_headers) {
         return not_mod;
     }
@@ -273,7 +322,10 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
         Ok(entry) => entry,
         Err(e) => {
             tracing::error!(error = %e, "collection build failed");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to fetch collection");
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to fetch collection",
+            );
         }
     };
 
@@ -284,11 +336,16 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
     }
 
     let Some((body, encoding)) = serve_body(&st, &entry, ae.as_deref()).await else {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to fetch collection");
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to fetch collection",
+        );
     };
 
     // Node attaches X-Total-Count only to paginated shapes that are not
     // count-only probes (`count=0`).
-    let total = (p.paginated && !p.count_zero).then_some(entry.total).flatten();
+    let total = (p.paginated && !p.count_zero)
+        .then_some(entry.total)
+        .flatten();
     ok_response(body, encoding, total, extra_headers)
 }

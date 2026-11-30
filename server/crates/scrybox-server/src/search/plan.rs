@@ -75,7 +75,6 @@ impl SearchQuery {
     }
 }
 
-
 /// JS `(numberQuery || '').trim().replace(/^#/, '').split('/')[0].trim()`.
 pub(super) fn clean_number(raw: &str) -> String {
     let t = raw.trim().trim_start_matches('#').to_string();
@@ -95,13 +94,15 @@ pub enum Plan {
     /// `supportsLocalCollectionQuery`: otag + `LOCAL_COLLECTION_OPERATORS`
     /// only, answered from the tag index when isReady holds — `walk` is the
     /// walk path Node falls through to when the readiness gate fails.
-    CollectionLocalTags { tags: Arc<collq::LocalQ>, walk: Arc<collq::CollectionQ> },
+    CollectionLocalTags {
+        tags: Arc<collq::LocalQ>,
+        walk: Arc<collq::CollectionQ>,
+    },
     /// Upstream mode only: a query Node's own parser provably rejects
     /// (route: `classifyQuery` throw → 400 `INVALID_QUERY`).
     InvalidQuery,
     Proxy,
 }
-
 
 /// Decide whether Rust may answer this GET, mirroring the branches of
 /// `searchCards`/`runSearch` that Node answers from `card_cache`. Anything
@@ -113,7 +114,9 @@ pub fn plan(user_id: i64, raw_query: Option<&str>, engine: ScryfallMode) -> Plan
         .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
         .unwrap_or_default();
     let first = |k: &str| pairs.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone());
-    for k in ["name", "number", "set", "q", "scope", "lang", "prints", "image", "page", "limit"] {
+    for k in [
+        "name", "number", "set", "q", "scope", "lang", "prints", "image", "page", "limit",
+    ] {
         if pairs.iter().filter(|(kk, _)| kk == k).count() > 1 {
             return Plan::Proxy;
         }
@@ -214,7 +217,10 @@ pub(super) fn parse_page(first: impl Fn(&str) -> Option<String>) -> i64 {
 
 /// Route-level `limit = min(max_limit, max(1, parseInt(limit, 10) || 60))`.
 pub(super) fn parse_limit(first: impl Fn(&str) -> Option<String>, max_limit: i64) -> i64 {
-    normalize_limit(first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0), max_limit)
+    normalize_limit(
+        first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0),
+        max_limit,
+    )
 }
 
 /// JS `if (query[key])` gate on a string param: present and non-empty.
@@ -255,11 +261,21 @@ pub(super) fn plan_collection_q_branch(
     // array in qs, so Node performs NO snapshot check anywhere
     // (and does not proxy on it).
     let dup_snapshot = pairs.iter().filter(|(kk, _)| kk == "snapshot").count() > 1;
-    let expected_snapshot = if dup_snapshot { None } else { first("snapshot") };
+    let expected_snapshot = if dup_snapshot {
+        None
+    } else {
+        first("snapshot")
+    };
     if upstream {
         if let Some(lq) = collq::local_plan(
-            user_id, qraw, has_window, page, limit, include_total,
-            expected_snapshot.clone(), false,
+            user_id,
+            qraw,
+            has_window,
+            page,
+            limit,
+            include_total,
+            expected_snapshot.clone(),
+            false,
         ) {
             return Plan::CollectionLocalRows(Arc::new(lq));
         }
@@ -269,10 +285,19 @@ pub(super) fn plan_collection_q_branch(
         return Plan::Proxy;
     };
     if let Some(tags) = collq::local_plan(
-        user_id, qraw, has_window, page, limit, include_total,
-        expected_snapshot, true,
+        user_id,
+        qraw,
+        has_window,
+        page,
+        limit,
+        include_total,
+        expected_snapshot,
+        true,
     ) {
-        return Plan::CollectionLocalTags { tags: Arc::new(tags), walk: Arc::new(walk) };
+        return Plan::CollectionLocalTags {
+            tags: Arc::new(tags),
+            walk: Arc::new(walk),
+        };
     }
     Plan::CollectionQ(Arc::new(walk))
 }
@@ -315,9 +340,13 @@ pub(super) const BIG_JSON_LIMIT: usize = 15 * 1024 * 1024;
 /// `|| {}` turns that into no keys).
 pub(super) fn body_parser_is_json(ct: Option<&HeaderValue>) -> bool {
     ct.and_then(|v| v.to_str().ok()).is_some_and(|ct| {
-        let main = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-        main == "application/json"
-            || (main.starts_with("application/") && main.ends_with("+json"))
+        let main = ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        main == "application/json" || (main.starts_with("application/") && main.ends_with("+json"))
     })
 }
 
@@ -455,7 +484,10 @@ impl<'a> PostMerge<'a> {
     }
 
     pub(super) fn qq(&self, k: &str) -> Option<&str> {
-        self.pairs.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.as_str())
+        self.pairs
+            .iter()
+            .find(|(kk, _)| kk == k)
+            .map(|(_, v)| v.as_str())
     }
 
     /// A repeated query key only matters while the body does not define the
@@ -472,13 +504,11 @@ impl<'a> PostMerge<'a> {
             Some(Value::String(s)) => Some(Merged::Str(s.clone())),
             Some(Value::Null | Value::Bool(false)) => Some(Merged::Falsy),
             Some(Value::Bool(true)) => Some(Merged::Str("true".to_string())),
-            Some(Value::Number(n)) => {
-                match js_number_to_string(n) {
-                    JsNumStr::Text(s) => Some(Merged::Str(s)),
-                    JsNumStr::Falsy => Some(Merged::Falsy),
-                    JsNumStr::Exotic => Some(Merged::Exotic),
-                }
-            }
+            Some(Value::Number(n)) => match js_number_to_string(n) {
+                JsNumStr::Text(s) => Some(Merged::Str(s)),
+                JsNumStr::Falsy => Some(Merged::Falsy),
+                JsNumStr::Exotic => Some(Merged::Exotic),
+            },
             Some(_) => Some(Merged::Exotic), // array / object
             None => self.qq(k).map(Merged::Query),
         }
@@ -507,7 +537,7 @@ impl<'a> PostMerge<'a> {
         }
     }
 
-        /// `parseInt(x, 10)` semantics over the merged value. parseInt is
+    /// `parseInt(x, 10)` semantics over the merged value. parseInt is
     /// ToString-first, so numbers stringify exactly like JS before the
     /// digit scan.
     pub(super) fn parse_int(&self, k: &str) -> IntParse {
@@ -550,7 +580,10 @@ impl<'a> PostMerge<'a> {
         if image_leg {
             return Some(Plan::Proxy);
         }
-        if ["name", "number", "set"].iter().any(|k| self.node_crashes(k)) {
+        if ["name", "number", "set"]
+            .iter()
+            .any(|k| self.node_crashes(k))
+        {
             return Some(Plan::Proxy);
         }
         None
@@ -564,13 +597,11 @@ impl<'a> PostMerge<'a> {
 /// Node); `prints=1`; collection/internet scopes; duplicate query keys the
 /// body does not override; and exotic body shapes (arrays/objects, huge
 /// floats) on the stringified keys.
-pub fn plan_post(
-    user_id: i64,
-    raw_query: Option<&str>,
-    body: Option<&Map<String, Value>>,
-) -> Plan {
+pub fn plan_post(user_id: i64, raw_query: Option<&str>, body: Option<&Map<String, Value>>) -> Plan {
     let pm = PostMerge::new(raw_query, body);
-    for k in ["name", "number", "set", "q", "scope", "lang", "prints", "image", "page", "limit"] {
+    for k in [
+        "name", "number", "set", "q", "scope", "lang", "prints", "image", "page", "limit",
+    ] {
         if pm.dup_unshadowed(k) {
             return Plan::Proxy;
         }
@@ -590,9 +621,15 @@ pub fn plan_post(
         IntParse::Exotic => return Plan::Proxy,
     };
 
-    let Ok(name) = merged_param(pm.mv("name")) else { return Plan::Proxy };
-    let Ok(number_raw) = merged_param(pm.mv("number")) else { return Plan::Proxy };
-    let Ok(set) = merged_param(pm.mv("set")) else { return Plan::Proxy };
+    let Ok(name) = merged_param(pm.mv("name")) else {
+        return Plan::Proxy;
+    };
+    let Ok(number_raw) = merged_param(pm.mv("number")) else {
+        return Plan::Proxy;
+    };
+    let Ok(set) = merged_param(pm.mv("set")) else {
+        return Plan::Proxy;
+    };
     // languages.resolve(): falsy → DEFAULT; else String(input).trim().lower.
     let lang_name = match pm.mv("lang") {
         None | Some(Merged::Falsy) => to_name(None),
@@ -603,9 +640,12 @@ pub fn plan_post(
 
     // Walk leg: strings only (numbers stringify into a LIKE param but Node's
     // sidecar leg for them is unproven — conservative: never walk those).
-    let all_strings = ["name", "number", "set", "lang"]
-        .iter()
-        .all(|k| matches!(pm.mv(k), None | Some(Merged::Query(_) | Merged::Str(_) | Merged::Falsy)));
+    let all_strings = ["name", "number", "set", "lang"].iter().all(|k| {
+        matches!(
+            pm.mv(k),
+            None | Some(Merged::Query(_) | Merged::Str(_) | Merged::Falsy)
+        )
+    });
     let walkable = all_strings
         && !name.trim().is_empty()
         && clean_number(&number_raw).is_empty()
@@ -687,10 +727,17 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMo
     let first = |k: &str| pairs.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone());
     let dup = |k: &str| pairs.iter().filter(|(kk, _)| kk == k).count() > 1;
     let fallback = || plan(user_id, raw_query, engine);
-    if ["name", "number", "set", "q", "scope", "lang", "prints", "image", "page", "limit", "count"].iter().any(|k| dup(k)) {
+    if [
+        "name", "number", "set", "q", "scope", "lang", "prints", "image", "page", "limit", "count",
+    ]
+    .iter()
+    .any(|k| dup(k))
+    {
         return fallback();
     }
-    let Some(qraw) = first("q").filter(|v| !v.trim().is_empty()) else { return fallback() };
+    let Some(qraw) = first("q").filter(|v| !v.trim().is_empty()) else {
+        return fallback();
+    };
     if first("scope").as_deref() != Some("collection") {
         return fallback();
     }
@@ -705,11 +752,19 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMo
         page: parse_page(first),
         limit: parse_limit(first, 2000),
         include_total: first("count").as_deref() != Some("0"),
-        expected_snapshot: if dup("snapshot") { None } else { first("snapshot") },
+        expected_snapshot: if dup("snapshot") {
+            None
+        } else {
+            first("snapshot")
+        },
     };
     if let Some(a) = &parsed {
         if a.local && engine == ScryfallMode::Upstream {
-            return Plan::CollectionLocalRows(Arc::new(window.local_q(user_id, &a.ast, LocalLeg::Rows)));
+            return Plan::CollectionLocalRows(Arc::new(window.local_q(
+                user_id,
+                &a.ast,
+                LocalLeg::Rows,
+            )));
         }
     }
     let walk_base = parsed
@@ -728,10 +783,19 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMo
         include_total: window.include_total,
         expected_snapshot: window.expected_snapshot.clone(),
         by_printing: parsed.as_ref().is_some_and(|a| a.printing),
-        fallback_ast: parsed.as_ref().filter(|a| a.local && engine == ScryfallMode::Enabled).map(|a| a.ast.clone()),
+        fallback_ast: parsed
+            .as_ref()
+            .filter(|a| a.local && engine == ScryfallMode::Enabled)
+            .map(|a| a.ast.clone()),
     };
-    if let Some(a) = parsed.as_ref().filter(|a| crate::scryq::supports_local_collection_query(a)) {
-        return Plan::CollectionLocalTags { tags: Arc::new(window.local_q(user_id, &a.ast, LocalLeg::Tags)), walk: Arc::new(walk) };
+    if let Some(a) = parsed
+        .as_ref()
+        .filter(|a| crate::scryq::supports_local_collection_query(a))
+    {
+        return Plan::CollectionLocalTags {
+            tags: Arc::new(window.local_q(user_id, &a.ast, LocalLeg::Tags)),
+            walk: Arc::new(walk),
+        };
     }
     Plan::CollectionQ(Arc::new(walk))
 }
@@ -760,18 +824,32 @@ pub(super) fn plan_collection_q(
     let limit = parse_limit(&first, 2000);
     let has_window = pairs.iter().any(|(k, _)| k == "page" || k == "limit");
     let include_total = first("count").as_deref() != Some("0");
-    Some(collq::CollectionQ { user_id, walk_base, lang_code, scry_code, has_window, page, limit, include_total, expected_snapshot, by_printing: false, fallback_ast: None })
+    Some(collq::CollectionQ {
+        user_id,
+        walk_base,
+        lang_code,
+        scry_code,
+        has_window,
+        page,
+        limit,
+        include_total,
+        expected_snapshot,
+        by_printing: false,
+        fallback_ast: None,
+    })
 }
 
 // ---------------------------------------------------------------------------
 // localCacheQuery + parseCardRow + attachOwnedQty
 // ---------------------------------------------------------------------------
 
-
 /// Node's merged `query` for searchCards: `req.query` parsed by qs (a
 /// repeated key becomes an ARRAY of strings) with `req.body`'s own keys
 /// spread over it on POST.
-pub(super) fn merged_query(raw_query: Option<&str>, body: Option<&Map<String, Value>>) -> Map<String, Value> {
+pub(super) fn merged_query(
+    raw_query: Option<&str>,
+    body: Option<&Map<String, Value>>,
+) -> Map<String, Value> {
     let mut m: Map<String, Value> = Map::new();
     if let Some(q) = raw_query {
         for (k, v) in form_urlencoded::parse(q.as_bytes()).into_owned() {

@@ -48,7 +48,12 @@ impl MpError {
     /// Plain status+message error (every `err()` site is a list-available
     /// failure; the two `list_unavailable` errors are built as literals).
     fn err(status: u16, message: impl Into<String>) -> Self {
-        Self { status: Some(status), message: message.into(), list_unavailable: false, observed_keys: None }
+        Self {
+            status: Some(status),
+            message: message.into(),
+            list_unavailable: false,
+            observed_keys: None,
+        }
     }
 }
 
@@ -188,7 +193,12 @@ impl MpHttp for RealHttp {
                 })?
                 .map_err(net_fail)?;
             let status = res.status().as_u16();
-            let bytes = res.into_body().collect().await.map_err(net_fail)?.to_bytes();
+            let bytes = res
+                .into_body()
+                .collect()
+                .await
+                .map_err(net_fail)?
+                .to_bytes();
             let text = String::from_utf8_lossy(&bytes).into_owned();
             // axios: a JSON body arrives parsed; a string body that will not
             // parse folds to {raw} for the callers.
@@ -230,7 +240,11 @@ fn encode_uri_component(s: &str) -> String {
 }
 
 fn upper_hex_nibble(nibble: u8) -> char {
-    char::from(if nibble < 10 { b'0' + nibble } else { b'A' + nibble - 10 })
+    char::from(if nibble < 10 {
+        b'0' + nibble
+    } else {
+        b'A' + nibble - 10
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -305,7 +319,12 @@ pub fn mask_email(email: Option<&Value>) -> String {
             let user = js_slice(&s, 0, at);
             let domain = js_slice(&s, at + 1, usize::MAX);
             let n = ((js_len(&user) as i64) - 2).clamp(2, 8);
-            format!("{}{}@{}", js_slice(&user, 0, 2), "\u{2022}".repeat(n as usize), domain)
+            format!(
+                "{}{}@{}",
+                js_slice(&user, 0, 2),
+                "\u{2022}".repeat(n as usize),
+                domain
+            )
         }
     }
 }
@@ -317,8 +336,16 @@ pub fn mask_email(email: Option<&Value>) -> String {
 fn is_js_ws(c: char) -> bool {
     matches!(
         c,
-        ' ' | '\t' | '\u{000b}' | '\u{000c}' | '\r' | '\n' | '\u{00a0}' | '\u{feff}'
-            | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+        ' ' | '\t'
+            | '\u{000b}'
+            | '\u{000c}'
+            | '\r'
+            | '\n'
+            | '\u{00a0}'
+            | '\u{feff}'
+            | '\u{1680}'
+            | '\u{2000}'
+            ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
     )
 }
 
@@ -349,7 +376,8 @@ pub(super) fn email_valid(email: &str) -> bool {
 pub(super) fn order_number_shape_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 pub(super) fn mp_uuid(num: &str) -> bool {
@@ -409,7 +437,15 @@ pub(super) fn order_array(body: &Value) -> Vec<Value> {
     if !body.is_object() {
         return Vec::new();
     }
-    for k in ["data", "orders", "results", "items", "list", "records", "orderResults"] {
+    for k in [
+        "data",
+        "orders",
+        "results",
+        "items",
+        "list",
+        "records",
+        "orderResults",
+    ] {
         let Some(v) = body.get(k) else { continue };
         if let Some(a) = all_object_array(v) {
             return a;
@@ -492,10 +528,26 @@ fn is_manapool_sealed(product: Option<&Value>) -> bool {
     p.get("sealed").is_some_and(|x| !js_falsy(Some(x))) && p.get("single").is_none()
 }
 
-pub(super) const LINE_KEYS: [&str; 8] =
-    ["items", "lineItems", "line_items", "products", "orderItems", "cards", "contents", "entries"];
-const SEALED_KINDS: [&str; 8] =
-    ["sealed", "bundle", "box", "case", "display", "accessory", "accessories", "supplies"];
+pub(super) const LINE_KEYS: [&str; 8] = [
+    "items",
+    "lineItems",
+    "line_items",
+    "products",
+    "orderItems",
+    "cards",
+    "contents",
+    "entries",
+];
+const SEALED_KINDS: [&str; 8] = [
+    "sealed",
+    "bundle",
+    "box",
+    "case",
+    "display",
+    "accessory",
+    "accessories",
+    "supplies",
+];
 
 /// eachProductLines: returns (product-to-read-identity, wider-row).
 fn each_product_lines(item: &Value) -> (Value, Value) {
@@ -534,7 +586,10 @@ macro_rules! static_re {
     };
 }
 
-static_re!(re_sealed_kind_word, r"\b(sealed|booster|bundle|display|case|brick)\b");
+static_re!(
+    re_sealed_kind_word,
+    r"\b(sealed|booster|bundle|display|case|brick)\b"
+);
 static_re!(
     re_box_accessory,
     r"(?i)\bbox(es)?\b|binder|sleeves|protector|playmat|deck box|storage"
@@ -552,7 +607,12 @@ pub(super) fn is_sealed_line(prod: &Value, item: &Value) -> bool {
         Some(prod),
         &["kind", "product_type", "productType", "type", "category"],
     )
-    .or_else(|| pick(Some(item), &["kind", "product_type", "productType", "type", "category"]))
+    .or_else(|| {
+        pick(
+            Some(item),
+            &["kind", "product_type", "productType", "type", "category"],
+        )
+    })
     .map(|v| js_to_string(Some(&v)).to_lowercase())
     .unwrap_or_default();
     let sealed_flag = pick(Some(prod), &["is_sealed", "isSealed", "sealed"])
@@ -577,10 +637,17 @@ pub(super) fn is_sealed_line(prod: &Value, item: &Value) -> bool {
         return true;
     }
     if re_box_accessory().is_match(&name)
-        && pick(Some(prod), &["scryfallId", "scryfall_id", "tcgplayerProductId", "product_id"])
-            .is_none()
-        && pick(Some(prod), &["set", "setCode", "set_code"])
-            .is_none()
+        && pick(
+            Some(prod),
+            &[
+                "scryfallId",
+                "scryfall_id",
+                "tcgplayerProductId",
+                "product_id",
+            ],
+        )
+        .is_none()
+        && pick(Some(prod), &["set", "setCode", "set_code"]).is_none()
     {
         return true;
     }
@@ -655,7 +722,11 @@ pub(super) fn unit_price_cents(item: &Value) -> Option<f64> {
     if !d.is_finite() || d < 0.0 {
         return None;
     }
-    Some(if d > 500.0 { d.round() } else { (d * 100.0).round() })
+    Some(if d > 500.0 {
+        d.round()
+    } else {
+        (d * 100.0).round()
+    })
 }
 
 /// mapCondition(raw, fallback='Near Mint'): `CONDITION_MAP` exact, then
@@ -691,7 +762,10 @@ fn map_condition_fb(raw: Option<&Value>, fallback: &str) -> String {
     }
     let s = js_trim(&js_to_string(raw)).to_string();
     let lookup = |k: &str| -> Option<&'static str> {
-        CONDITION_TABLE.iter().find(|(from, _)| *from == k).map(|(_, to)| *to)
+        CONDITION_TABLE
+            .iter()
+            .find(|(from, _)| *from == k)
+            .map(|(_, to)| *to)
     };
     lookup(&s)
         .or_else(|| lookup(&s.to_uppercase()))
@@ -734,7 +808,10 @@ impl OrderLine {
         m.insert("set_code".into(), self.set_code.clone());
         m.insert("number".into(), self.number.clone());
         m.insert("scryfall_id".into(), self.scryfall_id.clone());
-        m.insert("tcgplayer_product_id".into(), self.tcgplayer_product_id.clone());
+        m.insert(
+            "tcgplayer_product_id".into(),
+            self.tcgplayer_product_id.clone(),
+        );
         m.insert("quantity".into(), js_num_json(self.quantity));
         m.insert("price_cents".into(), self.price_cents.clone());
         m.insert("is_foil".into(), json!(self.is_foil));
@@ -784,7 +861,11 @@ impl IncludeExtras {
 /// call sites keep compiling while Rust callers pass the variants.
 pub fn order_lines(raw: &Value, include_extras: impl Into<IncludeExtras>) -> OrderLines {
     let include_extras = include_extras.into();
-    let src = if raw.is_object() || raw.is_array() { raw.clone() } else { Value::Null };
+    let src = if raw.is_object() || raw.is_array() {
+        raw.clone()
+    } else {
+        Value::Null
+    };
     let lines = select_line_items(&src);
     let mut out: Vec<OrderLine> = Vec::new();
     let mut extras: usize = 0;
@@ -804,7 +885,12 @@ pub fn order_lines(raw: &Value, include_extras: impl Into<IncludeExtras>) -> Ord
         }
     });
     let card_lines = out.iter().filter(|l| !l.sealed && !l.junk).count();
-    OrderLines { lines: out, card_copies, card_lines, extras }
+    OrderLines {
+        lines: out,
+        card_copies,
+        card_lines,
+        extras,
+    }
 }
 
 /// The `LINE_KEYS` selection with its two fallbacks (`orderItems`, then the
@@ -899,11 +985,22 @@ fn line_name(prod: &Value, item: &Value) -> String {
 }
 
 fn line_set_and_number(prod: &Value, item: &Value) -> (Option<Value>, Option<Value>) {
-    let set = pick(Some(prod), &["set", "setCode", "set_code", "expansion", "expansionName"])
-        .filter(|v| !js_falsy(Some(v)))
-        .or_else(|| pick(Some(item), &["set", "setCode"]).filter(|v| !js_falsy(Some(v))));
-    let number = pick(Some(prod), &["number", "collectorNumber", "cardNumber", "collector_number"])
-        .or_else(|| pick(Some(item), &["number", "collectorNumber"]));
+    let set = pick(
+        Some(prod),
+        &["set", "setCode", "set_code", "expansion", "expansionName"],
+    )
+    .filter(|v| !js_falsy(Some(v)))
+    .or_else(|| pick(Some(item), &["set", "setCode"]).filter(|v| !js_falsy(Some(v))));
+    let number = pick(
+        Some(prod),
+        &[
+            "number",
+            "collectorNumber",
+            "cardNumber",
+            "collector_number",
+        ],
+    )
+    .or_else(|| pick(Some(item), &["number", "collectorNumber"]));
     (set, number)
 }
 
@@ -929,18 +1026,23 @@ fn line_quantity(item: &Value, prod: &Value) -> f64 {
 /// form is all digits (the same gate the junk check and the add path's
 /// toLowerCase crash rely on).
 fn line_tcg_id(item: &Value, prod: &Value) -> Option<Value> {
-    let tcg_raw = ["tcgplayerProductId", "tcgplayer_product_id", "product_id", "id"]
-        .iter()
-        .filter_map(|k| prod.get(k))
-        .find(|v| !v.is_null())
-        .cloned()
-        .or_else(|| {
-            ["tcgplayerProductId", "product_id"]
-                .iter()
-                .filter_map(|k| item.get(k))
-                .find(|v| !v.is_null())
-                .cloned()
-        })?;
+    let tcg_raw = [
+        "tcgplayerProductId",
+        "tcgplayer_product_id",
+        "product_id",
+        "id",
+    ]
+    .iter()
+    .filter_map(|k| prod.get(k))
+    .find(|v| !v.is_null())
+    .cloned()
+    .or_else(|| {
+        ["tcgplayerProductId", "product_id"]
+            .iter()
+            .filter_map(|k| item.get(k))
+            .find(|v| !v.is_null())
+            .cloned()
+    })?;
     let s = js_to_string(Some(&tcg_raw));
     if re_digits().is_match(&s) {
         Some(Value::String(s))
@@ -950,27 +1052,43 @@ fn line_tcg_id(item: &Value, prod: &Value) -> Option<Value> {
 }
 
 fn line_condition(item: &Value, prod: &Value) -> String {
-    let raw_c = ["condition", "conditionCode", "grade", "conditionText", "condition_id"]
-        .iter()
-        .filter_map(|k| item.get(k))
-        .find(|v| !v.is_null())
-        .cloned()
-        .or_else(|| {
-            ["condition", "conditionCode", "condition_id"]
-                .iter()
-                .filter_map(|k| prod.get(k))
-                .find(|v| !v.is_null())
-                .cloned()
-        });
+    let raw_c = [
+        "condition",
+        "conditionCode",
+        "grade",
+        "conditionText",
+        "condition_id",
+    ]
+    .iter()
+    .filter_map(|k| item.get(k))
+    .find(|v| !v.is_null())
+    .cloned()
+    .or_else(|| {
+        ["condition", "conditionCode", "condition_id"]
+            .iter()
+            .filter_map(|k| prod.get(k))
+            .find(|v| !v.is_null())
+            .cloned()
+    });
     map_condition(raw_c.as_ref())
 }
 
 pub(super) fn stamp_of(row: &Value) -> String {
     // String(pick(o, [...]) || '')
-    pick(Some(row), &["created_at", "createdAt", "created", "date", "placedAt", "orderDate"])
-        .filter(|v| !js_falsy(Some(v)))
-        .map(|v| js_to_string(Some(&v)))
-        .unwrap_or_default()
+    pick(
+        Some(row),
+        &[
+            "created_at",
+            "createdAt",
+            "created",
+            "date",
+            "placedAt",
+            "orderDate",
+        ],
+    )
+    .filter(|v| !js_falsy(Some(v)))
+    .map(|v| js_to_string(Some(&v)))
+    .unwrap_or_default()
 }
 
 pub(super) fn order_number_matches(order: &Value, want: &str) -> bool {
@@ -999,9 +1117,10 @@ pub(super) fn order_number_matches(order: &Value, want: &str) -> bool {
     }
     let norm_raw = want.strip_prefix('#').unwrap_or(want);
     let norm = js_trim(norm_raw).to_lowercase();
-    cands.iter().map(|c| c.to_lowercase()).any(|c| {
-        c == norm || c == format!("#{norm}") || c == format!("order-{norm}")
-    })
+    cands
+        .iter()
+        .map(|c| c.to_lowercase())
+        .any(|c| c == norm || c == format!("#{norm}") || c == format!("order-{norm}"))
 }
 
 pub(super) fn body_keys(body: &Value) -> Vec<Value> {
@@ -1059,7 +1178,10 @@ pub async fn fetch_manapool_order_list(
     if !mp_guard(r.status)? {
         return Err(MpError {
             status: Some(502),
-            message: format!("ManaPool did not return an order list (status {}).", r.status),
+            message: format!(
+                "ManaPool did not return an order list (status {}).",
+                r.status
+            ),
             list_unavailable: true,
             observed_keys: None,
         });
@@ -1085,18 +1207,28 @@ pub async fn fetch_manapool_order(
     let headers = mp_headers(creds);
     let mut id = num.clone();
     if !mp_uuid(&num) {
-        let rows = fetch_manapool_order_list(http, creds).await.unwrap_or_default();
+        let rows = fetch_manapool_order_list(http, creds)
+            .await
+            .unwrap_or_default();
         if let Some(hit) = rows.iter().find(|o| order_number_matches(o, &num)) {
             if let Some(cand) = pick(Some(hit), &["id", "order_id", "orderId", "uuid"]) {
                 id = js_to_string(Some(&cand));
             }
         }
     }
-    let url = format!("{}/buyer/orders/{}", manapool_base(), encode_uri_component(&id));
+    let url = format!(
+        "{}/buyer/orders/{}",
+        manapool_base(),
+        encode_uri_component(&id)
+    );
     let r = http.get(url, headers).await?;
     let is2xx = mp_guard(r.status)?;
     if !is2xx {
-        let status = if r.status == 404 || r.status == 400 { 404 } else { 502 };
+        let status = if r.status == 404 || r.status == 400 {
+            404
+        } else {
+            502
+        };
         return Err(MpError {
             status: Some(status),
             message: format!("ManaPool has no order {num} for this account. Check the number on ManaPool \u{2192} account \u{2192} Orders."),
@@ -1125,7 +1257,11 @@ pub async fn manapool_recent_order_summaries(
     numbered.sort_by(|a, b| root_collator().compare(&stamp_of(b), &stamp_of(a)));
     let total = Some(numbered.len() as i64);
     let start = {
-        let n = if js_falsy(Some(&Value::from(offset))) { 0.0 } else { offset };
+        let n = if js_falsy(Some(&Value::from(offset))) {
+            0.0
+        } else {
+            offset
+        };
         (n.floor().max(0.0)) as usize
     };
     let mut out: Vec<Value> = Vec::new();
@@ -1157,20 +1293,35 @@ fn order_summary_base(row: &Value, number: &Value) -> Map<String, Value> {
     summary.insert("number".into(), Value::String(js_to_string(Some(number))));
     summary.insert(
         "placedAt".into(),
-        if stamp.is_empty() { Value::Null } else { Value::String(stamp) },
+        if stamp.is_empty() {
+            Value::Null
+        } else {
+            Value::String(stamp)
+        },
     );
     summary.insert(
         "status".into(),
-        pick(Some(row), &["status", "orderStatus", "fulfillmentStatus", "fulfillment_status"])
-            .filter(|v| !js_falsy(Some(v)))
-            .unwrap_or(Value::Null),
+        pick(
+            Some(row),
+            &[
+                "status",
+                "orderStatus",
+                "fulfillmentStatus",
+                "fulfillment_status",
+            ],
+        )
+        .filter(|v| !js_falsy(Some(v)))
+        .unwrap_or(Value::Null),
     );
     summary.insert("cardCount".into(), js_num_json(sum_item_counts(row)));
     summary.insert("lineCount".into(), json!(0));
     summary.insert(
         "total_cents".into(),
-        pick(Some(row), &["total_cents", "totalCents", "total", "orderTotal"])
-            .unwrap_or(Value::Null),
+        pick(
+            Some(row),
+            &["total_cents", "totalCents", "total", "orderTotal"],
+        )
+        .unwrap_or(Value::Null),
     );
     summary
 }

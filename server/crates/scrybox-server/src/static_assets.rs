@@ -36,11 +36,11 @@
 //! * Range requests: send supports them; this twin does NOT (the client and
 //!   the parity battery fetch whole files). Honest gap, called out.
 use axum::body::Body;
+use axum::extract::Request;
+use axum::extract::State;
 use axum::http::header;
 use axum::http::response::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, Uri};
-use axum::extract::Request;
-use axum::extract::State;
 use bytes::Bytes;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -97,7 +97,12 @@ pub(crate) fn mime_of(name: &str) -> &'static str {
 /// guard's compression-Vary leg shares the exact same truth table.
 pub(crate) fn compressible_ct(ct: Option<&str>) -> bool {
     let Some(ct) = ct else { return true };
-    let ct = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let ct = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     ct.starts_with("text/")
         || ct.contains("?json")
         || ct.contains("+json")
@@ -127,8 +132,18 @@ pub(crate) fn parse_http_date(s: &str) -> Option<i64> {
         return None;
     }
     let mon: u32 = match mon {
-        "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4, "May" => 5, "Jun" => 6,
-        "Jul" => 7, "Aug" => 8, "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
         _ => return None,
     };
     let year: i32 = year.parse().ok()?;
@@ -170,9 +185,15 @@ pub(crate) struct StaticServe<'a> {
 /// twin, `Empty404` => the sendFile empty 404 twin.
 fn miss_reply(miss: MissMode) -> Response<Body> {
     match miss {
-        MissMode::ServerError => express_json(StatusCode::INTERNAL_SERVER_ERROR, "{\"error\":\"Internal server error\"}"),
+        MissMode::ServerError => express_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{\"error\":\"Internal server error\"}",
+        ),
         // INFALLIBLE: constant status, no headers, empty body: Response::builder cannot fail
-        MissMode::Empty404 => Response::builder().status(StatusCode::NOT_FOUND).body(Body::empty()).expect("valid response parts"),
+        MissMode::Empty404 => Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::empty())
+            .expect("valid response parts"),
     }
 }
 
@@ -180,8 +201,12 @@ fn miss_reply(miss: MissMode) -> Response<Body> {
 fn method_not_allowed() -> Response<Body> {
     let mut parts = Response::new(Body::empty()).into_parts().0;
     parts.status = StatusCode::METHOD_NOT_ALLOWED;
-    parts.headers.insert("allow", HeaderValue::from_static("GET, HEAD"));
-    parts.headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    parts
+        .headers
+        .insert("allow", HeaderValue::from_static("GET, HEAD"));
+    parts
+        .headers
+        .insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
     Response::from_parts(parts, Body::empty())
 }
 
@@ -191,7 +216,11 @@ fn method_not_allowed() -> Response<Body> {
 /// Ok carries the file path with the stat that proved it is a file.
 /// The miss reply is boxed: a whole axum Response is far larger than the
 /// (`PathBuf`, `Metadata`) ok-arm, and clippy counts size, not frequency.
-fn resolve_static_file(root: &Path, path_below: &str, miss: MissMode) -> Result<(PathBuf, std::fs::Metadata), Box<Response<Body>>> {
+fn resolve_static_file(
+    root: &Path,
+    path_below: &str,
+    miss: MissMode,
+) -> Result<(PathBuf, std::fs::Metadata), Box<Response<Body>>> {
     let Some(decoded) = crate::shared::percent_decode(path_below.as_bytes()) else {
         return Err(Box::new(miss_reply(miss)));
     };
@@ -199,14 +228,23 @@ fn resolve_static_file(root: &Path, path_below: &str, miss: MissMode) -> Result<
     // serve-static's normalize() drops '.'/'..' segments BEFORE the
     // dotfiles:deny check (whose arm is `part.length > 1 && part[0] === '.'`),
     // so '/..' flattens instead of tripping dotfiles.
-    let segs: Vec<&str> = segs.into_iter().filter(|p| !p.is_empty() && *p != "." && *p != "..").collect();
+    let segs: Vec<&str> = segs
+        .into_iter()
+        .filter(|p| !p.is_empty() && *p != "." && *p != "..")
+        .collect();
     let dot = segs.iter().any(|p| p.len() > 1 && p.starts_with('.'));
     let mut file = root.to_path_buf();
     for p in &segs {
         file.push(p);
     }
     let any = !segs.is_empty();
-    let meta = if any && !dot { std::fs::metadata(&file).ok().filter(std::fs::Metadata::is_file) } else { None };
+    let meta = if any && !dot {
+        std::fs::metadata(&file)
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+    } else {
+        None
+    };
     match meta {
         Some(meta) => Ok((file, meta)),
         None => Err(Box::new(miss_reply(miss))),
@@ -225,8 +263,12 @@ fn stat_mtime_ms(meta: &std::fs::Metadata) -> u128 {
 /// `etag_matches` semantics) and If-Modified-Since at the 1-second floor; an
 /// absent header reads "fresh", the 304 needs BOTH to be fresh.
 fn not_modified(headers_in: &HeaderMap, tag: &str, lm_secs: i64) -> bool {
-    let inm = headers_in.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok());
-    let ims = headers_in.get(header::IF_MODIFIED_SINCE).and_then(|v| v.to_str().ok());
+    let inm = headers_in
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
+    let ims = headers_in
+        .get(header::IF_MODIFIED_SINCE)
+        .and_then(|v| v.to_str().ok());
     if inm.is_none() && ims.is_none() {
         return false;
     }
@@ -254,12 +296,21 @@ pub(crate) fn serve_reply(req: &StaticServe<'_>) -> Response<Body> {
     // send sets these BEFORE the conditional check; the 304 keeps exactly them.
     let mut h = HeaderMap::new();
     // INFALLIBLE: cache_control is a constant ASCII literal from the caller
-    h.insert(header::CACHE_CONTROL, HeaderValue::from_str(req.cache_control).expect("static cache-control"));
+    h.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_str(req.cache_control).expect("static cache-control"),
+    );
     h.insert("accept-ranges", HeaderValue::from_static("bytes"));
     // INFALLIBLE: HTTP-date strings are visible ASCII, always valid header values
-    h.insert(header::LAST_MODIFIED, HeaderValue::from_str(&lm).expect("last-modified header"));
+    h.insert(
+        header::LAST_MODIFIED,
+        HeaderValue::from_str(&lm).expect("last-modified header"),
+    );
     // INFALLIBLE: body/stat ETags are quoted hex/base64 (visible ASCII), always valid header values
-    h.insert(header::ETAG, HeaderValue::from_str(&tag).expect("etag header"));
+    h.insert(
+        header::ETAG,
+        HeaderValue::from_str(&tag).expect("etag header"),
+    );
 
     if not_modified(req.headers_in, &tag, lm_secs) {
         let mut parts = Response::new(Body::empty()).into_parts().0;
@@ -275,18 +326,31 @@ pub(crate) fn serve_reply(req: &StaticServe<'_>) -> Response<Body> {
     // compression@1.8.1 on top of send: gzip when the client accepts, the
     // type passes compressible() and the body clears the 1 KB threshold; the
     // weak ETag survives (compression leaves it — verified live).
-    let ae = req.headers_in.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok());
+    let ae = req
+        .headers_in
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
     let zip = compressible_ct(Some(ct)) && wants_encoding(ae, "gzip", raw.len());
     let body = if zip { gzip_bytes(&raw) } else { raw };
     // INFALLIBLE: ct comes from the constant mime table
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_str(ct).expect("static content-type"));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(ct).expect("static content-type"),
+    );
     if zip {
         h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
         h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }
     // INFALLIBLE: a decimal integer rendered by to_string() is always a valid header value
-    h.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&body.len().to_string()).expect("content-length header"));
-    let body = if *req.method == Method::HEAD { Bytes::new() } else { body };
+    h.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&body.len().to_string()).expect("content-length header"),
+    );
+    let body = if *req.method == Method::HEAD {
+        Bytes::new()
+    } else {
+        body
+    };
     let mut parts = Response::new(Body::empty()).into_parts().0;
     parts.status = StatusCode::OK;
     parts.headers = h;
@@ -302,9 +366,15 @@ pub(crate) fn express_json(status: StatusCode, body: &'static str) -> Response<B
     // any res.json arm): Content-Type, Content-Length, ETag — the CL is set
     // BEFORE the tag, so it must be inserted before it here too (hyper
     // appends its own CL last, which put the tag ahead of it).
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
     // INFALLIBLE: a decimal integer rendered by to_string() is always a valid header value
-    h.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&body.len().to_string()).expect("content-length header"));
+    h.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&body.len().to_string()).expect("content-length header"),
+    );
     if let Ok(v) = HeaderValue::from_str(&body_etag(body.as_bytes())) {
         h.insert(header::ETAG, v);
     }
@@ -348,9 +418,15 @@ pub(crate) fn express_default_404(method: &Method, path: &str) -> Response<Body>
         axum::http::HeaderName::from_static("content-security-policy"),
         HeaderValue::from_static("default-src 'none'"),
     );
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
     // INFALLIBLE: a decimal integer rendered by to_string() is always a valid header value
-    h.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&body.len().to_string()).expect("content-length header"));
+    h.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&body.len().to_string()).expect("content-length header"),
+    );
     let mut parts = Response::new(Body::from(body.clone())).into_parts().0;
     parts.status = StatusCode::NOT_FOUND;
     parts.headers = h;
@@ -377,7 +453,11 @@ pub async fn handle_scan_assets(State(st): State<AppState>, req: Request) -> Res
     let root = scan_dir(&st);
     let full = req.uri().path().to_string();
     let below = full.strip_prefix("/scan-assets").unwrap_or("/").to_string();
-    let cc = if below.ends_with("manifest.json") { "no-cache" } else { "public, max-age=31536000, immutable" };
+    let cc = if below.ends_with("manifest.json") {
+        "no-cache"
+    } else {
+        "public, max-age=31536000, immutable"
+    };
     // serve-static redirect:true directory arm (live :3312 pin, GET
     // /scan-assets => 301): an EXISTING directory requested without the
     // trailing slash 301s to path + '/', same 156-B send document as the
@@ -402,7 +482,9 @@ pub async fn handle_scan_assets(State(st): State<AppState>, req: Request) -> Res
                     // send: Location = encodeURI(pathname + '/'), pathname
                     // being send's DECODED path (mount prefix + decoded
                     // below); dir_redirect appends the trailing slash.
-                    return crate::spa::dir_redirect(&encode_uri(&format!("/scan-assets{decoded}")));
+                    return crate::spa::dir_redirect(&encode_uri(&format!(
+                        "/scan-assets{decoded}"
+                    )));
                 }
             }
         }
@@ -458,7 +540,10 @@ fn scan_dir(st: &AppState) -> PathBuf {
             return p;
         }
     }
-    st.model_dir.clone().unwrap_or_else(default_model_dir).join("client-scan")
+    st.model_dir
+        .clone()
+        .unwrap_or_else(default_model_dir)
+        .join("client-scan")
 }
 
 // ---------------------------------------------------------------------------
@@ -543,14 +628,19 @@ pub fn rewrite_text(body: &str) -> String {
 /// middle arm reproduced exactly, sloppiness included.
 fn texty(ct: &str) -> bool {
     let lc = ct.to_ascii_lowercase();
-    lc.starts_with("text/html") || lc.starts_with("text/css") || lc.contains("javascript") || lc.starts_with("application/json")
+    lc.starts_with("text/html")
+        || lc.starts_with("text/css")
+        || lc.contains("javascript")
+        || lc.starts_with("application/json")
 }
 
 /// Upstream Uri for one portal request: sidecar base + subpath + query.
 /// None when the assembled URL is unparsable — reads as sidecar-down,
 /// exactly as Node's failed fetch did.
 fn portal_target(sub: &str, qs: &str) -> Option<Uri> {
-    format!("{}{}{}", portal_upstream_base(), sub, qs).parse().ok()
+    format!("{}{}{}", portal_upstream_base(), sub, qs)
+        .parse()
+        .ok()
 }
 
 /// Build the sidecar GET (Node's fetch headers) and await it under Node's
@@ -558,14 +648,25 @@ fn portal_target(sub: &str, qs: &str) -> Option<Uri> {
 /// streaming itself stays untimed on both sides (honest approximation).
 /// Err carries the 502 twin to return (boxed: a whole axum Response dwarfs
 /// the ok-arm, and clippy counts size, not frequency).
-async fn fetch_portal_upstream(st: &AppState, target: &Uri, accept: &str) -> Result<Response<Body>, Box<Response<Body>>> {
+async fn fetch_portal_upstream(
+    st: &AppState,
+    target: &Uri,
+    accept: &str,
+) -> Result<Response<Body>, Box<Response<Body>>> {
     let upstream_req = Request::get(target.clone())
         .header("User-Agent", "Scrybox/1.0")
         .header(header::ACCEPT, accept)
         .header(header::ACCEPT_ENCODING, "identity")
         .body(Body::empty());
-    let Ok(upstream_req) = upstream_req else { return Err(Box::new(portal_unavailable())) };
-    if let Ok(Ok(r)) = tokio::time::timeout(Duration::from_secs(10), crate::lsf::send(&st.client, upstream_req)).await {
+    let Ok(upstream_req) = upstream_req else {
+        return Err(Box::new(portal_unavailable()));
+    };
+    if let Ok(Ok(r)) = tokio::time::timeout(
+        Duration::from_secs(10),
+        crate::lsf::send(&st.client, upstream_req),
+    )
+    .await
+    {
         Ok(r)
     } else {
         tracing::warn!(target = %target, "scryfall-portal: upstream unreachable");
@@ -611,7 +712,11 @@ pub async fn handle_portal(State(st): State<AppState>, req: Request) -> Response
     }
     let sub = &path[PORTAL_PREFIX.len()..];
     let sub = if sub.is_empty() { "/" } else { sub };
-    let qs = req.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
+    let qs = req
+        .uri()
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
     let Some(target) = portal_target(sub, &qs) else {
         return portal_unavailable();
     };
@@ -637,7 +742,8 @@ pub async fn handle_portal(State(st): State<AppState>, req: Request) -> Response
 
     // Buffered text (JSON verbatim): express res.send(string) appends the
     // missing utf-8 charset, stamps the weak ETag, sets Content-Length.
-    let Ok(bytes) = axum::body::to_bytes(Body::new(upstream.into_body()), 64 * 1024 * 1024).await else {
+    let Ok(bytes) = axum::body::to_bytes(Body::new(upstream.into_body()), 64 * 1024 * 1024).await
+    else {
         tracing::warn!(target = %target, "scryfall-portal: upstream body failed");
         return portal_unavailable();
     };
@@ -668,11 +774,20 @@ fn prefix_redirect() -> Response<Body> {
     let body = format!("Moved Permanently. Redirecting to {target}");
     let mut h = HeaderMap::new();
     // INFALLIBLE: target is a constant prefix literal + "/"
-    h.insert(header::LOCATION, HeaderValue::from_str(&target).expect("static location"));
+    h.insert(
+        header::LOCATION,
+        HeaderValue::from_str(&target).expect("static location"),
+    );
     h.insert(header::VARY, HeaderValue::from_static("Accept"));
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
     // INFALLIBLE: a decimal integer rendered by to_string() is always a valid header value
-    h.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&body.len().to_string()).expect("content-length header"));
+    h.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&body.len().to_string()).expect("content-length header"),
+    );
     let mut parts = Response::new(Body::from(body.clone())).into_parts().0;
     parts.status = StatusCode::MOVED_PERMANENTLY;
     parts.headers = h;
@@ -708,26 +823,42 @@ fn stream_proxy_response(mut parts: Parts, headers: HeaderMap, body: Body) -> Re
     resp.extensions_mut().insert(ProxiedContent);
     // Node pipes this body: compression sees no explicit Content-Length
     // and returns before its Vary: Accept-Encoding leg.
-    resp.extensions_mut().insert(crate::secheaders::NoCompressionVary);
+    resp.extensions_mut()
+        .insert(crate::secheaders::NoCompressionVary);
     resp
 }
 
 /// Buffered text (JSON verbatim) reply assembly over the fetched bytes.
-fn buffered_portal_reply(status: StatusCode, mut headers: HeaderMap, bytes: &Bytes, ct_str: &str) -> Response<Body> {
+fn buffered_portal_reply(
+    status: StatusCode,
+    mut headers: HeaderMap,
+    bytes: &Bytes,
+    ct_str: &str,
+) -> Response<Body> {
     let is_json = ct_str.to_ascii_lowercase().starts_with("application/json");
     let text = String::from_utf8_lossy(bytes).into_owned();
     let body_str = if is_json { text } else { rewrite_text(&text) };
     let ct_out = format!(
         "{}{}",
         ct_str.trim_end(),
-        if ct_str.to_ascii_lowercase().contains("charset") { "" } else { "; charset=utf-8" }
+        if ct_str.to_ascii_lowercase().contains("charset") {
+            ""
+        } else {
+            "; charset=utf-8"
+        }
     );
     // INFALLIBLE: ct_out is an upstream HeaderValue::to_str() (visible ASCII) plus an ASCII suffix
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_str(&ct_out).expect("content-type from valid header"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&ct_out).expect("content-type from valid header"),
+    );
     // Node's res.send wire order: Content-Type, Content-Length, ETag. Stamp CL
     // explicitly (same value hyper would auto-derive) so the line order matches.
     // INFALLIBLE: a decimal integer rendered by to_string() is always a valid header value
-    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_str(&body_str.len().to_string()).expect("content-length header"));
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&body_str.len().to_string()).expect("content-length header"),
+    );
     if let Ok(v) = HeaderValue::from_str(&body_etag(body_str.as_bytes())) {
         headers.insert(header::ETAG, v);
     }
@@ -769,7 +900,10 @@ mod tests {
     fn serve(d: &Path, p: &str, method: &Method, extra: Option<(&str, String)>) -> Response<Body> {
         let mut h = HeaderMap::new();
         if let Some((n, v)) = extra {
-            h.insert(n.parse::<axum::http::HeaderName>().unwrap(), v.parse().unwrap());
+            h.insert(
+                n.parse::<axum::http::HeaderName>().unwrap(),
+                v.parse().unwrap(),
+            );
         }
         serve_reply(&StaticServe {
             root: d,
@@ -800,7 +934,12 @@ mod tests {
         let d = tmp_tree();
         let first = serve(d.path(), "/manifest.json", &Method::GET, None);
         let etag = first.headers()[header::ETAG].to_str().unwrap().to_string();
-        let res = serve(d.path(), "/manifest.json", &Method::GET, Some(("if-none-match", etag.clone())));
+        let res = serve(
+            d.path(),
+            "/manifest.json",
+            &Method::GET,
+            Some(("if-none-match", etag.clone())),
+        );
         assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
         let h = res.headers();
         assert_eq!(h[header::CACHE_CONTROL], "no-cache");
@@ -815,8 +954,16 @@ mod tests {
     fn serve_304_on_if_modified_since() {
         let d = tmp_tree();
         let first = serve(d.path(), "/rec-dict.txt", &Method::GET, None);
-        let lm = first.headers()[header::LAST_MODIFIED].to_str().unwrap().to_string();
-        let res = serve(d.path(), "/rec-dict.txt", &Method::GET, Some(("if-modified-since", lm)));
+        let lm = first.headers()[header::LAST_MODIFIED]
+            .to_str()
+            .unwrap()
+            .to_string();
+        let res = serve(
+            d.path(),
+            "/rec-dict.txt",
+            &Method::GET,
+            Some(("if-modified-since", lm)),
+        );
         assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
     }
 
@@ -848,10 +995,18 @@ mod tests {
         let d = tmp_tree();
         for p in ["/.secret", "/sub/../.secret", "/sub/%2e%2esecret"] {
             let r = serve(d.path(), p, &Method::GET, None);
-            assert_eq!(r.status(), StatusCode::INTERNAL_SERVER_ERROR, "{p} must 500 like a send error");
+            assert_eq!(
+                r.status(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{p} must 500 like a send error"
+            );
         }
         let dir = serve(d.path(), "/sub/", &Method::GET, None);
-        assert_eq!(dir.status(), StatusCode::INTERNAL_SERVER_ERROR, "index:false directory -> miss");
+        assert_eq!(
+            dir.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "index:false directory -> miss"
+        );
     }
 
     #[test]
@@ -879,19 +1034,43 @@ mod tests {
         let r = serve(d.path(), "/manifest.json", &Method::HEAD, None);
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(r.headers()[header::CONTENT_LENGTH], "7");
-        assert_eq!(axum::body::to_bytes(r.into_body(), 9).await.unwrap().len(), 0);
+        assert_eq!(
+            axum::body::to_bytes(r.into_body(), 9).await.unwrap().len(),
+            0
+        );
     }
 
     #[test]
     fn gzip_above_threshold_below_1kb_identity() {
         let d = tmp_tree();
-        let small = serve(d.path(), "/manifest.json", &Method::GET, Some(("accept-encoding", "gzip".into())));
-        assert!(small.headers().get(header::CONTENT_ENCODING).is_none(), "8B < 1KB stays identity");
-        let big = serve(d.path(), "/big.json", &Method::GET, Some(("accept-encoding", "gzip".into())));
+        let small = serve(
+            d.path(),
+            "/manifest.json",
+            &Method::GET,
+            Some(("accept-encoding", "gzip".into())),
+        );
+        assert!(
+            small.headers().get(header::CONTENT_ENCODING).is_none(),
+            "8B < 1KB stays identity"
+        );
+        let big = serve(
+            d.path(),
+            "/big.json",
+            &Method::GET,
+            Some(("accept-encoding", "gzip".into())),
+        );
         assert_eq!(big.headers()[header::CONTENT_ENCODING], "gzip");
         assert_eq!(big.headers()[header::VARY], "Accept-Encoding");
-        let onx = serve(d.path(), "/model.onnx", &Method::GET, Some(("accept-encoding", "gzip".into())));
-        assert!(onx.headers().get(header::CONTENT_ENCODING).is_none(), "octet-stream never gzips");
+        let onx = serve(
+            d.path(),
+            "/model.onnx",
+            &Method::GET,
+            Some(("accept-encoding", "gzip".into())),
+        );
+        assert!(
+            onx.headers().get(header::CONTENT_ENCODING).is_none(),
+            "octet-stream never gzips"
+        );
     }
 
     #[test]
@@ -935,7 +1114,9 @@ mod tests {
         let h = r.headers();
         assert_eq!(h[header::CONTENT_TYPE], "text/html; charset=utf-8");
         assert_eq!(
-            h[axum::http::HeaderName::from_static("content-security-policy")].to_str().unwrap(),
+            h[axum::http::HeaderName::from_static("content-security-policy")]
+                .to_str()
+                .unwrap(),
             "default-src 'none'"
         );
         assert!(h.get(header::ETAG).is_none());
@@ -953,10 +1134,16 @@ mod tests {
         // escape-html set: the raw quote/angle chars must never reach the page.
         let r = express_default_404(&Method::GET, "/a\"><script>");
         let body = String::from_utf8(
-            axum::body::to_bytes(r.into_body(), 999).await.unwrap().to_vec(),
+            axum::body::to_bytes(r.into_body(), 999)
+                .await
+                .unwrap()
+                .to_vec(),
         )
         .unwrap();
-        assert!(body.contains("<pre>Cannot GET /a&quot;&gt;&lt;script&gt;</pre>"), "{body}");
+        assert!(
+            body.contains("<pre>Cannot GET /a&quot;&gt;&lt;script&gt;</pre>"),
+            "{body}"
+        );
         assert!(!body.contains("<script>"), "path must be escaped");
     }
 
@@ -965,7 +1152,10 @@ mod tests {
         assert!(texty("text/html; charset=utf-8"));
         assert!(texty("text/css"));
         assert!(texty("application/json"));
-        assert!(texty("application/x-JAVASCRIPT"), "unanchored javascript arm");
+        assert!(
+            texty("application/x-JAVASCRIPT"),
+            "unanchored javascript arm"
+        );
         assert!(!texty("application/octet-stream"));
         assert!(!texty("application/gzip"));
     }
@@ -999,11 +1189,28 @@ mod tests {
         // Drive the pure tail of the handler (buffered arm) directly.
         let mut headers = HeaderMap::new();
         headers.insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-        let ct_str = headers.get(header::CONTENT_TYPE).unwrap().to_str().unwrap().to_string();
+        let ct_str = headers
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         let is_json = ct_str.to_ascii_lowercase().starts_with("application/json");
-        let out = if is_json { body.to_string() } else { rewrite_text(body) };
+        let out = if is_json {
+            body.to_string()
+        } else {
+            rewrite_text(body)
+        };
         assert_eq!(out, body, "json must never be rewritten");
-        let ct_out = format!("{}{}", ct_str.trim_end(), if ct_str.contains("charset") { "" } else { "; charset=utf-8" });
+        let ct_out = format!(
+            "{}{}",
+            ct_str.trim_end(),
+            if ct_str.contains("charset") {
+                ""
+            } else {
+                "; charset=utf-8"
+            }
+        );
         assert_eq!(ct_out, "application/json; charset=utf-8");
         assert_eq!(body_etag(body.as_bytes()), body_etag(body.as_bytes()));
     }
@@ -1012,7 +1219,13 @@ mod tests {
     fn express_json_carries_ct_and_weak_etag() {
         let r = express_json(StatusCode::BAD_GATEWAY, "{\"error\":\"x\"}");
         assert_eq!(r.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(r.headers()[header::CONTENT_TYPE], "application/json; charset=utf-8");
-        assert_eq!(r.headers()[header::ETAG], body_etag("{\"error\":\"x\"}".as_bytes()).as_str());
+        assert_eq!(
+            r.headers()[header::CONTENT_TYPE],
+            "application/json; charset=utf-8"
+        );
+        assert_eq!(
+            r.headers()[header::ETAG],
+            body_etag("{\"error\":\"x\"}".as_bytes()).as_str()
+        );
     }
 }

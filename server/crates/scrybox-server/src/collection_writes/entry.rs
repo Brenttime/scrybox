@@ -15,17 +15,18 @@ use crate::AppState;
 
 use super::helpers::alloc_lock;
 use super::helpers::defined;
+use super::helpers::dv;
 use super::helpers::get_row_map;
 use super::helpers::get_rows_map;
 use super::helpers::internal_error;
+use super::helpers::is_json_ct;
+use super::helpers::js_parse_int_v;
 use super::helpers::js_to_number;
 use super::helpers::js_to_string;
-use super::helpers::js_parse_int_v;
 use super::helpers::json_error;
 use super::helpers::json_response;
 use super::helpers::json_to_sql;
 use super::helpers::json_to_sql_value;
-use super::helpers::dv;
 use super::helpers::logical_inventory_status;
 use super::helpers::node_exact;
 use super::helpers::parse_body;
@@ -34,26 +35,32 @@ use super::helpers::rebuild;
 use super::helpers::too_large;
 use super::helpers::tr;
 use super::helpers::unowned;
-use super::helpers::PRINTING_VALUES;
+use super::helpers::BodyOutcome;
 use super::helpers::Tx;
 use super::helpers::WriteError;
-use super::helpers::is_json_ct;
-use super::helpers::BodyOutcome;
+use super::helpers::PRINTING_VALUES;
 use super::BODY_NORMAL;
 use axum::http::StatusCode;
 
 /// routes/collection.js:695/816/834/840 — PUT and DELETE share it.
 const ENTRY_NOT_FOUND: &str = "Collection entry not found";
 /// routes/collection.js:820 — `ALLOCATION_CONFLICT`.
-const ALLOCATION_CONFLICT: &str = "Check in the deck using this card before reducing the owned quantity.";
+const ALLOCATION_CONFLICT: &str =
+    "Check in the deck using this card before reducing the owned quantity.";
 
 /// `PUT`/`DELETE` `/collection/:id` — routes/collection.js:686 / :829.
-pub async fn handle_entry(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_entry(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     let method = req.method().clone();
     if method != Method::PUT && method != Method::DELETE {
         return unowned(st, req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
     if oversize && is_json_ct(&parts.headers) {
         return too_large();
@@ -103,7 +110,12 @@ pub async fn handle_entry(Path(id): Path<String>, State(st): State<AppState>, re
     // middleware on every authenticated write; mirror it for the native
     // success responses (400/404/409 skips are documented deviations).
     if resp.status().is_success() {
-        stats::on_proxied_write(&st, &method, format!("/api/collection/{id}").as_str(), &headers);
+        stats::on_proxied_write(
+            &st,
+            &method,
+            format!("/api/collection/{id}").as_str(),
+            &headers,
+        );
     }
     resp
 }
@@ -123,7 +135,10 @@ async fn put_entry(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> 
         Ok(PutOutcome::Forward(nc)) => PutOutcome::Forward(nc),
         Err(e) => {
             tracing::error!(error = ?e, "Failed to update entry");
-            PutOutcome::Response(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update entry"))
+            PutOutcome::Response(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to update entry",
+            ))
         }
     }
 }
@@ -167,7 +182,9 @@ fn check_printing_change(
         "SELECT * FROM card_cache WHERE id = ?1",
         &[SqlValue::Text(new_card_id.to_string())],
     )?;
-    let Some(target) = target else { return Ok(PrintingCheck::Forward(new_card_id.to_string())) };
+    let Some(target) = target else {
+        return Ok(PrintingCheck::Forward(new_card_id.to_string()));
+    };
 
     let current_name = get_row_map(
         conn,
@@ -203,9 +220,15 @@ fn stack_identity(
             Some(s) => Value::String(s.to_string()),
             None => fallback("card_id"),
         },
-        condition: defined(body, "condition").cloned().unwrap_or_else(|| fallback("condition")),
-        printing: defined(body, "printing").cloned().unwrap_or_else(|| fallback("printing")),
-        language: defined(body, "language").cloned().unwrap_or_else(|| fallback("language")),
+        condition: defined(body, "condition")
+            .cloned()
+            .unwrap_or_else(|| fallback("condition")),
+        printing: defined(body, "printing")
+            .cloned()
+            .unwrap_or_else(|| fallback("printing")),
+        language: defined(body, "language")
+            .cloned()
+            .unwrap_or_else(|| fallback("language")),
         is_proxy: match defined(body, "is_proxy") {
             Some(v) => tr(Some(v)),
             None => tr(current_entry.get("is_proxy")),
@@ -260,9 +283,7 @@ fn allocation_conflicts(
     let status = logical_inventory_status(conn, user_id, card_id)?;
     Ok(match status {
         None => true,
-        Some(s) => {
-            js_to_number(s.get("owned_qty")) - reduction < js_to_number(s.get("locked_qty"))
-        }
+        Some(s) => js_to_number(s.get("owned_qty")) - reduction < js_to_number(s.get("locked_qty")),
     })
 }
 
@@ -303,13 +324,21 @@ fn collect_put_updates(body: &Value) -> Result<Vec<(&'static str, Value)>, Box<R
     Ok(updates)
 }
 
-async fn put_inner(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value) -> Result<PutOutcome, WriteError> {
+async fn put_inner(
+    pool: &Arc<DbPool>,
+    id: &str,
+    user_id: i64,
+    body: &Value,
+) -> Result<PutOutcome, WriteError> {
     let conn = pool.get_async().await?;
 
     // Entry lookup — SELECT *, id bound as the raw TEXT route param exactly
     // like Node (INTEGER affinity does the numeric comparison).
     let Some(entry) = load_collection_entry(&conn, id, user_id)? else {
-        return Ok(PutOutcome::Response(json_error(StatusCode::NOT_FOUND, ENTRY_NOT_FOUND)));
+        return Ok(PutOutcome::Response(json_error(
+            StatusCode::NOT_FOUND,
+            ENTRY_NOT_FOUND,
+        )));
     };
 
     // Printing change: the new printing must be a different row of the same
@@ -399,8 +428,7 @@ fn load_collection_entry(
 
 /// `quantity !== undefined ? Math.max(1, parseInt(quantity, 10) || 1) : null`
 fn requested_quantity(body: &Value) -> Option<i64> {
-    defined(body, "quantity")
-        .map(|v| js_parse_int_v(Some(v)).unwrap_or(1).max(1))
+    defined(body, "quantity").map(|v| js_parse_int_v(Some(v)).unwrap_or(1).max(1))
 }
 
 /// Whether the update touches the physical stack, i.e. whether Node wraps
@@ -437,7 +465,10 @@ fn run_guarded_put(
         let reduction_conflicts = stack_reduction_conflicts(conn, user_id, args, tq)?;
         if reduction_conflicts {
             tx.rollback();
-            return Ok(PutOutcome::Response(json_error(StatusCode::CONFLICT, ALLOCATION_CONFLICT)));
+            return Ok(PutOutcome::Response(json_error(
+                StatusCode::CONFLICT,
+                ALLOCATION_CONFLICT,
+            )));
         }
     }
 
@@ -497,10 +528,15 @@ fn run_collection_update(
         .iter()
         .map(|(_, v)| json_to_sql(Some(v)))
         .collect::<Result<_, _>>()?;
-    params.push(json_to_sql_value(current_entry.get("id").unwrap_or(&Value::Null)));
+    params.push(json_to_sql_value(
+        current_entry.get("id").unwrap_or(&Value::Null),
+    ));
     params.push(SqlValue::Integer(user_id));
     conn.execute(
-        &format!("UPDATE collection SET {} WHERE id = ? AND user_id = ?", cols.join(", ")),
+        &format!(
+            "UPDATE collection SET {} WHERE id = ? AND user_id = ?",
+            cols.join(", ")
+        ),
         rusqlite::params_from_iter(params.iter()),
     )?;
     Ok(())
@@ -525,12 +561,14 @@ async fn delete_inner(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Result<Resp
         &conn,
         "SELECT id, card_id, quantity FROM collection WHERE id = ?1 AND user_id = ?2",
         &[SqlValue::Text(id.to_string()), SqlValue::Integer(user_id)],
-    )? else {
+    )?
+    else {
         tx.rollback();
         return Ok(json_error(StatusCode::NOT_FOUND, ENTRY_NOT_FOUND));
     };
 
-    let status = logical_inventory_status(&conn, user_id, entry.get("card_id").unwrap_or(&Value::Null))?;
+    let status =
+        logical_inventory_status(&conn, user_id, entry.get("card_id").unwrap_or(&Value::Null))?;
     let conflict = match &status {
         None => true,
         Some(s) => {
@@ -558,9 +596,11 @@ async fn delete_inner(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Result<Resp
     if changes == 0 {
         return Ok(json_error(StatusCode::NOT_FOUND, ENTRY_NOT_FOUND));
     }
-    Ok(json_response(StatusCode::OK, &json!({ "message": "Card removed from collection" })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "message": "Card removed from collection" }),
+    ))
 }
-
 
 /// setStackQuantity(database, userId, entryId, target) — collectionHelpers.js
 /// lines 134-174, ported exactly: grow by inserting single-copy rows that
@@ -578,7 +618,8 @@ fn set_stack_quantity(
         conn,
         "SELECT * FROM collection WHERE id = ? AND user_id = ?",
         &[json_to_sql_value(entry_id), SqlValue::Integer(user_id)],
-    )? else {
+    )?
+    else {
         return Ok(()); // Node returns 0 (no-op)
     };
     let siblings = stack_siblings(conn, user_id, entry_id, &row)?;
@@ -594,7 +635,11 @@ fn set_stack_quantity(
     if current > target as f64 {
         conn.execute(
             "UPDATE collection SET quantity = ? WHERE id = ? AND user_id = ?",
-            rusqlite::params_from_iter(vec![SqlValue::Integer(target), json_to_sql_value(entry_id), SqlValue::Integer(user_id)]),
+            rusqlite::params_from_iter(vec![
+                SqlValue::Integer(target),
+                json_to_sql_value(entry_id),
+                SqlValue::Integer(user_id),
+            ]),
         )?;
     }
     Ok(())
@@ -676,7 +721,10 @@ fn shrink_siblings(
         if drop >= have {
             conn.execute(
                 "DELETE FROM collection WHERE id = ? AND user_id = ?",
-                rusqlite::params_from_iter(vec![json_to_sql(s.get("id"))?, SqlValue::Integer(user_id)]),
+                rusqlite::params_from_iter(vec![
+                    json_to_sql(s.get("id"))?,
+                    SqlValue::Integer(user_id),
+                ]),
             )?;
         } else {
             conn.execute(
@@ -716,7 +764,8 @@ mod put_null_body_tests {
     #[test]
     fn put_printing_null_is_400() {
         let body = json!({ "printing": null });
-        let err = collect_put_updates(&body).expect_err("{{\"printing\": null}} must 400 like Node");
+        let err =
+            collect_put_updates(&body).expect_err("{{\"printing\": null}} must 400 like Node");
         assert_eq!(
             err.status(),
             StatusCode::BAD_REQUEST,

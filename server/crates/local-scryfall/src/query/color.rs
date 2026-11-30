@@ -74,10 +74,10 @@ fn color_filter_eq_node(v: &str, op: SubOp, space: ColorSpace, prefix: EqPrefix)
 /// upstream counts; see call site).
 fn college_subset_mask(t: &str) -> Option<u8> {
     match t {
-        "chaos" => Some(30u8),                // not white
+        "chaos" => Some(30u8),                   // not white
         "aggression" | "altruism" => Some(29u8), // not blue
-        "artifice" => Some(15u8),             // not green
-        "growth" => Some(27u8),               // golden-fit 26238 vs 26130 (0.4%)
+        "artifice" => Some(15u8),                // not green
+        "growth" => Some(27u8),                  // golden-fit 26238 vs 26130 (0.4%)
         _ => None,
     }
 }
@@ -169,7 +169,10 @@ fn color_filter_node(v: &str, op: SubOp, space: ColorSpace) -> Node {
     }
     // specials are word-valued, not operator-valued: ci:m == ci>=m == is:monoCI
     if let Some(special) = special_kind(t) {
-        return Node::Filter(Filter::ColorSpecial { identity, kind: special.kind() });
+        return Node::Filter(Filter::ColorSpecial {
+            identity,
+            kind: special.kind(),
+        });
     }
     if let Some(rest) = t.strip_prefix('!') {
         // c:!m — Scryfall treats !m like m (probe: same totals); !c excludes colorless
@@ -203,35 +206,67 @@ fn color_filter_node(v: &str, op: SubOp, space: ColorSpace) -> Node {
 /// 4-color, chaos/order). Returns None for anything not a known name.
 pub(crate) fn color_nickname(v: &str) -> Option<u8> {
     const NAMES: [(&str, u8); 45] = [
-        ("azorius", 1 | 2), ("dimir", 2 | 4), ("rakdos", 4 | 8), ("gruul", 8 | 16),
-        ("selesnya", 1 | 16), ("orzhov", 1 | 4), ("izzet", 2 | 8), ("golgari", 4 | 16),
-        ("boros", 1 | 8), ("simic", 2 | 16),
-        ("bant", 1 | 2 | 16), ("jeskai", 1 | 2 | 8), ("mardu", 4 | 8 | 16),
-        ("abzan", 1 | 4 | 16), ("sultai", 2 | 4 | 16),
+        ("azorius", 1 | 2),
+        ("dimir", 2 | 4),
+        ("rakdos", 4 | 8),
+        ("gruul", 8 | 16),
+        ("selesnya", 1 | 16),
+        ("orzhov", 1 | 4),
+        ("izzet", 2 | 8),
+        ("golgari", 4 | 16),
+        ("boros", 1 | 8),
+        ("simic", 2 | 16),
+        ("bant", 1 | 2 | 16),
+        ("jeskai", 1 | 2 | 8),
+        ("mardu", 4 | 8 | 16),
+        ("abzan", 1 | 4 | 16),
+        ("sultai", 2 | 4 | 16),
         // wedges (Esper/Tron set): esper WUB, jund BRG, grixis UBR, naya RGW,
         // temur URG. (jeskai/temur masks were wrong pre-wave3; fixed + live-
         // verified vs upstream: id<=esper t:instant 2372, id<=wub t:instant.)
-        ("esper", 1 | 2 | 4), ("jund", 4 | 8 | 16), ("grixis", 2 | 4 | 8),
+        ("esper", 1 | 2 | 4),
+        ("jund", 4 | 8 | 16),
+        ("grixis", 2 | 4 | 8),
         ("naya", 1 | 8 | 16),
-        ("protean", 1 | 2 | 8), ("edge", 1 | 4 | 8), ("temur", 2 | 8 | 16),
-        ("quartet", 1 | 2 | 4), ("trinity", 1 | 4 | 8),
-        ("chaos", 2 | 4 | 8 | 16), ("order", 1 | 4 | 16),
+        ("protean", 1 | 2 | 8),
+        ("edge", 1 | 4 | 8),
+        ("temur", 2 | 8 | 16),
+        ("quartet", 1 | 2 | 4),
+        ("trinity", 1 | 4 | 8),
+        ("chaos", 2 | 4 | 8 | 16),
+        ("order", 1 | 4 | 16),
         // Strixhaven colleges + Tarkir clan philosophies + Brothers' War
         // "artifice": bare c:<name> = >=1 FACE containing all group colours
         // (golden-fit vs cached upstream sets: quandrix GU 645/647,
         // silverquill WB 626/625, witherbloom BG 606/612, prismari RU 675/670,
         // artifice WUBR 65/65, altruism WURG 69/68, growth WUBG 64/64,
         // chaos UBRG 63/63, aggression WBRG 63/63).
-        ("quandrix", 2 | 16), ("silverquill", 1 | 4), ("witherbloom", 4 | 16),
-        ("prismari", 2 | 8), ("lumra", 1 | 8),
-        ("artifice", 1 | 2 | 4 | 8), ("aggression", 1 | 4 | 8 | 16),
-        ("altruism", 1 | 2 | 8 | 16), ("growth", 1 | 2 | 4 | 16),
-        ("white", 1), ("blue", 2), ("black", 4), ("red", 8), ("green", 16),
-        ("w", 1), ("u", 2), ("b", 4), ("r", 8), ("g", 16),
+        ("quandrix", 2 | 16),
+        ("silverquill", 1 | 4),
+        ("witherbloom", 4 | 16),
+        ("prismari", 2 | 8),
+        ("lumra", 1 | 8),
+        ("artifice", 1 | 2 | 4 | 8),
+        ("aggression", 1 | 4 | 8 | 16),
+        ("altruism", 1 | 2 | 8 | 16),
+        ("growth", 1 | 2 | 4 | 16),
+        ("white", 1),
+        ("blue", 2),
+        ("black", 4),
+        ("red", 8),
+        ("green", 16),
+        ("w", 1),
+        ("u", 2),
+        ("b", 4),
+        ("r", 8),
+        ("g", 16),
     ];
     let t: String = v.chars().filter(char::is_ascii_alphabetic).collect();
     let tl = t.to_lowercase();
-    NAMES.iter().find(|(name, _)| *name == tl).map(|(_, mask)| *mask)
+    NAMES
+        .iter()
+        .find(|(name, _)| *name == tl)
+        .map(|(_, mask)| *mask)
     // 4-color names: missing-one form e.g. "no-white" style not needed; try
     // concatenations of letters in any order after normalization above.
 }

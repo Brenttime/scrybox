@@ -144,7 +144,11 @@ fn sql_to_json(v: SqlValue) -> Value {
 /// matching what `res.json` serialises).
 pub(super) fn query_rows(conn: &Connection, sql: &str, args: &[P]) -> Result<Vec<Row>, String> {
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
-    let cols: Vec<String> = stmt.column_names().iter().map(ToString::to_string).collect();
+    let cols: Vec<String> = stmt
+        .column_names()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     let rows = stmt
         .query_map(rusqlite::params_from_iter(q_params(args)), |r| {
             let mut m = Map::new();
@@ -155,7 +159,8 @@ pub(super) fn query_rows(conn: &Connection, sql: &str, args: &[P]) -> Result<Vec
             Ok(m)
         })
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 pub(super) fn query_one(conn: &Connection, sql: &str, args: &[P]) -> Result<Option<Row>, String> {
@@ -208,21 +213,40 @@ pub(super) fn report<const N: usize>(fields: [(&str, Value); N]) -> Row {
 
 /// Drop a local mirror deck and its card rows (main/side and maybeboard).
 pub(super) fn delete_mirror(conn: &Connection, bind: &Value) -> Result<(), SyncError> {
-    exec(conn, "DELETE FROM deck_cards WHERE deck_id = ?", &params_of(vec![bind.into()]))
-        .map_err(SyncError::plain)?;
-    exec(conn, "DELETE FROM deck_maybe_cards WHERE deck_id = ?", &params_of(vec![bind.into()]))
-        .map_err(SyncError::plain)?;
-    exec(conn, "DELETE FROM decks WHERE id = ? AND source = 'moxfield'", &params_of(vec![bind.into()]))
-        .map_err(SyncError::plain)?;
+    exec(
+        conn,
+        "DELETE FROM deck_cards WHERE deck_id = ?",
+        &params_of(vec![bind.into()]),
+    )
+    .map_err(SyncError::plain)?;
+    exec(
+        conn,
+        "DELETE FROM deck_maybe_cards WHERE deck_id = ?",
+        &params_of(vec![bind.into()]),
+    )
+    .map_err(SyncError::plain)?;
+    exec(
+        conn,
+        "DELETE FROM decks WHERE id = ? AND source = 'moxfield'",
+        &params_of(vec![bind.into()]),
+    )
+    .map_err(SyncError::plain)?;
     Ok(())
 }
 
 /// Record a per-deck sync error on its tracking row.
-pub(super) fn set_deck_error(conn: &Connection, tracking_id: Option<i64>, message: &str) -> Result<(), SyncError> {
+pub(super) fn set_deck_error(
+    conn: &Connection,
+    tracking_id: Option<i64>,
+    message: &str,
+) -> Result<(), SyncError> {
     exec(
         conn,
         "UPDATE moxfield_decks SET last_error = ? WHERE id = ?",
-        &params_of(vec![Value::String(message.to_string()).into(), tracking_id.into()]),
+        &params_of(vec![
+            Value::String(message.to_string()).into(),
+            tracking_id.into(),
+        ]),
     )
     .map_err(SyncError::plain)?;
     Ok(())

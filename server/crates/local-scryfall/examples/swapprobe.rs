@@ -21,8 +21,14 @@ fn report_error_and_exit(args: std::fmt::Arguments<'_>) -> ! {
     // The diagnostic may legitimately be lost (closed stderr, broken pipe);
     // there is no channel left to report that through, so the non-zero exit
     // code is the only remaining signal and is emitted regardless.
-    #[expect(clippy::let_underscore_must_use, reason = "deliberately discarding the stderr write result: no channel left to report a lost diagnostic")]
-    #[expect(let_underscore_drop, reason = "same: the discarded IoResult has a destructor but is intentionally unobserved")]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "deliberately discarding the stderr write result: no channel left to report a lost diagnostic"
+    )]
+    #[expect(
+        let_underscore_drop,
+        reason = "same: the discarded IoResult has a destructor but is intentionally unobserved"
+    )]
     let _ = writeln!(std::io::stderr(), "error: {args}");
     std::process::exit(1);
 }

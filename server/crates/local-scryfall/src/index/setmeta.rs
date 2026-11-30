@@ -43,11 +43,7 @@ impl Index {
             return false;
         };
         let blocks: Vec<Value> = read_json_object(blocks_path)
-            .and_then(|root| {
-                root.get("blocks")
-                    .and_then(Value::as_array)
-                    .cloned()
-            })
+            .and_then(|root| root.get("blocks").and_then(Value::as_array).cloned())
             .unwrap_or_default();
 
         let block_of = build_block_of(&blocks);

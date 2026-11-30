@@ -19,7 +19,10 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .unwrap()
 }
 
 #[tokio::test]
@@ -57,9 +60,17 @@ async fn page_links_preserve_request_param_order() {
             .unwrap();
         let b = res.into_body().collect().await.unwrap().to_bytes();
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
-        assert_eq!(v["self"], format!("http://h:1/cards/search?{q}&page=1"), "iteration {i}");
+        assert_eq!(
+            v["self"],
+            format!("http://h:1/cards/search?{q}&page=1"),
+            "iteration {i}"
+        );
         assert_eq!(v["has_more"], true, "fixture must have >1 land");
-        assert_eq!(v["next_page"], format!("http://h:1/cards/search?{q}&page=2"), "iteration {i}");
+        assert_eq!(
+            v["next_page"],
+            format!("http://h:1/cards/search?{q}&page=2"),
+            "iteration {i}"
+        );
     }
 
     // offset-style paging keeps order too, with the cursor last.
@@ -75,5 +86,8 @@ async fn page_links_preserve_request_param_order() {
         .unwrap();
     let b = res.into_body().collect().await.unwrap().to_bytes();
     let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
-    assert_eq!(v["next_page"], "http://h:1/cards/search?zz=1&q=t%3Aland&aa=2&limit=1&offset=1");
+    assert_eq!(
+        v["next_page"],
+        "http://h:1/cards/search?zz=1&q=t%3Aland&aa=2&limit=1&offset=1"
+    );
 }

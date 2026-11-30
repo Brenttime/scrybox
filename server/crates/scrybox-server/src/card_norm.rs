@@ -23,15 +23,26 @@ fn color_name(c: &str) -> String {
 
 /// `oracleIdForCard` (utils/oracleId.js): top-level `oracle_id`, else the
 /// shared face identity only when every populated face agrees.
-#[expect(clippy::unwrap_in_result, reason = "the only panicking call is INFALLIBLE (guarded pop above)")]
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "the only panicking call is INFALLIBLE (guarded pop above)"
+)]
 pub fn oracle_id_for_card(card: &Value) -> Option<String> {
-    if let Some(o) = card.get("oracle_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(o) = card
+        .get("oracle_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         return Some(o.to_string());
     }
     let mut ids: Vec<String> = Vec::new();
     if let Some(faces) = card.get("card_faces").and_then(Value::as_array) {
         for face in faces {
-            if let Some(o) = face.get("oracle_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+            if let Some(o) = face
+                .get("oracle_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
                 let o = o.to_string();
                 if !ids.contains(&o) {
                     ids.push(o);
@@ -67,7 +78,10 @@ pub fn default_search_eligible(card: &Value) -> Option<i64> {
 
 /// `scryfallUuid` — strip the `mtg-` prefix, keep only real UUIDs.
 pub fn scryfall_uuid(id: Option<&str>) -> Option<String> {
-    let raw = id.unwrap_or("").strip_prefix("mtg-").unwrap_or(id.unwrap_or(""));
+    let raw = id
+        .unwrap_or("")
+        .strip_prefix("mtg-")
+        .unwrap_or(id.unwrap_or(""));
     if raw.len() != 36 {
         return None;
     }
@@ -129,10 +143,7 @@ fn oracle_fields(raw: &Map<String, Value>) -> (Value, Value) {
             None => String::new(),
         },
     };
-    (
-        Value::String(text),
-        faces.map_or(Value::Null, Value::Array),
-    )
+    (Value::String(text), faces.map_or(Value::Null, Value::Array))
 }
 
 fn str_field(raw: &Map<String, Value>, face: &Map<String, Value>, key: &str) -> String {
@@ -181,7 +192,12 @@ fn front_face(raw_m: &Map<String, Value>, raw: &Value) -> Map<String, Value> {
     raw_m
         .get("image_uris")
         .is_none_or(Value::is_null)
-        .then(|| raw_m.get("card_faces").and_then(Value::as_array).filter(|a| !a.is_empty()))
+        .then(|| {
+            raw_m
+                .get("card_faces")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty())
+        })
         .flatten()
         .and_then(|a| a.first())
         .cloned()
@@ -196,7 +212,10 @@ fn normalized_rarity(raw_m: &Map<String, Value>) -> String {
     match raw_m.get("rarity").and_then(Value::as_str) {
         Some(r) if !r.is_empty() => {
             let mut c = r.chars();
-            let first = c.next().map(|ch| ch.to_uppercase().collect::<String>()).unwrap_or_default();
+            let first = c
+                .next()
+                .map(|ch| ch.to_uppercase().collect::<String>())
+                .unwrap_or_default();
             format!("{first}{}", c.as_str())
         }
         _ => "Common".to_string(),
@@ -213,9 +232,15 @@ fn push_identity(
 ) {
     out.insert(
         "id".into(),
-        Value::String(format!("mtg-{}", raw_m.get("id").and_then(Value::as_str).unwrap_or(""))),
+        Value::String(format!(
+            "mtg-{}",
+            raw_m.get("id").and_then(Value::as_str).unwrap_or("")
+        )),
     );
-    out.insert("oracle_id".into(), oracle_id_for_card(raw).map_or(Value::Null, Value::String));
+    out.insert(
+        "oracle_id".into(),
+        oracle_id_for_card(raw).map_or(Value::Null, Value::String),
+    );
     out.insert(
         "scryfall_search_eligible".into(),
         default_search_eligible(raw).map_or(Value::Null, Value::from),
@@ -224,7 +249,11 @@ fn push_identity(
     // row keeps its front-face name), then raw. NOT str_field's raw-first.
     let n = face.get("name").and_then(Value::as_str).unwrap_or("");
     let name = if n.is_empty() {
-        raw_m.get("name").and_then(Value::as_str).unwrap_or("").to_string()
+        raw_m
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
     } else {
         n.to_string()
     };
@@ -235,9 +264,18 @@ fn push_identity(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .collect();
-    out.insert("subtypes".into(), Value::Array(subtypes.into_iter().map(Value::String).collect()));
-    let types: Vec<String> = str_array(raw_m, face, "colors").iter().map(|c| color_name(c)).collect();
-    out.insert("types".into(), Value::Array(types.into_iter().map(Value::String).collect()));
+    out.insert(
+        "subtypes".into(),
+        Value::Array(subtypes.into_iter().map(Value::String).collect()),
+    );
+    let types: Vec<String> = str_array(raw_m, face, "colors")
+        .iter()
+        .map(|c| color_name(c))
+        .collect();
+    out.insert(
+        "types".into(),
+        Value::Array(types.into_iter().map(Value::String).collect()),
+    );
     out.insert("rarity".into(), Value::String(normalized_rarity(raw_m)));
 }
 
@@ -249,16 +287,32 @@ fn push_set_image_and_prices(
 ) {
     out.insert(
         "set_id".into(),
-        Value::String(raw_m.get("set").and_then(Value::as_str).unwrap_or("").to_string()),
+        Value::String(
+            raw_m
+                .get("set")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        ),
     );
     out.insert(
         "set_name".into(),
-        Value::String(raw_m.get("set_name").and_then(Value::as_str).unwrap_or("").to_string()),
+        Value::String(
+            raw_m
+                .get("set_name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        ),
     );
     out.insert(
         "number".into(),
         Value::String(
-            raw_m.get("collector_number").and_then(Value::as_str).unwrap_or("").to_string(),
+            raw_m
+                .get("collector_number")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         ),
     );
     let img_src = raw_m
@@ -269,7 +323,12 @@ fn push_set_image_and_prices(
         .unwrap_or_else(|| Value::Object(Map::new()));
     let image_url = ["normal", "large", "small"]
         .iter()
-        .find_map(|k| img_src.get(*k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+        .find_map(|k| {
+            img_src
+                .get(*k)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or("")
         .to_string();
     out.insert("image_url".into(), Value::String(image_url));
@@ -291,8 +350,14 @@ fn push_set_image_and_prices(
     };
     out.insert("price_trend".into(), price_trend);
     out.insert("price_normal".into(), usd.map_or(Value::Null, Value::from));
-    out.insert("price_holofoil".into(), usd_foil.map_or(Value::Null, Value::from));
-    out.insert("price_etched".into(), usd_etched.map_or(Value::Null, Value::from));
+    out.insert(
+        "price_holofoil".into(),
+        usd_foil.map_or(Value::Null, Value::from),
+    );
+    out.insert(
+        "price_etched".into(),
+        usd_etched.map_or(Value::Null, Value::from),
+    );
     out.insert("cmc".into(), cmc.map_or(Value::Null, Value::from));
 }
 
@@ -304,11 +369,20 @@ fn push_rules_and_market(
     face: &Map<String, Value>,
     lang: Option<&str>,
 ) {
-    let ci: Vec<String> =
-        str_array(raw_m, face, "color_identity").iter().map(|c| color_name(c)).collect();
-    out.insert("color_identity".into(), Value::Array(ci.into_iter().map(Value::String).collect()));
+    let ci: Vec<String> = str_array(raw_m, face, "color_identity")
+        .iter()
+        .map(|c| color_name(c))
+        .collect();
+    out.insert(
+        "color_identity".into(),
+        Value::Array(ci.into_iter().map(Value::String).collect()),
+    );
     let language = to_name(
-        raw_m.get("lang").and_then(Value::as_str).filter(|s| !s.is_empty()).or(lang),
+        raw_m
+            .get("lang")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or(lang),
     );
     out.insert("language".into(), Value::String(language));
     out.insert(
@@ -340,13 +414,21 @@ fn push_rules_and_market(
     let has_prices = raw_m.get("prices").is_some_and(Value::is_object);
     out.insert(
         "price_source".into(),
-        if has_prices { Value::String("scryfall".into()) } else { Value::Null },
+        if has_prices {
+            Value::String("scryfall".into())
+        } else {
+            Value::Null
+        },
     );
     out.insert("price_currency".into(), Value::String("USD".into()));
     if let Some(f) = raw_m.get("finishes").filter(|v| v.is_array()) {
         out.insert("finishes".into(), f.clone());
     }
-    if let Some(r) = raw_m.get("released_at").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+    if let Some(r) = raw_m
+        .get("released_at")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
         out.insert("released_at".into(), Value::String(r.to_string()));
     }
 }
@@ -356,7 +438,9 @@ fn push_rules_and_market(
 /// `released_at`) cacheNormalizedCards ignores. Insertion order of the push
 /// helpers mirrors Node's object literal — JSON key order is a contract.
 pub fn normalize_card(raw: &Value, lang: Option<&str>) -> Value {
-    let Some(raw_m) = raw.as_object() else { return Value::Null };
+    let Some(raw_m) = raw.as_object() else {
+        return Value::Null;
+    };
     let face = front_face(raw_m, raw);
 
     let mut out = Map::new();

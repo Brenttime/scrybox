@@ -13,7 +13,10 @@ use super::authors::load_owned_author;
 use super::error::SyncError;
 use super::mirror::{retire_deck, upsert_tracking_row};
 use super::pull::pull_deck_content;
-use super::sql::{db, exec, opt_string, params_of, query_one, query_rows, report, row_i64, row_str, row_str_of, Row};
+use super::sql::{
+    db, exec, opt_string, params_of, query_one, query_rows, report, row_i64, row_str, row_str_of,
+    Row,
+};
 
 /// Running tallies of one reconciliation pass.
 #[derive(Default)]
@@ -23,7 +26,11 @@ struct Tally {
 }
 
 /// Store the canonical profile fields and clear the author's last error.
-fn refresh_author_profile(st: &AppState, author: &Row, user_info: &MfxUserInfo) -> Result<(), SyncError> {
+fn refresh_author_profile(
+    st: &AppState,
+    author: &Row,
+    user_info: &MfxUserInfo,
+) -> Result<(), SyncError> {
     let conn = db(st)?;
     exec(
         &conn,
@@ -52,12 +59,21 @@ fn is_tracked(st: &AppState, author: &Row, public_id: &str) -> Result<bool, Sync
 /// Brand-new mirror: pull its contents right away rather than waiting for
 /// the fast job to notice the unsynced stamp. A failed pull is recorded on
 /// the tracking row, not propagated.
-async fn initial_pull(st: &AppState, author: &Row, summary: &Value, public_id: &str) -> Result<(), SyncError> {
+async fn initial_pull(
+    st: &AppState,
+    author: &Row,
+    summary: &Value,
+    public_id: &str,
+) -> Result<(), SyncError> {
     let Err(err) = pull_deck_content(st, author, public_id, None).await else {
         return Ok(());
     };
     let name_for_log = js_to_string(summary.get("name").unwrap_or(&Value::Null));
-    tracing::warn!("Moxfield sync: initial content pull for \"{}\" failed: {}", name_for_log, err.message);
+    tracing::warn!(
+        "Moxfield sync: initial content pull for \"{}\" failed: {}",
+        name_for_log,
+        err.message
+    );
     let conn = db(st)?;
     exec(
         &conn,
@@ -74,7 +90,12 @@ async fn initial_pull(st: &AppState, author: &Row, summary: &Value, public_id: &
 
 /// Upsert every remote summary. Returns `false` when the author was removed
 /// mid-sync (the caller answers with the stale report).
-async fn reconcile_summaries(st: &AppState, author: &Row, summaries: &[Value], tally: &mut Tally) -> Result<bool, SyncError> {
+async fn reconcile_summaries(
+    st: &AppState,
+    author: &Row,
+    summaries: &[Value],
+    tally: &mut Tally,
+) -> Result<bool, SyncError> {
     for summary in summaries {
         if !js_truthy(summary.get("publicId")) {
             continue;
@@ -95,7 +116,11 @@ async fn reconcile_summaries(st: &AppState, author: &Row, summaries: &[Value], t
 }
 
 /// Retire tracked decks that vanished on Moxfield; returns how many.
-async fn retire_vanished(st: &AppState, author: &Row, summaries: &[Value]) -> Result<i64, SyncError> {
+async fn retire_vanished(
+    st: &AppState,
+    author: &Row,
+    summaries: &[Value],
+) -> Result<i64, SyncError> {
     let tracked = {
         let conn = db(st)?;
         query_rows(
@@ -107,11 +132,16 @@ async fn retire_vanished(st: &AppState, author: &Row, summaries: &[Value]) -> Re
     };
     // JS Set(summaries.map(s => s.publicId)) compared with ===: only string
     // publicIds can ever equal a TEXT row value.
-    let remote_ids: HashSet<&str> = summaries.iter().filter_map(|s| s.get("publicId").and_then(Value::as_str)).collect();
+    let remote_ids: HashSet<&str> = summaries
+        .iter()
+        .filter_map(|s| s.get("publicId").and_then(Value::as_str))
+        .collect();
     let mut removed = 0i64;
     for row in &tracked {
         let pid = row_str(row, "public_id").unwrap_or_default();
-        if !remote_ids.contains(pid.as_str()) && retire_deck(st, row_i64(author, "id"), &pid).await? {
+        if !remote_ids.contains(pid.as_str())
+            && retire_deck(st, row_i64(author, "id"), &pid).await?
+        {
             removed += 1;
         }
     }
@@ -121,16 +151,26 @@ async fn retire_vanished(st: &AppState, author: &Row, summaries: &[Value]) -> Re
 /// Re-validate the author on Moxfield and reconcile the list of tracked
 /// decks: create mirrors for new decks (and pull their contents right away),
 /// retire deleted ones, refresh the stamp on every tracked row.
-pub async fn sync_decklist(st: &AppState, author_id: Option<i64>, user: Option<i64>) -> Result<Row, SyncError> {
+pub async fn sync_decklist(
+    st: &AppState,
+    author_id: Option<i64>,
+    user: Option<i64>,
+) -> Result<Row, SyncError> {
     let author = load_owned_author(st, author_id, user)?;
 
     // Resolve the canonical username (and pick up profile name changes).
     let api = st.mfx.as_ref();
     let user_name_for_lookup = row_str(&author, "moxfield_user").unwrap_or_default();
-    let user_info = api.get_user(&user_name_for_lookup).await.map_err(SyncError::from_mox)?;
+    let user_info = api
+        .get_user(&user_name_for_lookup)
+        .await
+        .map_err(SyncError::from_mox)?;
     refresh_author_profile(st, &author, &user_info)?;
 
-    let summaries = api.get_author_deck_summaries(&user_info.user_name).await.map_err(SyncError::from_mox)?;
+    let summaries = api
+        .get_author_deck_summaries(&user_info.user_name)
+        .await
+        .map_err(SyncError::from_mox)?;
     let on_moxfield = Value::from(summaries.len() as i64);
     let mut tally = Tally::default();
     if !reconcile_summaries(st, &author, &summaries, &mut tally).await? {

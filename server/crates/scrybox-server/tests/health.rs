@@ -37,16 +37,30 @@ async fn spawn_counting_node(healthy: Arc<AtomicBool>) -> (SocketAddr, Arc<Atomi
             hits.fetch_add(1, Ordering::SeqCst);
             let mut h = axum::http::HeaderMap::new();
             h.insert("x-app-name", "Scrybox".parse().unwrap());
-            h.insert("cross-origin-embedder-policy", "require-corp".parse().unwrap());
+            h.insert(
+                "cross-origin-embedder-policy",
+                "require-corp".parse().unwrap(),
+            );
             if healthy.load(Ordering::SeqCst) {
-                (StatusCode::OK, h, axum::Json(serde_json::json!({ "status": "ok" }))).into_response()
+                (
+                    StatusCode::OK,
+                    h,
+                    axum::Json(serde_json::json!({ "status": "ok" })),
+                )
+                    .into_response()
             } else {
-                (StatusCode::SERVICE_UNAVAILABLE, h, axum::Json(serde_json::json!({ "status": "db_unavailable" })))
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    h,
+                    axum::Json(serde_json::json!({ "status": "db_unavailable" })),
+                )
                     .into_response()
             }
         }
     });
-    let r = Router::new().route("/api/health", health).fallback(any(|| async { StatusCode::NOT_FOUND }));
+    let r = Router::new()
+        .route("/api/health", health)
+        .fallback(any(|| async { StatusCode::NOT_FOUND }));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
@@ -65,10 +79,23 @@ async fn get_health(addr: SocketAddr) -> (StatusCode, String, Option<String>, Op
         .await
         .unwrap();
     let status = res.status();
-    let app_name = res.headers().get("x-app-name").map(|v| v.to_str().unwrap().to_string());
-    let coep = res.headers().get("cross-origin-embedder-policy").map(|v| v.to_str().unwrap().to_string());
-    let bytes = axum::body::to_bytes(axum::body::Body::new(res.into_body()), usize::MAX).await.unwrap();
-    (status, String::from_utf8_lossy(&bytes).to_string(), app_name, coep)
+    let app_name = res
+        .headers()
+        .get("x-app-name")
+        .map(|v| v.to_str().unwrap().to_string());
+    let coep = res
+        .headers()
+        .get("cross-origin-embedder-policy")
+        .map(|v| v.to_str().unwrap().to_string());
+    let bytes = axum::body::to_bytes(axum::body::Body::new(res.into_body()), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        String::from_utf8_lossy(&bytes).to_string(),
+        app_name,
+        coep,
+    )
 }
 
 fn cfg_for(upstream: String) -> Config {
@@ -93,12 +120,19 @@ async fn cached_burst_hits_node_once() {
     let state = AppState::new(cfg);
     // Prober parked (long tick) and long TTL: only the handler's own probes
     // can reach Node, and only after TTL expiry.
-    state.health_cache.set_intervals(Duration::from_secs(3600), Duration::from_secs(3600));
+    state
+        .health_cache
+        .set_intervals(Duration::from_secs(3600), Duration::from_secs(3600));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        axum::serve(
+            l,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
 
     let (status, body, app_name, coep) = get_health(rust).await;
@@ -114,7 +148,11 @@ async fn cached_burst_hits_node_once() {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(b, "{\"status\":\"ok\"}");
     }
-    assert_eq!(hits.load(Ordering::SeqCst), after_first, "cached burst must not re-probe Node");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        after_first,
+        "cached burst must not re-probe Node"
+    );
 }
 
 /// Once the TTL expires the next request re-probes Node and refreshes.
@@ -125,19 +163,29 @@ async fn ttl_expiry_reprobes_node() {
 
     let cfg = cfg_for(format!("http://{node}"));
     let state = AppState::new(cfg);
-    state.health_cache.set_intervals(Duration::from_secs(3600), Duration::from_millis(150));
+    state
+        .health_cache
+        .set_intervals(Duration::from_secs(3600), Duration::from_millis(150));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        axum::serve(
+            l,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
 
     get_health(rust).await;
     let before = hits.load(Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(250)).await;
     get_health(rust).await;
-    assert!(hits.load(Ordering::SeqCst) > before, "expired entry must trigger a fresh probe");
+    assert!(
+        hits.load(Ordering::SeqCst) > before,
+        "expired entry must trigger a fresh probe"
+    );
 }
 
 /// Node turning unhealthy must surface as the 503 live-path body quickly
@@ -149,12 +197,19 @@ async fn node_down_degrades_to_live_503() {
 
     let cfg = cfg_for(format!("http://{node}"));
     let state = AppState::new(cfg);
-    state.health_cache.set_intervals(Duration::from_millis(100), Duration::from_millis(1000));
+    state
+        .health_cache
+        .set_intervals(Duration::from_millis(100), Duration::from_millis(1000));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        axum::serve(
+            l,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
 
     let (s, _, _, _) = get_health(rust).await;
@@ -196,7 +251,12 @@ async fn kill_switch_probes_every_request() {
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        axum::serve(
+            l,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
 
     for _ in 0..5 {
@@ -204,7 +264,10 @@ async fn kill_switch_probes_every_request() {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(b, "{\"status\":\"ok\"}");
     }
-    assert!(hits.load(Ordering::SeqCst) >= 5, "disabled cache must probe Node per request");
+    assert!(
+        hits.load(Ordering::SeqCst) >= 5,
+        "disabled cache must probe Node per request"
+    );
 }
 
 // ---- LANE B unit 7: Node-free standalone (/api/health answered locally) ----
@@ -224,9 +287,16 @@ async fn get_health_full(addr: SocketAddr) -> (StatusCode, String, Vec<(String, 
     let headers = res
         .headers()
         .iter()
-        .map(|(k, v)| (k.as_str().to_lowercase(), v.to_str().unwrap_or_default().to_string()))
+        .map(|(k, v)| {
+            (
+                k.as_str().to_lowercase(),
+                v.to_str().unwrap_or_default().to_string(),
+            )
+        })
         .collect();
-    let bytes = axum::body::to_bytes(axum::body::Body::new(res.into_body()), usize::MAX).await.unwrap();
+    let bytes = axum::body::to_bytes(axum::body::Body::new(res.into_body()), usize::MAX)
+        .await
+        .unwrap();
     (status, String::from_utf8_lossy(&bytes).to_string(), headers)
 }
 
@@ -237,7 +307,10 @@ async fn get_health_full(addr: SocketAddr) -> (StatusCode, String, Vec<(String, 
 async fn standalone_answers_node_handler_shape() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("bindarr.db");
-    rusqlite::Connection::open(&db).unwrap().execute_batch("CREATE TABLE t(x)").unwrap();
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("CREATE TABLE t(x)")
+        .unwrap();
 
     let mut cfg = cfg_for(String::new());
     cfg.db_path = Some(db);
@@ -246,7 +319,12 @@ async fn standalone_answers_node_handler_shape() {
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        axum::serve(
+            l,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
 
     let (s, body, headers) = get_health_full(rust).await;
@@ -254,8 +332,14 @@ async fn standalone_answers_node_handler_shape() {
     assert_eq!(body, "{\"status\":\"ok\"}");
     let h = |k: &str| headers.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     assert_eq!(h("x-app-name").as_deref(), Some("Scrybox"));
-    assert_eq!(h("etag").as_deref(), Some("W/\"f-VaSQ4oDUiZblZNAEkkN+sX+q3Sg\""));
-    assert_eq!(h("content-type").as_deref(), Some("application/json; charset=utf-8"));
+    assert_eq!(
+        h("etag").as_deref(),
+        Some("W/\"f-VaSQ4oDUiZblZNAEkkN+sX+q3Sg\"")
+    );
+    assert_eq!(
+        h("content-type").as_deref(),
+        Some("application/json; charset=utf-8")
+    );
     assert_eq!(h("content-length").as_deref(), Some("15"));
 }
 
@@ -270,11 +354,18 @@ async fn standalone_without_db_is_db_initializing() {
     let rust = l.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        axum::serve(
+            l,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
 
     let (s, body, headers) = get_health_full(rust).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body, "{\"status\":\"db_initializing\"}");
-    assert!(headers.iter().any(|(n, v)| n == "etag" && v.starts_with("W/\"1c-")));
+    assert!(headers
+        .iter()
+        .any(|(n, v)| n == "etag" && v.starts_with("W/\"1c-")));
 }

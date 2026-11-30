@@ -16,24 +16,24 @@ use crate::stats_sql::OWNERSHIP_SQL;
 use crate::stats_sql::RECENT_ADDED_SQL;
 use crate::stats_sql::TOP_VALUABLE_SQL;
 
+use super::iso_utc_ms;
 use super::jsnum::js_fixed_parsed;
 use super::jsnum::js_math_min;
 use super::jsnum::js_math_round;
 use super::jsnum::js_num_opt;
 use super::jsnum::js_parse_json_array;
 use super::jsnum::js_to_num;
+use super::now_ms;
 use super::sql::all_rows;
 use super::sql::shape_price_row;
 use super::DAY_MS;
-use super::iso_utc_ms;
-use super::now_ms;
 
 /// Vintage list from utils/priceHelpers.js isVintageSet (verbatim).
 fn is_vintage_set(id: &str) -> bool {
     const VINTAGE: [&str; 31] = [
-        "lea", "leb", "2ed", "arn", "atq", "3ed", "leg", "drk", "fem", "4bb", "4ed", "ice", "bchr", "chr", "ren",
-        "rin", "hml", "all", "mir", "vis", "5ed", "wth", "tmp", "sth", "exo", "ugl", "usg", "ulg", "6ed", "uds",
-        "mmq",
+        "lea", "leb", "2ed", "arn", "atq", "3ed", "leg", "drk", "fem", "4bb", "4ed", "ice", "bchr",
+        "chr", "ren", "rin", "hml", "all", "mir", "vis", "5ed", "wth", "tmp", "sth", "exo", "ugl",
+        "usg", "ulg", "6ed", "uds", "mmq",
     ];
     VINTAGE.contains(&id.to_lowercase().as_str())
 }
@@ -87,7 +87,11 @@ pub fn fetch_all(pool: &DbPool, user_id: i64) -> Result<QueryRows, String> {
     // `live_max` always keeps a completing build's worth of slots free;
     // this call blocks for a permit BEFORE taking any connection, so it can
     // never contribute to the wait-for graph.
-    debug_assert_eq!(FETCH_ALL_LEGS, crate::db::STATS_BUILD_LEGS, "build-gate sizing constant drifted from the leg count");
+    debug_assert_eq!(
+        FETCH_ALL_LEGS,
+        crate::db::STATS_BUILD_LEGS,
+        "build-gate sizing constant drifted from the leg count"
+    );
     let _build_slot = pool.acquire_build_gate();
     let now = now_ms();
     let cutoff7 = iso_utc_ms(now - 7 * DAY_MS);
@@ -122,20 +126,41 @@ pub fn fetch_all(pool: &DbPool, user_id: i64) -> Result<QueryRows, String> {
             let own = if decks.is_empty() {
                 Vec::new()
             } else {
-                all_rows(&conn, OWNERSHIP_SQL, &[SqlValue::Integer(user_id), SqlValue::Integer(user_id)])?
+                all_rows(
+                    &conn,
+                    OWNERSHIP_SQL,
+                    &[SqlValue::Integer(user_id), SqlValue::Integer(user_id)],
+                )?
             };
             Ok((decks, own))
         });
         (
-            h_agg.join().map_err(|e| format!("aggregate thread panicked: {}", panic_payload(&*e))),
-            h_top.join().map_err(|e| format!("topValuable thread panicked: {}", panic_payload(&*e))),
-            h_recent.join().map_err(|e| format!("recentAdditions thread panicked: {}", panic_payload(&*e))),
-            h_decks.join().map_err(|e| format!("decks thread panicked: {}", panic_payload(&*e))),
+            h_agg
+                .join()
+                .map_err(|e| format!("aggregate thread panicked: {}", panic_payload(&*e))),
+            h_top
+                .join()
+                .map_err(|e| format!("topValuable thread panicked: {}", panic_payload(&*e))),
+            h_recent
+                .join()
+                .map_err(|e| format!("recentAdditions thread panicked: {}", panic_payload(&*e))),
+            h_decks
+                .join()
+                .map_err(|e| format!("decks thread panicked: {}", panic_payload(&*e))),
         )
     });
     let (deck_rows, ownership) = decks_own??;
-    let aggregate = agg??.into_iter().next().ok_or("aggregate query returned no rows")?;
-    Ok(QueryRows { aggregate, top: top??, recent: recent??, deck_rows, ownership })
+    let aggregate = agg??
+        .into_iter()
+        .next()
+        .ok_or("aggregate query returned no rows")?;
+    Ok(QueryRows {
+        aggregate,
+        top: top??,
+        recent: recent??,
+        deck_rows,
+        ownership,
+    })
 }
 
 /// The response assembly from stats.js lines 167-313 over the fetched rows.
@@ -171,19 +196,41 @@ pub(super) fn build_body(pool: &DbPool, user_id: i64) -> Result<Vec<u8>, String>
         value30_now: js_to_num(&get_col("value30_now")),
     };
 
-    let top_valuable: Vec<Value> = q.top.into_iter().map(|r| Value::Object(shape_price_row(r))).collect();
-    let recent_additions: Vec<Value> = q.recent.into_iter().map(|r| Value::Object(shape_price_row(r))).collect();
+    let top_valuable: Vec<Value> = q
+        .top
+        .into_iter()
+        .map(|r| Value::Object(shape_price_row(r)))
+        .collect();
+    let recent_additions: Vec<Value> = q
+        .recent
+        .into_iter()
+        .map(|r| Value::Object(shape_price_row(r)))
+        .collect();
 
     let mut body = Map::new();
-    body.insert("summary".into(), Value::Object(summary_object(&aggregate, &inputs)));
+    body.insert(
+        "summary".into(),
+        Value::Object(summary_object(&aggregate, &inputs)),
+    );
     body.insert("types".into(), types);
     body.insert("colorValues".into(), color_values);
     body.insert("rarities".into(), rarities);
     body.insert("sets".into(), Value::Array(top_sets(sets_arr)?));
     body.insert("topValuable".into(), Value::Array(top_valuable));
     body.insert("recentAdditions".into(), Value::Array(recent_additions));
-    body.insert("setProgress".into(), Value::Array(set_progress(sets_arr).into_iter().map(Value::Object).collect()));
-    body.insert("decks".into(), Value::Object(deck_stats(&q.deck_rows, q.ownership)));
+    body.insert(
+        "setProgress".into(),
+        Value::Array(
+            set_progress(sets_arr)
+                .into_iter()
+                .map(Value::Object)
+                .collect(),
+        ),
+    );
+    body.insert(
+        "decks".into(),
+        Value::Object(deck_stats(&q.deck_rows, q.ownership)),
+    );
 
     serde_json::to_vec(&Value::Object(body)).map_err(|e| format!("serialize: {e}"))
 }
@@ -225,9 +272,18 @@ fn set_progress(sets_arr: &[Value]) -> Vec<Map<String, Value>> {
         let size = js_to_num(&size_v);
         let percent = js_math_min(js_math_round(owned / size * 100.0), 100.0);
         let mut p = Map::new();
-        p.insert("setId".into(), set.get("id").cloned().unwrap_or(Value::Null));
-        p.insert("setName".into(), set.get("name").cloned().unwrap_or(Value::Null));
-        p.insert("ownedUnique".into(), set.get("ownedUnique").cloned().unwrap_or(Value::Null));
+        p.insert(
+            "setId".into(),
+            set.get("id").cloned().unwrap_or(Value::Null),
+        );
+        p.insert(
+            "setName".into(),
+            set.get("name").cloned().unwrap_or(Value::Null),
+        );
+        p.insert(
+            "ownedUnique".into(),
+            set.get("ownedUnique").cloned().unwrap_or(Value::Null),
+        );
         p.insert("totalCards".into(), size_v);
         p.insert("percent".into(), json_num(percent));
         progress.push(p);
@@ -251,7 +307,10 @@ fn set_progress(sets_arr: &[Value]) -> Vec<Map<String, Value>> {
 /// `decks` (count/built/needCards): `checked_out` truthiness mirrors Node's
 /// `!!d.checked_out`, and only non-checked-out decks with a truthy
 /// `missing_copies` entry count toward needCards.
-fn deck_stats(deck_rows: &[Map<String, Value>], ownership_rows: Vec<Map<String, Value>>) -> Map<String, Value> {
+fn deck_stats(
+    deck_rows: &[Map<String, Value>],
+    ownership_rows: Vec<Map<String, Value>>,
+) -> Map<String, Value> {
     let mut ownership: HashMap<i64, f64> = HashMap::new();
     if !deck_rows.is_empty() {
         for r in ownership_rows {
@@ -271,7 +330,10 @@ fn deck_stats(deck_rows: &[Map<String, Value>], ownership_rows: Vec<Map<String, 
             ownership.insert(id as i64, missing);
         }
     }
-    let built = deck_rows.iter().filter(|d| truthy(d.get("checked_out").unwrap_or(&Value::Null))).count();
+    let built = deck_rows
+        .iter()
+        .filter(|d| truthy(d.get("checked_out").unwrap_or(&Value::Null)))
+        .count();
     let need_cards = deck_rows
         .iter()
         .filter(|d| {
@@ -279,7 +341,11 @@ fn deck_stats(deck_rows: &[Map<String, Value>], ownership_rows: Vec<Map<String, 
                 && *ownership
                     .get(&{
                         let n = js_to_num(d.get("id").unwrap_or(&Value::Null));
-                        if n.is_finite() { n as i64 } else { i64::MIN }
+                        if n.is_finite() {
+                            n as i64
+                        } else {
+                            i64::MIN
+                        }
                     })
                     .unwrap_or(&0.0)
                     > 0.0
@@ -314,8 +380,19 @@ fn summary_object(aggregate: &Map<String, Value>, inputs: &SummaryInputs) -> Map
     let gain_abs = inputs.total_value - inputs.total_spent;
     let mut roi = Map::new();
     roi.insert("abs".into(), js_fixed_parsed(gain_abs, 2));
-    roi.insert("pct".into(), if inputs.total_spent > 0.0 { js_fixed_parsed(gain_abs / inputs.total_spent * 100.0, 1) } else { Value::Null });
-    let avg_card_value = if tc > 0.0 { js_fixed_parsed(inputs.total_value / tc, 2) } else { json_num(0.0) };
+    roi.insert(
+        "pct".into(),
+        if inputs.total_spent > 0.0 {
+            js_fixed_parsed(gain_abs / inputs.total_spent * 100.0, 1)
+        } else {
+            Value::Null
+        },
+    );
+    let avg_card_value = if tc > 0.0 {
+        js_fixed_parsed(inputs.total_value / tc, 2)
+    } else {
+        json_num(0.0)
+    };
 
     let dup = {
         let a = js_to_num(&total_cards);
@@ -338,8 +415,14 @@ fn summary_object(aggregate: &Map<String, Value>, inputs: &SummaryInputs) -> Map
     summary.insert("duplicateCopies".into(), dup);
     summary.insert("mintRate".into(), mint_rate);
     summary.insert("vintageRatio".into(), vintage_ratio);
-    summary.insert("change7d".into(), change_object(inputs.value7_ago, inputs.value7_now));
-    summary.insert("change30d".into(), change_object(inputs.value30_ago, inputs.value30_now));
+    summary.insert(
+        "change7d".into(),
+        change_object(inputs.value7_ago, inputs.value7_now),
+    );
+    summary.insert(
+        "change30d".into(),
+        change_object(inputs.value30_ago, inputs.value30_now),
+    );
     for k in ["change1y", "change5y"] {
         summary.insert(k.into(), unavailable_change());
     }
@@ -352,7 +435,10 @@ fn change_object(ago: f64, now_v: f64) -> Value {
         let mut c = Map::new();
         c.insert("available".into(), Value::Bool(true));
         c.insert("abs".into(), js_fixed_parsed(now_v - ago, 2));
-        c.insert("pct".into(), js_fixed_parsed((now_v - ago) / ago * 100.0, 1));
+        c.insert(
+            "pct".into(),
+            js_fixed_parsed((now_v - ago) / ago * 100.0, 1),
+        );
         Value::Object(c)
     } else {
         unavailable_change()
@@ -377,9 +463,16 @@ fn top_sets(sets_arr: &[Value]) -> Result<Vec<Value>, String> {
     for set in sets_arr {
         let mut s = Map::new();
         s.insert("id".into(), set.get("id").cloned().unwrap_or(Value::Null));
-        s.insert("name".into(), set.get("name").cloned().unwrap_or(Value::Null));
-        s.insert("count".into(), set.get("count").cloned().unwrap_or(Value::Null));
-        let raw = js_num_opt(set.get("value").unwrap_or(&Value::Null)).ok_or("set.value is not numeric")?;
+        s.insert(
+            "name".into(),
+            set.get("name").cloned().unwrap_or(Value::Null),
+        );
+        s.insert(
+            "count".into(),
+            set.get("count").cloned().unwrap_or(Value::Null),
+        );
+        let raw = js_num_opt(set.get("value").unwrap_or(&Value::Null))
+            .ok_or("set.value is not numeric")?;
         s.insert("value".into(), js_fixed_parsed(raw, 2));
         top_sets.push(s);
     }
@@ -396,7 +489,7 @@ fn top_sets(sets_arr: &[Value]) -> Result<Vec<Value>, String> {
 mod query_tests {
     use super::*;
 
-        #[test]
+    #[test]
     fn vintage_list_membership() {
         assert!(is_vintage_set("LEA"));
         assert!(is_vintage_set("2ed"));
@@ -456,8 +549,10 @@ mod starvation_tests {
              INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
         )
         .unwrap();
-        conn.execute_batch(include_str!("../../tests/schema_fixture.sql")).unwrap();
-        conn.execute_batch(include_str!("../../tests/stats_seed.sql")).unwrap();
+        conn.execute_batch(include_str!("../../tests/schema_fixture.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../../tests/stats_seed.sql"))
+            .unwrap();
         conn.execute_batch(
             "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
              INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);
@@ -490,13 +585,29 @@ mod starvation_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = seed_starve_db(dir.path());
         let pool = std::sync::Arc::new(
-            DbPool::open_with(&path, PoolConfig { max: 4, cache_kb: 2048, mmap_kb: 0, live_max: 8 }).unwrap(),
+            DbPool::open_with(
+                &path,
+                PoolConfig {
+                    max: 4,
+                    cache_kb: 2048,
+                    mmap_kb: 0,
+                    live_max: 8,
+                },
+            )
+            .unwrap(),
         );
-        assert_eq!(pool.build_gate_capacity(), 1, "gate must serialise at this cap");
+        assert_eq!(
+            pool.build_gate_capacity(),
+            1,
+            "gate must serialise at this cap"
+        );
 
         let holding: std::sync::Arc<std::sync::Mutex<usize>> = std::sync::Arc::default();
         let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (h_hold, h_rel) = (std::sync::Arc::clone(&holding), std::sync::Arc::clone(&released));
+        let (h_hold, h_rel) = (
+            std::sync::Arc::clone(&holding),
+            std::sync::Arc::clone(&released),
+        );
         pool.set_after_checkout_hook(Some(std::sync::Arc::new(move || {
             *h_hold.lock().unwrap() += 1;
             while !h_rel.load(std::sync::atomic::Ordering::SeqCst) {
@@ -528,9 +639,9 @@ mod starvation_tests {
 
         let mut done = 0;
         while done < 2 {
-            let (who, res) = rx
-                .recv_timeout(std::time::Duration::from_secs(20))
-                .expect("a fetch_all never completed: concurrent multi-conn builds starved at the live cap");
+            let (who, res) = rx.recv_timeout(std::time::Duration::from_secs(20)).expect(
+                "a fetch_all never completed: concurrent multi-conn builds starved at the live cap",
+            );
             assert!(res.is_ok(), "fetch_all(user {who}) failed: {:?}", res.err());
             done += 1;
             if done == 2 {
@@ -547,7 +658,10 @@ mod starvation_tests {
         assert!(pool.build_gate_held() <= 1, "gate held beyond capacity");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while pool.live_count() > 0 {
-            assert!(std::time::Instant::now() < deadline, "build connections never returned");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "build connections never returned"
+            );
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }

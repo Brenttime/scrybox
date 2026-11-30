@@ -21,15 +21,24 @@ pub enum ErrKind {
 
 impl SyncError {
     pub(super) fn plain(message: impl Into<String>) -> Self {
-        Self { message: message.into(), kind: ErrKind::Plain }
+        Self {
+            message: message.into(),
+            kind: ErrKind::Plain,
+        }
     }
 
     pub(super) fn conflict(message: impl Into<String>) -> Self {
-        Self { message: message.into(), kind: ErrKind::Conflict }
+        Self {
+            message: message.into(),
+            kind: ErrKind::Conflict,
+        }
     }
 
     pub(super) fn from_mox(e: MoxfieldError) -> Self {
-        Self { message: e.message, kind: ErrKind::Mox(e.status) }
+        Self {
+            message: e.message,
+            kind: ErrKind::Mox(e.status),
+        }
     }
 
     /// A transaction BEGIN/COMMIT failure, rendered with `Debug` exactly as

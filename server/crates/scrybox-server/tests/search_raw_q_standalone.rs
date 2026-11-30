@@ -119,13 +119,20 @@ async fn harness() -> H {
         sidecar_url: None,
     };
     let mut st = AppState::new(cfg);
-    st.scry = Arc::new(scrybox_server::scryfall::Scry::new(scrybox_server::scryfall::ScryEnv {
-        local: false,
-        local_url: base.clone(),
-        base_url: base,
-        gap_scale: 0.0,
-    }));
-    H { router: app(st), db, hits, _dir: dir }
+    st.scry = Arc::new(scrybox_server::scryfall::Scry::new(
+        scrybox_server::scryfall::ScryEnv {
+            local: false,
+            local_url: base.clone(),
+            base_url: base,
+            gap_scale: 0.0,
+        },
+    ));
+    H {
+        router: app(st),
+        db,
+        hits,
+        _dir: dir,
+    }
 }
 
 async fn get_search(r: &Router, qs: &str) -> (StatusCode, axum::http::HeaderMap, Value) {
@@ -133,7 +140,10 @@ async fn get_search(r: &Router, qs: &str) -> (StatusCode, axum::http::HeaderMap,
         Request::builder()
             .uri(format!("/api/search?{qs}"))
             .header("authorization", "Bearer sess-1")
-            .extension(ConnectInfo(SocketAddr::new(fixture("127.0.0.9".parse::<IpAddr>()), 5555)))
+            .extension(ConnectInfo(SocketAddr::new(
+                fixture("127.0.0.9".parse::<IpAddr>()),
+                5555,
+            )))
             .body(Body::empty()),
     );
     let res = fixture(r.clone().oneshot(req).await);
@@ -160,9 +170,17 @@ async fn standalone_raw_q_internet_search_is_native() {
     assert_eq!(hd["x-total-count"], "2");
     assert_eq!(hd["x-source"], "scryfall");
     // Verbatim (parser-rejected subset) upstream query, English unscoped.
-    assert_eq!(shared(&h.hits)[0], "!\"lightning bolt\" unique:prints", "toScryfall(ast): Node lowercases name leaves");
+    assert_eq!(
+        shared(&h.hits)[0],
+        "!\"lightning bolt\" unique:prints",
+        "toScryfall(ast): Node lowercases name leaves"
+    );
     // cacheCards wrote the printings.
-    let n: i64 = fixture(fixture(Connection::open(&h.db)).query_row("SELECT COUNT(*) FROM card_cache WHERE name='Lightning Bolt'", [], |r| r.get(0)));
+    let n: i64 = fixture(fixture(Connection::open(&h.db)).query_row(
+        "SELECT COUNT(*) FROM card_cache WHERE name='Lightning Bolt'",
+        [],
+        |r| r.get(0),
+    ));
     assert_eq!(n, 2);
 }
 
@@ -172,9 +190,16 @@ async fn standalone_raw_q_error_arms() {
     let (st, _, v) = get_search(&h.router, "q=zzznomatch&scope=internet").await;
     assert_eq!((st, v), (StatusCode::OK, json!([])));
     let (st, _, v) = get_search(&h.router, "q=badsyntax(&scope=database").await;
-    assert_eq!((st, v), (StatusCode::BAD_REQUEST, json!({"error":"INVALID_QUERY"})));
+    assert_eq!(
+        (st, v),
+        (StatusCode::BAD_REQUEST, json!({"error":"INVALID_QUERY"}))
+    );
     // Non-English: (q) scoping + lang:code + include_multilingual.
     let (st, _, _) = get_search(&h.router, "q=bolt&lang=ja").await;
     assert_eq!(st, StatusCode::OK);
-    assert!(shared(&h.hits).iter().any(|q| q == "(bolt) lang:ja"), "{:?}", shared(&h.hits));
+    assert!(
+        shared(&h.hits).iter().any(|q| q == "(bolt) lang:ja"),
+        "{:?}",
+        shared(&h.hits)
+    );
 }

@@ -32,12 +32,18 @@ pub(in crate::search) fn respond_entry(
     if etag_matches(inm, &entry.etag) {
         let b = Response::builder().status(StatusCode::NOT_MODIFIED);
         // INFALLIBLE: every header above is inserted from validated/static values, so the builder chain is in Ok state when body() is called
-        return headers.append(b).body(Body::empty()).expect("response builder in Ok state");
+        return headers
+            .append(b)
+            .body(Body::empty())
+            .expect("response builder in Ok state");
     }
 
     let use_gzip = wants_encoding(ae, "gzip", entry.raw.len());
-    let (body, encoding) =
-        if use_gzip { (entry.gz.clone(), Some("gzip")) } else { (entry.raw.clone(), None) };
+    let (body, encoding) = if use_gzip {
+        (entry.gz.clone(), Some("gzip"))
+    } else {
+        (entry.raw.clone(), None)
+    };
 
     let mut b = Response::builder().status(StatusCode::OK).header(
         header::CONTENT_TYPE,
@@ -49,7 +55,10 @@ pub(in crate::search) fn respond_entry(
             .header(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     }
     // INFALLIBLE: every header above is inserted from validated/static values, so the builder chain is in Ok state when body() is called
-    headers.append(b).body(Body::from(body)).expect("response builder in Ok state")
+    headers
+        .append(b)
+        .body(Body::from(body))
+        .expect("response builder in Ok state")
 }
 
 /// The per-entry header tail shared by the 200 and 304 answers (Express
@@ -83,7 +92,10 @@ impl EntryHeaders {
             etag,
             source: if entry.x_source { src } else { None },
             total: entry.total.map(HeaderValue::from),
-            catalog: entry.catalog.as_ref().map_or_else(Vec::new, |c| catalog_headers(c, cat_status)),
+            catalog: entry
+                .catalog
+                .as_ref()
+                .map_or_else(Vec::new, |c| catalog_headers(c, cat_status)),
             expose: expose_list(entry),
         }
     }
@@ -100,7 +112,10 @@ impl EntryHeaders {
             b = b.header(k, v);
         }
         if let Some(expose) = self.expose {
-            b = b.header("access-control-expose-headers", HeaderValue::from_static(expose));
+            b = b.header(
+                "access-control-expose-headers",
+                HeaderValue::from_static(expose),
+            );
         }
         b
     }
@@ -108,19 +123,36 @@ impl EntryHeaders {
 
 /// The q-leg header set (route lines 142–165): X-Total-Count when
 /// requested, complete/upstream/cache/snapshot.
-fn catalog_headers(c: &CatalogMeta, cat_status: &'static str) -> Vec<(header::HeaderName, HeaderValue)> {
+fn catalog_headers(
+    c: &CatalogMeta,
+    cat_status: &'static str,
+) -> Vec<(header::HeaderName, HeaderValue)> {
     let mut v: Vec<(header::HeaderName, HeaderValue)> = Vec::with_capacity(5);
-    if let Some(h) = c.total.as_deref().and_then(|t| HeaderValue::from_str(t).ok()) {
+    if let Some(h) = c
+        .total
+        .as_deref()
+        .and_then(|t| HeaderValue::from_str(t).ok())
+    {
         v.push((header::HeaderName::from_static("x-total-count"), h));
     }
     v.push((
         header::HeaderName::from_static("x-catalog-complete"),
         HeaderValue::from_static(if c.complete { "1" } else { "0" }),
     ));
-    if let Some(h) = c.upstream_total.as_deref().and_then(|u| HeaderValue::from_str(u).ok()) {
-        v.push((header::HeaderName::from_static("x-catalog-upstream-total"), h));
+    if let Some(h) = c
+        .upstream_total
+        .as_deref()
+        .and_then(|u| HeaderValue::from_str(u).ok())
+    {
+        v.push((
+            header::HeaderName::from_static("x-catalog-upstream-total"),
+            h,
+        ));
     }
-    v.push((header::HeaderName::from_static("x-catalog-cache"), HeaderValue::from_static(cat_status)));
+    v.push((
+        header::HeaderName::from_static("x-catalog-cache"),
+        HeaderValue::from_static(cat_status),
+    ));
     if let Ok(h) = HeaderValue::from_str(&c.snapshot) {
         v.push((header::HeaderName::from_static("x-catalog-snapshot"), h));
     }

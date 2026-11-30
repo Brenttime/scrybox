@@ -28,8 +28,8 @@ use crate::auth::{authenticate, bearer_token};
 use crate::cards_tags::json_response;
 use crate::collection_writes::node_exact;
 use crate::cvscan;
-use crate::AppState;
 use crate::poison::LockExt;
+use crate::AppState;
 
 const HF: &str = "https://huggingface.co";
 
@@ -159,7 +159,9 @@ impl Drop for JobGuard {
 }
 
 /// Spawn a job future with the M1 guard held for its whole lifetime.
-fn spawn_guarded<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) -> tokio::task::JoinHandle<()> {
+fn spawn_guarded<F: std::future::Future<Output = ()> + Send + 'static>(
+    fut: F,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let _guard = JobGuard;
         fut.await;
@@ -174,7 +176,10 @@ fn with_current<F: FnOnce(&mut DlJob)>(f: F) {
 
 /// modelAssets `state()`.
 pub fn state() -> Value {
-    CURRENT.guard().as_ref().map_or(Value::Null, DlJob::to_value)
+    CURRENT
+        .guard()
+        .as_ref()
+        .map_or(Value::Null, DlJob::to_value)
 }
 
 /// modelAssets `lastResult()`.
@@ -232,11 +237,19 @@ pub fn status(st_model: Option<&PathBuf>) -> Value {
     m.insert("license".into(), license());
     m.insert(
         "models".into(),
-        MODELS.iter().map(|a| asset_value(dir.as_deref(), a, AssetList::Model)).collect::<Vec<_>>().into(),
+        MODELS
+            .iter()
+            .map(|a| asset_value(dir.as_deref(), a, AssetList::Model))
+            .collect::<Vec<_>>()
+            .into(),
     );
     m.insert(
         "catalogs".into(),
-        CATALOGS.iter().map(|a| asset_value(dir.as_deref(), a, AssetList::Catalog)).collect::<Vec<_>>().into(),
+        CATALOGS
+            .iter()
+            .map(|a| asset_value(dir.as_deref(), a, AssetList::Catalog))
+            .collect::<Vec<_>>()
+            .into(),
     );
     m.insert("progress".into(), state());
     m.insert("last".into(), last_result());
@@ -308,7 +321,10 @@ async fn run_download_job(wanted: Vec<&'static Asset>, dir: Option<PathBuf>, wha
         Ok(()) => {
             with_current(|j| {
                 j.phase = "done".into();
-                j.message = format!("{fetched} file(s) downloaded, {} already present", wanted_n - fetched);
+                j.message = format!(
+                    "{fetched} file(s) downloaded, {} already present",
+                    wanted_n - fetched
+                );
             });
             // A newly installed catalog or model has to be picked up
             // without a restart.
@@ -327,14 +343,21 @@ async fn run_download_job(wanted: Vec<&'static Asset>, dir: Option<PathBuf>, wha
 
 /// Move the finished job from `CURRENT` into `LAST` (with `finishedAt`).
 fn finish_job() {
-    let snap = CURRENT.guard().as_ref().map_or(Value::Null, finished_job_value);
+    let snap = CURRENT
+        .guard()
+        .as_ref()
+        .map_or(Value::Null, finished_job_value);
     *LAST.guard() = Some(snap);
     *CURRENT.guard() = None;
 }
 
 /// fetchAsset: stream to `.tmp`, assert exact size, rename. 'present' short
 /// circuits. On any failure the tmp file is removed.
-async fn fetch_asset(dir: &Path, a: &'static Asset, on_progress: impl FnMut(u64)) -> Result<&'static str, String> {
+async fn fetch_asset(
+    dir: &Path,
+    a: &'static Asset,
+    on_progress: impl FnMut(u64),
+) -> Result<&'static str, String> {
     let dest = dir.join(a.name);
     if std::fs::metadata(&dest).is_ok_and(|m| m.len() == a.bytes) {
         return Ok("present");
@@ -355,7 +378,11 @@ async fn fetch_asset(dir: &Path, a: &'static Asset, on_progress: impl FnMut(u64)
                 let res = dl_client()?.request(req).await.map_err(|e| e.to_string())?;
                 let status = res.status();
                 if status.is_redirection() {
-                    if let Some(loc) = res.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) {
+                    if let Some(loc) = res
+                        .headers()
+                        .get(header::LOCATION)
+                        .and_then(|v| v.to_str().ok())
+                    {
                         url = crate::catalog_build::join_uri(&url, loc);
                         continue;
                     }
@@ -420,7 +447,9 @@ type DlClient = hyper_util::client::legacy::Client<
 fn dl_client() -> Result<&'static DlClient, String> {
     use std::sync::OnceLock;
     static C: OnceLock<Result<DlClient, String>> = OnceLock::new();
-    C.get_or_init(build_dl_client).as_ref().map_err(Clone::clone)
+    C.get_or_init(build_dl_client)
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 /// Build the HTTPS client used for admin downloads. Loading native roots
@@ -436,9 +465,11 @@ fn build_dl_client() -> Result<DlClient, String> {
         .https_or_http()
         .enable_http1()
         .build();
-    Ok(hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-        .pool_max_idle_per_host(2)
-        .build(https))
+    Ok(
+        hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+            .pool_max_idle_per_host(2)
+            .build(https),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -453,7 +484,9 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
 
 /// GET /api/admin/models + POST /api/admin/models/download.
 pub async fn handle_models(State(st): State<AppState>, mut req: Request) -> Response {
-    if !(st.db.is_some() && (st.cfg.rust_routes.contains("*") || st.cfg.rust_routes.contains("catalog_build"))) {
+    if !(st.db.is_some()
+        && (st.cfg.rust_routes.contains("*") || st.cfg.rust_routes.contains("catalog_build")))
+    {
         return crate::proxy(State(st), req).await;
     }
     let path = req.uri().path().to_string();
@@ -492,7 +525,10 @@ pub async fn handle_models(State(st): State<AppState>, mut req: Request) -> Resp
         );
     }
     if user.role.as_deref() != Some("admin") {
-        return json_error(StatusCode::FORBIDDEN, "Access denied. Administrator privileges required.");
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "Access denied. Administrator privileges required.",
+        );
     }
 
     // express serves HEAD through router.get (Node-zero only; hybrid keeps
@@ -503,16 +539,27 @@ pub async fn handle_models(State(st): State<AppState>, mut req: Request) -> Resp
         req.method().clone()
     };
     match (method, path.as_str()) {
-        (axum::http::Method::GET, "/api/admin/models") => json_response(StatusCode::OK, &status(st.model_dir.as_ref())),
+        (axum::http::Method::GET, "/api/admin/models") => {
+            json_response(StatusCode::OK, &status(st.model_dir.as_ref()))
+        }
         // TOTORO nightly: scan-index refresh status + manual pass.
         (axum::http::Method::GET, "/api/admin/models/scan-index") => {
             json_response(StatusCode::OK, &crate::scan_engine::nightly::status_json())
         }
         (axum::http::Method::POST, "/api/admin/models/scan-index/refresh") => {
-            let force = body_val.get("force").and_then(Value::as_bool).unwrap_or(false);
-            scan_index_refresh(if force { ForceRescan::Yes } else { ForceRescan::No })
+            let force = body_val
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            scan_index_refresh(if force {
+                ForceRescan::Yes
+            } else {
+                ForceRescan::No
+            })
         }
-        (axum::http::Method::POST, "/api/admin/models/download") => start_download_response(&st, &body_val),
+        (axum::http::Method::POST, "/api/admin/models/download") => {
+            start_download_response(&st, &body_val)
+        }
         _ => {
             // Node-zero: auth + requireAdmin ran above; no admin route
             // matches → finalhandler 404.
@@ -563,7 +610,10 @@ async fn read_json_body(st: &AppState, req: Request) -> BodyRead {
         }
         // Node-zero: a chunked stream past the cap is body-parser's
         // 413 for JSON; non-JSON skips the parser (empty body).
-        Err(_) if st.cfg.node_upstream.is_empty() && crate::collection_writes::is_json_ct(&parts.headers) => {
+        Err(_)
+            if st.cfg.node_upstream.is_empty()
+                && crate::collection_writes::is_json_ct(&parts.headers) =>
+        {
             return BodyRead::Respond(crate::collection_writes::too_large());
         }
         Err(_) if st.cfg.node_upstream.is_empty() => {
@@ -579,7 +629,9 @@ async fn read_json_body(st: &AppState, req: Request) -> BodyRead {
     match crate::cardscan::parse_outer_json(&parts.headers, &bytes) {
         Ok(v) => BodyRead::Proceed(Request::from_parts(parts, Body::from(bytes.to_vec())), v),
         // Node-zero: normalJson SyntaxError → global handler 500.
-        Err(()) if st.cfg.node_upstream.is_empty() => BodyRead::Respond(crate::collection_writes::internal_error()),
+        Err(()) if st.cfg.node_upstream.is_empty() => {
+            BodyRead::Respond(crate::collection_writes::internal_error())
+        }
         Err(()) => {
             let fwd = Request::from_parts(parts, Body::from(bytes.to_vec()));
             BodyRead::Respond(crate::proxy(State(st.clone()), fwd).await)
@@ -616,15 +668,19 @@ fn scan_index_refresh(force: ForceRescan) -> Response {
             }
         }
     });
-    json_response(StatusCode::ACCEPTED, &crate::scan_engine::nightly::status_json())
+    json_response(
+        StatusCode::ACCEPTED,
+        &crate::scan_engine::nightly::status_json(),
+    )
 }
 
 /// POST /api/admin/models/download: 200 with the fresh progress snapshot,
 /// or the 409 `{error, progress}` twin when the job could not start.
 fn start_download_response(st: &AppState, body_val: &Value) -> Response {
-    let what = body_val
-        .get("what")
-        .map_or_else(|| "models".to_string(), |v| crate::catalog_build::js_to_string_pub(Some(v)));
+    let what = body_val.get("what").map_or_else(
+        || "models".to_string(),
+        |v| crate::catalog_build::js_to_string_pub(Some(v)),
+    );
     let mut m = Map::new();
     match start(&what, st.model_dir.clone()) {
         Ok(progress) => {

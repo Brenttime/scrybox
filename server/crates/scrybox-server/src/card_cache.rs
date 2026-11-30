@@ -143,7 +143,10 @@ fn bind_num(card: &Map<String, Value>, key: &str) -> rusqlite::types::Value {
 fn bind_row(c: &Map<String, Value>) -> Vec<rusqlite::types::Value> {
     let mut row = Vec::with_capacity(COLUMNS.len());
     row.push(rusqlite::types::Value::Text(
-        c.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        c.get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
     ));
     row.push(bind_opt_text(c, "oracle_id"));
     row.push(bind_num(c, "scryfall_search_eligible"));
@@ -192,7 +195,10 @@ const CHUNK: usize = 50;
 /// list does not name (and durable identity columns) are preserved by the
 /// ON CONFLICT clause, and a price-less source cannot stamp $0 over a real
 /// quote.
-pub fn cache_normalized_cards(conn: &Connection, cards: &[Map<String, Value>]) -> rusqlite::Result<()> {
+pub fn cache_normalized_cards(
+    conn: &Connection,
+    cards: &[Map<String, Value>],
+) -> rusqlite::Result<()> {
     let rows: Vec<PreparedCard> = cards.iter().filter_map(prepare_card).collect();
     cache_prepared_cards(conn, &rows)
 }
@@ -215,7 +221,10 @@ pub fn prepare_card(c: &Map<String, Value>) -> Option<PreparedCard> {
     if id.is_empty() {
         return None;
     }
-    Some(PreparedCard { id: id.to_string(), params: bind_row(c) })
+    Some(PreparedCard {
+        id: id.to_string(),
+        params: bind_row(c),
+    })
 }
 
 /// `cacheNormalizedCards` on already-bound rows — the shared writer behind
@@ -275,20 +284,23 @@ pub fn record_price(conn: &Connection, card_id: &str, price: f64) -> rusqlite::R
         ) {
             // INFALLIBLE-equivalent pinned parity: Node compares with `===`,
             // so strict float equality is the required semantics here.
-            #[expect(clippy::float_cmp, reason = "mirrors Node's `===` movement gate; NaN/strict semantics must not drift")]
+            #[expect(
+                clippy::float_cmp,
+                reason = "mirrors Node's `===` movement gate; NaN/strict semantics must not drift"
+            )]
             if prev == price {
                 return Ok(false);
             }
         }
     }
     // recorded_at is the PK: equal-second inserts must still be distinct.
-    let mut recorded_at = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+    let mut recorded_at = chrono::Utc::now()
+        .format("%Y-%m-%d %H:%M:%S%.3f")
+        .to_string();
     if let Some(at) = &latest {
         if at.as_str() >= recorded_at.as_str() {
             // Parse "YYYY-MM-DD HH:MM:SS.mmm" and step past the latest row.
-            if let Ok(naive) =
-                chrono::NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S%.3f")
-            {
+            if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(at, "%Y-%m-%d %H:%M:%S%.3f") {
                 recorded_at = (naive + chrono::Duration::milliseconds(1))
                     .format("%Y-%m-%d %H:%M:%S%.3f")
                     .to_string();
@@ -373,9 +385,7 @@ pub fn parse_sqlite_utc(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 /// until the user's interval elapses.
 pub fn mark_prices_swept(conn: &Connection, game: &str) -> rusqlite::Result<()> {
     conn.execute(
-        &format!(
-            "UPDATE app_settings SET {game}_prices_swept_at = CURRENT_TIMESTAMP WHERE id = 1"
-        ),
+        &format!("UPDATE app_settings SET {game}_prices_swept_at = CURRENT_TIMESTAMP WHERE id = 1"),
         [],
     )?;
     Ok(())
@@ -385,7 +395,12 @@ pub fn mark_prices_swept(conn: &Connection, game: &str) -> rusqlite::Result<()> 
 // priceEstimates.js
 // ---------------------------------------------------------------------------
 
-const FINISH_FIELDS: [&str; 4] = ["price_normal", "price_holofoil", "price_etched", "price_trend"];
+const FINISH_FIELDS: [&str; 4] = [
+    "price_normal",
+    "price_holofoil",
+    "price_etched",
+    "price_trend",
+];
 
 fn js_truthy(v: Option<&Value>) -> bool {
     match v {
@@ -444,7 +459,11 @@ fn plan_estimates(rows: &[Map<String, Value>]) -> Vec<EstUpdate> {
     let mut floor_by_key: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
     for r in rows {
         let Some(p) = real_floor(r) else { continue };
-        let key = r.get("card_key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let key = r
+            .get("card_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         match floor_by_key.get(&key) {
             None => {
                 floor_by_key.insert(key, p);
@@ -464,19 +483,35 @@ fn plan_estimates(rows: &[Map<String, Value>]) -> Vec<EstUpdate> {
             Some(s) => s.to_string(),
             None => continue,
         };
-        let key = r.get("card_key").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let key = r
+            .get("card_key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         match floor_by_key.get(&key) {
             Some(&floor) => {
                 // INFALLIBLE-equivalent pinned parity: Node compares with `!==`.
-                #[expect(clippy::float_cmp, reason = "mirrors Node's `!==` against the floor; strict float semantics are pinned")]
-                if !js_truthy(r.get("price_estimated")) || js_number(r.get("price_trend")) != floor {
-                    updates.push(EstUpdate { id, price_trend: floor, price_estimated: 1 });
+                #[expect(
+                    clippy::float_cmp,
+                    reason = "mirrors Node's `!==` against the floor; strict float semantics are pinned"
+                )]
+                if !js_truthy(r.get("price_estimated")) || js_number(r.get("price_trend")) != floor
+                {
+                    updates.push(EstUpdate {
+                        id,
+                        price_trend: floor,
+                        price_estimated: 1,
+                    });
                 }
             }
             // The printing the estimate came from is gone or lost its quote.
             None => {
                 if js_truthy(r.get("price_estimated")) {
-                    updates.push(EstUpdate { id, price_trend: 0.0, price_estimated: 0 });
+                    updates.push(EstUpdate {
+                        id,
+                        price_trend: 0.0,
+                        price_estimated: 0,
+                    });
                 }
             }
         }
@@ -595,10 +630,9 @@ pub fn refresh_estimates_for_ids(conn: &Connection, ids: &[String]) -> rusqlite:
             key_expr = card_key_sql("cc"),
             placeholders = chunk.iter().map(|_| "?").collect::<Vec<_>>().join(",")
         ))?;
-        let rows = stmt.query_map(
-            rusqlite::params_from_iter(chunk.iter()),
-            |row| row.get::<_, String>(0),
-        )?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |row| {
+            row.get::<_, String>(0)
+        })?;
         for r in rows {
             keys.push(r?);
         }

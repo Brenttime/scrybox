@@ -22,8 +22,11 @@ use scrybox_server::{
         refresh_all_estimates, should_sweep_prices,
     },
     card_norm::{default_search_eligible, normalize_card, oracle_id_for_card, scryfall_uuid},
+    scry_jobs::{
+        boot_price_catchup, fetch_and_cache_sets, refresh_price_estimates, sweep_rows,
+        update_collection_prices, update_collection_prices_chunked,
+    },
     scryfall::{wait_for, PacingSnapshot, ScryOpts},
-    scry_jobs::{boot_price_catchup, fetch_and_cache_sets, refresh_price_estimates, sweep_rows, update_collection_prices, update_collection_prices_chunked},
 };
 
 fn seeded_db(dir: &std::path::Path, name: &str) -> Connection {
@@ -35,7 +38,8 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> Connection {
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(include_str!("scry_schema.sql")).unwrap();
     conn
 }
@@ -50,15 +54,65 @@ const UUID2: &str = "00000000-0000-4000-8000-000000000002";
 #[test]
 fn limiter_wait_math() {
     // No history: no wait.
-    assert_eq!(wait_for(&PacingSnapshot { now: 1000, last_all: 0, last_endpoint: 0, cooldown_until: 0, gap_ms: 500, floor_ms: 100 }), 0);
+    assert_eq!(
+        wait_for(&PacingSnapshot {
+            now: 1000,
+            last_all: 0,
+            last_endpoint: 0,
+            cooldown_until: 0,
+            gap_ms: 500,
+            floor_ms: 100
+        }),
+        0
+    );
     // Endpoint gap dominates: last search 200 ms ago, 500 ms gap.
-    assert_eq!(wait_for(&PacingSnapshot { now: 1000, last_all: 900, last_endpoint: 800, cooldown_until: 0, gap_ms: 500, floor_ms: 100 }), 300);
+    assert_eq!(
+        wait_for(&PacingSnapshot {
+            now: 1000,
+            last_all: 900,
+            last_endpoint: 800,
+            cooldown_until: 0,
+            gap_ms: 500,
+            floor_ms: 100
+        }),
+        300
+    );
     // Global floor: another endpoint just fired 20 ms ago (100 ms floor).
-    assert_eq!(wait_for(&PacingSnapshot { now: 1000, last_all: 980, last_endpoint: 500, cooldown_until: 0, gap_ms: 500, floor_ms: 100 }), 80);
+    assert_eq!(
+        wait_for(&PacingSnapshot {
+            now: 1000,
+            last_all: 980,
+            last_endpoint: 500,
+            cooldown_until: 0,
+            gap_ms: 500,
+            floor_ms: 100
+        }),
+        80
+    );
     // Cooldown wins over everything.
-    assert_eq!(wait_for(&PacingSnapshot { now: 1000, last_all: 999, last_endpoint: 999, cooldown_until: 3000, gap_ms: 500, floor_ms: 100 }), 2000);
+    assert_eq!(
+        wait_for(&PacingSnapshot {
+            now: 1000,
+            last_all: 999,
+            last_endpoint: 999,
+            cooldown_until: 3000,
+            gap_ms: 500,
+            floor_ms: 100
+        }),
+        2000
+    );
     // All constraints already satisfied → never negative.
-    assert_eq!(wait_for(&PacingSnapshot { now: 5000, last_all: 4400, last_endpoint: 4400, cooldown_until: 0, gap_ms: 500, floor_ms: 100 }), 0);
+    assert_eq!(
+        wait_for(&PacingSnapshot {
+            now: 5000,
+            last_all: 4400,
+            last_endpoint: 4400,
+            cooldown_until: 0,
+            gap_ms: 500,
+            floor_ms: 100
+        }),
+        0
+    );
 }
 
 #[test]
@@ -75,13 +129,19 @@ fn card_endpoint_path_buckets() {
 
 #[test]
 fn uuid_guard_only_accepts_uuids() {
-    assert_eq!(scryfall_uuid(Some(&format!("mtg-{UUID1}"))).as_deref(), Some(UUID1));
+    assert_eq!(
+        scryfall_uuid(Some(&format!("mtg-{UUID1}"))).as_deref(),
+        Some(UUID1)
+    );
     assert_eq!(scryfall_uuid(Some(UUID1)).as_deref(), Some(UUID1));
     assert_eq!(scryfall_uuid(Some("mtg-cc1")), None);
     assert_eq!(scryfall_uuid(Some("")), None);
     assert_eq!(scryfall_uuid(None), None);
     // Must be exactly hex; a wrong char fails.
-    assert_eq!(scryfall_uuid(Some("0000000z-0000-4000-8000-000000000001")), None);
+    assert_eq!(
+        scryfall_uuid(Some("0000000z-0000-4000-8000-000000000001")),
+        None
+    );
 }
 
 #[test]
@@ -111,7 +171,10 @@ fn normalize_card_field_mapping() {
     assert_eq!(n["set_id"], json!("m15"));
     assert_eq!(n["number"], json!("123"));
     assert_eq!(n["rarity"], json!("Common"));
-    assert_eq!(n["subtypes"], json!(["Creature", "Human", "Lightning", "Bolt"]));
+    assert_eq!(
+        n["subtypes"],
+        json!(["Creature", "Human", "Lightning", "Bolt"])
+    );
     assert_eq!(n["types"], json!(["White"]));
     assert_eq!(n["color_identity"], json!(["White"]));
     assert_eq!(n["price_trend"], json!(1.23));
@@ -130,7 +193,10 @@ fn normalize_card_field_mapping() {
 fn normalize_card_priceless_response_has_no_market_statement() {
     let mut priceless = bolt_raw();
     priceless.as_object_mut().unwrap().remove("prices");
-    let n = normalize_card(&priceless, None).as_object().unwrap().clone();
+    let n = normalize_card(&priceless, None)
+        .as_object()
+        .unwrap()
+        .clone();
     assert_eq!(n["price_source"], Value::Null);
     assert_eq!(n["price_trend"], Value::Null);
     assert_eq!(n["price_normal"], Value::Null);
@@ -200,8 +266,11 @@ fn normalize_card_transform_prefers_face_name_over_joined() {
         ]
     });
     let n = normalize_card(&tdfc, None).as_object().unwrap().clone();
-    assert_eq!(n["name"], json!("Balamb Garden, SeeD Academy"),
-               "face.name wins over the joined top-level name");
+    assert_eq!(
+        n["name"],
+        json!("Balamb Garden, SeeD Academy"),
+        "face.name wins over the joined top-level name"
+    );
     assert_eq!(n["image_url"], json!("a.png"));
 }
 
@@ -212,7 +281,13 @@ fn normalize_card_transform_prefers_face_name_over_joined() {
 fn norm_card(id: &str, name: &str, usd: Option<f64>) -> serde_json::Map<String, Value> {
     // `id` may be given as the cache id; normalize_card re-prefixes, so hand
     // it the bare Scryfall uuid.
-    let raw = raw_card(id.strip_prefix("mtg-").unwrap_or(id), name, "test", "1", usd);
+    let raw = raw_card(
+        id.strip_prefix("mtg-").unwrap_or(id),
+        name,
+        "test",
+        "1",
+        usd,
+    );
     normalize_card(&raw, None).as_object().unwrap().clone()
 }
 
@@ -241,7 +316,11 @@ fn first_write_lands_real_quote(conn: &Connection) {
         )
         .unwrap();
     assert_eq!(trend, Some(2.5), "first priced write lands the real quote");
-    assert_eq!(source.as_deref(), Some("scryfall"), "priced write is sourced scryfall");
+    assert_eq!(
+        source.as_deref(),
+        Some("scryfall"),
+        "priced write is sourced scryfall"
+    );
     assert_eq!(est, 0, "a real quote is never flagged as an estimate");
 }
 
@@ -260,9 +339,16 @@ fn priceless_refresh_updates_metadata_but_keeps_quote(conn: &Connection) {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap();
-    assert_eq!(trend, Some(2.5), "real quote must survive a price-less refresh");
+    assert_eq!(
+        trend,
+        Some(2.5),
+        "real quote must survive a price-less refresh"
+    );
     assert_eq!(name, "Sol Ring Renamed", "metadata must refresh");
-    assert_eq!(image, "https://new.example/1.png", "image metadata must refresh");
+    assert_eq!(
+        image, "https://new.example/1.png",
+        "image metadata must refresh"
+    );
     assert_eq!(est, 0, "price-less refresh never sets the estimate flag");
 }
 
@@ -277,21 +363,33 @@ fn price_less_source_on_estimated_row_touches_neither_price_nor_flag(conn: &Conn
     )
     .unwrap();
     conn.execute(
-        &format!("UPDATE card_cache SET price_estimated = 1, price_trend = 1.0 WHERE id = 'mtg-{UUID1}'"),
+        &format!(
+            "UPDATE card_cache SET price_estimated = 1, price_trend = 1.0 WHERE id = 'mtg-{UUID1}'"
+        ),
         [],
     )
     .unwrap();
-    cache_normalized_cards(conn, &[norm_card(&format!("mtg-{UUID1}"), "Sol Ring Renamed", None)]).unwrap();
+    cache_normalized_cards(
+        conn,
+        &[norm_card(&format!("mtg-{UUID1}"), "Sol Ring Renamed", None)],
+    )
+    .unwrap();
     let (trend, est): (Option<f64>, i64) = conn
         .query_row(
-            &format!("SELECT price_trend, price_estimated FROM card_cache WHERE id = 'mtg-{UUID1}'"),
+            &format!(
+                "SELECT price_trend, price_estimated FROM card_cache WHERE id = 'mtg-{UUID1}'"
+            ),
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
     // The CASE kept the row priced (not NULL'd by the price-less write) and
     // the flag survived; refresh then re-pinned it to the sibling's floor.
-    assert_eq!(trend, Some(3.0), "price-less source kept it priced, refresh re-pinned the floor");
+    assert_eq!(
+        trend,
+        Some(3.0),
+        "price-less source kept it priced, refresh re-pinned the floor"
+    );
     assert_eq!(est, 1, "price-less source keeps the estimate flag");
 }
 
@@ -317,7 +415,11 @@ fn estimate_borrows_cheapest_real_sibling() {
     let dir = tempfile::tempdir().unwrap();
     let conn = seeded_db(dir.path(), "est.db");
     // Two printings of the same logical card: one priced, one not.
-    cache_normalized_cards(&conn, &[norm_card(&format!("mtg-{UUID1}"), "Shared Card", Some(3.0))]).unwrap();
+    cache_normalized_cards(
+        &conn,
+        &[norm_card(&format!("mtg-{UUID1}"), "Shared Card", Some(3.0))],
+    )
+    .unwrap();
     cache_normalized_cards(&conn, &[norm_card("mtg-noprice-1", "Shared Card", None)]).unwrap();
     // Force the unpriced row to look like a fresh unquoted cache row.
     conn.execute(
@@ -369,13 +471,26 @@ fn record_price_writes_only_on_movement() {
     let conn = seeded_db(dir.path(), "price.db");
 
     assert!(record_price(&conn, "cardA", 2.0).unwrap());
-    assert!(!record_price(&conn, "cardA", 2.0).unwrap(), "same price is not movement");
+    assert!(
+        !record_price(&conn, "cardA", 2.0).unwrap(),
+        "same price is not movement"
+    );
     assert!(record_price(&conn, "cardA", 2.25).unwrap());
-    assert!(!record_price(&conn, "cardA", 0.0).unwrap(), "zero is never recorded");
-    assert!(!record_price(&conn, "", 2.0).unwrap(), "blank id never recorded");
+    assert!(
+        !record_price(&conn, "cardA", 0.0).unwrap(),
+        "zero is never recorded"
+    );
+    assert!(
+        !record_price(&conn, "", 2.0).unwrap(),
+        "blank id never recorded"
+    );
 
     let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM price_history WHERE card_id = 'cardA'", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM price_history WHERE card_id = 'cardA'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(count, 2);
 
@@ -412,9 +527,17 @@ fn sweep_gate_follows_price_refresh_days() {
     mark_prices_swept(&conn, "mtg").unwrap();
     assert!(!should_sweep_prices(&conn, "mtg"));
     // price_refresh_days = 0 disables the automatic sweep entirely.
-    conn.execute("UPDATE app_settings SET price_refresh_days = 0 WHERE id = 1", []).unwrap();
+    conn.execute(
+        "UPDATE app_settings SET price_refresh_days = 0 WHERE id = 1",
+        [],
+    )
+    .unwrap();
     assert!(!should_sweep_prices(&conn, "mtg"));
-    conn.execute("UPDATE app_settings SET price_refresh_days = 1 WHERE id = 1", []).unwrap();
+    conn.execute(
+        "UPDATE app_settings SET price_refresh_days = 1 WHERE id = 1",
+        [],
+    )
+    .unwrap();
     // Swept 2 days ago with a 1-day interval → due again.
     conn.execute(
         "UPDATE app_settings SET mtg_prices_swept_at = datetime('now', '-2 days') WHERE id = 1",
@@ -462,7 +585,11 @@ async fn sets_sync_writes_and_skips() {
     // Already populated → skip without a fetch (unforced).
     let before = mock.hits.lock().unwrap().len();
     fetch_and_cache_sets(&conn, &scry, false).await.unwrap();
-    assert_eq!(mock.hits.lock().unwrap().len(), before, "unforced skip must not call Scryfall");
+    assert_eq!(
+        mock.hits.lock().unwrap().len(),
+        before,
+        "unforced skip must not call Scryfall"
+    );
     // Force re-fetches.
     fetch_and_cache_sets(&conn, &scry, true).await.unwrap();
     assert_eq!(mock.hits_for("GET /sets").len(), 2);
@@ -494,12 +621,36 @@ fn seed_sweep_db(conn: &Connection) {
         .unwrap();
     }
     conn.execute("INSERT INTO users (id, username, password_hash, role, share_token) VALUES (1,'u','x','admin','share-u')", []).unwrap();
-    conn.execute("INSERT INTO collection (card_id, quantity, user_id) VALUES (?1, 2, 1)", params![format!("mtg-{UUID1}")]).unwrap();
-    conn.execute("INSERT INTO collection (card_id, quantity, user_id) VALUES (?1, 1, 1)", params![format!("mtg-{UUID2}")]).unwrap();
-    conn.execute("INSERT INTO collection (card_id, quantity, user_id) VALUES ('mtg-owned-3', 1, 1)", []).unwrap();
-    conn.execute("INSERT INTO collection (card_id, quantity, user_id) VALUES ('mtg-plain-5', 1, 1)", []).unwrap();
-    conn.execute("INSERT INTO decks (id, user_id, name) VALUES (1, 1, 'd')", []).unwrap();
-    conn.execute("INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (1, 'mtg-deck-4', 1)", []).unwrap();
+    conn.execute(
+        "INSERT INTO collection (card_id, quantity, user_id) VALUES (?1, 2, 1)",
+        params![format!("mtg-{UUID1}")],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO collection (card_id, quantity, user_id) VALUES (?1, 1, 1)",
+        params![format!("mtg-{UUID2}")],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO collection (card_id, quantity, user_id) VALUES ('mtg-owned-3', 1, 1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO collection (card_id, quantity, user_id) VALUES ('mtg-plain-5', 1, 1)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO decks (id, user_id, name) VALUES (1, 1, 'd')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (1, 'mtg-deck-4', 1)",
+        [],
+    )
+    .unwrap();
     conn.execute(
         "UPDATE card_cache SET oracle_id = 'oracle-bolt' WHERE name = 'Alpha Bolt'",
         [],
@@ -518,7 +669,10 @@ async fn sweep_batches_identifiers_and_prices() {
     // with itself; Nobody Owns is excluded).
     let rows = sweep_rows(&conn).unwrap();
     let ids: Vec<&str> = rows.iter().map(|r| r.card_id.as_str()).collect();
-    assert!(ids.contains(&"mtg-deck-4"), "deck printings must ride the sweep");
+    assert!(
+        ids.contains(&"mtg-deck-4"),
+        "deck printings must ride the sweep"
+    );
     assert!(!ids.contains(&"mtg-none-6"), "untracked printings must not");
 
     // Batch 1 answers the first ≤75, batch 2 the rest — with one id
@@ -532,7 +686,13 @@ async fn sweep_batches_identifiers_and_prices() {
             }
             match row.card_id.as_str() {
                 "mtg-plain-5" => not_found.push(json!("n:Plains")),
-                _ => priced.push(raw_card(&row.card_id[4..], &row.name, &row.set_id, &row.number, Some(1.5))),
+                _ => priced.push(raw_card(
+                    &row.card_id[4..],
+                    &row.name,
+                    &row.set_id,
+                    &row.number,
+                    Some(1.5),
+                )),
             }
         }
         json!({"data": priced, "not_found": not_found})
@@ -557,23 +717,38 @@ async fn sweep_batches_identifiers_and_prices() {
     assert_eq!(posts.len(), 1, "small sweep is one batch");
     let body: Value = serde_json::from_str(&posts[0].1).unwrap();
     let ident = body["identifiers"].as_array().unwrap();
-    assert!(ident.iter().any(|v| v["id"] == json!(UUID1)), "uuid rows send {{id}}");
     assert!(
-        ident.iter().any(|v| v["set"] == json!("stx") && v["collector_number"] == json!("10")),
+        ident.iter().any(|v| v["id"] == json!(UUID1)),
+        "uuid rows send {{id}}"
+    );
+    assert!(
+        ident
+            .iter()
+            .any(|v| v["set"] == json!("stx") && v["collector_number"] == json!("10")),
         "non-uuid rows send {{set,collector_number}}"
     );
 
     // card_cache rows carry the fresh prices; price_history has movement rows.
     let trend: Option<f64> = conn
-        .query_row("SELECT price_trend FROM card_cache WHERE id = ?1", params![format!("mtg-{UUID1}")], |r| r.get(0))
+        .query_row(
+            "SELECT price_trend FROM card_cache WHERE id = ?1",
+            params![format!("mtg-{UUID1}")],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(trend, Some(1.5));
-    let ph: i64 = conn.query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0)).unwrap();
+    let ph: i64 = conn
+        .query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(ph, (n - 1) as i64);
 
     // Sweep timestamp recorded.
     let swept: Option<String> = conn
-        .query_row("SELECT mtg_prices_swept_at FROM app_settings WHERE id = 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT mtg_prices_swept_at FROM app_settings WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert!(swept.is_some());
 
@@ -581,7 +756,9 @@ async fn sweep_batches_identifiers_and_prices() {
     // price_history rows (movement gate).
     let before_ph = ph;
     update_collection_prices(&conn, &scry, true).await.unwrap();
-    let ph2: i64 = conn.query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0)).unwrap();
+    let ph2: i64 = conn
+        .query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(ph2, before_ph, "unchanged prices must not append history");
 }
 
@@ -600,13 +777,21 @@ async fn sweep_batches_at_75_boundary() {
             params![id, format!("Batch Card {i}"), i.to_string()],
         )
         .unwrap();
-        conn.execute("INSERT INTO collection (card_id, quantity, user_id) VALUES (?1, 1, 1)", params![id]).unwrap();
+        conn.execute(
+            "INSERT INTO collection (card_id, quantity, user_id) VALUES (?1, 1, 1)",
+            params![id],
+        )
+        .unwrap();
     }
     *mock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
     let scry = scry_for(addr, 0.001);
     let out = update_collection_prices(&conn, &scry, true).await.unwrap();
     assert_eq!(out.asked, 100);
-    assert_eq!(mock.hits_for("POST /cards/collection").len(), 2, "75-identifier batches");
+    assert_eq!(
+        mock.hits_for("POST /cards/collection").len(),
+        2,
+        "75-identifier batches"
+    );
 }
 
 #[tokio::test]
@@ -627,17 +812,31 @@ async fn sweep_survives_transient_429_via_retry_ladder() {
     *mock.collection_batches.lock().unwrap() =
         vec![json!({"data": answered, "not_found": [json!("n:Plains")]})];
     *mock.search.lock().unwrap() = json!({"data": [], "has_more": false});
-    mock.statuses.lock().unwrap().insert("POST /cards/collection".into(), vec![429, 200]);
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("POST /cards/collection".into(), vec![429, 200]);
     *mock.retry_after.lock().unwrap() = Some("0".into());
 
     let scry = scry_for(addr, 0.001);
     let out = update_collection_prices(&conn, &scry, true).await.unwrap();
     assert!(out.swept, "one transient 429 must not abort the sweep");
-    assert_eq!(mock.hits_for("POST /cards/collection").len(), 2, "429 then retry");
+    assert_eq!(
+        mock.hits_for("POST /cards/collection").len(),
+        2,
+        "429 then retry"
+    );
     let swept: Option<String> = conn
-        .query_row("SELECT mtg_prices_swept_at FROM app_settings WHERE id = 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT mtg_prices_swept_at FROM app_settings WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert!(swept.is_some(), "retry success still records the sweep timestamp");
+    assert!(
+        swept.is_some(),
+        "retry success still records the sweep timestamp"
+    );
 }
 
 #[tokio::test]
@@ -652,7 +851,10 @@ async fn sweep_respects_unforced_gate() {
     let scry = scry_for(addr, 0.001);
     let out = update_collection_prices(&conn, &scry, false).await.unwrap();
     assert!(!out.swept, "hourly tick must refuse a recent sweep");
-    assert!(mock.hits_for("POST /cards/collection").is_empty(), "refused sweep makes no calls");
+    assert!(
+        mock.hits_for("POST /cards/collection").is_empty(),
+        "refused sweep makes no calls"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -664,29 +866,63 @@ async fn cooldown_pauses_everything_and_retry_recovers() {
     let (addr, mock) = spawn_mock().await;
     *mock.sets.lock().unwrap() = json!({"data": [{"code":"x","name":"X"}]});
     // First /sets call gets 429 (Retry-After 1s), then 200.
-    mock.statuses.lock().unwrap().insert("GET /sets".into(), vec![429, 200]);
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("GET /sets".into(), vec![429, 200]);
     *mock.retry_after.lock().unwrap() = Some("1".into());
 
     let scry = scry_for(addr, 0.001);
     let t = Instant::now();
-    let v = scry.get_retried("/sets", &ScryOpts::default(), 4).await.unwrap();
+    let v = scry
+        .get_retried("/sets", &ScryOpts::default(), 4)
+        .await
+        .unwrap();
     assert!(v.unwrap()["data"].is_array());
     let waited = t.elapsed();
-    assert!(waited.as_millis() >= 900, "retry must ride the 429 cooldown ({waited:?})");
+    assert!(
+        waited.as_millis() >= 900,
+        "retry must ride the 429 cooldown ({waited:?})"
+    );
 
     // A different endpoint is blocked by the same cooldown: fire right after
     // recovery is over — first measure that a *fresh* 429 on another bucket
     // pauses the card endpoints too.
     *mock.sets.lock().unwrap() = json!({"data": []});
-    mock.statuses.lock().unwrap().insert("POST /cards/collection".into(), vec![429]);
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("POST /cards/collection".into(), vec![429]);
     *mock.retry_after.lock().unwrap() = Some("2".into());
-    let err = scry.post("/cards/collection", json!({"identifiers": []}), &ScryOpts::default()).await.unwrap_err();
+    let err = scry
+        .post(
+            "/cards/collection",
+            json!({"identifiers": []}),
+            &ScryOpts::default(),
+        )
+        .await
+        .unwrap_err();
     assert!(err.is_status(429));
-    assert!(scry.cooldown_until().await.is_some(), "cooldown armed queue-wide");
-    mock.statuses.lock().unwrap().insert("POST /cards/collection".into(), vec![200]);
+    assert!(
+        scry.cooldown_until().await.is_some(),
+        "cooldown armed queue-wide"
+    );
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("POST /cards/collection".into(), vec![200]);
     let t = Instant::now();
-    scry.post("/cards/collection", json!({"identifiers": []}), &ScryOpts::default()).await.unwrap();
-    assert!(t.elapsed().as_millis() >= 1500, "card endpoint waits the shared cooldown");
+    scry.post(
+        "/cards/collection",
+        json!({"identifiers": []}),
+        &ScryOpts::default(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        t.elapsed().as_millis() >= 1500,
+        "card endpoint waits the shared cooldown"
+    );
 }
 
 #[tokio::test]
@@ -696,10 +932,17 @@ async fn endpoint_gaps_pace_upstream() {
     // gap_scale 2 → 1000 ms on the card endpoints, 200 ms floor.
     let scry = scry_for(addr, 2.0);
     let t = Instant::now();
-    scry.get("/cards/search?q=a", &ScryOpts::default()).await.unwrap();
-    scry.get("/cards/search?q=b", &ScryOpts::default()).await.unwrap();
+    scry.get("/cards/search?q=a", &ScryOpts::default())
+        .await
+        .unwrap();
+    scry.get("/cards/search?q=b", &ScryOpts::default())
+        .await
+        .unwrap();
     let two = t.elapsed();
-    assert!(two.as_millis() >= 950, "2/second bucket paced the second search ({two:?})");
+    assert!(
+        two.as_millis() >= 950,
+        "2/second bucket paced the second search ({two:?})"
+    );
 
     // Sidecar mode (LOCAL_SCRYFALL) skips pacing entirely: same client
     // shape with local=false but a *local* target is paced; a swapped local
@@ -711,12 +954,31 @@ async fn endpoint_gaps_pace_upstream() {
         gap_scale: 2.0,
     });
     let t = Instant::now();
-    local.get("/cards/search?q=a", &ScryOpts::default()).await.unwrap();
-    local.get("/cards/search?q=b", &ScryOpts::default()).await.unwrap();
-    assert!(t.elapsed().as_millis() < 900, "sidecar traffic never queues behind pacing");
+    local
+        .get("/cards/search?q=a", &ScryOpts::default())
+        .await
+        .unwrap();
+    local
+        .get("/cards/search?q=b", &ScryOpts::default())
+        .await
+        .unwrap();
+    assert!(
+        t.elapsed().as_millis() < 900,
+        "sidecar traffic never queues behind pacing"
+    );
     // ...but upstream:true still does (prices must keep the limiter).
     let t = Instant::now();
-    local.post("/cards/collection", json!({"identifiers": []}), &ScryOpts { upstream: true, ..Default::default() }).await.ok();
+    local
+        .post(
+            "/cards/collection",
+            json!({"identifiers": []}),
+            &ScryOpts {
+                upstream: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .ok();
     // Pace check only: the breaker must have tripped without hanging.
     let _pace = t.elapsed();
 }
@@ -735,30 +997,75 @@ async fn forty_four_breaker_suppresses_repeats() {
 
     // Breaker on: first 404 becomes Ok(None) and arms the breaker; the
     // repeat is answered from memory.
-    assert!(scry.get_opt(url, &ScryOpts { breaker: true, ..Default::default() }).await.unwrap().is_none());
+    assert!(scry
+        .get_opt(
+            url,
+            &ScryOpts {
+                breaker: true,
+                ..Default::default()
+            }
+        )
+        .await
+        .unwrap()
+        .is_none());
     let hits_before = {
         // count hits for this exact path only
         // (other tests share the mock? no — fresh server per test)
         0usize
     };
     let _ = hits_before;
-    assert!(scry.get_opt(url, &ScryOpts { breaker: true, ..Default::default() }).await.unwrap().is_none());
-    assert!(scry.breaker_hit(url, &ScryOpts { breaker: true, ..Default::default() }).await);
+    assert!(scry
+        .get_opt(
+            url,
+            &ScryOpts {
+                breaker: true,
+                ..Default::default()
+            }
+        )
+        .await
+        .unwrap()
+        .is_none());
+    assert!(
+        scry.breaker_hit(
+            url,
+            &ScryOpts {
+                breaker: true,
+                ..Default::default()
+            }
+        )
+        .await
+    );
 }
 
 #[tokio::test]
 async fn retry_ladder_gives_up_after_budget() {
     let (addr, mock) = spawn_mock().await;
-    mock.statuses.lock().unwrap().insert("GET /sets".into(), vec![429]);
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("GET /sets".into(), vec![429]);
     *mock.retry_after.lock().unwrap() = Some("0".into());
     let scry = scry_for(addr, 0.001);
-    let err = scry.get_retried("/sets", &ScryOpts::default(), 3).await.unwrap_err();
+    let err = scry
+        .get_retried("/sets", &ScryOpts::default(), 3)
+        .await
+        .unwrap_err();
     assert!(err.is_status(429));
-    assert_eq!(mock.hits_for("GET /sets").len(), 3, "retries exactly the ladder budget");
+    assert_eq!(
+        mock.hits_for("GET /sets").len(),
+        3,
+        "retries exactly the ladder budget"
+    );
     // Non-429 errors never retry.
-    mock.statuses.lock().unwrap().insert("GET /sets".into(), vec![500]);
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("GET /sets".into(), vec![500]);
     let before = mock.hits_for("GET /sets").len();
-    let err = scry.get_retried("/sets", &ScryOpts::default(), 4).await.unwrap_err();
+    let err = scry
+        .get_retried("/sets", &ScryOpts::default(), 4)
+        .await
+        .unwrap_err();
     assert!(err.is_status(500));
     assert_eq!(mock.hits_for("GET /sets").len(), before + 1);
 }
@@ -788,7 +1095,11 @@ async fn sweep_tick_shared_memo_survives_ticks() {
             params![id, format!("Memo Neverprice {id}"), oid],
         )
         .unwrap();
-        conn.execute("INSERT INTO collection (card_id, quantity, user_id) VALUES (?1, 1, 1)", params![id]).unwrap();
+        conn.execute(
+            "INSERT INTO collection (card_id, quantity, user_id) VALUES (?1, 1, 1)",
+            params![id],
+        )
+        .unwrap();
     };
     seed_memo_card(&conn, "mtg-memo-1", "oracle-memo-neverprice-1");
     // The floor search answers nothing: the card stays price-less, so it
@@ -810,7 +1121,11 @@ async fn sweep_tick_shared_memo_survives_ticks() {
     // floorless oracle is still asked by the same warm process.
     seed_memo_card(&conn, "mtg-memo-2", "oracle-memo-neverprice-2");
     let _ = refresh_price_estimates(&conn, &scry2).await.unwrap();
-    assert_eq!(mock.hits_for("GET /cards/search").len(), hits1 + 1, "unasked oracles still get their search round");
+    assert_eq!(
+        mock.hits_for("GET /cards/search").len(),
+        hits1 + 1,
+        "unasked oracles still get their search round"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -900,14 +1215,24 @@ async fn sweep_chunk_tx_end_state_matches_autocommit() {
     let b = seeded_db(dir.path(), "chunk-tx.db");
     seed_chunk_db(&b, n);
 
-    let oa = update_collection_prices_chunked(&a, &scry, true, None).await.unwrap();
-    let ob = update_collection_prices_chunked(&b, &scry, true, Some(3)).await.unwrap();
+    let oa = update_collection_prices_chunked(&a, &scry, true, None)
+        .await
+        .unwrap();
+    let ob = update_collection_prices_chunked(&b, &scry, true, Some(3))
+        .await
+        .unwrap();
     assert_eq!(oa.swept, ob.swept);
     assert_eq!(oa.asked, ob.asked, "SweepOutcome.asked");
     assert_eq!(oa.priced, ob.priced, "SweepOutcome.priced");
     assert_eq!(oa.not_found, ob.not_found, "SweepOutcome.not_found");
-    assert_eq!(oa.estimates_changed, ob.estimates_changed, "SweepOutcome.estimates_changed");
-    assert_eq!(oa.floors_filled, ob.floors_filled, "SweepOutcome.floors_filled");
+    assert_eq!(
+        oa.estimates_changed, ob.estimates_changed,
+        "SweepOutcome.estimates_changed"
+    );
+    assert_eq!(
+        oa.floors_filled, ob.floors_filled,
+        "SweepOutcome.floors_filled"
+    );
 
     let cache_sql = "SELECT id, COALESCE(name,''), COALESCE(set_id,''), COALESCE(number,''),
                             COALESCE(printf('%.10g', price_trend),'|'),
@@ -916,15 +1241,27 @@ async fn sweep_chunk_tx_end_state_matches_autocommit() {
                      FROM card_cache ORDER BY id";
     let ph_sql = "SELECT card_id, printf('%.10g', price) FROM price_history
                   ORDER BY card_id, recorded_at";
-    assert_eq!(table_dump(&a, cache_sql), table_dump(&b, cache_sql), "card_cache end state");
+    assert_eq!(
+        table_dump(&a, cache_sql),
+        table_dump(&b, cache_sql),
+        "card_cache end state"
+    );
     let ph_a = table_dump(&a, ph_sql);
     assert_eq!(ph_a, table_dump(&b, ph_sql), "price_history end state");
-    assert_eq!(ph_a.len(), n, "one movement row per priced card in both runs");
+    assert_eq!(
+        ph_a.len(),
+        n,
+        "one movement row per priced card in both runs"
+    );
 
     // Both runs stamped the sweep.
     for conn in [&a, &b] {
         let swept: Option<String> = conn
-            .query_row("SELECT mtg_prices_swept_at FROM app_settings WHERE id = 1", [], |r| r.get(0))
+            .query_row(
+                "SELECT mtg_prices_swept_at FROM app_settings WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(swept.is_some());
     }
@@ -954,7 +1291,10 @@ async fn chunked_poison_run(write_tx_rows: Option<usize>) -> Connection {
     *mock.search.lock().unwrap() = json!({"data": [], "has_more": false});
     let scry = scry_for(addr, 0.001);
     let res = update_collection_prices_chunked(&conn, &scry, true, write_tx_rows).await;
-    assert!(res.is_err(), "poisoned sweep must fail (write_tx_rows={write_tx_rows:?})");
+    assert!(
+        res.is_err(),
+        "poisoned sweep must fail (write_tx_rows={write_tx_rows:?})"
+    );
     conn
 }
 
@@ -962,24 +1302,45 @@ async fn chunked_poison_run(write_tx_rows: Option<usize>) -> Connection {
 async fn sweep_chunk_tx_rolls_back_whole_failed_subchunk() {
     let conn = chunked_poison_run(Some(4)).await;
     let trend = |id: &str| -> Option<f64> {
-        conn.query_row("SELECT price_trend FROM card_cache WHERE id = ?1", params![id], |r| r.get(0))
-            .unwrap()
+        conn.query_row(
+            "SELECT price_trend FROM card_cache WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .unwrap()
     };
     // Committed prefix: sub-chunk 1 (rows 0..4) survived…
     for i in 0..4 {
-        assert_eq!(trend(&format!("mtg-chunk-{i}")), Some(0.25 + f64::from(i) / 10.0), "row {i} committed");
+        assert_eq!(
+            trend(&format!("mtg-chunk-{i}")),
+            Some(0.25 + f64::from(i) / 10.0),
+            "row {i} committed"
+        );
     }
     // …and the FAILED sub-chunk left NOTHING behind — including row 4's
     // UPSERT and price row, which executed before the poison inside it.
     for i in 4..8 {
-        assert_eq!(trend(&format!("mtg-chunk-{i}")), None, "row {i} must be rolled back");
+        assert_eq!(
+            trend(&format!("mtg-chunk-{i}")),
+            None,
+            "row {i} must be rolled back"
+        );
     }
-    let ph: i64 = conn.query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0)).unwrap();
+    let ph: i64 = conn
+        .query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(ph, 4, "only the committed sub-chunk has price rows");
     let swept: Option<String> = conn
-        .query_row("SELECT mtg_prices_swept_at FROM app_settings WHERE id = 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT mtg_prices_swept_at FROM app_settings WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(swept, None, "aborted sweep must not stamp mtg_prices_swept_at");
+    assert_eq!(
+        swept, None,
+        "aborted sweep must not stamp mtg_prices_swept_at"
+    );
 }
 
 #[tokio::test]
@@ -990,11 +1351,23 @@ async fn sweep_autocommit_default_keeps_node_partial_write_shape() {
     // default — this is exactly the shape Node produces.
     let conn = chunked_poison_run(None).await;
     let priced: i64 = conn
-        .query_row("SELECT COUNT(*) FROM card_cache WHERE price_trend IS NOT NULL", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM card_cache WHERE price_trend IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(priced, 8, "cacheNormalizedCards commits as one autocommit up front (Node twin)");
-    let ph: i64 = conn.query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0)).unwrap();
-    assert_eq!(ph, 5, "price rows 0..=4 had autocommitted before the poison");
+    assert_eq!(
+        priced, 8,
+        "cacheNormalizedCards commits as one autocommit up front (Node twin)"
+    );
+    let ph: i64 = conn
+        .query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        ph, 5,
+        "price rows 0..=4 had autocommitted before the poison"
+    );
 }
 
 /// server.js boot catch-up: refreshPriceEstimates runs even when the
@@ -1004,7 +1377,11 @@ async fn boot_catchup_refreshes_estimates_when_sweep_not_due() {
     let (addr, mock) = spawn_mock().await;
     let dir = tempfile::tempdir().unwrap();
     let conn = seeded_db(dir.path(), "bootest.db");
-    cache_normalized_cards(&conn, &[norm_card(&format!("mtg-{UUID1}"), "Shared Card", Some(3.0))]).unwrap();
+    cache_normalized_cards(
+        &conn,
+        &[norm_card(&format!("mtg-{UUID1}"), "Shared Card", Some(3.0))],
+    )
+    .unwrap();
     cache_normalized_cards(&conn, &[norm_card("mtg-noprice-1", "Shared Card", None)]).unwrap();
     conn.execute(
         "UPDATE card_cache SET price_trend = NULL, price_normal = NULL, price_holofoil = NULL, price_etched = NULL, price_source = NULL WHERE id = 'mtg-noprice-1'",
@@ -1016,11 +1393,17 @@ async fn boot_catchup_refreshes_estimates_when_sweep_not_due() {
     let (sweep, est) = boot_price_catchup(&conn, &scry).await.unwrap();
     assert!(!sweep.swept);
     assert!(est.is_some(), "estimates leg must run on boot");
-    assert_eq!(mock.hits_for("POST /cards/collection").len(), 0, "sweep not due: no upstream collection calls");
+    assert_eq!(
+        mock.hits_for("POST /cards/collection").len(),
+        0,
+        "sweep not due: no upstream collection calls"
+    );
     let (trend, flag): (Option<f64>, i64) = conn
-        .query_row("SELECT price_trend, price_estimated FROM card_cache WHERE id = 'mtg-noprice-1'", [], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        .query_row(
+            "SELECT price_trend, price_estimated FROM card_cache WHERE id = 'mtg-noprice-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap();
     assert_eq!((trend, flag), (Some(3.0), 1));
 }

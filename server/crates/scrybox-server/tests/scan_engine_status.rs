@@ -15,7 +15,10 @@ fn first_health_probe_waits_for_engine_load_instead_of_uninitialized() {
     unsafe { std::env::set_var("SCRYBOX_CARDSCAN_DATA", &dir) }; // empty: load resolves to an error
     let r = scan_engine::handle("GET", "/api/health", &[], b"");
     if let Some((status, body)) = &r {
-        assert_ne!(body["ocr_backend"], "uninitialized", "status {status}: lazy placeholder leaked: {body}");
+        assert_ne!(
+            body["ocr_backend"], "uninitialized",
+            "status {status}: lazy placeholder leaked: {body}"
+        );
     }
     // An engine that cannot load maps to the proxy's 'not running' arm.
     assert!(r.is_none(), "resolved load failure must be None, got {r:?}");

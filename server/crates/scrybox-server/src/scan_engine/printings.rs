@@ -20,7 +20,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
-#[expect(clippy::partial_pub_fields, reason = "raw_off/raw_len are file spans set only by load(); the resolver reads the remaining fields directly")]
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "raw_off/raw_len are file spans set only by load(); the resolver reads the remaining fields directly"
+)]
 pub struct Printing {
     /// Byte span of this printing's JSON object in the loaded index file.
     raw_off: u64,
@@ -47,7 +50,10 @@ pub type Pid = u32;
 /// The loaded `printing_index.json` (open handle; see module docs).
 pub struct RawSrc(std::fs::File);
 
-#[expect(clippy::partial_pub_fields, reason = "raw_src is a load-internal file handle; the index fields are read directly by the resolver")]
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "raw_src is a load-internal file handle; the index fields are read directly by the resolver"
+)]
 #[derive(Default)]
 pub struct Printings {
     raw_src: Option<std::sync::Arc<RawSrc>>,
@@ -69,9 +75,12 @@ fn s_opt(v: Option<&Value>) -> Option<String> {
 }
 
 // INFALLIBLE: constant regex literal; compiled on first use.
-static SHEET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^([a-z0-9]{2,6})-0*(\d+[a-z]?)[^a-z0-9]*$").expect("valid regex"));
+static SHEET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^([a-z0-9]{2,6})-0*(\d+[a-z]?)[^a-z0-9]*$").expect("valid regex")
+});
 // INFALLIBLE: constant regex literal; compiled on first use.
-static COLLECTOR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^0*(\d+)([a-z]*)$").expect("valid regex"));
+static COLLECTOR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^0*(\d+)([a-z]*)$").expect("valid regex"));
 
 /// `normalize_collector(value)`.
 pub fn normalize_collector(value: &str) -> String {
@@ -86,7 +95,11 @@ pub fn normalize_collector(value: &str) -> String {
 }
 
 /// `physical_footer(printing, set_codes)`.
-fn physical_footer(set: Option<&str>, num: Option<&str>, codes: &HashSet<String>) -> (String, String) {
+fn physical_footer(
+    set: Option<&str>,
+    num: Option<&str>,
+    codes: &HashSet<String>,
+) -> (String, String) {
     let n = num.unwrap_or_default();
     if let Some(m) = SHEET.captures(n) {
         let pre = m[1].to_lowercase();
@@ -99,8 +112,15 @@ fn physical_footer(set: Option<&str>, num: Option<&str>, codes: &HashSet<String>
 
 /// One entry of `printing_index.json` (the `_phys` span is filled later).
 fn parse_printing(v: &Map<String, Value>, raw_off: u64, raw_len: u32) -> Printing {
-    let aliases = v.get("aliases").and_then(|a| a.as_array()).map(|a| a.iter().map(|x| s_opt(Some(x))).collect());
-    let faces = v.get("faces").and_then(|f| f.as_array()).map(|f| f.iter().map(parse_face_names).collect()).unwrap_or_default();
+    let aliases = v
+        .get("aliases")
+        .and_then(|a| a.as_array())
+        .map(|a| a.iter().map(|x| s_opt(Some(x))).collect());
+    let faces = v
+        .get("faces")
+        .and_then(|f| f.as_array())
+        .map(|f| f.iter().map(parse_face_names).collect())
+        .unwrap_or_default();
     Printing {
         id: s_opt(v.get("id")),
         name: s_opt(v.get("name")),
@@ -134,8 +154,17 @@ fn parse_num(n: Option<&Value>) -> Option<String> {
 /// Extend `oracle` with paper titles, exactly like the Python globals.
 fn add_paper_titles(oracle: &mut Oracle, list: &[Printing]) {
     for pr in list {
-        let faces: Vec<&String> = pr.faces.iter().filter_map(|f| f.name.as_ref()).filter(|n| !n.is_empty()).collect();
-        let titles: Vec<Option<&String>> = if faces.is_empty() { vec![pr.name.as_ref()] } else { faces.into_iter().map(Some).collect() };
+        let faces: Vec<&String> = pr
+            .faces
+            .iter()
+            .filter_map(|f| f.name.as_ref())
+            .filter(|n| !n.is_empty())
+            .collect();
+        let titles: Vec<Option<&String>> = if faces.is_empty() {
+            vec![pr.name.as_ref()]
+        } else {
+            faces.into_iter().map(Some).collect()
+        };
         for t in titles.into_iter().flatten() {
             if t.is_empty() || oracle.names.contains(t) {
                 continue;
@@ -178,9 +207,15 @@ fn index_titles(p: &mut Printings, oracle: &Oracle) -> IndexMap<String, IndexSet
             if !oracle.names.contains(fname) {
                 continue;
             }
-            for alias in [&face.printed_name, &face.flavor_name].into_iter().flatten() {
+            for alias in [&face.printed_name, &face.flavor_name]
+                .into_iter()
+                .flatten()
+            {
                 if !alias.is_empty() && norm_name(alias) != norm_name(fname) {
-                    alias_targets.entry(norm_name(alias)).or_default().insert(fname.clone());
+                    alias_targets
+                        .entry(norm_name(alias))
+                        .or_default()
+                        .insert(fname.clone());
                 }
             }
         }
@@ -198,7 +233,10 @@ fn index_unique_aliases(p: &mut Printings) {
         let pr = &p.list[ids[0] as usize];
         let cn = norm_name(pr.name.as_deref().unwrap_or("None"));
         if *na != cn {
-            p.unique_aliases.entry(cn).or_default().push((na.clone(), ids[0]));
+            p.unique_aliases
+                .entry(cn)
+                .or_default()
+                .push((na.clone(), ids[0]));
         }
     }
     p.by_title = by_title;
@@ -206,12 +244,17 @@ fn index_unique_aliases(p: &mut Printings) {
 
 /// `set_codes` from the index meta file, falling back to the index keys.
 fn load_set_codes(dir: &Path, keys_sets: Vec<String>) -> Result<Vec<String>, String> {
-    let mut codes: Vec<String> = if let Ok(b) = std::fs::read(dir.join("printing_index.meta.json")) {
+    let mut codes: Vec<String> = if let Ok(b) = std::fs::read(dir.join("printing_index.meta.json"))
+    {
         serde_json::from_slice::<Value>(&b)
             .map_err(|e| e.to_string())?
             .get("set_codes")
             .and_then(|a| a.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default()
     } else {
         let s: IndexSet<String> = keys_sets.into_iter().collect();
@@ -226,17 +269,27 @@ fn load_set_codes(dir: &Path, keys_sets: Vec<String>) -> Result<Vec<String>, Str
 fn assign_physical(p: &mut Printings) {
     let mut all: HashSet<String> = p.set_lookup.clone();
     all.extend(p.list.iter().filter_map(|x| x.set.clone()));
-    let titles: Vec<(String, Vec<Pid>)> = p.by_title.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let titles: Vec<(String, Vec<Pid>)> = p
+        .by_title
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     for (title, ids) in titles {
         for id in ids {
             let pr = &mut p.list[id as usize];
             let ph = physical_footer(pr.set.as_deref(), pr.num.as_deref(), &all);
             pr.phys = Some(ph.clone());
-            p.by_title_physical.entry((title.clone(), ph.0, ph.1)).or_default().push(id);
+            p.by_title_physical
+                .entry((title.clone(), ph.0, ph.1))
+                .or_default()
+                .push(id);
         }
     }
     for pr in &p.list {
-        let (ps, pn) = pr.phys.clone().unwrap_or_else(|| physical_footer(pr.set.as_deref(), pr.num.as_deref(), &all));
+        let (ps, pn) = pr
+            .phys
+            .clone()
+            .unwrap_or_else(|| physical_footer(pr.set.as_deref(), pr.num.as_deref(), &all));
         if !pn.is_empty() && pn.chars().all(|c| c.is_ascii_digit()) {
             let n: i64 = pn.parse().unwrap_or(0);
             let e = p.set_max.entry(ps).or_insert(0);
@@ -252,24 +305,32 @@ impl Printings {
         let path = dir.join("printing_index.json");
         // One handle for both the parse and every later `raw()` read, so the
         // spans always index the same inode even if the file is replaced.
-        let mut file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut file =
+            std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut file, &mut bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        std::io::Read::read_to_end(&mut file, &mut bytes)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let base = bytes.as_ptr() as usize;
-        let raw: IndexMap<String, &RawValue> = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let raw: IndexMap<String, &RawValue> =
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
         let mut list = Vec::with_capacity(raw.len());
         let mut keys_sets = Vec::with_capacity(raw.len());
         for (key, rv) in raw {
             let text = rv.get();
             let raw_off = (text.as_ptr() as usize - base) as u64;
-            let raw_len = u32::try_from(text.len()).map_err(|e| format!("printing object over 4 GiB: {e}"))?;
+            let raw_len = u32::try_from(text.len())
+                .map_err(|e| format!("printing object over 4 GiB: {e}"))?;
             let v: Map<String, Value> = serde_json::from_str(text).map_err(|e| e.to_string())?;
             keys_sets.push(key.split(':').next().unwrap_or("").to_string());
             list.push(parse_printing(&v, raw_off, raw_len));
         }
         drop(bytes);
         list.shrink_to_fit();
-        let mut p = Printings { list, raw_src: Some(std::sync::Arc::new(RawSrc(file))), ..Default::default() };
+        let mut p = Printings {
+            list,
+            raw_src: Some(std::sync::Arc::new(RawSrc(file))),
+            ..Default::default()
+        };
 
         if std::env::var("CARDSCAN_PAPER_TITLES").unwrap_or_else(|_| "1".into()) != "0" {
             add_paper_titles(oracle, &p.list);
@@ -287,10 +348,19 @@ impl Printings {
         }
         let codes = load_set_codes(dir, keys_sets)?;
         p.set_lookup = codes.iter().cloned().collect();
-        let mut lens: Vec<usize> = codes.iter().map(String::len).collect::<HashSet<_>>().into_iter().collect();
+        let mut lens: Vec<usize> = codes
+            .iter()
+            .map(String::len)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
         lens.sort_unstable_by(|a, b| b.cmp(a));
         p.set_lengths = lens;
-        p.set_rank = codes.iter().enumerate().map(|(r, c)| (c.clone(), r)).collect();
+        p.set_rank = codes
+            .iter()
+            .enumerate()
+            .map(|(r, c)| (c.clone(), r))
+            .collect();
         p.set_codes = codes;
         assign_physical(&mut p);
         Ok(p)
@@ -306,9 +376,16 @@ impl Printings {
     pub fn raw(&self, id: Pid) -> String {
         use std::os::unix::fs::FileExt;
         let pr = &self.list[id as usize];
-        let Some(src) = &self.raw_src else { return String::new() };
+        let Some(src) = &self.raw_src else {
+            return String::new();
+        };
         let mut buf = vec![0u8; pr.raw_len as usize];
-        match src.0.read_exact_at(&mut buf, pr.raw_off).map_err(|e| e.to_string()).and_then(|()| String::from_utf8(buf).map_err(|e| e.to_string())) {
+        match src
+            .0
+            .read_exact_at(&mut buf, pr.raw_off)
+            .map_err(|e| e.to_string())
+            .and_then(|()| String::from_utf8(buf).map_err(|e| e.to_string()))
+        {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!("cardscan: printing {id} raw read failed: {e}");
@@ -323,7 +400,9 @@ impl Printings {
 
     fn phys(&self, id: Pid) -> (String, String) {
         let pr = &self.list[id as usize];
-        pr.phys.clone().unwrap_or_else(|| physical_footer(pr.set.as_deref(), pr.num.as_deref(), &self.set_lookup))
+        pr.phys.clone().unwrap_or_else(|| {
+            physical_footer(pr.set.as_deref(), pr.num.as_deref(), &self.set_lookup)
+        })
     }
 
     pub fn field(&self, id: Pid, key: &str) -> Value {
@@ -336,7 +415,10 @@ impl Printings {
         let pr = &self.list[id as usize];
         let mut m: Map<String, Value> = serde_json::from_str(&self.raw(id)).unwrap_or_default();
         if let Some((s, n)) = &pr.phys {
-            m.insert("_phys".into(), Value::Array(vec![Value::String(s.clone()), Value::String(n.clone())]));
+            m.insert(
+                "_phys".into(),
+                Value::Array(vec![Value::String(s.clone()), Value::String(n.clone())]),
+            );
         }
         m
     }
@@ -353,7 +435,13 @@ impl Printings {
         }
         result.insert("full_name".into(), full_name);
         let pr = &self.list[id as usize];
-        if pr.aliases.iter().flatten().flatten().any(|a| norm_name(a) == wanted) {
+        if pr
+            .aliases
+            .iter()
+            .flatten()
+            .flatten()
+            .any(|a| norm_name(a) == wanted)
+        {
             result.insert("name".into(), Value::String(title.to_string()));
         }
         result
@@ -376,8 +464,15 @@ impl Printings {
     /// non-object match is returned too: the Python loop returns without
     /// merging in that case, which this preserves.
     fn matching_face(result: &Map<String, Value>, wanted: &str) -> Option<Value> {
-        let Some(Value::Array(faces)) = result.get("faces") else { return None };
-        faces.iter().find(|face| norm_name(&face.get("name").map_or_else(|| "None".into(), py_str)) == wanted).cloned()
+        let Some(Value::Array(faces)) = result.get("faces") else {
+            return None;
+        };
+        faces
+            .iter()
+            .find(|face| {
+                norm_name(&face.get("name").map_or_else(|| "None".into(), py_str)) == wanted
+            })
+            .cloned()
     }
 
     pub fn choice_evidence(&self, group: &[Pid]) -> Value {
@@ -428,7 +523,12 @@ impl Printings {
     }
 
     /// `_resolve_footer_group(title_norm, codes, numbers)`.
-    pub fn resolve_footer_group(&self, t: &str, codes: &[String], numbers: &[String]) -> Option<Vec<Pid>> {
+    pub fn resolve_footer_group(
+        &self,
+        t: &str,
+        codes: &[String],
+        numbers: &[String],
+    ) -> Option<Vec<Pid>> {
         let exact = self.exact_footer_hits(t, codes, numbers);
         if !exact.is_empty() {
             if let Some(g) = self.group_of(t, &exact) {
@@ -444,7 +544,12 @@ impl Printings {
 
     /// Printings of `t` whose physical (set, collector) equals one of the
     /// read (code, number) pairs; keyed by printing id so duplicates collapse.
-    fn exact_footer_hits(&self, t: &str, codes: &[String], numbers: &[String]) -> IndexMap<Option<String>, Pid> {
+    fn exact_footer_hits(
+        &self,
+        t: &str,
+        codes: &[String],
+        numbers: &[String],
+    ) -> IndexMap<Option<String>, Pid> {
         let mut exact: IndexMap<Option<String>, Pid> = IndexMap::new();
         for code in codes {
             for number in numbers {
@@ -462,8 +567,16 @@ impl Printings {
     /// hold in `normalize_collector` form (lowercased), so a plain compare
     /// matches the original case-folded check.
     fn physical_exact(&self, t: &str, code: &str, n: &str) -> Vec<Pid> {
-        let Some(ids) = self.by_title_physical.get(&(t.to_string(), code.to_string(), n.to_string())) else { return vec![] };
-        ids.iter().copied().filter(|&p| self.phys(p).1 == n).collect()
+        let Some(ids) =
+            self.by_title_physical
+                .get(&(t.to_string(), code.to_string(), n.to_string()))
+        else {
+            return vec![];
+        };
+        ids.iter()
+            .copied()
+            .filter(|&p| self.phys(p).1 == n)
+            .collect()
     }
 
     /// Printings of `t` whose collector number matches a read number,
@@ -491,8 +604,13 @@ impl Printings {
         if !codes.is_empty() && tp.len() > 1 {
             let mut in_set: IndexMap<Option<String>, Pid> = IndexMap::new();
             for code in codes {
-                let hits: Vec<Pid> = tp.iter().copied().filter(|&p| &self.phys(p).0 == code).collect();
-                let distinct: HashSet<(String, String)> = hits.iter().map(|&p| self.phys(p)).collect();
+                let hits: Vec<Pid> = tp
+                    .iter()
+                    .copied()
+                    .filter(|&p| &self.phys(p).0 == code)
+                    .collect();
+                let distinct: HashSet<(String, String)> =
+                    hits.iter().map(|&p| self.phys(p)).collect();
                 if distinct.len() == 1 {
                     in_set.insert(self.list[hits[0] as usize].id.clone(), hits[0]);
                 } else if hits.len() > 1 {
@@ -510,7 +628,11 @@ impl Printings {
     pub fn footer_codes(&self, raws: &[String]) -> Vec<String> {
         let mut codes: Vec<String> = vec![];
         for raw in raws {
-            let compact: String = raw.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect();
+            let compact: String = raw
+                .to_lowercase()
+                .chars()
+                .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                .collect();
             if let Some(code) = self.best_code(&compact) {
                 if !codes.contains(code) {
                     codes.push(code.clone());
@@ -586,10 +708,19 @@ impl Printings {
         let mut found: Vec<(f64, usize)> = aliases
             .iter()
             .enumerate()
-            .map(|(i, (a, _))| (crate::scan_ocr::names::ratio(&q, &a.chars().collect::<Vec<_>>()), i))
+            .map(|(i, (a, _))| {
+                (
+                    crate::scan_ocr::names::ratio(&q, &a.chars().collect::<Vec<_>>()),
+                    i,
+                )
+            })
             .filter(|(s, _)| *s >= 86.0)
             .collect();
-        found.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+        found.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.1.cmp(&b.1))
+        });
         let &(score, index) = found.first()?;
         let runner = found.get(1).map_or(0.0, |x| x.0);
         if score < 90.0 && (q.len() < 12 || score - runner < 8.0) {
@@ -622,19 +753,26 @@ fn py_str(v: &Value) -> String {
 // INFALLIBLE: constant regex literal; compiled on first use.
 static RUN5: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d{5,}").expect("valid regex"));
 // INFALLIBLE: constant regex literal; compiled on first use.
-static NUM_SLASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,4}[a-z]?)(?:\s*/\s*\d{1,4})?").expect("valid regex"));
+static NUM_SLASH: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d{1,4}[a-z]?)(?:\s*/\s*\d{1,4})?").expect("valid regex"));
 // INFALLIBLE: constant regex literal; compiled on first use.
-static NUM_COMPACT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,4}[a-z]?)").expect("valid regex"));
+static NUM_COMPACT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d{1,4}[a-z]?)").expect("valid regex"));
 // INFALLIBLE: constant regex literal; compiled on first use.
 static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(19|20)\d\d$").expect("valid regex"));
 // INFALLIBLE: constant regex literal; compiled on first use.
-static COPYRIGHT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)wizard|coast|\b(19|20)\d\d\b|©|tm\s*&").expect("valid regex"));
+static COPYRIGHT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)wizard|coast|\b(19|20)\d\d\b|©|tm\s*&").expect("valid regex")
+});
 // INFALLIBLE: constant regex literal; compiled on first use.
-static RETRO_NT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(\d{1,4}[a-z]?)\s*/\s*(\d{2,4})\s*$").expect("valid regex"));
+static RETRO_NT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)(\d{1,4}[a-z]?)\s*/\s*(\d{2,4})\s*$").expect("valid regex"));
 // INFALLIBLE: constant regex literal; compiled on first use.
-static RETRO_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,4}[a-z]?)\s*$").expect("valid regex"));
+static RETRO_TAIL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d{1,4}[a-z]?)\s*$").expect("valid regex"));
 // INFALLIBLE: constant regex literal; compiled on first use.
-static RETRO_NT3: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{1,3})\s*/\s*(\d{2,3})\s*$").expect("valid regex"));
+static RETRO_NT3: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d{1,3})\s*/\s*(\d{2,3})\s*$").expect("valid regex"));
 
 fn is_digit(c: char) -> bool {
     c.is_ascii_digit() || (!c.is_ascii() && unicode_decimal(c))
@@ -650,11 +788,17 @@ fn unicode_decimal(c: char) -> bool {
 
 /// Python `re.finditer` for `(?<![forbid])<re>`: a candidate starting
 /// right after a forbidden char fails and the scan resumes one char later.
-fn finditer_not_after<'t>(re: &Regex, text: &'t str, forbid: &dyn Fn(char) -> bool) -> Vec<regex::Captures<'t>> {
+fn finditer_not_after<'t>(
+    re: &Regex,
+    text: &'t str,
+    forbid: &dyn Fn(char) -> bool,
+) -> Vec<regex::Captures<'t>> {
     let mut out = vec![];
     let mut start = 0;
     while start <= text.len() {
-        let Some(c) = re.captures_at(text, start) else { break };
+        let Some(c) = re.captures_at(text, start) else {
+            break;
+        };
         // INFALLIBLE: capture group 0 (the whole match) is always present.
         let m = c.get(0).expect("group 0");
         let prev = text[..m.start()].chars().next_back();
@@ -664,7 +808,11 @@ fn finditer_not_after<'t>(re: &Regex, text: &'t str, forbid: &dyn Fn(char) -> bo
             start = next;
             continue;
         }
-        start = if m.end() == m.start() { m.end() + text[m.end()..].chars().next().map_or(1, char::len_utf8) } else { m.end() };
+        start = if m.end() == m.start() {
+            m.end() + text[m.end()..].chars().next().map_or(1, char::len_utf8)
+        } else {
+            m.end()
+        };
         out.push(c);
     }
     out
@@ -708,11 +856,19 @@ pub fn footer_numbers(raws: &[String]) -> Vec<String> {
             push(normalize_collector(&last4), &mut numbers);
         }
         let lower = raw.to_lowercase();
-        let mut tokens: Vec<String> =
-            finditer_not_after(&NUM_SLASH, &lower, &|c| is_digit(c)).iter().map(|c| c[1].to_string()).collect();
+        let mut tokens: Vec<String> = finditer_not_after(&NUM_SLASH, &lower, &|c| is_digit(c))
+            .iter()
+            .map(|c| c[1].to_string())
+            .collect();
         if tokens.is_empty() {
-            let compact: String = lower.chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect();
-            tokens = NUM_COMPACT.captures_iter(&compact).map(|c| c[1].to_string()).collect();
+            let compact: String = lower
+                .chars()
+                .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                .collect();
+            tokens = NUM_COMPACT
+                .captures_iter(&compact)
+                .map(|c| c[1].to_string())
+                .collect();
         }
         for token in tokens {
             let digits: String = token.chars().filter(char::is_ascii_digit).collect();
@@ -727,7 +883,10 @@ pub fn footer_numbers(raws: &[String]) -> Vec<String> {
 /// Rarity letter + zero-padded 4-place collector number, the footer style
 /// of frames with no printed total (Secret Lair "The Zeta Set": `C 0031`).
 // INFALLIBLE: constant regex literal; compiled on first use.
-static PADDED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|[^a-z0-9])[cumrslt]\s*[.,·•\-]?\s*([0o][0-9oqdilz|!sb]{3})(?:$|[^a-z0-9])").expect("valid regex"));
+static PADDED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[^a-z0-9])[cumrslt]\s*[.,·•\-]?\s*([0o][0-9oqdilz|!sb]{3})(?:$|[^a-z0-9])")
+        .expect("valid regex")
+});
 
 /// Digit readings of an OCR'd padded number. The recogniser reads these
 /// small serif digits as look-alike letters (`0031` -> `oosi`, `003i`);
@@ -746,7 +905,10 @@ fn padded_readings(token: &str) -> Vec<String> {
             'b' => &['8', '6'],
             _ => return vec![],
         };
-        outs = outs.iter().flat_map(|o| alts.iter().map(move |a| format!("{o}{a}"))).collect();
+        outs = outs
+            .iter()
+            .flat_map(|o| alts.iter().map(move |a| format!("{o}{a}")))
+            .collect();
     }
     outs.into_iter().map(|o| normalize_collector(&o)).collect()
 }
@@ -838,7 +1000,9 @@ fn scan_n_over_t(text: &str) -> Vec<(String, String)> {
 }
 
 fn search_not_after<'t>(re: &Regex, text: &'t str) -> Option<regex::Captures<'t>> {
-    finditer_not_after(re, text, &|c| is_digit(c) || c == '/').into_iter().next()
+    finditer_not_after(re, text, &|c| is_digit(c) || c == '/')
+        .into_iter()
+        .next()
 }
 
 /// `retro_line_number(raw)`.
@@ -852,8 +1016,15 @@ pub fn retro_line_number(raw: &str) -> Option<String> {
     }
     if COPYRIGHT.is_match(text) {
         if let Some(c) = nt {
-            let digits: String = c[1].chars().filter(|ch| !ch.is_ascii_alphabetic()).collect();
-            return if py_int(&digits) <= py_int(&c[2]) * 2 + 50 { Some(c[1].to_lowercase()) } else { None };
+            let digits: String = c[1]
+                .chars()
+                .filter(|ch| !ch.is_ascii_alphabetic())
+                .collect();
+            return if py_int(&digits) <= py_int(&c[2]) * 2 + 50 {
+                Some(c[1].to_lowercase())
+            } else {
+                None
+            };
         }
         if let Some(c) = RETRO_TAIL.captures(text) {
             if !YEAR.is_match(&c[1]) {
@@ -913,14 +1084,26 @@ mod tests {
         assert!(footer_numbers_padded(&v(&["c00ss"])).contains(&"55".to_string()));
         assert!(footer_numbers_padded(&v(&["R 0ii9"])).contains(&"119".to_string()));
         // plain words and non-padded tokens add nothing
-        assert_eq!(footer_numbers_padded(&v(&["SLZ · EN MSCH"])), footer_numbers(&v(&["SLZ · EN MSCH"])));
-        assert_eq!(footer_numbers_padded(&v(&["c ooi"])), footer_numbers(&v(&["c ooi"])));
+        assert_eq!(
+            footer_numbers_padded(&v(&["SLZ · EN MSCH"])),
+            footer_numbers(&v(&["SLZ · EN MSCH"]))
+        );
+        assert_eq!(
+            footer_numbers_padded(&v(&["c ooi"])),
+            footer_numbers(&v(&["c ooi"]))
+        );
     }
 
     #[test]
     fn retro_lines() {
-        assert_eq!(retro_line_number("TM & (c) 2021 Wizards of the Coast 408").as_deref(), Some("408"));
-        assert_eq!(retro_line_number("Wizards of the Coast LLC 50/249").as_deref(), Some("50"));
+        assert_eq!(
+            retro_line_number("TM & (c) 2021 Wizards of the Coast 408").as_deref(),
+            Some("408")
+        );
+        assert_eq!(
+            retro_line_number("Wizards of the Coast LLC 50/249").as_deref(),
+            Some("50")
+        );
         assert_eq!(retro_line_number("4/3"), None);
         assert_eq!(retro_line_number("(c) 2003/2010"), None);
         assert_eq!(retro_line_number("120/249").as_deref(), Some("120"));
@@ -937,13 +1120,20 @@ mod tests {
     #[test]
     fn raw_spans_read_back_exact_and_survive_rename_over() {
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("oracle_titles.json"), r#"["Lightning Bolt","Fire // Ice"]"#).unwrap();
+        std::fs::write(
+            d.path().join("oracle_titles.json"),
+            r#"["Lightning Bolt","Fire // Ice"]"#,
+        )
+        .unwrap();
         let objs = [
             r#"{"id":"a1","name":"Lightning Bolt","set":"lea","num":"161","zeta":1,"alpha":"é\u00e9\"q"}"#,
             r#"{"id":"b2","name":"Fire // Ice","set":"apc","num":128,"faces":[{"name":"Fire"},{"name":"Ice","printed_name":"Eis"}]}"#,
             r#"{ "id" : "c3", "name":"Lightning Bolt","set":"m10","num":null }"#,
         ];
-        let idx = format!(r#"{{"lea:161":{},"apc:128" : {} , "m10:x":{}}}"#, objs[0], objs[1], objs[2]);
+        let idx = format!(
+            r#"{{"lea:161":{},"apc:128" : {} , "m10:x":{}}}"#,
+            objs[0], objs[1], objs[2]
+        );
         std::fs::write(d.path().join("printing_index.json"), &idx).unwrap();
         let mut oracle = Oracle::load(d.path()).unwrap();
         let p = Printings::load(d.path(), &mut oracle).unwrap();
@@ -959,7 +1149,11 @@ mod tests {
         assert_eq!(p.raw(1), objs[1]);
         let dict = p.dict(0);
         let keys: Vec<&str> = dict.keys().map(String::as_str).collect();
-        assert_eq!(&keys[..6], &["id", "name", "set", "num", "zeta", "alpha"], "key order kept");
+        assert_eq!(
+            &keys[..6],
+            &["id", "name", "set", "num", "zeta", "alpha"],
+            "key order kept"
+        );
         assert_eq!(dict["alpha"], Value::String("éé\"q".into()));
         assert_eq!(p.field(1, "num"), Value::from(128));
         assert_eq!(p.list[1].num.as_deref(), Some("128"));
@@ -969,7 +1163,11 @@ mod tests {
     #[test]
     fn set_only_reading_is_not_proof() {
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("oracle_titles.json"), r#"["Lightning Strike","Anger"]"#).unwrap();
+        std::fs::write(
+            d.path().join("oracle_titles.json"),
+            r#"["Lightning Strike","Anger"]"#,
+        )
+        .unwrap();
         let idx = r#"{"dft:136":{"id":"s1","name":"Lightning Strike","set":"dft","num":"136"},
             "m19:152":{"id":"s2","name":"Lightning Strike","set":"m19","num":"152"},
             "ddi:51":{"id":"a1","name":"Anger","set":"ddi","num":"51"},
@@ -978,7 +1176,14 @@ mod tests {
         let mut oracle = Oracle::load(d.path()).unwrap();
         let p = Printings::load(d.path(), &mut oracle).unwrap();
         let codes = vec!["dft".to_string()];
-        assert_eq!(p.resolve_footer_group("lightning strike", &codes, &[]), None, "set-only is not a resolution");
-        assert!(p.set_only_group("lightning strike", &codes).is_some(), "kept as a tentative hint");
+        assert_eq!(
+            p.resolve_footer_group("lightning strike", &codes, &[]),
+            None,
+            "set-only is not a resolution"
+        );
+        assert!(
+            p.set_only_group("lightning strike", &codes).is_some(),
+            "kept as a tentative hint"
+        );
     }
 }

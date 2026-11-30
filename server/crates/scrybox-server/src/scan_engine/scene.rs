@@ -5,7 +5,9 @@
 
 use super::detect::{self, Cand, Gray};
 use super::num::{py_round, Hist};
-use super::printings::{footer_numbers_padded, normalize_collector, retro_line_number, retro_total, Printings};
+use super::printings::{
+    footer_numbers_padded, normalize_collector, retro_line_number, retro_total, Printings,
+};
 use crate::poison::LockExt;
 use crate::scan_ocr::names::{norm_name, Oracle};
 use crate::scan_ocr::pil::Rgb;
@@ -70,7 +72,8 @@ fn recognize_rgb(ctx: &Ctx<'_>, strips: &[Rgb]) -> Result<Vec<(String, f64)>, St
 pub fn decode(raw: &[u8]) -> Result<Rgb, String> {
     // PIL's wording for the two decoder failures clients actually see
     let r = crate::cvscan::decode_rgb(raw).map_err(|e| {
-        if e.contains("Not enough bytes") || e.contains("Premature end") || e.contains("truncated") {
+        if e.contains("Not enough bytes") || e.contains("Premature end") || e.contains("truncated")
+        {
             "Truncated File Read".to_string()
         } else if e.contains("could not be determined") {
             "cannot identify image file".to_string()
@@ -81,7 +84,11 @@ pub fn decode(raw: &[u8]) -> Result<Rgb, String> {
     if r.w * r.h > MAX_IMAGE_PIXELS {
         return Err("image exceeds 50 megapixels".into());
     }
-    Ok(Rgb { w: r.w, h: r.h, px: r.px })
+    Ok(Rgb {
+        w: r.w,
+        h: r.h,
+        px: r.px,
+    })
 }
 
 fn crop(img: &Rgb, x: i64, y: i64, w: i64, h: i64) -> Rgb {
@@ -93,7 +100,12 @@ fn crop(img: &Rgb, x: i64, y: i64, w: i64, h: i64) -> Rgb {
 /// `_scene_signature(image)` — 12x8 LANCZOS art grid, float32 math.
 pub fn scene_signature(card: &Rgb) -> Vec<i64> {
     let (w, h) = (card.w as f64, card.h as f64);
-    let art = card.crop((0.08 * w) as i64, (0.14 * h) as i64, (0.92 * w) as i64, (0.58 * h) as i64);
+    let art = card.crop(
+        (0.08 * w) as i64,
+        (0.14 * h) as i64,
+        (0.92 * w) as i64,
+        (0.58 * h) as i64,
+    );
     let grid = art.resize_lanczos(12, 8);
     let mut vals: Vec<f32> = grid.px.iter().map(|&p| f32::from(p)).collect();
     let mean = super::num::pairwise_sum_f32(&vals) / vals.len() as f32;
@@ -107,7 +119,9 @@ pub fn scene_signature(card: &Rgb) -> Vec<i64> {
         return vec![];
     }
     let scale = (1000.0f64 / f64::from(norm)) as f32;
-    vals.iter().map(|&d| (d * scale).round_ties_even() as i64).collect()
+    vals.iter()
+        .map(|&d| (d * scale).round_ties_even() as i64)
+        .collect()
 }
 
 pub struct Detection {
@@ -144,7 +158,10 @@ impl From<bool> for KeepImages {
 }
 
 /// `detect_uploaded_scene(raw, keep_images)`.
-pub fn detect_uploaded_scene(raw: &[u8], keep_images: impl Into<KeepImages>) -> Result<Detection, String> {
+pub fn detect_uploaded_scene(
+    raw: &[u8],
+    keep_images: impl Into<KeepImages>,
+) -> Result<Detection, String> {
     let started = Instant::now();
     let image = decode(raw)?;
     let prepared = started.elapsed();
@@ -174,7 +191,13 @@ pub fn detect_uploaded_scene(raw: &[u8], keep_images: impl Into<KeepImages>) -> 
 
 /// Assess one detector candidate: the client-facing metadata map plus the
 /// warped card crop (`detect_uploaded_scene`'s per-candidate body).
-fn assess_candidate(image: &Rgb, number: usize, cand: &Cand, iw: i64, ih: i64) -> Result<(Map<String, Value>, Rgb), String> {
+fn assess_candidate(
+    image: &Rgb,
+    number: usize,
+    cand: &Cand,
+    iw: i64,
+    ih: i64,
+) -> Result<(Map<String, Value>, Rgb), String> {
     let [x0, y0, w0, h0] = cand.bx;
     let card = match &cand.quad {
         Some(qp) => detect::warp_card_quad(image, qp)?,
@@ -187,13 +210,28 @@ fn assess_candidate(image: &Rgb, number: usize, cand: &Cand, iw: i64, ih: i64) -
     let mut meta = cand.json.clone();
     meta.insert("number".into(), json!(number));
     meta.insert("eligible".into(), json!(eligible));
-    meta.insert("status".into(), json!(if eligible { "ready" } else { warnings[0] }));
+    meta.insert(
+        "status".into(),
+        json!(if eligible { "ready" } else { warnings[0] }),
+    );
     meta.insert("warnings".into(), json!(warnings));
     meta.insert("sharpness".into(), json!(py_round(signals.sharpness, 2)));
-    meta.insert("title_contrast".into(), json!(py_round(signals.title_contrast, 1)));
-    meta.insert("footer_contrast".into(), json!(py_round(signals.footer_contrast, 1)));
-    meta.insert("title_glare".into(), json!(py_round(signals.title_glare, 3)));
-    meta.insert("footer_glare".into(), json!(py_round(signals.footer_glare, 3)));
+    meta.insert(
+        "title_contrast".into(),
+        json!(py_round(signals.title_contrast, 1)),
+    );
+    meta.insert(
+        "footer_contrast".into(),
+        json!(py_round(signals.footer_contrast, 1)),
+    );
+    meta.insert(
+        "title_glare".into(),
+        json!(py_round(signals.title_glare, 3)),
+    );
+    meta.insert(
+        "footer_glare".into(),
+        json!(py_round(signals.footer_glare, 3)),
+    );
     meta.insert("signature".into(), json!(scene_signature(&card)));
     Ok((meta, card))
 }
@@ -213,14 +251,33 @@ fn card_signals(card: &Rgb) -> CardSignals {
     let (cw, ch) = (card.w as f64, card.h as f64);
     let ty0 = (0.03 * ch) as i64;
     let tx0 = (0.03 * cw) as i64;
-    let title = g.hist(ty0, (ty0 + 1).max((0.16 * ch) as i64), tx0, (tx0 + 1).max((0.90 * cw) as i64));
+    let title = g.hist(
+        ty0,
+        (ty0 + 1).max((0.16 * ch) as i64),
+        tx0,
+        (tx0 + 1).max((0.90 * cw) as i64),
+    );
     let fy0 = (0.85 * ch) as i64;
-    let footer = g.hist(fy0, (fy0 + 1).max((0.99 * ch) as i64), 0, 1.max((0.60 * cw) as i64));
+    let footer = g.hist(
+        fy0,
+        (fy0 + 1).max((0.99 * ch) as i64),
+        0,
+        1.max((0.60 * cw) as i64),
+    );
     let sharpness = detect::box_sharpness(&g);
     let pc = |hist: &Hist| hist.pct(90.0) - hist.pct(10.0);
     let (title_contrast, footer_contrast) = (pc(&title), pc(&footer));
-    let (title_glare, footer_glare) = (title.frac_where(|v| v > 250), footer.frac_where(|v| v > 250));
-    CardSignals { sharpness, title_contrast, footer_contrast, title_glare, footer_glare }
+    let (title_glare, footer_glare) = (
+        title.frac_where(|v| v > 250),
+        footer.frac_where(|v| v > 250),
+    );
+    CardSignals {
+        sharpness,
+        title_contrast,
+        footer_contrast,
+        title_glare,
+        footer_glare,
+    }
 }
 
 /// Whether a candidate's geometry runs into the frame-edge band (enum over
@@ -235,7 +292,12 @@ enum Clipping {
 
 /// Whether the candidate touches the frame-edge band: quad corners when the
 /// detector returned one, the axis box otherwise.
-fn candidate_clipping(quad: Option<&[[f64; 2]; 4]>, [x0, y0, w0, h0]: [i64; 4], iw: i64, ih: i64) -> Clipping {
+fn candidate_clipping(
+    quad: Option<&[[f64; 2]; 4]>,
+    [x0, y0, w0, h0]: [i64; 4],
+    iw: i64,
+    ih: i64,
+) -> Clipping {
     let ex = detect::EDGE_BAND_MIN_PX.max((detect::EDGE_BAND_FRACTION * iw as f64) as i64);
     let ey = detect::EDGE_BAND_MIN_PX.max((detect::EDGE_BAND_FRACTION * ih as f64) as i64);
     let touches = match quad {
@@ -283,9 +345,18 @@ fn candidate_warnings(clipping: Clipping, s: &CardSignals) -> Vec<&'static str> 
 pub fn detection_json(d: &Detection) -> Map<String, Value> {
     let mut m = Map::new();
     m.insert("ok".into(), json!(true));
-    m.insert("frame".into(), json!({"width": d.frame.0, "height": d.frame.1}));
-    m.insert("candidates".into(), Value::Array(d.candidates.iter().cloned().map(Value::Object).collect()));
-    m.insert("timings".into(), json!({"prepare_ms": d.prepare_ms, "detect_ms": d.detect_ms, "total_ms": d.total_ms}));
+    m.insert(
+        "frame".into(),
+        json!({"width": d.frame.0, "height": d.frame.1}),
+    );
+    m.insert(
+        "candidates".into(),
+        Value::Array(d.candidates.iter().cloned().map(Value::Object).collect()),
+    );
+    m.insert(
+        "timings".into(),
+        json!({"prepare_ms": d.prepare_ms, "detect_ms": d.detect_ms, "total_ms": d.total_ms}),
+    );
     m
 }
 
@@ -302,7 +373,10 @@ fn ev_resolved(set: Value, num: &Value, by: &str) -> Evidence {
     e.insert("collector".into(), json!([]));
     e.insert("set".into(), json!([]));
     e.insert("set_code".into(), set);
-    e.insert("collector_number".into(), json!(normalize_collector(&py_str(num))));
+    e.insert(
+        "collector_number".into(),
+        json!(normalize_collector(&py_str(num))),
+    );
     e.insert("resolved_by".into(), json!(by));
     e
 }
@@ -316,11 +390,24 @@ fn py_str(v: &Value) -> String {
 }
 
 fn strip(img: &Rgb, v: FooterVariant) -> Option<Rgb> {
-    scan_ocr::title_strip_in(img, &scan_ocr::TitleStrip { x0: v.0, x1: v.1, y0: v.2, y1: v.3, target_h: v.4 })
+    scan_ocr::title_strip_in(
+        img,
+        &scan_ocr::TitleStrip {
+            x0: v.0,
+            x1: v.1,
+            y0: v.2,
+            y1: v.3,
+            target_h: v.4,
+        },
+    )
 }
 
 fn rows(k: &str, d: &str) -> Vec<f64> {
-    env(k, d).split(',').filter(|v| !v.is_empty()).filter_map(|v| v.trim().parse().ok()).collect()
+    env(k, d)
+        .split(',')
+        .filter(|v| !v.is_empty())
+        .filter_map(|v| v.trim().parse().ok())
+        .collect()
 }
 
 /// `_batch_scene_printings(images, titles)` → (hints, evidence).
@@ -328,7 +415,11 @@ fn rows(k: &str, d: &str) -> Vec<f64> {
 /// # Errors
 ///
 /// Any OCR-backend failure from the footer-strip recognition calls.
-pub fn batch_scene_printings(ctx: &Ctx<'_>, images: &[Rgb], titles: &[Title]) -> Result<(HintList, Vec<Evidence>), String> {
+pub fn batch_scene_printings(
+    ctx: &Ctx<'_>,
+    images: &[Rgb],
+    titles: &[Title],
+) -> Result<(HintList, Vec<Evidence>), String> {
     let p = ctx.printings;
     let (mut hints, mut evidence, unresolved) = resolve_unique_printings(p, titles, images.len());
     if unresolved.is_empty() {
@@ -337,9 +428,22 @@ pub fn batch_scene_printings(ctx: &Ctx<'_>, images: &[Rgb], titles: &[Title]) ->
     let cfg = FooterSweepConfig::from_env(p, images, titles);
     let mut sweep = FooterSweep::new(images.len(), unresolved);
     sweep_footer_stages(ctx, &cfg, &mut hints, &mut evidence, &mut sweep)?;
-    sweep.pending.retain(|&o| !evidence[o].contains_key("choices"));
+    sweep
+        .pending
+        .retain(|&o| !evidence[o].contains_key("choices"));
     if !sweep.pending.is_empty() && cfg.stages.len() < 2 {
-        retro_footer_pass(ctx, images, titles, &sweep.pending, &mut RetroPass { raws: &mut sweep.raws, hints: &mut hints, evidence: &mut evidence, held: &mut sweep.held })?;
+        retro_footer_pass(
+            ctx,
+            images,
+            titles,
+            &sweep.pending,
+            &mut RetroPass {
+                raws: &mut sweep.raws,
+                hints: &mut hints,
+                evidence: &mut evidence,
+                held: &mut sweep.held,
+            },
+        )?;
     }
     note_set_only_pending(&cfg, &sweep, &hints, &mut evidence);
     Ok((hints, evidence))
@@ -347,7 +451,11 @@ pub fn batch_scene_printings(ctx: &Ctx<'_>, images: &[Rgb], titles: &[Title]) ->
 
 /// First pass: titles with a unique physical/printed printing get their hint
 /// and resolved evidence up front; the rest stay unresolved for the sweep.
-fn resolve_unique_printings(p: &Printings, titles: &[Title], n: usize) -> (HintList, Vec<Evidence>, Vec<usize>) {
+fn resolve_unique_printings(
+    p: &Printings,
+    titles: &[Title],
+    n: usize,
+) -> (HintList, Vec<Evidence>, Vec<usize>) {
     let mut hints: HintList = vec![None; n];
     let mut evidence: Vec<Evidence> = vec![Map::new(); n];
     let mut unresolved = vec![];
@@ -360,7 +468,11 @@ fn resolve_unique_printings(p: &Printings, titles: &[Title], n: usize) -> (HintL
         match id {
             Some(id) => {
                 let card = p.printing_face(id, name);
-                evidence[i] = ev_resolved(card.get("set").cloned().unwrap_or(Value::Null), &card.get("num").cloned().unwrap_or(Value::Null), by);
+                evidence[i] = ev_resolved(
+                    card.get("set").cloned().unwrap_or(Value::Null),
+                    &card.get("num").cloned().unwrap_or(Value::Null),
+                    by,
+                );
                 hints[i] = Some(card);
             }
             None => unresolved.push(i),
@@ -388,18 +500,41 @@ struct FooterSweepConfig<'a> {
 
 impl<'a> FooterSweepConfig<'a> {
     /// Read the `CARDSCAN_FOOTER_*` / `CARDSCAN_WIDE_*` knobs (Python defaults).
-    fn from_env(printings: &'a Printings, images: &'a [Rgb], titles: &'a [Title]) -> FooterSweepConfig<'a> {
+    fn from_env(
+        printings: &'a Printings,
+        images: &'a [Rgb],
+        titles: &'a [Title],
+    ) -> FooterSweepConfig<'a> {
         let x1_sweep: f64 = env("CARDSCAN_FOOTER_X1", "0.22").parse().unwrap_or(0.22);
         let wide_rows = rows("CARDSCAN_WIDE_ROWS", "0.85,0.865,0.82,0.835");
         let wide_x1: f64 = env("CARDSCAN_WIDE_X1", "0.30").parse().unwrap_or(0.30);
-        let mut stages: Vec<FooterStagePlan> = env("CARDSCAN_FOOTER_STAGES", "0.90,0.92;0.88,0.94,0.86;0.76,0.78,0.80,0.82,0.84")
-            .split(';')
-            .map(|s| FooterStagePlan { rows: s.split(',').filter_map(|v| v.trim().parse().ok()).collect(), wide: false })
-            .collect();
+        let mut stages: Vec<FooterStagePlan> = env(
+            "CARDSCAN_FOOTER_STAGES",
+            "0.90,0.92;0.88,0.94,0.86;0.76,0.78,0.80,0.82,0.84",
+        )
+        .split(';')
+        .map(|s| FooterStagePlan {
+            rows: s.split(',').filter_map(|v| v.trim().parse().ok()).collect(),
+            wide: false,
+        })
+        .collect();
         if !wide_rows.is_empty() {
-            stages.insert(1.min(stages.len()), FooterStagePlan { rows: wide_rows, wide: true });
+            stages.insert(
+                1.min(stages.len()),
+                FooterStagePlan {
+                    rows: wide_rows,
+                    wide: true,
+                },
+            );
         }
-        FooterSweepConfig { printings, images, titles, x1_sweep, wide_x1, stages }
+        FooterSweepConfig {
+            printings,
+            images,
+            titles,
+            x1_sweep,
+            wide_x1,
+            stages,
+        }
     }
 }
 
@@ -412,7 +547,11 @@ struct FooterSweep {
 
 impl FooterSweep {
     fn new(n: usize, pending: Vec<usize>) -> FooterSweep {
-        FooterSweep { raws: vec![vec![]; n], held: HashMap::new(), pending }
+        FooterSweep {
+            raws: vec![vec![]; n],
+            held: HashMap::new(),
+            pending,
+        }
     }
 }
 
@@ -426,8 +565,18 @@ struct RetroPass<'a> {
 
 /// Sweep the footer stages until every owner resolves or the stages run out
 /// (the `_batch_scene_printings` stage loop, stage two pre-empted by retro).
-fn sweep_footer_stages(ctx: &Ctx<'_>, cfg: &FooterSweepConfig<'_>, hints: &mut HintList, evidence: &mut [Evidence], sweep: &mut FooterSweep) -> Result<(), String> {
-    let FooterSweep { raws, held, pending } = sweep;
+fn sweep_footer_stages(
+    ctx: &Ctx<'_>,
+    cfg: &FooterSweepConfig<'_>,
+    hints: &mut HintList,
+    evidence: &mut [Evidence],
+    sweep: &mut FooterSweep,
+) -> Result<(), String> {
+    let FooterSweep {
+        raws,
+        held,
+        pending,
+    } = sweep;
     for (si, plan) in cfg.stages.iter().enumerate() {
         if pending.is_empty() {
             break;
@@ -438,7 +587,18 @@ fn sweep_footer_stages(ctx: &Ctx<'_>, cfg: &FooterSweepConfig<'_>, hints: &mut H
             break;
         }
         if si == 1 {
-            retro_footer_pass(ctx, cfg.images, cfg.titles, pending, &mut RetroPass { raws, hints, evidence, held })?;
+            retro_footer_pass(
+                ctx,
+                cfg.images,
+                cfg.titles,
+                pending,
+                &mut RetroPass {
+                    raws,
+                    hints,
+                    evidence,
+                    held,
+                },
+            )?;
             pending.retain(|&o| hints[o].is_none() && !evidence[o].contains_key("choices"));
             if pending.is_empty() {
                 break;
@@ -459,7 +619,12 @@ fn sweep_footer_stages(ctx: &Ctx<'_>, cfg: &FooterSweepConfig<'_>, hints: &mut H
                 raws[o].push(raw);
             }
         }
-        let stage = FooterStage { printings: cfg.printings, titles: cfg.titles, raws, held };
+        let stage = FooterStage {
+            printings: cfg.printings,
+            titles: cfg.titles,
+            raws,
+            held,
+        };
         let mut still = vec![];
         for &o in &*pending {
             if !stage.resolve_owner(o, evidence, hints) {
@@ -472,10 +637,20 @@ fn sweep_footer_stages(ctx: &Ctx<'_>, cfg: &FooterSweepConfig<'_>, hints: &mut H
 }
 
 /// The still-pending owners that resolved to nothing get the set-only note.
-fn note_set_only_pending(cfg: &FooterSweepConfig<'_>, sweep: &FooterSweep, hints: &HintList, evidence: &mut [Evidence]) {
+fn note_set_only_pending(
+    cfg: &FooterSweepConfig<'_>,
+    sweep: &FooterSweep,
+    hints: &HintList,
+    evidence: &mut [Evidence],
+) {
     for &o in &sweep.pending {
         if hints[o].is_none() && !evidence[o].contains_key("choices") {
-            note_set_only(cfg.printings, &cfg.titles[o].name.clone().unwrap_or_default(), &sweep.raws[o], &mut evidence[o]);
+            note_set_only(
+                cfg.printings,
+                &cfg.titles[o].name.clone().unwrap_or_default(),
+                &sweep.raws[o],
+                &mut evidence[o],
+            );
         }
     }
 }
@@ -522,7 +697,12 @@ impl FooterStage<'_> {
     /// the unique printing into `hints[o]`. Returns false when the owner stays
     /// pending for the next stage.
     fn resolve_owner(&self, o: usize, evidence: &mut [Evidence], hints: &mut HintList) -> bool {
-        let FooterStage { printings, titles, raws, held } = *self;
+        let FooterStage {
+            printings,
+            titles,
+            raws,
+            held,
+        } = *self;
         let name = titles[o].name.clone().unwrap_or_default();
         let tn = norm_name(&name);
         let numbers = footer_numbers_padded(&raws[o]);
@@ -552,8 +732,16 @@ impl FooterStage<'_> {
         match group {
             Some(g) => {
                 let card = printings.printing_face(g[0], &name);
-                evidence[o].insert("set_code".into(), card.get("set").cloned().unwrap_or(Value::Null));
-                evidence[o].insert("collector_number".into(), json!(normalize_collector(&py_str(card.get("num").unwrap_or(&Value::Null)))));
+                evidence[o].insert(
+                    "set_code".into(),
+                    card.get("set").cloned().unwrap_or(Value::Null),
+                );
+                evidence[o].insert(
+                    "collector_number".into(),
+                    json!(normalize_collector(&py_str(
+                        card.get("num").unwrap_or(&Value::Null)
+                    ))),
+                );
                 evidence[o].insert("resolved_by".into(), json!("title+set+collector"));
                 hints[o] = Some(card);
                 true
@@ -563,14 +751,23 @@ impl FooterStage<'_> {
     }
 }
 
-fn retro_footer_pass(ctx: &Ctx<'_>, images: &[Rgb], titles: &[Title], pending: &[usize], pass: &mut RetroPass<'_>) -> Result<(), String> {
+fn retro_footer_pass(
+    ctx: &Ctx<'_>,
+    images: &[Rgb],
+    titles: &[Title],
+    pending: &[usize],
+    pass: &mut RetroPass<'_>,
+) -> Result<(), String> {
     let p = ctx.printings;
     let retro_rows = rows("CARDSCAN_RETRO_ROWS", "0.855,0.845,0.865,0.875");
     let x0: f64 = env("CARDSCAN_RETRO_X0", "0.35").parse().unwrap_or(0.35);
     let rh: usize = env("CARDSCAN_RETRO_H", "160").parse().unwrap_or(160);
     let (strips, owners, rws) = retro_strips(images, pending, &retro_rows, x0, rh);
     let out = recognize_rgb(ctx, &strips)?;
-    let mut reads: HashMap<usize, RetroReads> = pending.iter().map(|&o| (o, RetroReads::default())).collect();
+    let mut reads: HashMap<usize, RetroReads> = pending
+        .iter()
+        .map(|&o| (o, RetroReads::default()))
+        .collect();
     for ((&o, &row), (raw, conf)) in owners.iter().zip(&rws).zip(out) {
         if raw.is_empty() || conf < 0.6 {
             continue;
@@ -609,7 +806,13 @@ struct RetroReads {
 
 /// Evidence rebuild + group resolution for one pending owner after the retro
 /// strips were read (the `_retro_footer_pass` finalize loop).
-fn finalize_retro_owner(p: &Printings, titles: &[Title], o: usize, reads: &HashMap<usize, RetroReads>, pass: &mut RetroPass<'_>) {
+fn finalize_retro_owner(
+    p: &Printings,
+    titles: &[Title],
+    o: usize,
+    reads: &HashMap<usize, RetroReads>,
+    pass: &mut RetroPass<'_>,
+) {
     let name = titles[o].name.clone().unwrap_or_default();
     let tn = norm_name(&name);
     let mut ev = Map::new();
@@ -648,14 +851,28 @@ fn finalize_retro_owner(p: &Printings, titles: &[Title], o: usize, reads: &HashM
     }
     let Some(g) = group else { return };
     let card = p.printing_face(g[0], &name);
-    pass.evidence[o].insert("set_code".into(), card.get("set").cloned().unwrap_or(Value::Null));
-    pass.evidence[o].insert("collector_number".into(), json!(normalize_collector(&py_str(card.get("num").unwrap_or(&Value::Null)))));
+    pass.evidence[o].insert(
+        "set_code".into(),
+        card.get("set").cloned().unwrap_or(Value::Null),
+    );
+    pass.evidence[o].insert(
+        "collector_number".into(),
+        json!(normalize_collector(&py_str(
+            card.get("num").unwrap_or(&Value::Null)
+        ))),
+    );
     pass.evidence[o].insert("resolved_by".into(), json!("title+collector (retro frame)"));
     pass.hints[o] = Some(card);
 }
 
 /// Retro footer strips for each pending owner, with the strip's row index.
-fn retro_strips(images: &[Rgb], pending: &[usize], retro_rows: &[f64], x0: f64, rh: usize) -> (Vec<Rgb>, Vec<usize>, Vec<usize>) {
+fn retro_strips(
+    images: &[Rgb],
+    pending: &[usize],
+    retro_rows: &[f64],
+    x0: f64,
+    rh: usize,
+) -> (Vec<Rgb>, Vec<usize>, Vec<usize>) {
     let (mut strips, mut owners, mut rws) = (vec![], vec![], vec![]);
     for &o in pending {
         for (row, &y0) in retro_rows.iter().enumerate() {
@@ -678,20 +895,34 @@ const FOOTER_COLLECTOR_VARIANTS: [FooterVariant; 7] = [
     (0.00, 0.45, 0.96, 1.00, 96),
     (0.00, 0.32, 0.86, 0.91, 96),
 ];
-const FOOTER_SET_VARIANTS: [FooterVariant; 4] =
-    [(0.00, 0.45, 0.90, 0.94, 96), (0.00, 0.48, 0.92, 0.97, 96), (0.08, 0.48, 0.88, 0.91, 96), (0.00, 0.48, 0.95, 0.985, 96)];
+const FOOTER_SET_VARIANTS: [FooterVariant; 4] = [
+    (0.00, 0.45, 0.90, 0.94, 96),
+    (0.00, 0.48, 0.92, 0.97, 96),
+    (0.08, 0.48, 0.88, 0.91, 96),
+    (0.00, 0.48, 0.95, 0.985, 96),
+];
 
 /// `_recognize_footer_strips(crop, (variant,), skew)`. The PIL BICUBIC
 /// `strip.rotate(skew)` for |skew| >= 0.75 is NOT ported (documented gap;
 /// only reachable with `CARDSCAN_SCENE_FALLBACK=1`, off in production).
 fn footer_strip_raws(ctx: &Ctx<'_>, img: &Rgb, v: FooterVariant) -> Result<Vec<String>, String> {
-    let Some(s) = strip(img, v) else { return Ok(vec![]) };
+    let Some(s) = strip(img, v) else {
+        return Ok(vec![]);
+    };
     let (raw, conf) = (ctx.rec_call)(&s)?;
-    Ok(if !raw.is_empty() && conf >= 0.55 { vec![raw] } else { vec![] })
+    Ok(if !raw.is_empty() && conf >= 0.55 {
+        vec![raw]
+    } else {
+        vec![]
+    })
 }
 
 /// `identify_exact_printing(crop, skew, title)` → `(card, footer_ocr)`.
-fn identify_exact_printing(ctx: &Ctx<'_>, img: &Rgb, title: &str) -> Result<(Option<Map<String, Value>>, Evidence), String> {
+fn identify_exact_printing(
+    ctx: &Ctx<'_>,
+    img: &Rgb,
+    title: &str,
+) -> Result<(Option<Map<String, Value>>, Evidence), String> {
     let p = ctx.printings;
     let tn = norm_name(title);
     let (mut col, mut set): (Vec<String>, Vec<String>) = (vec![], vec![]);
@@ -701,11 +932,18 @@ fn identify_exact_printing(ctx: &Ctx<'_>, img: &Rgb, title: &str) -> Result<(Opt
         e.insert("set".into(), json!(set));
         e
     };
-    let variants: Vec<(bool, FooterVariant)> =
-        FOOTER_COLLECTOR_VARIANTS.iter().map(|v| (false, *v)).chain(FOOTER_SET_VARIANTS.iter().map(|v| (true, *v))).collect();
+    let variants: Vec<(bool, FooterVariant)> = FOOTER_COLLECTOR_VARIANTS
+        .iter()
+        .map(|v| (false, *v))
+        .chain(FOOTER_SET_VARIANTS.iter().map(|v| (true, *v)))
+        .collect();
     for (is_set, v) in variants {
         let r = footer_strip_raws(ctx, img, v)?;
-        if is_set { set.extend(r) } else { col.extend(r) }
+        if is_set {
+            set.extend(r)
+        } else {
+            col.extend(r)
+        }
         let all: Vec<String> = col.iter().chain(set.iter()).cloned().collect();
         let codes = p.footer_codes(&all);
         let group = p.resolve_footer_group(&tn, &codes, &footer_numbers_padded(&all));
@@ -718,8 +956,16 @@ fn identify_exact_printing(ctx: &Ctx<'_>, img: &Rgb, title: &str) -> Result<(Opt
             let card = p.printing_face(g[0], title);
             let mut e = ev(&col, &set);
             let raw = p.dict(g[0]);
-            e.insert("set_code".into(), raw.get("set").cloned().unwrap_or(Value::Null));
-            e.insert("collector_number".into(), json!(normalize_collector(&py_str(raw.get("num").unwrap_or(&Value::Null)))));
+            e.insert(
+                "set_code".into(),
+                raw.get("set").cloned().unwrap_or(Value::Null),
+            );
+            e.insert(
+                "collector_number".into(),
+                json!(normalize_collector(&py_str(
+                    raw.get("num").unwrap_or(&Value::Null)
+                ))),
+            );
             return Ok((Some(card), e));
         }
     }
@@ -760,7 +1006,15 @@ pub struct AcceptedCard<'a> {
 impl History {
     /// `ScanHistory.record(...)` (in memory; Scrybox never reads it back).
     pub fn record(&mut self, card: &AcceptedCard<'_>) -> Option<(Map<String, Value>, bool)> {
-        let AcceptedCard { name, image, set_name, rarity, scryfall_id, set_code, collector_number } = *card;
+        let AcceptedCard {
+            name,
+            image,
+            set_name,
+            rarity,
+            scryfall_id,
+            set_code,
+            collector_number,
+        } = *card;
         let (id, num) = (scryfall_id, collector_number);
         if name.is_empty() || !truthy(id) || !truthy(set_code) || !truthy(num) || !truthy(image) {
             return None;
@@ -782,12 +1036,23 @@ impl History {
             slug.trim_matches('-').chars().take(50).collect::<String>()
         };
         let eid = format!("{slug}-{}-{}", py_str(set_code), py_str(num));
-        if let Some(i) = self.entries.iter().position(|c| c.get("scryfall_id") == Some(id)) {
+        if let Some(i) = self
+            .entries
+            .iter()
+            .position(|c| c.get("scryfall_id") == Some(id))
+        {
             let mut c = self.entries.remove(i);
             let count = c.get("count").and_then(Value::as_i64).unwrap_or(1) + 1;
             c.insert("count".into(), json!(count));
             c.insert("last_seen".into(), json!(ts));
-            for (k, v) in [("image", image), ("set", set_name), ("rarity", rarity), ("scryfall_id", id), ("set_code", set_code), ("collector_number", num)] {
+            for (k, v) in [
+                ("image", image),
+                ("set", set_name),
+                ("rarity", rarity),
+                ("scryfall_id", id),
+                ("set_code", set_code),
+                ("collector_number", num),
+            ] {
                 if !v.is_null() {
                     c.insert(k.into(), v.clone());
                 }
@@ -882,7 +1147,10 @@ struct ScenePrintingResolution<'a> {
 /// the footer pass already checked it, otherwise the unique-title /
 /// unique-OCR / exact-footer path (the `checked` branch of the Python
 /// `scan_image` scene-batch body).
-fn resolve_scene_printing(ctx: &Ctx<'_>, req: ScenePrintingResolution<'_>) -> Result<(Option<Map<String, Value>>, Evidence), String> {
+fn resolve_scene_printing(
+    ctx: &Ctx<'_>,
+    req: ScenePrintingResolution<'_>,
+) -> Result<(Option<Map<String, Value>>, Evidence), String> {
     if req.checked == PrintingChecked::ByBatch {
         return Ok((req.hint, req.evidence));
     }
@@ -890,15 +1158,23 @@ fn resolve_scene_printing(ctx: &Ctx<'_>, req: ScenePrintingResolution<'_>) -> Re
     let mut ex = None;
     let mut by = "unique physical printing";
     if req.oracle_card {
-        ex = p.unique_title(req.name).map(|id| p.printing_face(id, req.name));
+        ex = p
+            .unique_title(req.name)
+            .map(|id| p.printing_face(id, req.name));
         if ex.is_none() {
-            ex = p.unique_ocr(req.raw_title, req.name).map(|id| p.printing_face(id, req.name));
+            ex = p
+                .unique_ocr(req.raw_title, req.name)
+                .map(|id| p.printing_face(id, req.name));
             by = "unique printed title";
         }
     }
     let resolved = match ex {
         Some(card) => {
-            let e = ev_resolved(card.get("set").cloned().unwrap_or(Value::Null), &card.get("num").cloned().unwrap_or(Value::Null), by);
+            let e = ev_resolved(
+                card.get("set").cloned().unwrap_or(Value::Null),
+                &card.get("num").cloned().unwrap_or(Value::Null),
+                by,
+            );
             (Some(card), e)
         }
         None if req.oracle_card => {
@@ -929,7 +1205,10 @@ struct RetryCause {
 /// The retry payload's error string for a card that failed to match (the
 /// error ladder of the Python `scan_image` early return).
 fn scene_retry_error(cause: RetryCause, footer: &Evidence) -> &'static str {
-    let RetryCause { deadline, unresolved } = cause;
+    let RetryCause {
+        deadline,
+        unresolved,
+    } = cause;
     if deadline {
         "scan exceeded 900 ms deadline"
     } else if unresolved && footer.get("choices").is_some_and(truthy) {
@@ -958,7 +1237,15 @@ struct SceneRetry<'a> {
 /// The retry payload for a card that failed to match: error wording, keys
 /// and key order identical to the Python `scan_image` early return.
 fn scene_retry_payload(req: SceneRetry<'_>, out: &mut Map<String, Value>) {
-    let SceneRetry { image, name, raw_title, score, marks, footer, err } = req;
+    let SceneRetry {
+        image,
+        name,
+        raw_title,
+        score,
+        marks,
+        footer,
+        err,
+    } = req;
     out.insert("ok".into(), json!(false));
     out.insert("retry".into(), json!(true));
     out.insert("error".into(), json!(err));
@@ -996,10 +1283,36 @@ struct SceneMatched<'a> {
 ///
 /// # Errors
 /// The accepted card lacks the fields a physical printing must carry.
-fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneMatched<'_>) -> Result<Map<String, Value>, String> {
-    let SceneMatched { exact: card, footer, name, raw_title, score, matched_via, bx, skew, rectified, marks, t0 } = req;
-    let canonical = card.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(name).to_string();
-    let printed = [card.get("flavor_name"), card.get("printed_name")].into_iter().flatten().find(|v| truthy(v)).cloned().unwrap_or(Value::Null);
+fn scene_matched_payload(
+    ctx: &Ctx<'_>,
+    mut out: Map<String, Value>,
+    req: SceneMatched<'_>,
+) -> Result<Map<String, Value>, String> {
+    let SceneMatched {
+        exact: card,
+        footer,
+        name,
+        raw_title,
+        score,
+        matched_via,
+        bx,
+        skew,
+        rectified,
+        marks,
+        t0,
+    } = req;
+    let canonical = card
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(name)
+        .to_string();
+    let printed = [card.get("flavor_name"), card.get("printed_name")]
+        .into_iter()
+        .flatten()
+        .find(|v| truthy(v))
+        .cloned()
+        .unwrap_or(Value::Null);
     let visible = match printed.as_str() {
         Some(pn) if norm_name(pn) != norm_name(&canonical) => format!("{pn} ({canonical})"),
         _ => canonical,
@@ -1028,8 +1341,18 @@ fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneM
     let now = chrono::Local::now();
     out.insert("ok".into(), json!(true));
     out.insert("source".into(), json!("scene-batch"));
-    out.insert("file".into(), json!(format!("/media/out/scan_{}_{:03}.jpg", now.format("%Y%m%d_%H%M%S"), now.timestamp_subsec_millis())));
-    out.insert("ts".into(), json!(now.format("%Y-%m-%dT%H:%M:%S").to_string()));
+    out.insert(
+        "file".into(),
+        json!(format!(
+            "/media/out/scan_{}_{:03}.jpg",
+            now.format("%Y%m%d_%H%M%S"),
+            now.timestamp_subsec_millis()
+        )),
+    );
+    out.insert(
+        "ts".into(),
+        json!(now.format("%Y-%m-%dT%H:%M:%S").to_string()),
+    );
     out.insert("ocr".into(), json!(raw_title));
     out.insert("ocr_backend".into(), json!(OCR_BACKEND));
     out.insert("ocr_profile".into(), Value::Null);
@@ -1037,7 +1360,10 @@ fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneM
     out.insert("printing_exact".into(), json!(true));
     out.insert("footer_ocr".into(), Value::Object(footer));
     out.insert("card".into(), Value::Object(card));
-    out.insert("history".into(), json!({"entry": entry, "new": is_new, "recorded": true}));
+    out.insert(
+        "history".into(),
+        json!({"entry": entry, "new": is_new, "recorded": true}),
+    );
     out.insert("box".into(), json!(bx));
     out.insert("orientation".into(), json!(0));
     out.insert("skew".into(), json!(py_round(skew, 2)));
@@ -1058,7 +1384,15 @@ fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneM
 /// card, and printing resolution consumes `hint`/`evidence`, so the fields are
 /// moved out up front rather than cloned for the retry step.
 fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String, Value>, String> {
-    let SceneCardScan { image, name, raw_title, score, hint, evidence, checked } = card;
+    let SceneCardScan {
+        image,
+        name,
+        raw_title,
+        score,
+        hint,
+        evidence,
+        checked,
+    } = card;
     let t0 = Instant::now();
     let bx = [0, 0, image.w as i64, image.h as i64];
     let t_ready = t0.elapsed();
@@ -1071,19 +1405,29 @@ fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String
     let ocr_crop = rect_img.as_ref().unwrap_or(image);
     let t_ocr_start = t0.elapsed();
     let oracle_card = !name.is_empty() && ctx.oracle.names.contains(name);
-    let (exact, mut footer) = resolve_scene_printing(ctx, ScenePrintingResolution {
-        checked,
-        oracle_card,
-        name,
-        raw_title,
-        ocr_crop,
-        hint,
-        evidence,
-    })?;
+    let (exact, mut footer) = resolve_scene_printing(
+        ctx,
+        ScenePrintingResolution {
+            checked,
+            oracle_card,
+            name,
+            raw_title,
+            ocr_crop,
+            hint,
+            evidence,
+        },
+    )?;
     let printing_exact = exact.is_some();
     let unresolved = oracle_card && exact.is_none();
     let t_ocr = t0.elapsed();
-    let marks = StageMarks { ready: t_ready, detect: t_detect, crop: t_crop, ocr_start: t_ocr_start, ocr: t_ocr, sharpness };
+    let marks = StageMarks {
+        ready: t_ready,
+        detect: t_detect,
+        crop: t_crop,
+        ocr_start: t_ocr_start,
+        ocr: t_ocr,
+        sharpness,
+    };
     let matched_via: Value = if printing_exact {
         match footer.get("resolved_by").filter(|v| truthy(v)) {
             Some(v) => v.clone(),
@@ -1094,19 +1438,61 @@ fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String
     };
     let deadline = t0.elapsed().as_secs_f64() > SCAN_DEADLINE_S;
     let mut out = Map::new();
-    let matched = if name.is_empty() || deadline { None } else { exact };
+    let matched = if name.is_empty() || deadline {
+        None
+    } else {
+        exact
+    };
     let Some(exact) = matched else {
-        let err = scene_retry_error(RetryCause { deadline, unresolved }, &footer);
-        scene_retry_payload(SceneRetry { image, name, raw_title, score, marks, footer: &mut footer, err }, &mut out);
+        let err = scene_retry_error(
+            RetryCause {
+                deadline,
+                unresolved,
+            },
+            &footer,
+        );
+        scene_retry_payload(
+            SceneRetry {
+                image,
+                name,
+                raw_title,
+                score,
+                marks,
+                footer: &mut footer,
+                err,
+            },
+            &mut out,
+        );
         out.insert("timings".into(), json!({"pick_ms": 0, "prepare_ms": ms_of(marks.ready), "detect_ms": ms_between(marks.detect, marks.ready), "crop_ms": ms_between(marks.crop, marks.detect),
                "ocr_ms": ms_between(marks.ocr, marks.ocr_start), "total_ms": ms(t0)}));
         return Ok(out);
     };
-    scene_matched_payload(ctx, out, SceneMatched { exact, footer, name, raw_title, score, matched_via, bx, skew, rectified, marks, t0 })
+    scene_matched_payload(
+        ctx,
+        out,
+        SceneMatched {
+            exact,
+            footer,
+            name,
+            raw_title,
+            score,
+            matched_via,
+            bx,
+            skew,
+            rectified,
+            marks,
+            t0,
+        },
+    )
 }
 
 /// `_scan_prepared_scene(prepared, numbers, started)`.
-pub fn scan_prepared_scene(ctx: &Ctx<'_>, mut prepared: Vec<Rgb>, numbers: &[i64], started: Instant) -> Result<Map<String, Value>, String> {
+pub fn scan_prepared_scene(
+    ctx: &Ctx<'_>,
+    mut prepared: Vec<Rgb>,
+    numbers: &[i64],
+    started: Instant,
+) -> Result<Map<String, Value>, String> {
     let decoded = started.elapsed();
     let titles = scan_ocr::batch_scene_titles(&prepared, ctx.oracle, ctx.rec)?;
     for (i, t) in titles.iter().enumerate() {
@@ -1119,7 +1505,12 @@ pub fn scan_prepared_scene(ctx: &Ctx<'_>, mut prepared: Vec<Rgb>, numbers: &[i64
     let printed = started.elapsed();
     let fallback_off = env("CARDSCAN_SCENE_FALLBACK", "1") == "0";
     let mut results = vec![];
-    for (((&number, image), t), (hint, ev)) in numbers.iter().zip(&prepared).zip(&titles).zip(hints.into_iter().zip(evidence)) {
+    for (((&number, image), t), (hint, ev)) in numbers
+        .iter()
+        .zip(&prepared)
+        .zip(&titles)
+        .zip(hints.into_iter().zip(evidence))
+    {
         let Some(name) = &t.name else {
             results.push(json!({"ok": false, "retry": true, "error": "no confident card title", "scene_number": number, "timings": {"total_ms": 0}}));
             continue;
@@ -1133,19 +1524,25 @@ pub fn scan_prepared_scene(ctx: &Ctx<'_>, mut prepared: Vec<Rgb>, numbers: &[i64
         } else {
             PrintingChecked::Pending
         };
-        let mut r = scan_image_scene(ctx, SceneCardScan {
-            image,
-            name,
-            raw_title: t.raw.as_deref(),
-            score: t.score,
-            hint,
-            evidence: ev,
-            checked,
-        })?;
+        let mut r = scan_image_scene(
+            ctx,
+            SceneCardScan {
+                image,
+                name,
+                raw_title: t.raw.as_deref(),
+                score: t.score,
+                hint,
+                evidence: ev,
+                checked,
+            },
+        )?;
         r.insert("scene_number".into(), json!(number));
         results.push(Value::Object(r));
     }
-    let matched = results.iter().filter(|r| r.get("ok").is_some_and(truthy)).count();
+    let matched = results
+        .iter()
+        .filter(|r| r.get("ok").is_some_and(truthy))
+        .count();
     let mut m = Map::new();
     m.insert("ok".into(), json!(true));
     m.insert("attempted".into(), json!(results.len()));
@@ -1190,35 +1587,69 @@ pub fn scan_scene_batch(ctx: &Ctx<'_>, payload: &Value) -> Result<Map<String, Va
         if enc.len() > 35 * 1024 * 1024 {
             return Err("scene card image is too large".into());
         }
-        let raw = base64::engine::general_purpose::STANDARD.decode(enc.as_bytes()).map_err(|e| e.to_string())?;
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(enc.as_bytes())
+            .map_err(|e| e.to_string())?;
         let image = decode(&raw).map_err(|e| e.replace("image exceeds", "scene card exceeds"))?;
         let quad = item.get("quad").filter(|q| truthy(q));
         let img = if let Some(q) = quad {
-            let flat: Vec<f64> = q.as_array().into_iter().flatten().flat_map(|p| match p {
-                Value::Array(xy) => xy.iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect::<Vec<_>>(),
-                v => vec![v.as_f64().unwrap_or(f64::NAN)],
-            }).collect();
+            let flat: Vec<f64> = q
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|p| match p {
+                    Value::Array(xy) => xy
+                        .iter()
+                        .map(|v| v.as_f64().unwrap_or(f64::NAN))
+                        .collect::<Vec<_>>(),
+                    v => vec![v.as_f64().unwrap_or(f64::NAN)],
+                })
+                .collect();
             if flat.len() != 8 {
-                return Err(format!("cannot reshape array of size {} into shape (4,2)", flat.len()));
+                return Err(format!(
+                    "cannot reshape array of size {} into shape (4,2)",
+                    flat.len()
+                ));
             }
-            let pts: [[f64; 2]; 4] = std::array::from_fn(|i| [f64::from(flat[2 * i] as f32), f64::from(flat[2 * i + 1] as f32)]);
-            if pts.iter().any(|p| p[0] < 0.0 || p[1] < 0.0 || p[0] >= image.w as f64 || p[1] >= image.h as f64) {
+            let pts: [[f64; 2]; 4] = std::array::from_fn(|i| {
+                [
+                    f64::from(flat[2 * i] as f32),
+                    f64::from(flat[2 * i + 1] as f32),
+                ]
+            });
+            if pts.iter().any(|p| {
+                p[0] < 0.0 || p[1] < 0.0 || p[0] >= image.w as f64 || p[1] >= image.h as f64
+            }) {
                 return Err("invalid scene card quadrilateral".into());
             }
             detect::warp_card_quad(&image, &pts)?
         } else {
-            let bx: Vec<i64> = item.get("box").and_then(|b| b.as_array()).map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0) as i64).collect()).unwrap_or_default();
+            let bx: Vec<i64> = item
+                .get("box")
+                .and_then(|b| b.as_array())
+                .map(|a| a.iter().map(|v| v.as_f64().unwrap_or(0.0) as i64).collect())
+                .unwrap_or_default();
             if bx.len() != 4 {
                 return Err("scene card box missing".into());
             }
             let (x, y, w, h) = (bx[0], bx[1], bx[2], bx[3]);
-            if x < 0 || y < 0 || w < 40 || h < 60 || x + w > image.w as i64 || y + h > image.h as i64 {
+            if x < 0
+                || y < 0
+                || w < 40
+                || h < 60
+                || x + w > image.w as i64
+                || y + h > image.h as i64
+            {
                 return Err("invalid scene card box".into());
             }
             crop(&image, x, y, w, h)
         };
         prepared.push(img);
-        let n = item.get("number").filter(|v| truthy(v)).and_then(Value::as_f64).map_or(numbers.len() as i64 + 1, |f| f as i64);
+        let n = item
+            .get("number")
+            .filter(|v| truthy(v))
+            .and_then(Value::as_f64)
+            .map_or(numbers.len() as i64 + 1, |f| f as i64);
         numbers.push(n);
     }
     scan_prepared_scene(ctx, prepared, &numbers, started)
@@ -1252,11 +1683,17 @@ fn sig_sim(a: &[i64], b: &[i64]) -> f64 {
 }
 
 fn sig_of(c: &Map<String, Value>) -> Vec<i64> {
-    c.get("signature").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default()
+    c.get("signature")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default()
 }
 
 fn centre(b: &Value) -> (f64, f64) {
-    let v: Vec<f64> = b.as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect()).unwrap_or_default();
+    let v: Vec<f64> = b
+        .as_array()
+        .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
+        .unwrap_or_default();
     if v.len() < 4 {
         return (0.0, 0.0);
     }
@@ -1275,7 +1712,12 @@ impl IdentityCache {
         if self.entries.is_empty() {
             return;
         }
-        let RefreshWindow { frame_w: fw, frame_h: fh, now, gap_s: gap } = *window;
+        let RefreshWindow {
+            frame_w: fw,
+            frame_h: fh,
+            now,
+            gap_s: gap,
+        } = *window;
         let diag = (fw * fw + fh * fh).sqrt();
         let mut near: indexmap::IndexMap<usize, Vec<usize>> = indexmap::IndexMap::new();
         for (ei, e) in self.entries.iter().enumerate() {
@@ -1285,7 +1727,9 @@ impl IdentityCache {
             let (ex, ey) = centre(&e.bx);
             let mut v = vec![];
             for (ci, c) in cards.iter().enumerate() {
-                if c.get("box").is_none_or(|b| !truthy(b)) || sig_sim(&sig_of(c), &e.signature) < 0.97 {
+                if c.get("box").is_none_or(|b| !truthy(b))
+                    || sig_sim(&sig_of(c), &e.signature) < 0.97
+                {
                     continue;
                 }
                 let (cx, cy) = centre(&c["box"]);
@@ -1340,7 +1784,9 @@ impl IdentityCache {
 }
 
 fn now_s() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// Frame geometry + freshness window for `IdentityCache::refresh` (params
@@ -1353,7 +1799,12 @@ struct RefreshWindow {
 }
 
 /// `scan_frame(raw, max_cards=8, session)`.
-pub fn scan_frame(ctx: &Ctx<'_>, cache: &mut IdentityCache, raw: &[u8], session: Option<String>) -> Result<Map<String, Value>, String> {
+pub fn scan_frame(
+    ctx: &Ctx<'_>,
+    cache: &mut IdentityCache,
+    raw: &[u8],
+    session: Option<String>,
+) -> Result<Map<String, Value>, String> {
     let started = Instant::now();
     if raw.is_empty() {
         // detect_uploaded_scene's {"ok": False, ...} has no candidates
@@ -1371,7 +1822,15 @@ pub fn scan_frame(ctx: &Ctx<'_>, cache: &mut IdentityCache, raw: &[u8], session:
     let detected = now_s();
     let gap: f64 = env("CARDSCAN_IDENTITY_GAP_S", "2.5").parse().unwrap_or(2.5);
     cache.set_session(session.clone());
-    cache.refresh(&det.candidates, &RefreshWindow { frame_w: det.frame.0 as f64, frame_h: det.frame.1 as f64, now: detected, gap_s: gap });
+    cache.refresh(
+        &det.candidates,
+        &RefreshWindow {
+            frame_w: det.frame.0 as f64,
+            frame_h: det.frame.1 as f64,
+            now: detected,
+            gap_s: gap,
+        },
+    );
     let (todo, numbers, cached) = split_candidate_cache(cache, &det.candidates, &det.images);
     let read_cards = todo.len();
     let batch = if todo.is_empty() {
@@ -1384,14 +1843,28 @@ pub fn scan_frame(ctx: &Ctx<'_>, cache: &mut IdentityCache, raw: &[u8], session:
         scan_prepared_scene(ctx, todo, &numbers, detected_i)?
     };
     let mut by_number: indexmap::IndexMap<Value, Value> = indexmap::IndexMap::new();
-    for r in batch.get("results").and_then(Value::as_array).cloned().unwrap_or_default() {
+    for r in batch
+        .get("results")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+    {
         by_number.insert(r.get("scene_number").cloned().unwrap_or(Value::Null), r);
     }
-    cache_proven_results(cache, &det.candidates, &by_number, session.as_deref(), detected);
+    cache_proven_results(
+        cache,
+        &det.candidates,
+        &by_number,
+        session.as_deref(),
+        detected,
+    );
     let mut results: Vec<Value> = by_number.into_values().collect();
     results.extend(cached.values().cloned());
     let mut timings = Map::new();
-    timings.insert("detect_ms".into(), json!(ms_of(detected_i.saturating_duration_since(started))));
+    timings.insert(
+        "detect_ms".into(),
+        json!(ms_of(detected_i.saturating_duration_since(started))),
+    );
     timings.insert("read_ms".into(), json!(ms(detected_i)));
     timings.insert("total_ms".into(), json!(ms(started)));
     timings.insert("read_cards".into(), json!(read_cards));
@@ -1403,8 +1876,14 @@ pub fn scan_frame(ctx: &Ctx<'_>, cache: &mut IdentityCache, raw: &[u8], session:
     }
     let mut m = Map::new();
     m.insert("ok".into(), json!(true));
-    m.insert("frame".into(), json!({"width": det.frame.0, "height": det.frame.1}));
-    m.insert("candidates".into(), Value::Array(det.candidates.into_iter().map(Value::Object).collect()));
+    m.insert(
+        "frame".into(),
+        json!({"width": det.frame.0, "height": det.frame.1}),
+    );
+    m.insert(
+        "candidates".into(),
+        Value::Array(det.candidates.into_iter().map(Value::Object).collect()),
+    );
     m.insert("results".into(), Value::Array(results));
     m.insert("timings".into(), Value::Object(timings));
     Ok(m)
@@ -1412,7 +1891,11 @@ pub fn scan_frame(ctx: &Ctx<'_>, cache: &mut IdentityCache, raw: &[u8], session:
 
 /// Split the frame's eligible candidates into cache hits and the cards still
 /// to read (the `scan_frame` candidate walk; at most 8 cards go to the reader).
-fn split_candidate_cache(cache: &IdentityCache, candidates: &[Map<String, Value>], images: &[Rgb]) -> (Vec<Rgb>, Vec<i64>, indexmap::IndexMap<i64, Value>) {
+fn split_candidate_cache(
+    cache: &IdentityCache,
+    candidates: &[Map<String, Value>],
+    images: &[Rgb],
+) -> (Vec<Rgb>, Vec<i64>, indexmap::IndexMap<i64, Value>) {
     let (mut todo, mut numbers) = (vec![], vec![]);
     let mut cached: indexmap::IndexMap<i64, Value> = indexmap::IndexMap::new();
     for (c, img) in candidates.iter().zip(images) {
@@ -1436,19 +1919,45 @@ fn split_candidate_cache(cache: &IdentityCache, candidates: &[Map<String, Value>
 
 /// Cache every batch result that resolved by a unique path while a session is
 /// active (the `scan_frame` result walk; the cached key list mirrors Python).
-fn cache_proven_results(cache: &mut IdentityCache, candidates: &[Map<String, Value>], by_number: &indexmap::IndexMap<Value, Value>, session: Option<&str>, seen: f64) {
+fn cache_proven_results(
+    cache: &mut IdentityCache,
+    candidates: &[Map<String, Value>],
+    by_number: &indexmap::IndexMap<Value, Value>,
+    session: Option<&str>,
+    seen: f64,
+) {
     for c in candidates {
-        let Some(r) = by_number.get(&c["number"]) else { continue };
-        let proven = r.get("footer_ocr").and_then(|f| f.get("resolved_by")).and_then(Value::as_str);
+        let Some(r) = by_number.get(&c["number"]) else {
+            continue;
+        };
+        let proven = r
+            .get("footer_ocr")
+            .and_then(|f| f.get("resolved_by"))
+            .and_then(Value::as_str);
         if r.get("ok").is_some_and(truthy)
             && session.is_some_and(|s| !s.is_empty())
-            && matches!(proven, Some("unique physical printing" | "unique printed title"))
+            && matches!(
+                proven,
+                Some("unique physical printing" | "unique printed title")
+            )
         {
             let mut res = Map::new();
-            for k in ["ok", "card", "identified", "title", "footer_ocr", "printing_exact"] {
+            for k in [
+                "ok",
+                "card",
+                "identified",
+                "title",
+                "footer_ocr",
+                "printing_exact",
+            ] {
                 res.insert(k.into(), r.get(k).cloned().unwrap_or(Value::Null));
             }
-            cache.push(IdentityEntry { signature: sig_of(c), bx: c.get("box").cloned().unwrap_or(Value::Null), seen, result: res });
+            cache.push(IdentityEntry {
+                signature: sig_of(c),
+                bx: c.get("box").cloned().unwrap_or(Value::Null),
+                seen,
+                result: res,
+            });
         }
     }
 }

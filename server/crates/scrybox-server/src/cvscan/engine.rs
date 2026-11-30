@@ -25,7 +25,10 @@ pub fn order_quad(p: [Pt; 4]) -> [Pt; 4] {
     let mut sorted = p;
     // imgproc.mjs: sort ASCENDING on atan2(y-cy, x-cx); Array#sort is stable.
     sorted.sort_by(|a, b| {
-        (a.y - cy).atan2(a.x - cx).partial_cmp(&(b.y - cy).atan2(b.x - cx)).unwrap_or(std::cmp::Ordering::Equal)
+        (a.y - cy)
+            .atan2(a.x - cx)
+            .partial_cmp(&(b.y - cy).atan2(b.x - cx))
+            .unwrap_or(std::cmp::Ordering::Equal)
     });
     let mut tl_idx = 0usize;
     let mut min = f64::INFINITY;
@@ -99,7 +102,10 @@ pub fn perspective_transform(src: &[Pt; 4], dst: &[Pt; 4]) -> Option<[f64; 8]> {
 /// The eight homography coefficients keep the cvScan.js DLT names a..i
 /// (row-major 3x3, translation last): the adjugate/determinant formulas below
 /// are a direct transcription of the JS, where they carry the same names.
-#[expect(clippy::many_single_char_names, reason = "homography coefficients a..i are transcribed from cvScan.js's DLT naming")]
+#[expect(
+    clippy::many_single_char_names,
+    reason = "homography coefficients a..i are transcribed from cvScan.js's DLT naming"
+)]
 pub fn warp_rgb(src: &[u8], sw: usize, sh: usize, m: &[f64; 8], size: usize) -> Vec<u8> {
     let [a, b, c, d, e, f, g, i] = *m;
     let det = a * (e - f * i) - b * (d - f * g) + c * (d * i - e * g);
@@ -185,9 +191,9 @@ pub(super) fn run_session(
 }
 
 pub(super) struct Det {
-pub(super) rgb: Vec<u8>,
-pub(super) detected: bool,
-pub(super) sharpness: f32,
+    pub(super) rgb: Vec<u8>,
+    pub(super) detected: bool,
+    pub(super) sharpness: f32,
 }
 
 /// catalog.js `runEmbeddings`: a FRESH milo session per build, same
@@ -199,8 +205,12 @@ pub(crate) fn build_milo_session() -> Result<std::sync::Mutex<ort::session::Sess
     let mut b = ort::session::Session::builder(env).map_err(|e| e.to_string())?;
     b = b.with_intra_threads(1).map_err(|e| e.to_string())?;
     b = b.with_inter_threads(1).map_err(|e| e.to_string())?;
-    b = b.with_parallel_execution(false).map_err(|e| e.to_string())?;
-    let s = b.commit_from_file(dir.join("milo.onnx")).map_err(|e| e.to_string())?;
+    b = b
+        .with_parallel_execution(false)
+        .map_err(|e| e.to_string())?;
+    let s = b
+        .commit_from_file(dir.join("milo.onnx"))
+        .map_err(|e| e.to_string())?;
     Ok(std::sync::Mutex::new(s))
 }
 
@@ -209,21 +219,34 @@ pub(crate) fn embed_raw(
     session: &std::sync::Mutex<ort::session::Session>,
     rgb: &[u8],
 ) -> Result<Vec<f32>, String> {
-    let mut outs = run_session(session, to_tensor(rgb, EMBED_SIZE), EMBED_SIZE, &["embedding"])?;
-    outs.pop().ok_or_else(|| "milo: no embedding output".to_string())
+    let mut outs = run_session(
+        session,
+        to_tensor(rgb, EMBED_SIZE),
+        EMBED_SIZE,
+        &["embedding"],
+    )?;
+    outs.pop()
+        .ok_or_else(|| "milo: no embedding output".to_string())
 }
 
 /// useClientCrop: an already-rectified browser crop is resized, not trusted.
 pub(super) fn use_client_crop(decoded: &RawRgb) -> Det {
     let r = resize_fill(decoded, EMBED_SIZE, EMBED_SIZE);
-    Det { rgb: r.px, detected: true, sharpness: 1.0 }
+    Det {
+        rgb: r.px,
+        detected: true,
+        sharpness: 1.0,
+    }
 }
 
 /// detectAndDewarp (cvScan.js:276): decode at most 1200 wide, cornelius on the
 /// 384-fill, sharpness gate, orderQuad, homography, bilinear dewarp to 448.
 /// Undetected (or a degenerate quad) falls back to the plain 448-fill of the
 /// ORIGINAL frame — matching the pre-detector behaviour on purpose.
-#[expect(clippy::float_cmp, reason = "exact pixel-coordinate equality mirrors cvScan.js's degenerate-quad check")]
+#[expect(
+    clippy::float_cmp,
+    reason = "exact pixel-coordinate equality mirrors cvScan.js's degenerate-quad check"
+)]
 pub(super) fn detect_and_dewarp(
     corn: &std::sync::Mutex<ort::session::Session>,
     decoded: &RawRgb,
@@ -249,7 +272,10 @@ pub(super) fn detect_and_dewarp(
     let iw = rgb1200.w;
     let ih = rgb1200.h;
     let pts: Vec<Pt> = (0..4)
-        .map(|k| Pt { x: (f64::from(corners[k * 2])) * iw as f64, y: (f64::from(corners[k * 2 + 1])) * ih as f64 })
+        .map(|k| Pt {
+            x: (f64::from(corners[k * 2])) * iw as f64,
+            y: (f64::from(corners[k * 2 + 1])) * ih as f64,
+        })
         .collect();
     let quad = [pts[0], pts[1], pts[2], pts[3]];
     let ordered = order_quad(quad);
@@ -266,20 +292,37 @@ pub(super) fn detect_and_dewarp(
     // ordered quad onto the 447-pixel span, pixel-centre to pixel-centre.
     let dst = [
         Pt { x: 0.0, y: 0.0 },
-        Pt { x: (EMBED_SIZE - 1) as f64, y: 0.0 },
-        Pt { x: (EMBED_SIZE - 1) as f64, y: (EMBED_SIZE - 1) as f64 },
-        Pt { x: 0.0, y: (EMBED_SIZE - 1) as f64 },
+        Pt {
+            x: (EMBED_SIZE - 1) as f64,
+            y: 0.0,
+        },
+        Pt {
+            x: (EMBED_SIZE - 1) as f64,
+            y: (EMBED_SIZE - 1) as f64,
+        },
+        Pt {
+            x: 0.0,
+            y: (EMBED_SIZE - 1) as f64,
+        },
     ];
     let Some(m) = perspective_transform(&ordered, &dst) else {
         return Ok(fallback_fill(decoded, sharpness));
     };
-    Ok(Det { rgb: warp_rgb(&rgb1200.px, iw, ih, &m, EMBED_SIZE), detected: true, sharpness })
+    Ok(Det {
+        rgb: warp_rgb(&rgb1200.px, iw, ih, &m, EMBED_SIZE),
+        detected: true,
+        sharpness,
+    })
 }
 
 /// The plain 448-fill of the ORIGINAL frame (undetected / degenerate quad).
 fn fallback_fill(decoded: &RawRgb, sharpness: f32) -> Det {
     let r = resize_fill(decoded, EMBED_SIZE, EMBED_SIZE);
-    Det { rgb: r.px, detected: false, sharpness }
+    Det {
+        rgb: r.px,
+        detected: false,
+        sharpness,
+    }
 }
 
 /// The `n × dim` embedding rows swept by [`search_top_k`] — normally a borrow
@@ -298,7 +341,10 @@ pub struct CatRows<'a> {
 ///
 /// Invariant (upheld by every caller): `k >= 1` — they pass
 /// `top_k.max(GAP_K)`.
-#[expect(clippy::needless_pass_by_value, reason = "CatRows is a by-value view struct (slices + counts); taking &CatRows only adds deref noise at the destructure")]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "CatRows is a by-value view struct (slices + counts); taking &CatRows only adds deref noise at the destructure"
+)]
 pub fn search_top_k(
     emb: &[f32],
     rows: CatRows<'_>,
@@ -329,7 +375,11 @@ pub fn search_top_k(
         if top.len() < k {
             top.push(i);
             if top.len() == k {
-                top.sort_by(|a, b| sims[*b].partial_cmp(&sims[*a]).unwrap_or(std::cmp::Ordering::Equal));
+                top.sort_by(|a, b| {
+                    sims[*b]
+                        .partial_cmp(&sims[*a])
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
             }
             continue;
         }
@@ -406,7 +456,12 @@ mod tests {
     #[test]
     fn order_quad_clockwise_from_topleft() {
         // Shuffled TL,BR,TR,BL input of a square must come out TL,TR,BR,BL.
-        let q = [pt(300.0, 500.0), pt(900.0, 100.0), pt(950.0, 520.0), pt(280.0, 90.0)];
+        let q = [
+            pt(300.0, 500.0),
+            pt(900.0, 100.0),
+            pt(950.0, 520.0),
+            pt(280.0, 90.0),
+        ];
         let o = order_quad(q);
         assert_eq!((o[0].x, o[0].y), (280.0, 90.0)); // TL
         assert_eq!((o[1].x, o[1].y), (900.0, 100.0)); // TR
@@ -419,11 +474,21 @@ mod tests {
         // Rotated-ish quad: imgproc.mjs branch (pNext.x - pTL.x > pPrev.x - pTL.x)
         // picks the CW order; the CCW branch is the mirror. Pinned against the
         // Node source by transcribing the comparator, so exercise both arms.
-        let cw = [pt(10.0, 10.0), pt(100.0, 20.0), pt(90.0, 110.0), pt(5.0, 95.0)];
+        let cw = [
+            pt(10.0, 10.0),
+            pt(100.0, 20.0),
+            pt(90.0, 110.0),
+            pt(5.0, 95.0),
+        ];
         let o = order_quad(cw);
         assert_eq!((o[0].x, o[0].y), (10.0, 10.0));
         assert!(o[1].x > o[3].x, "TR right of BL");
-        let ccw = [pt(10.0, 10.0), pt(105.0, 95.0), pt(90.0, 110.0), pt(100.0, 20.0)];
+        let ccw = [
+            pt(10.0, 10.0),
+            pt(105.0, 95.0),
+            pt(90.0, 110.0),
+            pt(100.0, 20.0),
+        ];
         let o2 = order_quad(ccw);
         assert_eq!((o2[0].x, o2[0].y), (10.0, 10.0));
     }
@@ -464,14 +529,31 @@ mod tests {
             0.0, 1.0, // 0.0
             0.95, 0.0, // 0.95
         ];
-        let top = search_top_k(&emb, CatRows { cat: &cat, n: 4, dim: 2 }, 2, None);
+        let top = search_top_k(
+            &emb,
+            CatRows {
+                cat: &cat,
+                n: 4,
+                dim: 2,
+            },
+            2,
+            None,
+        );
         assert_eq!(top[0].0, 1);
         assert_eq!(top[1].0, 3);
         // allow-filter rows get -inf and never enter.
         let allow = |i: usize| i != 1;
-        let top2 = search_top_k(&emb, CatRows { cat: &cat, n: 4, dim: 2 }, 2, Some(&allow));
+        let top2 = search_top_k(
+            &emb,
+            CatRows {
+                cat: &cat,
+                n: 4,
+                dim: 2,
+            },
+            2,
+            Some(&allow),
+        );
         assert_eq!(top2[0].0, 3);
         assert_eq!(top2[1].0, 0);
     }
-
 }

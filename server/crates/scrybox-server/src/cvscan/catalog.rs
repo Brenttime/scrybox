@@ -70,7 +70,9 @@ pub fn is_built(game: &str, lang: &str) -> bool {
 /// cvScan.builtLangs(game): the languages with a catalog OF THEIR OWN, with
 /// 'English' riding along (front) when only the published .npz exists.
 pub fn built_langs(game: &str) -> Vec<String> {
-    let Some(dir) = model_dir() else { return vec![] };
+    let Some(dir) = model_dir() else {
+        return vec![];
+    };
     // INFALLIBLE: compile-time embedded constant JSON (include_str!).
     let v: Vec<Value> = serde_json::from_str(include_str!("../../../../../shared/languages.json"))
         .expect("shared/languages.json");
@@ -133,14 +135,21 @@ pub(super) fn load_models() -> Result<Arc<Models>, String> {
             let mut b = ort::session::Session::builder(env).map_err(|e| e.to_string())?;
             b = b.with_intra_threads(1).map_err(|e| e.to_string())?;
             b = b.with_inter_threads(1).map_err(|e| e.to_string())?;
-            b = b.with_parallel_execution(false).map_err(|e| e.to_string())?;
+            b = b
+                .with_parallel_execution(false)
+                .map_err(|e| e.to_string())?;
             b = b.with_memory_pattern(false).map_err(|e| e.to_string())?;
-            b = b.with_execution_providers(&eps).map_err(|e| e.to_string())?;
+            b = b
+                .with_execution_providers(&eps)
+                .map_err(|e| e.to_string())?;
             b.commit_from_file(file).map_err(|e| e.to_string())
         };
         let corn = build(dir.join("cornelius.onnx"))?;
         let milo = build(dir.join("milo.onnx"))?;
-        Ok(Arc::new(Models { corn: Mutex::new(corn), milo: Mutex::new(milo) }))
+        Ok(Arc::new(Models {
+            corn: Mutex::new(corn),
+            milo: Mutex::new(milo),
+        }))
     })();
     if built.is_err() {
         // Node: .catch(err => { models = null; throw err }) — retry on next call.
@@ -204,7 +213,11 @@ impl MmapF32 {
             unsafe { libc::munmap(base, bytes) };
             return Err("mmap base not f32-aligned".into());
         }
-        Ok(MmapF32 { base, bytes, _file: file })
+        Ok(MmapF32 {
+            base,
+            bytes,
+            _file: file,
+        })
     }
 }
 
@@ -252,7 +265,11 @@ impl CatBuf {
         let mut f = file;
         f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
         Ok(CatBuf::Owned(
-            buf.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect(),
+            buf.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| f32::from_le_bytes(*c))
+                .collect(),
         ))
     }
 }
@@ -291,7 +308,8 @@ impl IdStore {
         if i >= self.len() {
             return None;
         }
-        self.buf.get(self.offs[i] as usize..self.offs[i + 1] as usize)
+        self.buf
+            .get(self.offs[i] as usize..self.offs[i + 1] as usize)
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &str> + '_ {
@@ -304,7 +322,10 @@ impl IdStore {
 /// `set_id` column used for set-scoped search.
 // The pub fields are the read API of the whole cvscan sweep; `set_of` is the
 // module-internal lazy memo (rowSets), so mixed visibility is deliberate.
-#[expect(clippy::partial_pub_fields, reason = "set_of is a module-internal lazy memo; every consumer-facing field is pub by design")]
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "set_of is a module-internal lazy memo; every consumer-facing field is pub by design"
+)]
 pub struct Catalog {
     /// Catalog language name as on disk (`English` for the npz build).
     pub lang: String,
@@ -346,7 +367,10 @@ const IDLE_TTL_DEFAULT_SECS: u64 = 900;
 
 fn idle_ttl_ms() -> u64 {
     match std::env::var("CV_SCAN_IDLE_SECS") {
-        Ok(v) if !v.is_empty() => v.parse::<u64>().unwrap_or(IDLE_TTL_DEFAULT_SECS).saturating_mul(1000),
+        Ok(v) if !v.is_empty() => v
+            .parse::<u64>()
+            .unwrap_or(IDLE_TTL_DEFAULT_SECS)
+            .saturating_mul(1000),
         _ => IDLE_TTL_DEFAULT_SECS.saturating_mul(1000),
     }
 }
@@ -355,7 +379,10 @@ fn idle_ttl_ms() -> u64 {
 /// process-lifetime janitor task (only when a tokio runtime exists — plain
 /// bins/tests just never unload, matching the pre-iter-42 behaviour).
 pub(super) fn touch_scan_use() {
-    LAST_SCAN_MS.store(crate::util::now_ms_u64(), std::sync::atomic::Ordering::Relaxed);
+    LAST_SCAN_MS.store(
+        crate::util::now_ms_u64(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
     JANITOR.get_or_init(|| {
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn(async {
@@ -437,8 +464,8 @@ fn load_catalog(game: &str, lang: Option<&str>) -> Result<Arc<Catalog>, String> 
 /// The per-language `.bin` + `.json` local build (mmap-backed zero-copy f32,
 /// iter-42; heap parse only if mmap fails).
 fn load_local_catalog(dir: &Path, game: &str, lang: &str) -> Result<Catalog, String> {
-    let meta_raw = std::fs::read_to_string(local_meta(dir, game, Some(lang)))
-        .map_err(|e| e.to_string())?;
+    let meta_raw =
+        std::fs::read_to_string(local_meta(dir, game, Some(lang))).map_err(|e| e.to_string())?;
     let meta: Value = serde_json::from_str(&meta_raw).map_err(|e| e.to_string())?;
     let dim = meta.get("dim").and_then(Value::as_u64).ok_or("meta.dim")? as usize;
     let ids: Vec<String> = meta
@@ -461,7 +488,15 @@ fn load_local_catalog(dir: &Path, game: &str, lang: &str) -> Result<Catalog, Str
     // mmap-backed zero-copy f32 (iter-42); heap parse only if mmap fails.
     let cat = CatBuf::from_bin_file(file, len)?;
     let ids = IdStore::from_vec(&ids);
-    Ok(Catalog { lang: lang.to_string(), local: true, n, dim, cat, ids, set_of: Mutex::new(None) })
+    Ok(Catalog {
+        lang: lang.to_string(),
+        local: true,
+        n,
+        dim,
+        cat,
+        ids,
+        set_of: Mutex::new(None),
+    })
 }
 
 /// The shared English `.npz` build.
@@ -471,8 +506,10 @@ fn load_npz_catalog(dir: &Path, game: &str) -> Result<Catalog, String> {
     // buffer, no oracle_ids/source/spec parses, and the members are MOVED
     // out of the map (the old v.clone() of the 56 MB f32 table plus the
     // retained map was the measured VmHWM hotspot).
-    let mut members =
-        npz::load_npz_members(&catalog_path(dir, game).to_string_lossy(), &["embeddings", "card_ids"])?;
+    let mut members = npz::load_npz_members(
+        &catalog_path(dir, game).to_string_lossy(),
+        &["embeddings", "card_ids"],
+    )?;
     let emb = members.remove("embeddings").ok_or("npz: no embeddings")??;
     let f32s = match emb.data {
         NpyData::F32(v) => CatBuf::Owned(v),
@@ -495,7 +532,15 @@ fn load_npz_catalog(dir: &Path, game: &str) -> Result<Catalog, String> {
         _ => return Err("npz card_ids not <U".into()),
     };
     drop(members);
-    Ok(Catalog { lang: "English".into(), local: false, n, dim, cat: f32s, ids, set_of: Mutex::new(None) })
+    Ok(Catalog {
+        lang: "English".into(),
+        local: false,
+        n,
+        dim,
+        cat: f32s,
+        ids,
+        set_of: Mutex::new(None),
+    })
 }
 
 /// loadAll(game, lang): native catalog first, English appended when the
@@ -513,7 +558,11 @@ pub(super) fn load_all(game: &str, lang: Option<&str>) -> Result<Vec<Arc<Catalog
 
 /// `rowSets()`: one pass over `card_cache` mapping catalog rows to lowercased
 /// set ids; unknown rows → None ("not in your sets").
-pub(super) fn row_sets(c: &Arc<Catalog>, game: &str, pool: &crate::db::DbPool) -> Result<Arc<Vec<Option<String>>>, String> {
+pub(super) fn row_sets(
+    c: &Arc<Catalog>,
+    game: &str,
+    pool: &crate::db::DbPool,
+) -> Result<Arc<Vec<Option<String>>>, String> {
     {
         let g = c.set_of.guard();
         if let Some(v) = g.as_ref() {
@@ -543,7 +592,11 @@ pub(super) fn row_sets(c: &Arc<Catalog>, game: &str, pool: &crate::db::DbPool) -
         .iter()
         .map(|raw| {
             let id = raw.strip_suffix("_back").unwrap_or(raw);
-            let key = if c.local { id.to_string() } else { format!("{game}-{id}") };
+            let key = if c.local {
+                id.to_string()
+            } else {
+                format!("{game}-{id}")
+            };
             by_id.get(&key).filter(|s| !s.is_empty()).cloned()
         })
         .collect();
@@ -557,7 +610,11 @@ pub(super) fn row_sets(c: &Arc<Catalog>, game: &str, pool: &crate::db::DbPool) -
 pub fn reload(game: &str, lang: &str) {
     let Some(dir) = model_dir() else { return };
     let lang_opt = if lang.is_empty() { None } else { Some(lang) };
-    let use_lang = if has_local(&dir, game, lang_opt) { lang_opt } else { None };
+    let use_lang = if has_local(&dir, game, lang_opt) {
+        lang_opt
+    } else {
+        None
+    };
     let mut map = CATALOGS.guard();
     if let Some(m) = map.as_mut() {
         m.remove(&catalog_key(game, use_lang));
@@ -647,10 +704,16 @@ mod tests {
         }
         // TTL not yet elapsed: keep everything.
         LAST_SCAN_MS.store(1_000_000, std::sync::atomic::Ordering::Relaxed);
-        assert!(!janitor_sweep(1_000_000 + 5_000, 900_000), "inside TTL must not unload");
+        assert!(
+            !janitor_sweep(1_000_000 + 5_000, 900_000),
+            "inside TTL must not unload"
+        );
         assert!(CATALOGS.guard().is_some());
         // TTL elapsed: release, and report that something was freed.
-        assert!(janitor_sweep(1_000_000 + 900_001, 900_000), "past TTL must unload");
+        assert!(
+            janitor_sweep(1_000_000 + 900_001, 900_000),
+            "past TTL must unload"
+        );
         assert!(CATALOGS.guard().is_none());
         // Idempotent second sweep: nothing left, reports false, stays clear.
         assert!(!janitor_sweep(1_000_000 + 2_000_000, 900_000));
@@ -671,7 +734,9 @@ mod tests {
         touch_scan_use();
         let after = crate::util::now_ms_u64();
         let stamped = LAST_SCAN_MS.load(std::sync::atomic::Ordering::Relaxed);
-        assert!(stamped >= before && stamped <= after, "stamp is now_ms, not a unit slip");
+        assert!(
+            stamped >= before && stamped <= after,
+            "stamp is now_ms, not a unit slip"
+        );
     }
-
 }

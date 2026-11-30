@@ -29,10 +29,18 @@ async fn spawn_fake_node(health: Health) -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-        let h = |k: &str| parts.headers.get(k).map(|v| v.to_str().unwrap().to_string());
+        let h = |k: &str| {
+            parts
+                .headers
+                .get(k)
+                .map(|v| v.to_str().unwrap().to_string())
+        };
         let mut out = HeaderMap::new();
         out.insert("x-node", "1".parse().unwrap());
-        out.insert("cross-origin-embedder-policy", "require-corp".parse().unwrap());
+        out.insert(
+            "cross-origin-embedder-policy",
+            "require-corp".parse().unwrap(),
+        );
         (
             StatusCode::IM_A_TEAPOT,
             out,
@@ -50,8 +58,14 @@ async fn spawn_fake_node(health: Health) -> SocketAddr {
     });
     let health = get(move || async move {
         match health {
-            Health::Ok => (StatusCode::OK, axum::Json(serde_json::json!({"status":"ok"}))),
-            Health::Error => (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(serde_json::json!({"status":"error"}))),
+            Health::Ok => (
+                StatusCode::OK,
+                axum::Json(serde_json::json!({"status":"ok"})),
+            ),
+            Health::Error => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                axum::Json(serde_json::json!({"status":"error"})),
+            ),
         }
     });
     let r = Router::new().route("/api/health", health).fallback(echo);
@@ -74,7 +88,12 @@ async fn spawn_rust(upstream: String, static_dir: Option<std::path::PathBuf>) ->
     let addr = l.local_addr().unwrap();
     let router = app(AppState::new(cfg));
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        axum::serve(
+            l,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
     addr
 }
@@ -110,15 +129,27 @@ async fn proxies_method_path_query_body_and_headers() {
     let (status, head, resp) = raw(rust, &req).await;
     assert_eq!(status, 418, "upstream status passes through");
     assert!(head.contains("x-node: 1"));
-    assert!(head.contains("cross-origin-embedder-policy: require-corp"), "upstream headers untouched");
+    assert!(
+        head.contains("cross-origin-embedder-policy: require-corp"),
+        "upstream headers untouched"
+    );
     let v: serde_json::Value = serde_json::from_str(&resp).unwrap();
     assert_eq!(v["method"], "POST");
     assert_eq!(v["pq"], "/api/auth/login?x=1&y=%20z");
     assert_eq!(v["body"], body);
     assert_eq!(v["auth"], "Bearer tok");
-    assert_eq!(v["host"], "scrybox.test", "Host is preserved for CORS/PUBLIC_BASE_URL logic");
-    assert_eq!(v["xff"], "127.0.0.1", "client IP appended for Node rate limiters");
-    assert!(v["conn_hdr"].is_null(), "Connection-named hop-by-hop header stripped");
+    assert_eq!(
+        v["host"], "scrybox.test",
+        "Host is preserved for CORS/PUBLIC_BASE_URL logic"
+    );
+    assert_eq!(
+        v["xff"], "127.0.0.1",
+        "client IP appended for Node rate limiters"
+    );
+    assert!(
+        v["conn_hdr"].is_null(),
+        "Connection-named hop-by-hop header stripped"
+    );
 }
 
 #[tokio::test]
@@ -135,7 +166,11 @@ async fn appends_to_existing_forwarded_for() {
 async fn health_ok_when_node_ok() {
     let node = spawn_fake_node(Health::Ok).await;
     let rust = spawn_rust(format!("http://{node}"), None).await;
-    let (status, _, body) = raw(rust, "GET /api/health HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").await;
+    let (status, _, body) = raw(
+        rust,
+        "GET /api/health HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+    )
+    .await;
     assert_eq!(status, 200);
     assert_eq!(body, r#"{"status":"ok"}"#);
 }
@@ -144,15 +179,31 @@ async fn health_ok_when_node_ok() {
 async fn health_503_when_node_unhealthy_or_down() {
     let node = spawn_fake_node(Health::Error).await;
     let rust = spawn_rust(format!("http://{node}"), None).await;
-    let (status, _, _) = raw(rust, "GET /api/health HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").await;
+    let (status, _, _) = raw(
+        rust,
+        "GET /api/health HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+    )
+    .await;
     assert_eq!(status, 503);
 
     // Nothing listening upstream.
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    let dead = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap()
+        .local_addr()
+        .unwrap();
     let rust = spawn_rust(format!("http://{dead}"), None).await;
-    let (status, _, _) = raw(rust, "GET /api/health HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").await;
+    let (status, _, _) = raw(
+        rust,
+        "GET /api/health HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+    )
+    .await;
     assert_eq!(status, 503);
-    let (status, _, body) = raw(rust, "GET /api/stats HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").await;
+    let (status, _, body) = raw(
+        rust,
+        "GET /api/stats HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+    )
+    .await;
     assert_eq!(status, 502);
     assert_eq!(body, r#"{"error":"Upstream unavailable"}"#);
 }
@@ -166,16 +217,27 @@ async fn static_hits_served_misses_fall_through_to_node() {
     let node = spawn_fake_node(Health::Ok).await;
     let rust = spawn_rust(format!("http://{node}"), Some(dir.path().to_path_buf())).await;
 
-    let (status, head, _) = raw(rust, "GET /assets/app.js HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").await;
+    let (status, head, _) = raw(
+        rust,
+        "GET /assets/app.js HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+    )
+    .await;
     assert_eq!(status, 200);
     assert!(!head.contains("x-node"), "static file served by Rust");
 
-    let (status, head, _) = raw(rust, "GET /api/stats HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").await;
+    let (status, head, _) = raw(
+        rust,
+        "GET /api/stats HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+    )
+    .await;
     assert_eq!(status, 418);
     assert!(head.contains("x-node: 1"), "API miss proxied to Node");
 
-    let (status, head, _) = raw(rust, "GET /decks/42 HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").await;
+    let (status, head, _) = raw(
+        rust,
+        "GET /decks/42 HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n",
+    )
+    .await;
     assert_eq!(status, 418);
     assert!(head.contains("x-node: 1"), "SPA deep link proxied to Node");
 }
-

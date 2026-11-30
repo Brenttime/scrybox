@@ -56,10 +56,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::body::Body;
+use axum::extract::Request;
 use axum::extract::{Path, State};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::extract::Request;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
@@ -69,8 +69,8 @@ use crate::collection_writes::{
     get_row_map, internal_error, js_falsy, js_to_string, json_error, json_response,
     json_to_sql_value, node_exact, parse_body, read_parts, too_large, BodyOutcome, Tx, WriteError,
 };
-use crate::decks_reads::{js_number, js_trim};
 use crate::db::DbPool;
+use crate::decks_reads::{js_number, js_trim};
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
@@ -96,7 +96,9 @@ pub async fn handle_create(State(st): State<AppState>, req: Request) -> Response
     if !st.owns("lists_writes") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
@@ -129,7 +131,9 @@ pub async fn handle_create(State(st): State<AppState>, req: Request) -> Response
 /// batched Scryfall collection endpoint (Unit 7c). No-op unless the body
 /// carries a string `list_text` whose parsed lines miss the card cache.
 async fn hydrate_list_names(st: &AppState, pool: &DbPool, body: &Value) {
-    let Some(Value::String(text)) = body.get("list_text") else { return };
+    let Some(Value::String(text)) = body.get("list_text") else {
+        return;
+    };
     let lines = parse_list_text(text);
     if lines.is_empty() {
         return;
@@ -163,7 +167,9 @@ pub async fn handle_order(State(st): State<AppState>, req: Request) -> Response 
     if !st.owns("lists_writes") || req.method() != Method::PUT {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
@@ -185,11 +191,17 @@ pub async fn handle_order(State(st): State<AppState>, req: Request) -> Response 
 }
 
 /// PUT /api/lists/:id (routes/lists.js:379).
-pub async fn handle_update(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_update(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("lists_writes") || req.method() != Method::PUT {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
@@ -213,11 +225,17 @@ pub async fn handle_update(Path(id): Path<String>, State(st): State<AppState>, r
 /// DELETE /api/lists/:id (routes/lists.js:410). express.json still runs
 /// ahead of auth for DELETE (live-pinned on the decks twin: bad JSON with
 /// no token -> 500), so the body is read and parsed before authenticate.
-pub async fn handle_delete(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_delete(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("lists_writes") || req.method() != Method::DELETE {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
@@ -244,10 +262,17 @@ pub async fn handle_delete(Path(id): Path<String>, State(st): State<AppState>, r
 
 /// JS \s (the exact class used by /\s+/g, trim and the regexes' \s tokens).
 fn js_ws(c: char) -> bool {
-    matches!(c,
-        ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | '\u{a0}' | '\u{1680}'
-        | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}'
-        | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    matches!(
+        c,
+        ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
 }
 
 /// `String(raw).replace(/\s+/g, ' ')` — every run of JS-\s becomes one space.
@@ -295,8 +320,17 @@ fn is_alpha(c: char) -> bool {
 /// The HEADER regex body words (case-folded). 'main ?deck' expands to both
 /// 'main deck' and 'maindeck'; 'commanders?' / 'tokens?' likewise.
 const HEADER_WORDS: [&str; 11] = [
-    "deck", "main deck", "maindeck", "sideboard", "commander", "commanders",
-    "companion", "maybeboard", "token", "tokens", "about",
+    "deck",
+    "main deck",
+    "maindeck",
+    "sideboard",
+    "commander",
+    "commanders",
+    "companion",
+    "maybeboard",
+    "token",
+    "tokens",
+    "about",
 ];
 
 /// HEADER /^(deck|main ?deck|maindeck|sideboard|commanders?|companion|
@@ -376,7 +410,6 @@ fn name_start_after_spaces(chars: &[char], pos: usize) -> Option<usize> {
     (p > pos && p < chars.len()).then_some(p)
 }
 
-
 /// parseInt(digits, 10) || 1 then Math.max(1, _) over a pure-digit run:
 /// nearest-double decimal, 0/NaN -> 1, never below 1.
 fn qty_value(digits: &str) -> SqlValue {
@@ -393,7 +426,10 @@ pub(crate) fn exact_int(v: f64) -> Option<i64> {
         let i = v as i64;
         // The round-trip IS the question (JS Number -> INTEGER affinity), so
         // equality is the semantics here, not an approximation to tolerate.
-        #[expect(clippy::float_cmp, reason = "exact i64->f64 round-trip test decides INTEGER vs REAL binding")]
+        #[expect(
+            clippy::float_cmp,
+            reason = "exact i64->f64 round-trip test decides INTEGER vs REAL binding"
+        )]
         if i as f64 == v {
             Some(i)
         } else {
@@ -492,8 +528,10 @@ fn set_close_paren(chars: &[char], run_start: usize) -> Option<usize> {
 /// The optional `//\d+` after the number run: digits shrink back in JS
 /// preference order, each candidate checked against the tail.
 fn slash_digits_tail(chars: &[char], num_end: usize) -> bool {
-    if !(num_end + 2 <= chars.len() && num_end + 1 < chars.len()
-        && chars[num_end] == '/' && chars[num_end + 1] == '/')
+    if !(num_end + 2 <= chars.len()
+        && num_end + 1 < chars.len()
+        && chars[num_end] == '/'
+        && chars[num_end + 1] == '/')
     {
         return false;
     }
@@ -563,7 +601,13 @@ pub fn parse_list_line(raw: &str) -> Option<ParsedLine> {
     if rest.is_empty() {
         return None;
     }
-    Some(ParsedLine { qty, name: rest, set_ref, set, number })
+    Some(ParsedLine {
+        qty,
+        name: rest,
+        set_ref,
+        set,
+        number,
+    })
 }
 
 /// Extract (SET, number) from a matched ref span (chars starting at the
@@ -573,7 +617,10 @@ fn setref_groups(span: &[char]) -> (String, String) {
     while p < span.len() && span[p] == ' ' {
         p += 1;
     }
-    debug_assert!(p < span.len() && span[p] == '(', "ref span must open with '(' after leading spaces");
+    debug_assert!(
+        p < span.len() && span[p] == '(',
+        "ref span must open with '(' after leading spaces"
+    );
     p += 1;
     let run_start = p;
     while p < span.len() && is_alnum(span[p]) {
@@ -642,7 +689,9 @@ fn clean_icon(v: Option<&Value>) -> SqlValue {
             let bytes = s.as_bytes();
             if !bytes.is_empty()
                 && bytes.len() <= 32
-                && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+                && bytes
+                    .iter()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
             {
                 SqlValue::Text(s.clone())
             } else {
@@ -705,7 +754,12 @@ impl ListInsert {
             Some(Value::String(t)) => parse_list_text(t),
             _ => Vec::new(),
         };
-        ListInsert { accent_color, description, icon, lines }
+        ListInsert {
+            accent_color,
+            description,
+            icon,
+            lines,
+        }
     }
 }
 
@@ -772,13 +826,12 @@ fn attach_parsed_lines(
 /// unresolved line simply lands in `unmatched`.
 async fn bulk_resolve_names(st: &AppState, names: &[String]) {
     const COLLECTION_BATCH: usize = 75;
-    let Some(pool) = st.db.as_ref().map(Arc::clone) else { return };
+    let Some(pool) = st.db.as_ref().map(Arc::clone) else {
+        return;
+    };
     let lang_name = crate::search::to_name(None);
     for chunk in names.chunks(COLLECTION_BATCH) {
-        let identifiers: Vec<Value> = chunk
-            .iter()
-            .map(|n| json!({ "name": n }))
-            .collect();
+        let identifiers: Vec<Value> = chunk.iter().map(|n| json!({ "name": n })).collect();
         let mut body = Map::new();
         body.insert("identifiers".into(), Value::Array(identifiers));
         let resp = st
@@ -807,8 +860,10 @@ async fn bulk_resolve_names(st: &AppState, names: &[String]) {
         if batch.is_empty() {
             continue;
         }
-        let maps: Vec<Map<String, Value>> =
-            batch.iter().map(|raw| crate::sidecar::normalize_card(raw, &lang_name)).collect();
+        let maps: Vec<Map<String, Value>> = batch
+            .iter()
+            .map(|raw| crate::sidecar::normalize_card(raw, &lang_name))
+            .collect();
         let pool_w = Arc::clone(&pool);
         let wrote = tokio::task::spawn_blocking(move || -> Result<(), String> {
             let conn = pool_w.get().map_err(|e| e.to_string())?;
@@ -829,7 +884,10 @@ fn create_list(pool: &DbPool, user_id: i64, body: &Value) -> CreateOutcome {
     };
     let name = body.get("name");
     if js_falsy(name) || js_trim(&js_to_string(name)).is_empty() {
-        return CreateOutcome::Response(json_error(StatusCode::BAD_REQUEST, "List name is required"));
+        return CreateOutcome::Response(json_error(
+            StatusCode::BAD_REQUEST,
+            "List name is required",
+        ));
     }
     let insert = ListInsert::from_body(body);
     let conn = match pool.get() {
@@ -841,12 +899,7 @@ fn create_list(pool: &DbPool, user_id: i64, body: &Value) -> CreateOutcome {
     // already run Node's batched `/cards/collection` hydration, so any name
     // still missing here is genuinely unresolved and reports as `unmatched`
     // through the post-INSERT loop — Node's exact outcome shape.
-    let list_id = match insert_list_header(
-        &conn,
-        js_trim(&js_to_string(name)),
-        &insert,
-        user_id,
-    ) {
+    let list_id = match insert_list_header(&conn, js_trim(&js_to_string(name)), &insert, user_id) {
         Ok(id) => id,
         Err(e) => return CreateOutcome::Response(fail(&e)),
     };
@@ -896,7 +949,11 @@ fn reorder_lists(pool: &DbPool, user_id: i64, body: &Value) -> Response {
         let bound = exact_int(*id).map_or(SqlValue::Real(*id), SqlValue::Integer);
         if let Err(e) = conn.execute(
             "UPDATE card_lists SET sort_order = ?1 WHERE id = ?2 AND user_id = ?3",
-            rusqlite::params![SqlValue::Integer(i as i64), bound, SqlValue::Integer(user_id)],
+            rusqlite::params![
+                SqlValue::Integer(i as i64),
+                bound,
+                SqlValue::Integer(user_id)
+            ],
         ) {
             tx.rollback();
             return fail(&e);

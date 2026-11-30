@@ -6,13 +6,13 @@ use std::{
 use rusqlite::{Connection, Row};
 use serde_json::{json, Map, Value};
 
+use crate::util::now_ms;
 use crate::{
     collection::{parse_array_col, sqlite_value, truthy},
     db::DbPool,
     name_index::{self, NameIndex, OwnedCache, Txn},
     AppState,
 };
-use crate::util::now_ms;
 
 use super::lang::to_name;
 use super::plan::{CollectionOwned, SearchQuery};
@@ -23,7 +23,10 @@ use super::plan::{CollectionOwned, SearchQuery};
 /// results are identical for a correct candidate set — and `ORDER BY rowid`
 /// pins the output to the rowid-ascending order the plain full scan (the
 /// proven plan: `SCAN card_cache`, no usable index) returns rows in.
-pub(super) fn local_cache_query(p: &SearchQuery, candidates_json: Option<&str>) -> (String, Vec<rusqlite::types::Value>) {
+pub(super) fn local_cache_query(
+    p: &SearchQuery,
+    candidates_json: Option<&str>,
+) -> (String, Vec<rusqlite::types::Value>) {
     use rusqlite::types::Value as Sql;
     let mut sql = String::from("SELECT * FROM card_cache WHERE language = ?");
     let mut params = vec![Sql::Text(p.lang_name.clone())];
@@ -39,9 +42,18 @@ pub(super) fn local_cache_query(p: &SearchQuery, candidates_json: Option<&str>) 
     }
     // parseSetList + setSqlFilter: any of the comma-separated sets, by
     // set_name LIKE or exact set_id.
-    let set_list: Vec<String> = p.set.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let set_list: Vec<String> = p
+        .set
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
     if !set_list.is_empty() {
-        let clause = set_list.iter().map(|_| "(set_name LIKE ? OR set_id = ?)").collect::<Vec<_>>().join(" OR ");
+        let clause = set_list
+            .iter()
+            .map(|_| "(set_name LIKE ? OR set_id = ?)")
+            .collect::<Vec<_>>()
+            .join(" OR ");
         sql.push_str(" AND (");
         sql.push_str(&clause);
         sql.push(')');
@@ -140,15 +152,22 @@ fn collection_owned_filters(o: &CollectionOwned) -> Vec<(String, Vec<String>)> {
         filters.push((clause, params));
     }
     // parseSetList + setSqlFilter(setList, 'owned')
-    let set_list: Vec<String> =
-        o.set.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let set_list: Vec<String> = o
+        .set
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
     if !set_list.is_empty() {
         let inner = set_list
             .iter()
             .map(|_| "(owned.set_name LIKE ? OR owned.set_id = ?)")
             .collect::<Vec<_>>()
             .join(" OR ");
-        let params = set_list.iter().flat_map(|s| [format!("%{s}%"), s.clone()]).collect();
+        let params = set_list
+            .iter()
+            .flat_map(|s| [format!("%{s}%"), s.clone()])
+            .collect();
         filters.push((format!("({inner})"), params));
     }
     filters
@@ -166,10 +185,15 @@ pub(super) fn collection_owned_sql(o: &CollectionOwned) -> (String, Vec<rusqlite
     } else {
         format!(
             " FILTER (WHERE {})",
-            filters.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>().join(" AND ")
+            filters
+                .iter()
+                .map(|(c, _)| c.as_str())
+                .collect::<Vec<_>>()
+                .join(" AND ")
         )
     };
-    let sql = format!("
+    let sql = format!(
+        "
     WITH owned_rows AS (
       SELECT
         c.card_id,
@@ -203,9 +227,15 @@ pub(super) fn collection_owned_sql(o: &CollectionOwned) -> (String, Vec<rusqlite
     FROM matched
     JOIN card_cache cc ON matched.card_id = cc.id
     ORDER BY matched.card_id
-  ");
+  "
+    );
     let mut params = vec![Sql::Integer(o.user_id)];
-    params.extend(filters.iter().flat_map(|(_, p)| p.iter()).map(|p| Sql::Text(p.clone())));
+    params.extend(
+        filters
+            .iter()
+            .flat_map(|(_, p)| p.iter())
+            .map(|p| Sql::Text(p.clone())),
+    );
     params.push(Sql::Integer(o.limit));
     params.push(Sql::Integer((o.page - 1).saturating_mul(o.limit)));
     (sql, params)
@@ -218,7 +248,9 @@ pub(super) fn collection_owned_sql(o: &CollectionOwned) -> (String, Vec<rusqlite
 pub(super) fn build_owned_body(pool: &DbPool, o: &CollectionOwned) -> Result<Vec<u8>, String> {
     let conn = pool.get().map_err(|e| e.to_string())?;
     let (sql, params) = collection_owned_sql(o);
-    let mut stmt = conn.prepare_cached(&sql).map_err(|e| format!("prepare: {e}"))?;
+    let mut stmt = conn
+        .prepare_cached(&sql)
+        .map_err(|e| format!("prepare: {e}"))?;
     let mut rows = stmt
         .query(rusqlite::params_from_iter(params.iter()))
         .map_err(|e| format!("collection query: {e}"))?;
@@ -235,8 +267,9 @@ pub(super) fn build_owned_body(pool: &DbPool, o: &CollectionOwned) -> Result<Vec
 /// is what the JS object spread does.
 pub(super) fn row_to_object(row: &Row<'_>) -> Result<Map<String, Value>, String> {
     let ncols = row.as_ref().column_count();
-    let names: Vec<String> =
-        (0..ncols).map(|i| row.as_ref().column_name(i).unwrap_or("").to_string()).collect();
+    let names: Vec<String> = (0..ncols)
+        .map(|i| row.as_ref().column_name(i).unwrap_or("").to_string())
+        .collect();
     let mut obj = Map::with_capacity(ncols + 3);
     for (i, name) in names.iter().enumerate() {
         let v = sqlite_value(row, i).map_err(|e| e.to_string())?;
@@ -289,7 +322,11 @@ const OWNED_QTY_SQL: &str = "
 /// `attachOwnedQty` from routes/collection.js — verbatim SQL with the
 /// `sqlCardKey` helper expanded (`LOWER(TRIM(COALESCE(alias.name, '')))`).
 /// Assigns `owned_qty` on each card (appended key, JS assignment).
-pub(super) fn attach_owned_qty(conn: &Connection, cards: &mut [Value], user_id: i64) -> Result<(), String> {
+pub(super) fn attach_owned_qty(
+    conn: &Connection,
+    cards: &mut [Value],
+    user_id: i64,
+) -> Result<(), String> {
     if cards.is_empty() {
         return Ok(());
     }
@@ -316,7 +353,9 @@ pub(super) fn attach_owned_qty(conn: &Connection, cards: &mut [Value], user_id: 
 
     let sql = OWNED_QTY_SQL;
     let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
-    let mut rows = stmt.query(rusqlite::params![targets_json, user_id]).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query(rusqlite::params![targets_json, user_id])
+        .map_err(|e| e.to_string())?;
     let mut owned: HashMap<i64, Value> = HashMap::new();
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         let idx = row.get::<_, i64>(0).map_err(|e| e.to_string())?;
@@ -325,7 +364,11 @@ pub(super) fn attach_owned_qty(conn: &Connection, cards: &mut [Value], user_id: 
     }
     for (i, card) in cards.iter_mut().enumerate() {
         // `owned.get(i) || 0` — falsy (absent, 0, null) collapses to 0.
-        let qty = owned.get(&(i as i64)).filter(|v| truthy(v)).cloned().unwrap_or(Value::from(0));
+        let qty = owned
+            .get(&(i as i64))
+            .filter(|v| truthy(v))
+            .cloned()
+            .unwrap_or(Value::from(0));
         if let Some(obj) = card.as_object_mut() {
             obj.insert("owned_qty".to_string(), qty);
         }
@@ -369,7 +412,9 @@ pub(super) fn build_body(
     };
     let (sql, params) = local_cache_query(p, candidates_json.as_deref());
     let mut cards: Vec<Value> = {
-        let mut stmt = conn.prepare_cached(&sql).map_err(|e| format!("prepare: {e}"))?;
+        let mut stmt = conn
+            .prepare_cached(&sql)
+            .map_err(|e| format!("prepare: {e}"))?;
         let mut rows = match stmt.query(rusqlite::params_from_iter(params.iter())) {
             Ok(r) => r,
             // runSearch: `catch (e) { localResults = []; }` → live path.
@@ -438,7 +483,12 @@ pub(super) enum IndexProbe {
 
 /// One shot at the name index for a build (extracted so the probe's four
 /// guard conditions are guard clauses, not a nesting pyramid).
-pub(super) fn name_index_probe(idx: &NameIndex, pool: &DbPool, now: Option<i64>, name: &str) -> IndexProbe {
+pub(super) fn name_index_probe(
+    idx: &NameIndex,
+    pool: &DbPool,
+    now: Option<i64>,
+    name: &str,
+) -> IndexProbe {
     if name.is_empty() {
         return IndexProbe::Unusable;
     }
@@ -516,7 +566,9 @@ fn stale_identifier(row: &Value) -> Value {
 /// verbatim) and abandon the whole refresh.
 pub(super) async fn bulk_refresh_stale(st: &AppState, rows: &[Value]) {
     const COLLECTION_BATCH: usize = 75;
-    let Some(pool) = st.db.as_ref().map(Arc::clone) else { return };
+    let Some(pool) = st.db.as_ref().map(Arc::clone) else {
+        return;
+    };
     let lang_name = to_name(None);
     for chunk in rows.chunks(COLLECTION_BATCH) {
         let identifiers: Vec<Value> = chunk.iter().map(stale_identifier).collect();
@@ -548,8 +600,10 @@ pub(super) async fn bulk_refresh_stale(st: &AppState, rows: &[Value]) {
         if batch_cards.is_empty() {
             continue;
         }
-        let maps: Vec<Map<String, Value>> =
-            batch_cards.iter().map(|raw| crate::sidecar::normalize_card(raw, &lang_name)).collect();
+        let maps: Vec<Map<String, Value>> = batch_cards
+            .iter()
+            .map(|raw| crate::sidecar::normalize_card(raw, &lang_name))
+            .collect();
         let pool_w = Arc::clone(&pool);
         let wrote = tokio::task::spawn_blocking(move || -> Result<(), String> {
             let conn = pool_w.get().map_err(|e| e.to_string())?;

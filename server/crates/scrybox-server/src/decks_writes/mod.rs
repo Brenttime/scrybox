@@ -26,10 +26,9 @@ use std::sync::Arc;
 use crate::auth::{authenticate_async, bearer_token};
 use crate::collection::{sqlite_value, truthy};
 use crate::collection_writes::{
-    alloc_lock, get_row_map, internal_error, is_json_ct, js_falsy, js_parse_int_v,
-    js_to_string, json_error, json_response, json_to_sql_value, node_exact, parse_body, read_parts,
-    rebuild, record_price, too_large, tr, validate_deck_addition,
-    BodyOutcome, WriteError, BODY_NORMAL,
+    alloc_lock, get_row_map, internal_error, is_json_ct, js_falsy, js_parse_int_v, js_to_string,
+    json_error, json_response, json_to_sql_value, node_exact, parse_body, read_parts, rebuild,
+    record_price, too_large, tr, validate_deck_addition, BodyOutcome, WriteError, BODY_NORMAL,
 };
 use crate::db::DbPool;
 use crate::decks_reads::{js_number, js_trim, rows_map, sql_card_key};
@@ -178,7 +177,9 @@ async fn delete_deck(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
     const FAILED: &str = "Failed to delete deck";
     let fail = || json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED);
     let _guard = alloc_lock().lock().await;
-    let Ok(conn) = pool.get_async().await else { return fail() };
+    let Ok(conn) = pool.get_async().await else {
+        return fail();
+    };
     if conn.execute_batch("BEGIN IMMEDIATE").is_err() {
         return fail();
     }
@@ -203,7 +204,10 @@ async fn delete_deck(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
         rollback();
         return fail();
     }
-    json_response(StatusCode::OK, &json!({ "message": "Deck deleted successfully" }))
+    json_response(
+        StatusCode::OK,
+        &json!({ "message": "Deck deleted successfully" }),
+    )
 }
 
 /// The delete transaction body: guard the deck row (404/409), clear the card
@@ -222,7 +226,10 @@ fn delete_deck_tx(conn: &Connection, idp: &SqlValue, uid: &SqlValue) -> Result<(
         return Err(fail());
     };
     let Some(deck) = deck else {
-        return Err(Box::new(json_error(StatusCode::NOT_FOUND, "Deck not found or unauthorized")));
+        return Err(Box::new(json_error(
+            StatusCode::NOT_FOUND,
+            "Deck not found or unauthorized",
+        )));
     };
     if truthy(&deck) {
         return Err(Box::new(json_error(
@@ -234,7 +241,10 @@ fn delete_deck_tx(conn: &Connection, idp: &SqlValue, uid: &SqlValue) -> Result<(
         "DELETE FROM deck_cards WHERE deck_id = ?1",
         "DELETE FROM deck_maybe_cards WHERE deck_id = ?1",
     ] {
-        if conn.execute(sql, rusqlite::params_from_iter([idp.clone()].iter())).is_err() {
+        if conn
+            .execute(sql, rusqlite::params_from_iter([idp.clone()].iter()))
+            .is_err()
+        {
             return Err(fail());
         }
     }
@@ -738,7 +748,10 @@ async fn add_card(
         Ok(resolved) => resolved,
         Err(add) => return *add,
     };
-    let ResolvedAddedCard { effective, collapsed } = resolved;
+    let ResolvedAddedCard {
+        effective,
+        collapsed,
+    } = resolved;
     // const { card_id, quantity = 1 } = req.body — destructuring default.
     let quantity = body.get("quantity").cloned().unwrap_or(Value::from(1));
     let parsed_quantity = match gate_added_quantity(&conn, user_id, &effective, &quantity) {
@@ -788,11 +801,13 @@ fn gate_added_quantity(
         Ok(AddedQuantity::Invalid(msg)) => {
             return Err(Box::new(json_error(StatusCode::BAD_REQUEST, &msg)));
         }
-        Err(e) => return Err(Box::new(deck_write_fail(
-            "add-card",
-            "Failed to add card to deck",
-            &e,
-        ))),
+        Err(e) => {
+            return Err(Box::new(deck_write_fail(
+                "add-card",
+                "Failed to add card to deck",
+                &e,
+            )))
+        }
     }
     Ok(js_parse_int_v(Some(quantity)).unwrap_or(1))
 }
@@ -870,11 +885,7 @@ enum DeckLoad {
 
 /// The decks guard read shared by write routes: one row, user-scoped, with
 /// the checkout flag already classified.
-fn load_deck_for_write(
-    conn: &Connection,
-    id: &str,
-    user_id: i64,
-) -> Result<DeckLoad, WriteError> {
+fn load_deck_for_write(conn: &Connection, id: &str, user_id: i64) -> Result<DeckLoad, WriteError> {
     let deck = get_row_map(
         conn,
         "SELECT id, checked_out FROM decks WHERE id = ?1 AND user_id = ?2",

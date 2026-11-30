@@ -90,7 +90,10 @@ fn body_marker_junk(body: &str) -> bool {
 fn key_order(v: &Value) -> Vec<&String> {
     // INFALLIBLE: pins call this only on values their preceding index/field
     // asserts already proved to be objects.
-    v.as_object().expect("value is a JSON object").keys().collect()
+    v.as_object()
+        .expect("value is a JSON object")
+        .keys()
+        .collect()
 }
 
 /// Open the harness db and apply a fixed mutation (fresh file + checked-in
@@ -110,14 +113,23 @@ fn json_reply(body: &'static str) -> Response {
 fn reply_with(status: StatusCode, body: &'static str) -> Response {
     (
         status,
-        [(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
         Body::from(body),
     )
         .into_response()
 }
 
 fn record_hit(parts: &Parts, body_str: &str, path: &str) {
-    let g = |n: &str| parts.headers.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let g = |n: &str| {
+        parts
+            .headers
+            .get(n)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
     hits_lock().push(Hit {
         method: parts.method.as_str().to_string(),
         path: path.to_string(),
@@ -148,9 +160,15 @@ fn detect_reply(body_str: &str) -> Response {
 async fn mock_sidecar_route(req: Request) -> Response {
     let (parts, body) = req.into_parts();
     // INFALLIBLE: draining an owned in-memory request body cannot fail.
-    let bytes = axum::body::to_bytes(body, usize::MAX).await.expect("drain sidecar body");
+    let bytes = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .expect("drain sidecar body");
     let body_str = String::from_utf8_lossy(&bytes).into_owned();
-    let path = parts.uri.path_and_query().map(|s| s.as_str().to_string()).unwrap_or_default();
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|s| s.as_str().to_string())
+        .unwrap_or_default();
     record_hit(&parts, &body_str, &path);
     match path.as_str() {
         "/api/health" => health_reply(&path),
@@ -188,7 +206,11 @@ fn mock_sidecar() -> &'static str {
         fixture(std_l.set_nonblocking(true));
         let addr = fixture(std_l.local_addr());
         std::thread::spawn(move || {
-            let rt = fixture(tokio::runtime::Builder::new_current_thread().enable_all().build());
+            let rt = fixture(
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build(),
+            );
             rt.block_on(async move {
                 let l = fixture(tokio::net::TcpListener::from_std(std_l));
                 let app = Router::new().route("/{*rest}", any(mock_sidecar_route));
@@ -202,11 +224,20 @@ fn mock_sidecar() -> &'static str {
 async fn echo_node(req: Request) -> Response {
     let (parts, body) = req.into_parts();
     // INFALLIBLE: draining an owned in-memory request body cannot fail.
-    let body = axum::body::to_bytes(body, usize::MAX).await.expect("drain fake-node body");
+    let body = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .expect("drain fake-node body");
     let mut out = HeaderMap::new();
-    out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+    out.insert(
+        HeaderName::from_static("x-node"),
+        HeaderValue::from_static("1"),
+    );
     // INFALLIBLE: server-side request URIs always carry path+query.
-    let pq = parts.uri.path_and_query().expect("request uri has path+query").as_str();
+    let pq = parts
+        .uri
+        .path_and_query()
+        .expect("request uri has path+query")
+        .as_str();
     (
         StatusCode::OK,
         out,
@@ -221,7 +252,8 @@ async fn echo_node(req: Request) -> Response {
 
 async fn spawn_fake_node() -> SocketAddr {
     let echo = any(echo_node);
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({ "status": "ok" }))) });
+    let health =
+        axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({ "status": "ok" }))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
     let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
     let addr = fixture(l.local_addr());
@@ -241,7 +273,8 @@ fn seeded_db(dir: &std::path::Path) -> PathBuf {
     // tempdir DB; a failure is a fixture bug named by the expect.
     let conn = Connection::open(&path).expect("open test sqlite db");
     // INFALLIBLE: checked-in fixture schema on a fresh db.
-    conn.execute_batch(include_str!("schema_fixture.sql")).expect("apply schema_fixture.sql");
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .expect("apply schema_fixture.sql");
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'u1','x','member','tok-1',1,NULL);
@@ -274,11 +307,19 @@ async fn harness(routes: &[&str]) -> Harness {
         bind: "127.0.0.1:0".parse().expect("literal bind addr"),
         node_upstream: format!("http://{node}"),
         static_dir: None,
-        rust_routes: routes.iter().copied().map(str::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .copied()
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db.clone()),
         sidecar_url: None,
     };
-    Harness { router: app(AppState::new(cfg)), db, _dir: dir }
+    Harness {
+        router: app(AppState::new(cfg)),
+        db,
+        _dir: dir,
+    }
 }
 
 async fn call(
@@ -293,21 +334,30 @@ async fn call(
         rb = rb.header(k, v);
     }
     // INFALLIBLE: fixed literal request parts cannot fail to build.
-    let req = rb.body(Body::from(body.unwrap_or("").to_string())).expect("build call request");
+    let req = rb
+        .body(Body::from(body.unwrap_or("").to_string()))
+        .expect("build call request");
     // INFALLIBLE: in-memory oneshot over an owned body — no transport layer.
     let resp = r.clone().oneshot(req).await.expect("oneshot call route");
     let status = resp.status();
     let headers = resp.headers().clone();
     // INFALLIBLE: reading an owned in-memory body cannot fail.
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("read call body").to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("read call body")
+        .to_vec();
     (status, headers, bytes)
 }
 
 const AUTH: [(&str, &str); 1] = [("authorization", "Bearer sess-1")];
-const JSON_CT: [(&str, &str); 2] =
-    [("authorization", "Bearer sess-1"), ("content-type", "application/json")];
-const JPEG_CT: [(&str, &str); 2] =
-    [("authorization", "Bearer sess-1"), ("content-type", "image/jpeg")];
+const JSON_CT: [(&str, &str); 2] = [
+    ("authorization", "Bearer sess-1"),
+    ("content-type", "application/json"),
+];
+const JPEG_CT: [(&str, &str); 2] = [
+    ("authorization", "Bearer sess-1"),
+    ("content-type", "image/jpeg"),
+];
 
 fn json_body(b: &[u8]) -> Value {
     // INFALLIBLE: pins call this only on routes that answer with JSON; a
@@ -347,13 +397,23 @@ async fn unauthenticated_is_401_and_no_sidecar_leg() {
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     assert!(json_body(&b).get("error").is_some());
-    assert!(no_hit(|x| x.path.contains("t=auth401")), "auth outranks the sidecar leg");
+    assert!(
+        no_hit(|x| x.path.contains("t=auth401")),
+        "auth outranks the sidecar leg"
+    );
 }
 
 #[tokio::test]
 async fn kill_switch_off_proxies_everything() {
     let h = harness(&[]).await;
-    let (st, hd, b) = call(&h.router, "POST", "/api/cardscan/choices", &JSON_CT, Some(r#"{"ids":[]}"#)).await;
+    let (st, hd, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/choices",
+        &JSON_CT,
+        Some(r#"{"ids":[]}"#),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd["x-node"], "1");
     assert_eq!(json_body(&b)["pq"], "/api/cardscan/choices");
@@ -369,7 +429,10 @@ async fn status_ok_merges_sidecar_health() {
     let h = harness(&["cardscan"]).await;
     let (st, _, b) = call(&h.router, "GET", "/api/cardscan/status", &AUTH, None).await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(json_body(&b), json!({"ok":true,"model":"cardscan-mock","ready":true}));
+    assert_eq!(
+        json_body(&b),
+        json!({"ok":true,"model":"cardscan-mock","ready":true})
+    );
     assert!(hit_matches(|x| x.method == "GET" && x.path == "/api/health").await);
 }
 
@@ -382,16 +445,33 @@ async fn detect_json_body_is_missing_image() {
     let h = harness(&["cardscan"]).await;
     // The OUTER express.json eats JSON bodies before the raw parser: even a
     // 300-char 'image' is not a Buffer → 400 {ok:false,error:'Missing image'}.
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/detect?t=jsonmiss", &JSON_CT, Some(&format!(r#"{{"image":"{}"}}"#, img(300)))).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/detect?t=jsonmiss",
+        &JSON_CT,
+        Some(&format!(r#"{{"image":"{}"}}"#, img(300))),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&b), json!({"ok":false,"error":"Missing image"}));
-    assert!(no_hit(|x| x.path.contains("t=jsonmiss")), "JSON body must never reach the sidecar");
+    assert!(
+        no_hit(|x| x.path.contains("t=jsonmiss")),
+        "JSON body must never reach the sidecar"
+    );
 }
 
 #[tokio::test]
 async fn detect_short_jpeg_is_missing_image() {
     let h = harness(&["cardscan"]).await;
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/detect", &JPEG_CT, Some("tiny")).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/detect",
+        &JPEG_CT,
+        Some("tiny"),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&b), json!({"ok":false,"error":"Missing image"}));
 }
@@ -400,7 +480,14 @@ async fn detect_short_jpeg_is_missing_image() {
 async fn detect_forwards_image_bytes_and_passes_reply_through() {
     let h = harness(&["cardscan"]).await;
     let body = format!("DETSENT-{}", img(200));
-    let (st, hd, b) = call(&h.router, "POST", "/api/cardscan/detect", &JPEG_CT, Some(&body)).await;
+    let (st, hd, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/detect",
+        &JPEG_CT,
+        Some(&body),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd[header::CONTENT_TYPE], "application/json; charset=utf-8"); // res.json
     assert_eq!(json_body(&b), json!({"cards":[{"box":[1,2,3,4]}]}));
@@ -410,7 +497,7 @@ async fn detect_forwards_image_bytes_and_passes_reply_through() {
             && x.ct.as_deref() == Some("image/jpeg")
             && x.body == want
             && x.scan_client.is_none())
-            .await,
+        .await,
         "detect leg missing"
     );
 }
@@ -429,14 +516,24 @@ async fn frame_hydrates_and_shapes_reply() {
         ("x-scan-client", client_hdr.as_str()),
         ("x-scan-session", "sess@@123"),
     ];
-    let (st, hd, b) = call(&h.router, "POST", "/api/cardscan/frame", &hdrs, Some(&img(150))).await;
+    let (st, hd, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/frame",
+        &hdrs,
+        Some(&img(150)),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd[header::CONTENT_TYPE], "application/json; charset=utf-8");
     let v = json_body(&b);
     assert_eq!(v["ok"], true);
     assert_eq!(v["frame"], "F");
     // candidate keys are the fixed five (junk dropped, undefined drops too)
-    assert_eq!(v["candidates"][0], json!({"number":1,"box":[0,0,1,1],"quad":true,"eligible":true,"status":"ok"}));
+    assert_eq!(
+        v["candidates"][0],
+        json!({"number":1,"box":[0,0,1,1],"quad":true,"eligible":true,"status":"ok"})
+    );
     let r0 = &v["results"][0];
     assert_eq!(r0["number"], "7");
     assert_eq!(r0["ok"], true);
@@ -451,7 +548,10 @@ async fn frame_hydrates_and_shapes_reply() {
     // choices + cached last — NO number (sidecar result lacks scene_number,
     // undefined drops) and no card (never found).
     let keys = key_order(r1);
-    assert_eq!(keys, vec!["ok", "error", "title", "via", "choices", "cached"]);
+    assert_eq!(
+        keys,
+        vec!["ok", "error", "title", "via", "choices", "cached"]
+    );
     // timings = sidecar timings + proxy_ms appended
     let tk = key_order(&v["timings"]);
     assert_eq!(tk, vec!["ocr_ms", "proxy_ms"]);
@@ -460,7 +560,11 @@ async fn frame_hydrates_and_shapes_reply() {
         .repeat(20)
         .chars()
         .take(120)
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || [' ', '.', ':', '=', ',', '/', '-'].contains(c))
+        .filter(|c| {
+            c.is_ascii_alphanumeric()
+                || *c == '_'
+                || [' ', '.', ':', '=', ',', '/', '-'].contains(c)
+        })
         .collect();
     assert_eq!(expect_client.chars().count(), 102, "sanity of the ladder");
     let pred_client = expect_client.clone();
@@ -476,8 +580,16 @@ async fn frame_hydrates_and_shapes_reply() {
         .find(|h| h.path == "/api/scan-frame" && h.scan_session.as_deref() == Some("1-sess123"))
         .cloned();
     if let Some(h) = frame_hit {
-        assert_eq!(h.scan_client, Some(expect_client.clone()), "client header mismatch");
-        assert_eq!(h.scan_session, Some("1-sess123".to_string()), "session header mismatch");
+        assert_eq!(
+            h.scan_client,
+            Some(expect_client.clone()),
+            "client header mismatch"
+        );
+        assert_eq!(
+            h.scan_session,
+            Some("1-sess123".to_string()),
+            "session header mismatch"
+        );
     }
     assert!(
         hit_matches(move |x| {
@@ -493,7 +605,14 @@ async fn frame_hydrates_and_shapes_reply() {
 #[tokio::test]
 async fn scan_ok_hydrates_and_fires_scene_complete() {
     let h = harness(&["cardscan"]).await;
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan", &JSON_CT, Some(r#"{"cards":[{"image":"SCN-SENT"}]}"#)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan",
+        &JSON_CT,
+        Some(r#"{"cards":[{"image":"SCN-SENT"}]}"#),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let v = json_body(&b);
     assert_eq!(v["ok"], true);
@@ -501,13 +620,21 @@ async fn scan_ok_hydrates_and_fires_scene_complete() {
     assert_eq!(v["results"][0]["via"], "footer");
     let tk = key_order(&v["timings"]);
     assert_eq!(tk, vec!["scene_ms"]);
-    assert!(hit_matches(|x| x.path == "/api/scan-scene" && x.scene_proto.as_deref() == Some("3")).await);
     assert!(
-        hit_matches(|x| x.path == "/api/scan-scene" && x.body.contains("SCN-SENT") && x.body.starts_with("{\"cards\":")).await,
+        hit_matches(|x| x.path == "/api/scan-scene" && x.scene_proto.as_deref() == Some("3")).await
+    );
+    assert!(
+        hit_matches(|x| x.path == "/api/scan-scene"
+            && x.body.contains("SCN-SENT")
+            && x.body.starts_with("{\"cards\":"))
+        .await,
         "scene payload must be {{cards:[...]}} verbatim"
     );
     // fire-and-forget scene-complete
-    assert!(hit_matches(|x| x.path == "/api/scene-complete").await, "scene-complete never fired");
+    assert!(
+        hit_matches(|x| x.path == "/api/scene-complete").await,
+        "scene-complete never fired"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -517,17 +644,42 @@ async fn scan_ok_hydrates_and_fires_scene_complete() {
 #[tokio::test]
 async fn cards_validation_ladder() {
     let h = harness(&["cardscan"]).await;
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/cards", &JSON_CT, Some(r#"{"results":[]}"#)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/cards",
+        &JSON_CT,
+        Some(r#"{"results":[]}"#),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&b), json!({"ok":false,"error":"Expected 1-8 results"}));
+    assert_eq!(
+        json_body(&b),
+        json!({"ok":false,"error":"Expected 1-8 results"})
+    );
 
-    let many: Vec<Value> = (0..9).map(|i| json!({"scryfallId": format!("{i:08}-1111-1111-1111-111111111111")})).collect();
-    let (st, _, b) =
-        call(&h.router, "POST", "/api/cardscan/cards", &JSON_CT, Some(&json!({"results": many}).to_string())).await;
+    let many: Vec<Value> = (0..9)
+        .map(|i| json!({"scryfallId": format!("{i:08}-1111-1111-1111-111111111111")}))
+        .collect();
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/cards",
+        &JSON_CT,
+        Some(&json!({"results": many}).to_string()),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&b)["error"], "Expected 1-8 results");
 
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/cards", &JSON_CT, Some(r#"{"results":[{"scryfallId":"not-a-uuid"}]}"#)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/cards",
+        &JSON_CT,
+        Some(r#"{"results":[{"scryfallId":"not-a-uuid"}]}"#),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&b), json!({"ok":false,"error":"Invalid card id"}));
 }
@@ -538,7 +690,14 @@ async fn cards_hydrates_through_the_shared_hydrate() {
     let body = format!(
         r#"{{"results":[{{"scryfallId":"{UUID_A}","number":"7","title":"CLI Title","via":"ondevice-{UUID_C}"}}]}}"#
     );
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/cards", &JSON_CT, Some(&body)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/cards",
+        &JSON_CT,
+        Some(&body),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let v = json_body(&b);
     assert_eq!(v["ok"], true);
@@ -558,7 +717,14 @@ async fn cards_hydrates_through_the_shared_hydrate() {
 async fn cards_row_drops_number_when_client_omits_it() {
     let h = harness(&["cardscan"]).await;
     let body = format!(r#"{{"results":[{{"scryfallId":"{UUID_B}"}}]}}"#);
-    let (_, _, b) = call(&h.router, "POST", "/api/cardscan/cards", &JSON_CT, Some(&body)).await;
+    let (_, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/cards",
+        &JSON_CT,
+        Some(&body),
+    )
+    .await;
     let v = json_body(&b);
     let keys = key_order(&v["results"][0]);
     // scene_number undefined at the synth → out.number never exists.
@@ -571,8 +737,20 @@ async fn cards_missing_row_forwards_to_node() {
     // the outcome is observable, so the whole request goes to Node.
     let h = harness(&["cardscan"]).await;
     let body = r#"{"results":[{"scryfallId":"eeeeeeee-5555-5555-5555-555555555555"}]}"#;
-    let (_, hd, b) = call(&h.router, "POST", "/api/cardscan/cards", &JSON_CT, Some(body)).await;
-    assert_eq!(hd["x-node"], "1", "missing row must forward, got {}", String::from_utf8_lossy(&b));
+    let (_, hd, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/cards",
+        &JSON_CT,
+        Some(body),
+    )
+    .await;
+    assert_eq!(
+        hd["x-node"],
+        "1",
+        "missing row must forward, got {}",
+        String::from_utf8_lossy(&b)
+    );
     assert_eq!(json_body(&b)["body"], body);
 }
 
@@ -580,18 +758,42 @@ async fn cards_missing_row_forwards_to_node() {
 async fn choices_ok_and_validation() {
     let h = harness(&["cardscan"]).await;
     let body = format!(r#"{{"ids":["{UUID_B}","{UUID_C}"]}}"#);
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/choices", &JSON_CT, Some(&body)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/choices",
+        &JSON_CT,
+        Some(&body),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let v = json_body(&b);
     assert_eq!(v["ok"], true);
     assert_eq!(v["cards"][0]["name"], "Twin B");
     assert_eq!(v["cards"][1]["name"], "Twin C");
 
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/choices", &JSON_CT, Some(r#"{"ids":["bbbbbbbb-2222-2222-2222-222222222222"]}"#)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/choices",
+        &JSON_CT,
+        Some(r#"{"ids":["bbbbbbbb-2222-2222-2222-222222222222"]}"#),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&b), json!({"ok":false,"error":"Expected 2-8 card ids that exist"}));
+    assert_eq!(
+        json_body(&b),
+        json!({"ok":false,"error":"Expected 2-8 card ids that exist"})
+    );
 
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/choices", &JSON_CT, Some(r#"{"ids":["zz","yy"]}"#)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/choices",
+        &JSON_CT,
+        Some(r#"{"ids":["zz","yy"]}"#),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&b)["error"], "Expected 2-8 card ids that exist");
 }
@@ -602,8 +804,20 @@ async fn choices_missing_row_forwards_to_node() {
     // hydrateChoices uses getCardById, whose miss enters the Scryfall lane:
     // whole-request Forward.
     let body = r#"{"ids":["eeeeeeee-5555-5555-5555-555555555555","ffffffff-6666-6666-6666-666666666666"]}"#;
-    let (st, hd, b) = call(&h.router, "POST", "/api/cardscan/choices", &JSON_CT, Some(body)).await;
-    assert_eq!(hd["x-node"], "1", "expected forward, got {st} {}", String::from_utf8_lossy(&b));
+    let (st, hd, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/choices",
+        &JSON_CT,
+        Some(body),
+    )
+    .await;
+    assert_eq!(
+        hd["x-node"],
+        "1",
+        "expected forward, got {st} {}",
+        String::from_utf8_lossy(&b)
+    );
     assert_eq!(json_body(&b)["body"], body);
 }
 
@@ -612,9 +826,24 @@ async fn frame_missing_card_forwards_to_node() {
     let h = harness(&["cardscan"]).await;
     // The mock's frame results reference seeded rows; delete one → the
     // scan/frame hydrate (fetch_on_miss=true) must forward the whole POST.
-    mutate_db(&h.db, "DELETE FROM card_cache WHERE id='mtg-dddddddd-4444-4444-4444-444444444444';");
-    let (st, hd, b) = call(&h.router, "POST", "/api/cardscan", &JSON_CT, Some(r#"{"cards":[{"image":"FWD-SENT"}]}"#)).await;
-    assert_eq!(hd["x-node"], "1", "expected forward, got {st} {}", String::from_utf8_lossy(&b));
+    mutate_db(
+        &h.db,
+        "DELETE FROM card_cache WHERE id='mtg-dddddddd-4444-4444-4444-444444444444';",
+    );
+    let (st, hd, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan",
+        &JSON_CT,
+        Some(r#"{"cards":[{"image":"FWD-SENT"}]}"#),
+    )
+    .await;
+    assert_eq!(
+        hd["x-node"],
+        "1",
+        "expected forward, got {st} {}",
+        String::from_utf8_lossy(&b)
+    );
     assert_eq!(json_body(&b)["pq"], "/api/cardscan");
     assert_eq!(st, StatusCode::OK);
 }
@@ -626,16 +855,39 @@ async fn frame_missing_card_forwards_to_node() {
 #[tokio::test]
 async fn scan_validation() {
     let h = harness(&["cardscan"]).await;
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/scan", &JSON_CT, Some(r#"{"cards":[]}"#)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/scan",
+        &JSON_CT,
+        Some(r#"{"cards":[]}"#),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&b), json!({"ok":false,"error":"Expected 1-8 cards"}));
+    assert_eq!(
+        json_body(&b),
+        json!({"ok":false,"error":"Expected 1-8 cards"})
+    );
     let many: Vec<Value> = (0..9).map(|i| json!({"image": i})).collect();
-    let (st, _, b) =
-        call(&h.router, "POST", "/api/cardscan", &JSON_CT, Some(&json!({"cards": many}).to_string())).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan",
+        &JSON_CT,
+        Some(&json!({"cards": many}).to_string()),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&b)["error"], "Expected 1-8 cards");
     // 1 valid card is legal: the leg must fire with the verbatim cards array.
-    let (st, _, _) = call(&h.router, "POST", "/api/cardscan?t=scanval", &JSON_CT, Some(r#"{"cards":[{"image":"validation-sentinel"}]}"#)).await;
+    let (st, _, _) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan?t=scanval",
+        &JSON_CT,
+        Some(r#"{"cards":[{"image":"validation-sentinel"}]}"#),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert!(
         hit_matches(|x| x.path == "/api/scan-scene" && x.body.contains("validation-sentinel"))
@@ -660,7 +912,8 @@ async fn telemetry_writes_jsonl_with_meta_and_off_arm() {
     // block BEFORE any router exists (cardscan::telemetry_dir() snapshots a
     // static OnceLock on the first telemetry request process-wide, so a
     // per-test set_var could land after the snapshot — see mock_sidecar).
-    let dir = std::env::temp_dir().join(format!("scrybox-ccroute-telemetry-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("scrybox-ccroute-telemetry-{}", std::process::id()));
     let day = scrybox_server::cardscan::cardscan_day();
     let file = dir.join(format!("{day}.jsonl"));
     // Fresh run: clear stale lines from previous invocations (crashed runs
@@ -671,13 +924,26 @@ async fn telemetry_writes_jsonl_with_meta_and_off_arm() {
         }
     }
     let body = r#"{"session":"s3cr3t-very-long-session-id","platform":"ios","records":[{"pass":"t","ms":1},{"pass":"u"},{"pass":"v"}]}"#;
-    let (st, _, _) =
-        call(&h.router, "POST", "/api/cardscan/telemetry", &[("authorization", "Bearer sess-1"), ("content-type", "application/json"), ("user-agent", "UA/1")], Some(body)).await;
+    let (st, _, _) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/telemetry",
+        &[
+            ("authorization", "Bearer sess-1"),
+            ("content-type", "application/json"),
+            ("user-agent", "UA/1"),
+        ],
+        Some(body),
+    )
+    .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     let text = read_expected(&file);
     // INFALLIBLE: each JSONL line was written by the telemetry fold itself;
     // a non-JSON line is a regression reported by the expect message.
-    let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("telemetry line is JSON")).collect();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("telemetry line is JSON"))
+        .collect();
     assert_eq!(lines.len(), 3);
     let l0 = &lines[0];
     assert_eq!(l0["user"], 1);
@@ -691,7 +957,14 @@ async fn telemetry_writes_jsonl_with_meta_and_off_arm() {
     assert!(lines[2]["recv"].as_str().is_some_and(|r| r.ends_with('Z')));
 
     // --- no-records arms (env still on) ---
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/telemetry", &JSON_CT, Some(r#"{"records":[]}"#)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/telemetry",
+        &JSON_CT,
+        Some(r#"{"records":[]}"#),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&b), json!({"ok":false,"error":"No records"}));
 
@@ -700,7 +973,10 @@ async fn telemetry_writes_jsonl_with_meta_and_off_arm() {
         &h.router,
         "POST",
         "/api/cardscan/telemetry",
-        &[("authorization", "Bearer sess-1"), ("content-type", "application/octet-stream")],
+        &[
+            ("authorization", "Bearer sess-1"),
+            ("content-type", "application/octet-stream"),
+        ],
         Some(r#"{"records":[{"a":1}]}"#),
     )
     .await;
@@ -709,7 +985,14 @@ async fn telemetry_writes_jsonl_with_meta_and_off_arm() {
 
     // --- env-off arm: sequential, no window for the parallel write pin ---
     std::env::set_var("SCAN_TELEMETRY", "0");
-    let (st, _, _) = call(&h.router, "POST", "/api/cardscan/telemetry", &JSON_CT, Some(r#"{"records":[{"a":1}]}"#)).await;
+    let (st, _, _) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/telemetry",
+        &JSON_CT,
+        Some(r#"{"records":[{"a":1}]}"#),
+    )
+    .await;
     std::env::remove_var("SCAN_TELEMETRY");
     assert_eq!(st, StatusCode::NO_CONTENT);
     // The off arm must not have appended.
@@ -723,8 +1006,14 @@ async fn unparsable_gateway_json_is_502() {
     // be parsed is axios's tryParse throw → generic 502 'Scanner service
     // error' (not 200, not 422, not a passthrough).
     let h = harness(&["cardscan"]).await;
-    let (st, _, b) =
-        call(&h.router, "POST", "/api/cardscan/detect", &JPEG_CT, Some(&format!("JUNK{}", img(200)))).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/detect",
+        &JPEG_CT,
+        Some(&format!("JUNK{}", img(200))),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_GATEWAY);
     assert_eq!(
         json_body(&b),
@@ -741,17 +1030,36 @@ async fn res_json_echo_arms_ship_restringified_bytes() {
     // same rules/stats ports pin against the live Node front.
     let h = harness(&["cardscan"]).await;
     // detect leg -> mock /api/detect-cards replies `{"cards":[{"box":[1,2,3,4]}]}`
-    let (st, hd, b) = call(&h.router, "POST", "/api/cardscan/detect?t=echopin", &JPEG_CT, Some(&img(230))).await;
+    let (st, hd, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/detect?t=echopin",
+        &JPEG_CT,
+        Some(&img(230)),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     let mock_echo: &[u8] = br#"{"cards":[{"box":[1,2,3,4]}]}"#;
     assert_eq!(b, mock_echo);
-    assert_eq!(hd[header::ETAG], scrybox_server::collection::body_etag(mock_echo));
+    assert_eq!(
+        hd[header::ETAG],
+        scrybox_server::collection::body_etag(mock_echo)
+    );
     // ETag len is HEX: 29 bytes → "1d", never "29".
     let etag = &hd[header::ETAG];
-    assert!(etag.to_str().is_ok_and(|s| s.starts_with("W/\"1d-")), "{etag:?}");
+    assert!(
+        etag.to_str().is_ok_and(|s| s.starts_with("W/\"1d-")),
+        "{etag:?}"
+    );
     // upstreamError arm.
-    let (st, hd, b) =
-        call(&h.router, "POST", "/api/cardscan/detect", &JPEG_CT, Some(&format!("JUNK{}", img(210)))).await;
+    let (st, hd, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/detect",
+        &JPEG_CT,
+        Some(&format!("JUNK{}", img(210))),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_GATEWAY);
     assert_eq!(
         b,
@@ -763,12 +1071,25 @@ async fn res_json_echo_arms_ship_restringified_bytes() {
 #[tokio::test]
 async fn frame_reply_prints_bare_integers_and_hydration_etag() {
     let h = harness(&["cardscan"]).await;
-    let hdrs: Vec<(&str, &str)> = vec![("authorization", "Bearer sess-1"), ("content-type", "image/jpeg")];
-    let (st, hd, b) = call(&h.router, "POST", "/api/cardscan/frame", &hdrs, Some(&img(140))).await;
+    let hdrs: Vec<(&str, &str)> = vec![
+        ("authorization", "Bearer sess-1"),
+        ("content-type", "image/jpeg"),
+    ];
+    let (st, hd, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/frame",
+        &hdrs,
+        Some(&img(140)),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(hd[header::ETAG], scrybox_server::collection::body_etag(&b));
     let text = utf8_body(b);
-    assert!(text.contains("\"box\":[0,0,1,1]"), "integers print bare: {text}");
+    assert!(
+        text.contains("\"box\":[0,0,1,1]"),
+        "integers print bare: {text}"
+    );
     assert!(!text.contains(".0"), "no JS-stray float tails: {text}");
 }
 
@@ -778,9 +1099,19 @@ async fn nested_bodies_are_compact_stringify() {
     // literal is the observable part.
     let h = harness(&["cardscan"]).await;
     let body = format!(r#"{{"ids":["{UUID_B}","{UUID_C}"]}}"#);
-    let (_, _, b) = call(&h.router, "POST", "/api/cardscan/choices", &JSON_CT, Some(&body)).await;
+    let (_, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/choices",
+        &JSON_CT,
+        Some(&body),
+    )
+    .await;
     let text = utf8_body(b);
-    assert!(text.starts_with("{\"ok\":true,\"cards\":[{\"id\":\"mtg-"), "got {text}");
+    assert!(
+        text.starts_with("{\"ok\":true,\"cards\":[{\"id\":\"mtg-"),
+        "got {text}"
+    );
     assert!(!text.contains('\n'));
 }
 
@@ -825,18 +1156,26 @@ async fn harness_standalone() -> Harness {
         bind: "127.0.0.1:0".parse().expect("literal bind addr"),
         node_upstream: String::new(),
         static_dir: None,
-        rust_routes: ["cardscan".to_string()].into_iter().collect::<BTreeSet<_>>(),
+        rust_routes: ["cardscan".to_string()]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db.clone()),
         sidecar_url: None,
     };
     let mut st = AppState::new(cfg);
-    st.scry = std::sync::Arc::new(scrybox_server::scryfall::Scry::new(scrybox_server::scryfall::ScryEnv {
-        local: false,
-        local_url: scry_base.clone(),
-        base_url: scry_base,
-        gap_scale: 0.0,
-    }));
-    Harness { router: app(st), db, _dir: dir }
+    st.scry = std::sync::Arc::new(scrybox_server::scryfall::Scry::new(
+        scrybox_server::scryfall::ScryEnv {
+            local: false,
+            local_url: scry_base.clone(),
+            base_url: scry_base,
+            gap_scale: 0.0,
+        },
+    ));
+    Harness {
+        router: app(st),
+        db,
+        _dir: dir,
+    }
 }
 
 /// Count rows the preceding request's cache lane just wrote.
@@ -845,47 +1184,100 @@ fn count_rows(db: &std::path::Path, sql: &str) -> i64 {
     // harness db file cannot fail after the request phase.
     let conn = Connection::open(db).expect("open harness sqlite db");
     // INFALLIBLE: fixed COUNT(*) query over the fixture schema.
-    conn.query_row(sql, [], |r| r.get::<_, i64>(0)).expect("count row")
+    conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+        .expect("count row")
 }
 
 #[tokio::test]
 async fn standalone_cards_miss_fetches_and_caches() {
     let h = harness_standalone().await;
     let body = r#"{"results":[{"scryfallId":"eeeeeeee-5555-5555-5555-555555555555","number":1}]}"#;
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/cards", &JSON_CT, Some(body)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/cards",
+        &JSON_CT,
+        Some(body),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
     let v = json_body(&b);
     assert_eq!(v["results"][0]["ok"], true, "{v}");
     assert_eq!(v["results"][0]["card"]["name"], "Fetched E");
-    let n = count_rows(&h.db, "SELECT COUNT(*) FROM card_cache WHERE id='mtg-eeeeeeee-5555-5555-5555-555555555555'");
+    let n = count_rows(
+        &h.db,
+        "SELECT COUNT(*) FROM card_cache WHERE id='mtg-eeeeeeee-5555-5555-5555-555555555555'",
+    );
     assert_eq!(n, 1, "cacheCards write");
     // Scryfall 404: Node's null arm (ok:false + 'not in the card database yet').
     let body = r#"{"results":[{"scryfallId":"ffffffff-6666-6666-6666-666666666666"}]}"#;
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/cards", &JSON_CT, Some(body)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/cards",
+        &JSON_CT,
+        Some(body),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
     let v = json_body(&b);
     assert_eq!(v["results"][0]["ok"], false);
-    assert_eq!(v["results"][0]["error"], "printing not in the card database yet");
+    assert_eq!(
+        v["results"][0]["error"],
+        "printing not in the card database yet"
+    );
 }
 
 #[tokio::test]
 async fn standalone_choices_miss_fetches_or_400s() {
     let h = harness_standalone().await;
     let body = format!(r#"{{"ids":["eeeeeeee-5555-5555-5555-555555555555","{UUID_B}"]}}"#);
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/choices", &JSON_CT, Some(&body)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/choices",
+        &JSON_CT,
+        Some(&body),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
     assert_eq!(json_body(&b)["cards"][0]["name"], "Fetched E");
     let body = r#"{"ids":["eeeeeeee-5555-5555-5555-555555555555","ffffffff-6666-6666-6666-666666666666"]}"#;
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/choices", &JSON_CT, Some(body)).await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "{}", String::from_utf8_lossy(&b));
-    assert_eq!(json_body(&b), json!({"ok":false,"error":"Expected 2-8 card ids that exist"}));
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/choices",
+        &JSON_CT,
+        Some(body),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&b)
+    );
+    assert_eq!(
+        json_body(&b),
+        json!({"ok":false,"error":"Expected 2-8 card ids that exist"})
+    );
 }
 
 #[tokio::test]
 async fn standalone_scan_miss_fetches_instead_of_502() {
     let h = harness_standalone().await;
-    mutate_db(&h.db, "DELETE FROM card_cache WHERE id='mtg-dddddddd-4444-4444-4444-444444444444';");
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan", &JSON_CT, Some(r#"{"cards":[{"image":"STANDALONE-SENT"}]}"#)).await;
+    mutate_db(
+        &h.db,
+        "DELETE FROM card_cache WHERE id='mtg-dddddddd-4444-4444-4444-444444444444';",
+    );
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan",
+        &JSON_CT,
+        Some(r#"{"cards":[{"image":"STANDALONE-SENT"}]}"#),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
     let v = json_body(&b);
     assert!(v.to_string().contains("Scene Card"), "{v}");

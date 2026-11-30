@@ -65,7 +65,11 @@ pub fn js_to_string(v: &Value) -> String {
                 None => n.to_string(),
             }
         }
-        Value::Array(a) => a.iter().map(js_array_join_elem).collect::<Vec<_>>().join(","),
+        Value::Array(a) => a
+            .iter()
+            .map(js_array_join_elem)
+            .collect::<Vec<_>>()
+            .join(","),
         Value::Object(_) => "[object Object]".to_string(),
     }
 }
@@ -76,7 +80,11 @@ pub fn js_to_string(v: &Value) -> String {
 fn js_array_join_elem(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
-        Value::Array(inner) => inner.iter().map(js_array_join_elem).collect::<Vec<_>>().join(","),
+        Value::Array(inner) => inner
+            .iter()
+            .map(js_array_join_elem)
+            .collect::<Vec<_>>()
+            .join(","),
         other => js_to_string(other),
     }
 }
@@ -153,13 +161,15 @@ pub fn js_number_to_string(f: f64) -> String {
     }
     let neg = f < 0.0;
     let abs = f.abs();
-    let shortest = serde_json::Number::from_f64(abs)
-        .map_or_else(|| abs.to_string(), |n| n.to_string());
+    let shortest =
+        serde_json::Number::from_f64(abs).map_or_else(|| abs.to_string(), |n| n.to_string());
     let (mant, exp) = match shortest.split_once('e') {
         Some((mant_txt, exp_txt)) => (mant_txt, exp_txt.parse::<i32>().unwrap_or(0)),
         None => (shortest.as_str(), 0),
     };
-    let frac_len = mant.split_once('.').map_or(0, |(_, frac)| frac.len() as i32);
+    let frac_len = mant
+        .split_once('.')
+        .map_or(0, |(_, frac)| frac.len() as i32);
     let digits_raw: String = mant.chars().filter(|c| *c != '.').collect();
     let digits = digits_raw.trim_end_matches('0'); // ryu's shortest form keeps one "0" for integral values
     let digits = if digits.is_empty() { "0" } else { digits };
@@ -169,7 +179,11 @@ pub fn js_number_to_string(f: f64) -> String {
         if point >= digit_count {
             format!("{}{}", digits, "0".repeat((point - digit_count) as usize))
         } else {
-            format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
+            format!(
+                "{}.{}",
+                &digits[..point as usize],
+                &digits[point as usize..]
+            )
         }
     } else if point <= 0 && point > -6 {
         format!("0.{}{}", "0".repeat((-point) as usize), digits)
@@ -180,7 +194,12 @@ pub fn js_number_to_string(f: f64) -> String {
         } else {
             digits.to_string()
         };
-        format!("{}e{}{}", mant_body, if suffix < 0 { "-" } else { "+" }, suffix.abs())
+        format!(
+            "{}e{}{}",
+            mant_body,
+            if suffix < 0 { "-" } else { "+" },
+            suffix.abs()
+        )
     };
     if neg {
         format!("-{body}")
@@ -251,7 +270,11 @@ fn extract_board(details: Option<&Value>, board_name: &'static str) -> Vec<Board
         if quantity == 0 {
             continue;
         }
-        out.push(BoardEntry { board: board_name, card: card.clone(), quantity });
+        out.push(BoardEntry {
+            board: board_name,
+            card: card.clone(),
+            quantity,
+        });
     }
     out
 }
@@ -273,9 +296,9 @@ pub fn extract_maybe_cards(details: &Value) -> Vec<BoardEntry> {
 /// Sum of quantities per board, for the summary columns.
 pub fn board_counts(entries: &[BoardEntry]) -> [i64; 4] {
     let mut counts = [0i64; 4]; // mainboard, sideboard, maybeboard, commanders
-    // exec-sync L1: quantities are parseInt of untrusted JSON; saturate the
-    // summary sums instead of wrapping (release builds have no overflow
-    // checks; Node's float sum differs only in these absurd cases).
+                                // exec-sync L1: quantities are parseInt of untrusted JSON; saturate the
+                                // summary sums instead of wrapping (release builds have no overflow
+                                // checks; Node's float sum differs only in these absurd cases).
     for e in entries {
         match e.board {
             "mainboard" => counts[0] = counts[0].saturating_add(e.quantity),
@@ -424,21 +447,39 @@ pub fn synthesize_moxfield_card(scrybox_id: &str, card: &Value) -> Map<String, V
     let mut m = Map::new();
     m.insert("id".into(), Value::String(scrybox_id.to_string()));
     // `c.name || 'Unknown'`
-    m.insert("name".into(), Value::String(truthy_string_field(c, "name", "Unknown")));
+    m.insert(
+        "name".into(),
+        Value::String(truthy_string_field(c, "name", "Unknown")),
+    );
     m.insert("supertype".into(), Value::String("MTG".into()));
-    m.insert("subtypes".into(), Value::Array(subtypes.into_iter().map(Value::String).collect()));
-    m.insert("types".into(), Value::Array(color_words.clone().into_iter().map(Value::String).collect()));
+    m.insert(
+        "subtypes".into(),
+        Value::Array(subtypes.into_iter().map(Value::String).collect()),
+    );
+    m.insert(
+        "types".into(),
+        Value::Array(color_words.clone().into_iter().map(Value::String).collect()),
+    );
     m.insert("rarity".into(), Value::String("Common".into()));
     // `c.set || ''` / `c.set_name || ''`
-    m.insert("set_id".into(), Value::String(truthy_string_field(c, "set", "")));
-    m.insert("set_name".into(), Value::String(truthy_string_field(c, "set_name", "")));
+    m.insert(
+        "set_id".into(),
+        Value::String(truthy_string_field(c, "set", "")),
+    );
+    m.insert(
+        "set_name".into(),
+        Value::String(truthy_string_field(c, "set_name", "")),
+    );
     m.insert("number".into(), Value::String(number));
     m.insert("image_url".into(), Value::String(image));
     m.insert("price_trend".into(), Value::from(0));
     m.insert("price_normal".into(), Value::Null);
     m.insert("price_holofoil".into(), Value::Null);
     m.insert("cmc".into(), cmc.unwrap_or(Value::Null));
-    m.insert("color_identity".into(), Value::Array(color_words.into_iter().map(Value::String).collect()));
+    m.insert(
+        "color_identity".into(),
+        Value::Array(color_words.into_iter().map(Value::String).collect()),
+    );
     m.insert("language".into(), Value::String("English".into()));
     m.insert("printed_name".into(), Value::Null);
     m.insert("tcgplayer_url".into(), Value::Null);
@@ -511,7 +552,11 @@ mod js_string_matrix_tests {
             ("10.0", "10"),
         ];
         for (src, want) in cases {
-            assert_eq!(js_to_string(&v(src)), want, "String({src}) via js_to_string");
+            assert_eq!(
+                js_to_string(&v(src)),
+                want,
+                "String({src}) via js_to_string"
+            );
         }
     }
 

@@ -13,7 +13,11 @@ pub struct Rgb {
 
 impl Rgb {
     pub fn new(w: usize, h: usize) -> Rgb {
-        Rgb { w, h, px: vec![0; w * h * 3] }
+        Rgb {
+            w,
+            h,
+            px: vec![0; w * h * 3],
+        }
     }
 
     /// PIL `crop((l, t, r, b))`: out-of-bounds area is zero filled.
@@ -42,7 +46,10 @@ impl Rgb {
 
     /// `ImageOps.autocontrast(img)` with defaults (per-band histogram LUT).
     #[must_use]
-    #[expect(clippy::chunks_exact_to_as_chunks, reason = "as_chunks changes empty-input semantics; the stride-3 walk mirrors Pillow's band split")]
+    #[expect(
+        clippy::chunks_exact_to_as_chunks,
+        reason = "as_chunks changes empty-input semantics; the stride-3 walk mirrors Pillow's band split"
+    )]
     pub fn autocontrast(&self) -> Rgb {
         let mut hist = [[0u64; 256]; 3];
         for p in self.px.chunks_exact(3) {
@@ -112,7 +119,10 @@ impl Rgb {
     /// `Image.rotate(angle, expand=True)` for angle in {90, -90, 180}
     /// (Pillow short-circuits these to exact transposes; positive = CCW).
     #[must_use]
-    #[expect(clippy::panic, reason = "callers only ever pass 0, ±90 or 180 (batch_scene_titles is the sole producer of Title.angle and picks from that set); any other angle is a programming error")]
+    #[expect(
+        clippy::panic,
+        reason = "callers only ever pass 0, ±90 or 180 (batch_scene_titles is the sole producer of Title.angle and picks from that set); any other angle is a programming error"
+    )]
     pub fn rotate_right_angle(&self, angle: i32) -> Rgb {
         match angle.rem_euclid(360) {
             0 => self.clone(),
@@ -141,7 +151,10 @@ impl Rgb {
 
     /// RGB -> BGR channel swap (`cv2.cvtColor(.., COLOR_RGB2BGR)`).
     #[must_use]
-    #[expect(clippy::chunks_exact_to_as_chunks, reason = "as_chunks changes empty-input semantics; the stride-3 swap mirrors the C twin")]
+    #[expect(
+        clippy::chunks_exact_to_as_chunks,
+        reason = "as_chunks changes empty-input semantics; the stride-3 swap mirrors the C twin"
+    )]
     pub fn swap_rb(&self) -> Rgb {
         let mut o = self.clone();
         for p in o.px.chunks_exact_mut(3) {
@@ -177,7 +190,12 @@ fn lanczos(x: f64) -> f64 {
 
 /// Resample.c `precompute_coeffs` + `normalize_coeffs_8bpc`.
 /// Returns (bounds [xmin, xmax]*, int coefficients, ksize).
-fn precompute_coeffs(in_size: usize, in0: f64, in1: f64, out_size: usize) -> (Vec<usize>, Vec<i32>, usize) {
+fn precompute_coeffs(
+    in_size: usize,
+    in0: f64,
+    in1: f64,
+    out_size: usize,
+) -> (Vec<usize>, Vec<i32>, usize) {
     let support_base = 3.0f64;
     let scale = (in1 - in0) / out_size as f64;
     let filterscale = if scale < 1.0 { 1.0 } else { scale };
@@ -219,7 +237,11 @@ fn precompute_coeffs(in_size: usize, in0: f64, in1: f64, out_size: usize) -> (Ve
         .iter()
         .map(|&k| {
             let s = k * (1u64 << PRECISION_BITS) as f64;
-            if k < 0.0 { (-0.5 + s) as i32 } else { (0.5 + s) as i32 }
+            if k < 0.0 {
+                (-0.5 + s) as i32
+            } else {
+                (0.5 + s) as i32
+            }
         })
         .collect();
     (bounds, ik, ksize)
@@ -250,7 +272,11 @@ struct AxisFilter {
 /// `in_size -> out_size` axis starting at 0.
 fn axis_filter(in_size: usize, out_size: usize) -> AxisFilter {
     let (bounds, coefs, ksize) = precompute_coeffs(in_size, 0.0, in_size as f64, out_size);
-    AxisFilter { bounds, coefs, ksize }
+    AxisFilter {
+        bounds,
+        coefs,
+        ksize,
+    }
 }
 
 /// Resample.c `HResample` over the cropped vertical range
@@ -310,7 +336,11 @@ mod tests {
 
     #[test]
     fn autocontrast_stretches_each_band() {
-        let img = Rgb { w: 2, h: 1, px: vec![10, 0, 7, 20, 255, 7] };
+        let img = Rgb {
+            w: 2,
+            h: 1,
+            px: vec![10, 0, 7, 20, 255, 7],
+        };
         let o = img.autocontrast();
         assert_eq!(o.px, vec![0, 0, 7, 255, 255, 7]);
     }
@@ -318,7 +348,11 @@ mod tests {
     #[test]
     fn rotate_90_is_ccw() {
         // 2x1: [A B] -> CCW -> column [B; A]
-        let img = Rgb { w: 2, h: 1, px: vec![1, 1, 1, 2, 2, 2] };
+        let img = Rgb {
+            w: 2,
+            h: 1,
+            px: vec![1, 1, 1, 2, 2, 2],
+        };
         let o = img.rotate_right_angle(90);
         assert_eq!((o.w, o.h), (1, 2));
         assert_eq!(o.px, vec![2, 2, 2, 1, 1, 1]);
@@ -328,7 +362,11 @@ mod tests {
 
     #[test]
     fn lanczos_identity_and_constant() {
-        let img = Rgb { w: 5, h: 4, px: vec![77; 60] };
+        let img = Rgb {
+            w: 5,
+            h: 4,
+            px: vec![77; 60],
+        };
         let o = img.resize_lanczos(13, 9);
         assert!(o.px.iter().all(|&v| v == 77));
     }

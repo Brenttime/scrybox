@@ -47,10 +47,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+use axum::extract::Request;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
-use axum::extract::Request;
 use serde_json::{Map, Value};
 
 use crate::auth::{authenticate_async, bearer_token};
@@ -93,7 +93,10 @@ pub trait DecksProviders: Send + Sync {
     // Self counts toward the threshold (6/5). A params-struct refactor is the
     // real fix but needs coordinated edits in the out-of-lane StubProv
     // implementor (tests/decks_combos.rs), tracked for a follow-up lane.
-    #[expect(clippy::too_many_arguments, reason = "implemented by out-of-lane tests/decks_combos.rs StubProv; params struct would break that implementor without coordinated edits")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "implemented by out-of-lane tests/decks_combos.rs StubProv; params struct would break that implementor without coordinated edits"
+    )]
     fn fetch(
         &self,
         method: &'static str,
@@ -124,7 +127,11 @@ impl DecksProviders for RealDecksProviders {
     ) -> Pin<Box<dyn Future<Output = Result<FetchResp, ()>> + Send + 'static>> {
         Box::pin(async move {
             use http_body_util::BodyExt;
-            let m = if method == "POST" { Method::POST } else { Method::GET };
+            let m = if method == "POST" {
+                Method::POST
+            } else {
+                Method::GET
+            };
             let mut b = hyper::Request::builder()
                 .method(m)
                 .uri(&url)
@@ -155,7 +162,10 @@ impl DecksProviders for RealDecksProviders {
                 .await
                 .map_err(|err| provider_err("body collect", &err))?
                 .to_bytes();
-            Ok(FetchResp { status, bytes: bytes.to_vec() })
+            Ok(FetchResp {
+                status,
+                bytes: bytes.to_vec(),
+            })
         })
     }
 }
@@ -197,7 +207,12 @@ async fn guard(st: &AppState, req: Request, group: &str) -> Result<Ctx, Box<Resp
         Ok(u) => u,
         Err(res) => return Err(Box::new(node_exact(res).await)),
     };
-    Ok(Ctx { pool, headers: parts.headers, user_id: user.id, query: parts.uri.query().map(str::to_string) })
+    Ok(Ctx {
+        pool,
+        headers: parts.headers,
+        user_id: user.id,
+        query: parts.uri.query().map(str::to_string),
+    })
 }
 
 use crate::util::now_ms;
@@ -206,7 +221,11 @@ use crate::util::now_ms;
 // GET /api/decks/:id/combos — Commander Spellbook find-my-combos proxy
 // ---------------------------------------------------------------------------
 
-pub async fn handle_combos(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_combos(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     let ctx = match guard(&st, req, "decks_combos").await {
         Ok(c) => c,
         Err(r) => return *r,
@@ -215,7 +234,9 @@ pub async fn handle_combos(Path(id): Path<String>, State(st): State<AppState>, r
     let id2 = id.clone();
     let uid = ctx.user_id;
     let loaded = tokio::task::spawn_blocking(move || {
-        let conn = pool.get().map_err(|err| provider_err("deck rows checkout", &err))?;
+        let conn = pool
+            .get()
+            .map_err(|err| provider_err("deck rows checkout", &err))?;
         load_combo_rows(&conn, &id2, uid)
     })
     .await;
@@ -256,11 +277,18 @@ pub async fn handle_combos(Path(id): Path<String>, State(st): State<AppState>, r
         return combos_unreachable();
     };
     let mut out = Map::new();
-    out.insert("identity".into(), or_default(r.get("identity"), || Value::String(String::new())));
+    out.insert(
+        "identity".into(),
+        or_default(r.get("identity"), || Value::String(String::new())),
+    );
     out.insert("included".into(), included);
     out.insert("almostIncluded".into(), almost_included);
     // INFALLIBLE: serializing a serde_json::Value (string keys only) cannot fail
-    json_read_response(&ctx.headers, serde_json::to_vec(&Value::Object(out)).expect("Value serializes"), Vec::<(String, String)>::new())
+    json_read_response(
+        &ctx.headers,
+        serde_json::to_vec(&Value::Object(out)).expect("Value serializes"),
+        Vec::<(String, String)>::new(),
+    )
 }
 
 /// The route's empty-deck answer: the same trimmed shape with empty lists
@@ -271,13 +299,19 @@ fn combos_empty_response(headers: &HeaderMap) -> Response {
     out.insert("included".into(), Value::Array(vec![]));
     out.insert("almostIncluded".into(), Value::Array(vec![]));
     // INFALLIBLE: serializing a serde_json::Value (string keys only) cannot fail
-    json_read_response(headers, serde_json::to_vec(&Value::Object(out)).expect("Value serializes"), Vec::<(String, String)>::new())
+    json_read_response(
+        headers,
+        serde_json::to_vec(&Value::Object(out)).expect("Value serializes"),
+        Vec::<(String, String)>::new(),
+    )
 }
 
 /// Body: { commanders: [{card, quantity: 1}], main: [{card, quantity}] },
 /// plus the inDeck name set: lowercased names + front faces ("A // B"
 /// split, lowercased) the `missing` gate checks against.
-fn build_combos_request_body(rows: &[ComboRow]) -> (Map<String, Value>, std::collections::HashSet<String>) {
+fn build_combos_request_body(
+    rows: &[ComboRow],
+) -> (Map<String, Value>, std::collections::HashSet<String>) {
     let mut commanders = Vec::new();
     let mut main = Vec::new();
     let mut indeck: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -292,7 +326,11 @@ fn build_combos_request_body(rows: &[ComboRow]) -> (Map<String, Value>, std::col
         } else {
             // Number(r.quantity) || 1
             let q = js_number(Some(&r.quantity));
-            let q = if q == 0.0 || q.is_nan() { Value::from(1) } else { number_value(q) };
+            let q = if q == 0.0 || q.is_nan() {
+                Value::from(1)
+            } else {
+                number_value(q)
+            };
             o.insert("quantity".into(), q);
             main.push(Value::Object(o));
         }
@@ -341,7 +379,10 @@ fn provider_reachable_err(context: &str, err: &dyn std::fmt::Display) -> Respons
 }
 
 fn combos_unreachable() -> Response {
-    json_error(StatusCode::BAD_GATEWAY, "Commander Spellbook is unreachable right now")
+    json_error(
+        StatusCode::BAD_GATEWAY,
+        "Commander Spellbook is unreachable right now",
+    )
 }
 
 struct ComboRow {
@@ -385,7 +426,11 @@ fn load_combo_rows(
                 // Null (and any unexpected variant) reads as JS null.
                 _ => Value::Null,
             };
-            Ok(ComboRow { name, is_commander: cmd.unwrap_or(0) != 0, quantity: qty })
+            Ok(ComboRow {
+                name,
+                is_commander: cmd.unwrap_or(0) != 0,
+                quantity: qty,
+            })
         })
         .map_err(|err| provider_err("deck rows query", &err))?
         .collect::<Result<Vec<_>, _>>()
@@ -434,20 +479,60 @@ pub fn commander_slug(name: &str) -> String {
 /// through unchanged, exactly like JS normalize('NFD').
 fn nfd_decompose_small(c: char) -> Vec<char> {
     let t: &[(char, &str)] = &[
-        ('\u{c0}', "A\u{300}"), ('\u{c1}', "A\u{301}"), ('\u{c2}', "A\u{302}"), ('\u{c3}', "A\u{303}"),
-        ('\u{c4}', "A\u{308}"), ('\u{c5}', "A\u{30a}"), ('\u{c7}', "C\u{327}"), ('\u{c8}', "E\u{300}"),
-        ('\u{c9}', "E\u{301}"), ('\u{ca}', "E\u{302}"), ('\u{cb}', "E\u{308}"), ('\u{cc}', "I\u{300}"),
-        ('\u{cd}', "I\u{301}"), ('\u{ce}', "I\u{302}"), ('\u{cf}', "I\u{308}"), ('\u{d1}', "N\u{303}"),
-        ('\u{d2}', "O\u{300}"), ('\u{d3}', "O\u{301}"), ('\u{d4}', "O\u{302}"), ('\u{d5}', "O\u{303}"),
-        ('\u{d6}', "O\u{308}"), ('\u{d9}', "U\u{300}"), ('\u{da}', "U\u{301}"), ('\u{db}', "U\u{302}"),
-        ('\u{dc}', "U\u{308}"), ('\u{dd}', "Y\u{301}"), ('\u{e0}', "a\u{300}"), ('\u{e1}', "a\u{301}"),
-        ('\u{e2}', "a\u{302}"), ('\u{e3}', "a\u{303}"), ('\u{e4}', "a\u{308}"), ('\u{e5}', "a\u{30a}"),
-        ('\u{e7}', "c\u{327}"), ('\u{e8}', "e\u{300}"), ('\u{e9}', "e\u{301}"), ('\u{ea}', "e\u{302}"),
-        ('\u{eb}', "e\u{308}"), ('\u{ec}', "i\u{300}"), ('\u{ed}', "i\u{301}"), ('\u{ee}', "i\u{302}"),
-        ('\u{ef}', "i\u{308}"), ('\u{f1}', "n\u{303}"), ('\u{f2}', "o\u{300}"), ('\u{f3}', "o\u{301}"),
-        ('\u{f4}', "o\u{302}"), ('\u{f5}', "o\u{303}"), ('\u{f6}', "o\u{308}"), ('\u{f9}', "u\u{300}"),
-        ('\u{fa}', "u\u{301}"), ('\u{fb}', "u\u{302}"), ('\u{fc}', "u\u{308}"), ('\u{fd}', "y\u{301}"),
-        ('\u{ff}', "y\u{308}"), ('\u{130}', "I\u{307}"),
+        ('\u{c0}', "A\u{300}"),
+        ('\u{c1}', "A\u{301}"),
+        ('\u{c2}', "A\u{302}"),
+        ('\u{c3}', "A\u{303}"),
+        ('\u{c4}', "A\u{308}"),
+        ('\u{c5}', "A\u{30a}"),
+        ('\u{c7}', "C\u{327}"),
+        ('\u{c8}', "E\u{300}"),
+        ('\u{c9}', "E\u{301}"),
+        ('\u{ca}', "E\u{302}"),
+        ('\u{cb}', "E\u{308}"),
+        ('\u{cc}', "I\u{300}"),
+        ('\u{cd}', "I\u{301}"),
+        ('\u{ce}', "I\u{302}"),
+        ('\u{cf}', "I\u{308}"),
+        ('\u{d1}', "N\u{303}"),
+        ('\u{d2}', "O\u{300}"),
+        ('\u{d3}', "O\u{301}"),
+        ('\u{d4}', "O\u{302}"),
+        ('\u{d5}', "O\u{303}"),
+        ('\u{d6}', "O\u{308}"),
+        ('\u{d9}', "U\u{300}"),
+        ('\u{da}', "U\u{301}"),
+        ('\u{db}', "U\u{302}"),
+        ('\u{dc}', "U\u{308}"),
+        ('\u{dd}', "Y\u{301}"),
+        ('\u{e0}', "a\u{300}"),
+        ('\u{e1}', "a\u{301}"),
+        ('\u{e2}', "a\u{302}"),
+        ('\u{e3}', "a\u{303}"),
+        ('\u{e4}', "a\u{308}"),
+        ('\u{e5}', "a\u{30a}"),
+        ('\u{e7}', "c\u{327}"),
+        ('\u{e8}', "e\u{300}"),
+        ('\u{e9}', "e\u{301}"),
+        ('\u{ea}', "e\u{302}"),
+        ('\u{eb}', "e\u{308}"),
+        ('\u{ec}', "i\u{300}"),
+        ('\u{ed}', "i\u{301}"),
+        ('\u{ee}', "i\u{302}"),
+        ('\u{ef}', "i\u{308}"),
+        ('\u{f1}', "n\u{303}"),
+        ('\u{f2}', "o\u{300}"),
+        ('\u{f3}', "o\u{301}"),
+        ('\u{f4}', "o\u{302}"),
+        ('\u{f5}', "o\u{303}"),
+        ('\u{f6}', "o\u{308}"),
+        ('\u{f9}', "u\u{300}"),
+        ('\u{fa}', "u\u{301}"),
+        ('\u{fb}', "u\u{302}"),
+        ('\u{fc}', "u\u{308}"),
+        ('\u{fd}', "y\u{301}"),
+        ('\u{ff}', "y\u{308}"),
+        ('\u{130}', "I\u{307}"),
     ];
     match t.iter().find(|(k, _)| *k == c) {
         Some((_, s)) => s.chars().collect(),
@@ -539,16 +624,28 @@ fn trim_combo<F: Fn(&str) -> bool>(combo: &Value, indeck_has: &F) -> Result<Valu
     if let Some(id) = combo.get("id") {
         o.insert("id".into(), id.clone());
     }
-    o.insert("cards".into(), Value::Array(trim_combo_cards(combo, indeck_has)?));
+    o.insert(
+        "cards".into(),
+        Value::Array(trim_combo_cards(combo, indeck_has)?),
+    );
     // templates: requires.map(r => r.template?.name).filter(Boolean)
-    o.insert("templates".into(), filter_bool_map(combo.get("requires"), &|r| {
-        r.get("template").and_then(|t| t.get("name"))
-    })?);
+    o.insert(
+        "templates".into(),
+        filter_bool_map(combo.get("requires"), &|r| {
+            r.get("template").and_then(|t| t.get("name"))
+        })?,
+    );
     // produces: produces.map(p => p.feature?.name).filter(Boolean)
-    o.insert("produces".into(), filter_bool_map(combo.get("produces"), &|p| {
-        p.get("feature").and_then(|f| f.get("name"))
-    })?);
-    o.insert("manaNeeded".into(), or_default(combo.get("manaNeeded"), || Value::String(String::new())));
+    o.insert(
+        "produces".into(),
+        filter_bool_map(combo.get("produces"), &|p| {
+            p.get("feature").and_then(|f| f.get("name"))
+        })?,
+    );
+    o.insert(
+        "manaNeeded".into(),
+        or_default(combo.get("manaNeeded"), || Value::String(String::new())),
+    );
     // prerequisites: [easy, notable].filter(Boolean).join('\n')
     let pre: Vec<String> = [
         combo.get("easyPrerequisites"),
@@ -560,8 +657,14 @@ fn trim_combo<F: Fn(&str) -> bool>(combo: &Value, indeck_has: &F) -> Result<Valu
     .map(js_to_string)
     .collect();
     o.insert("prerequisites".into(), Value::String(pre.join("\n")));
-    o.insert("description".into(), or_default(combo.get("description"), || Value::String(String::new())));
-    o.insert("bracketTag".into(), or_default(combo.get("bracketTag"), || Value::Null));
+    o.insert(
+        "description".into(),
+        or_default(combo.get("description"), || Value::String(String::new())),
+    );
+    o.insert(
+        "bracketTag".into(),
+        or_default(combo.get("bracketTag"), || Value::Null),
+    );
     // popularity ?? null — only null/undefined collapse (0 stays 0).
     o.insert(
         "popularity".into(),
@@ -570,7 +673,10 @@ fn trim_combo<F: Fn(&str) -> bool>(combo: &Value, indeck_has: &F) -> Result<Valu
             Some(v) => v.clone(),
         },
     );
-    o.insert("identity".into(), or_default(combo.get("identity"), || Value::String(String::new())));
+    o.insert(
+        "identity".into(),
+        or_default(combo.get("identity"), || Value::String(String::new())),
+    );
     Ok(Value::Object(o))
 }
 
@@ -609,7 +715,10 @@ fn trim_combo_cards<F: Fn(&str) -> bool>(combo: &Value, indeck_has: &F) -> Resul
     Ok(cards)
 }
 
-fn filter_bool_map<F: Fn(&Value) -> Option<&Value>>(arr_key: Option<&Value>, pick: &F) -> Result<Value, ()> {
+fn filter_bool_map<F: Fn(&Value) -> Option<&Value>>(
+    arr_key: Option<&Value>,
+    pick: &F,
+) -> Result<Value, ()> {
     let mut out = Vec::new();
     for item in or_array(arr_key)? {
         if let Some(v) = pick(item) {
@@ -625,7 +734,11 @@ fn filter_bool_map<F: Fn(&Value) -> Option<&Value>>(arr_key: Option<&Value>, pic
 // GET /api/decks/:id/synergy — EDHREC commander-page synergy map
 // ---------------------------------------------------------------------------
 
-pub async fn handle_synergy(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_synergy(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     let ctx = match guard(&st, req, "decks_combos").await {
         Ok(c) => c,
         Err(r) => return *r,
@@ -634,7 +747,9 @@ pub async fn handle_synergy(Path(id): Path<String>, State(st): State<AppState>, 
     let id2 = id.clone();
     let uid = ctx.user_id;
     let loaded = tokio::task::spawn_blocking(move || {
-        let conn = pool.get().map_err(|err| provider_err("commander names checkout", &err))?;
+        let conn = pool
+            .get()
+            .map_err(|err| provider_err("commander names checkout", &err))?;
         load_commander_names(&conn, &id2, uid)
     })
     .await;
@@ -656,7 +771,11 @@ pub async fn handle_synergy(Path(id): Path<String>, State(st): State<AppState>, 
         out.insert("threshold".into(), number_value(SYNERGY_THRESHOLD));
         out.insert("cards".into(), Value::Array(vec![]));
         // INFALLIBLE: serializing a serde_json::Value (string keys only) cannot fail
-        return json_read_response(&ctx.headers, serde_json::to_vec(&Value::Object(out)).expect("Value serializes"), Vec::<(String, String)>::new());
+        return json_read_response(
+            &ctx.headers,
+            serde_json::to_vec(&Value::Object(out)).expect("Value serializes"),
+            Vec::<(String, String)>::new(),
+        );
     }
     // Partner pairs live on a combined page (slug-sorted join); then the
     // first commander's own page.
@@ -690,20 +809,36 @@ fn synergy_unreachable() -> Response {
     json_error(StatusCode::BAD_GATEWAY, "EDHREC is unreachable right now")
 }
 
-fn synergy_json(headers: &HeaderMap, slug: Option<String>, names: &[String], cards: Value) -> Response {
+fn synergy_json(
+    headers: &HeaderMap,
+    slug: Option<String>,
+    names: &[String],
+    cards: Value,
+) -> Response {
     let mut out = Map::new();
     out.insert(
         "commander".into(),
-        if names.is_empty() { Value::Null } else { Value::String(names.join(" + ")) },
+        if names.is_empty() {
+            Value::Null
+        } else {
+            Value::String(names.join(" + "))
+        },
     );
-    out.insert("slug".into(), match slug {
-        Some(s) => Value::String(s),
-        None => Value::Null,
-    });
+    out.insert(
+        "slug".into(),
+        match slug {
+            Some(s) => Value::String(s),
+            None => Value::Null,
+        },
+    );
     out.insert("threshold".into(), number_value(SYNERGY_THRESHOLD));
     out.insert("cards".into(), cards);
     // INFALLIBLE: serializing a serde_json::Value (string keys only) cannot fail
-    json_read_response(headers, serde_json::to_vec(&Value::Object(out)).expect("Value serializes"), Vec::<(String, String)>::new())
+    json_read_response(
+        headers,
+        serde_json::to_vec(&Value::Object(out)).expect("Value serializes"),
+        Vec::<(String, String)>::new(),
+    )
 }
 
 /// `typeof req.query.commander === 'string' ? req.query.commander.slice(0, 200) : ''`
@@ -744,7 +879,10 @@ fn percent_decode(s: &str) -> String {
     while i < bytes.len() {
         match bytes[i] {
             b'%' if i + 2 < bytes.len() => {
-                if let Ok(b) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("zz"), 16) {
+                if let Ok(b) = u8::from_str_radix(
+                    std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("zz"),
+                    16,
+                ) {
                     out.push(b);
                     i += 3;
                 } else {
@@ -809,16 +947,17 @@ pub struct EdhrecEntry {
     pub cards: Option<Value>,
 }
 
-pub fn mem_insert<S: std::hash::BuildHasher>(mem: &Mutex<HashMap<String, EdhrecEntry, S>>, slug: &str, entry: EdhrecEntry) {
+pub fn mem_insert<S: std::hash::BuildHasher>(
+    mem: &Mutex<HashMap<String, EdhrecEntry, S>>,
+    slug: &str,
+    entry: EdhrecEntry,
+) {
     // INFALLIBLE: mutex poisoning only follows a panic while held; crashing on it is the deliberate policy
     let mut m = mem.lock().expect("edhrec mem lock poisoned");
     m.insert(slug.to_string(), entry);
     // Bounded twin of Node's unbounded Map: evict the oldest entry.
     while m.len() > MEM_CACHE_CAP {
-        let oldest = m
-            .iter()
-            .min_by_key(|(_, e)| e.t)
-            .map(|(k, _)| k.clone());
+        let oldest = m.iter().min_by_key(|(_, e)| e.t).map(|(k, _)| k.clone());
         match oldest {
             Some(k) => m.remove(&k),
             None => break,
@@ -842,7 +981,9 @@ fn read_edhrec_disk(st: &AppState, slug: &str) -> Option<Value> {
 /// Best-effort mirror of a fresh page to the shared cache volume; IO
 /// failures are swallowed like Node's try/catch (logged, never fatal).
 fn write_edhrec_disk(st: &AppState, slug: &str, now: i64, cards: &Value) {
-    let Some(p) = edhrec_disk_path(st, slug) else { return };
+    let Some(p) = edhrec_disk_path(st, slug) else {
+        return;
+    };
     if let Some(dir) = p.parent() {
         if let Err(err) = std::fs::create_dir_all(dir) {
             tracing::debug!(error = %err, "decks_combos: edhrec cache dir create failed (best effort)");
@@ -864,7 +1005,12 @@ fn write_edhrec_disk(st: &AppState, slug: &str, now: i64, cards: &Value) {
 async fn edhrec_synergy_for(st: &AppState, slug: &str) -> Result<Option<Value>, ()> {
     let now = now_ms();
     // INFALLIBLE: mutex poisoning only follows a panic while held; crashing on it is the deliberate policy
-    if let Some(e) = st.edhrec_mem.lock().expect("edhrec mem lock poisoned").get(slug) {
+    if let Some(e) = st
+        .edhrec_mem
+        .lock()
+        .expect("edhrec mem lock poisoned")
+        .get(slug)
+    {
         if now - e.t < EDHREC_TTL_MS {
             return Ok(e.cards.clone());
         }
@@ -879,7 +1025,14 @@ async fn edhrec_synergy_for(st: &AppState, slug: &str) -> Result<Option<Value>, 
             if let Some(t) = d.get("t").and_then(Value::as_f64) {
                 if (now - t as i64) < EDHREC_TTL_MS {
                     let cards = d.get("cards").cloned();
-                    mem_insert(&st.edhrec_mem, slug, EdhrecEntry { t: t as i64, cards: cards.clone() });
+                    mem_insert(
+                        &st.edhrec_mem,
+                        slug,
+                        EdhrecEntry {
+                            t: t as i64,
+                            cards: cards.clone(),
+                        },
+                    );
                     return Ok(cards);
                 }
             }
@@ -899,14 +1052,28 @@ async fn edhrec_synergy_for(st: &AppState, slug: &str) -> Result<Option<Value>, 
     match fetched {
         // 404/403: negative memo (mem only), return null.
         Ok(f) if f.status == 404 || f.status == 403 => {
-            mem_insert(&st.edhrec_mem, slug, EdhrecEntry { t: now, cards: Some(Value::Null) });
+            mem_insert(
+                &st.edhrec_mem,
+                slug,
+                EdhrecEntry {
+                    t: now,
+                    cards: Some(Value::Null),
+                },
+            );
             Ok(Some(Value::Null))
         }
         Ok(f) if !(200..300).contains(&f.status) => Err(()), // throw -> stale-disk catch
         Ok(f) => match serde_json::from_slice::<Value>(&f.bytes) {
             Ok(v) => {
                 let cards = Value::Array(synergy_cards(&v, SYNERGY_THRESHOLD));
-                mem_insert(&st.edhrec_mem, slug, EdhrecEntry { t: now, cards: Some(cards.clone()) });
+                mem_insert(
+                    &st.edhrec_mem,
+                    slug,
+                    EdhrecEntry {
+                        t: now,
+                        cards: Some(cards.clone()),
+                    },
+                );
                 // best-effort mirror to the shared cache volume.
                 write_edhrec_disk(st, slug, now, &cards);
                 Ok(Some(cards))
@@ -925,7 +1092,9 @@ async fn edhrec_synergy_for(st: &AppState, slug: &str) -> Result<Option<Value>, 
 }
 
 /// Uppercase hex digits for the percent-escape arm below.
-const HEX_UPPER: [char; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'];
+const HEX_UPPER: [char; 16] = [
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
+];
 
 /// encodeURIComponent on an already-slugish value; kept correct for
 /// arbitrary strings (all unreserved chars pass through).
@@ -934,7 +1103,9 @@ fn encodeURIComponent(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
         let c = *b as char;
-        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')') {
+        if c.is_ascii_alphanumeric()
+            || matches!(c, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')')
+        {
             out.push(c);
         } else {
             out.push('%');
@@ -959,7 +1130,9 @@ fn synergy_cards(page: &Value, threshold: f64) -> Vec<Value> {
     let mut best: Vec<(String, f64)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for list in lists {
-        let Some(Value::Array(cardviews)) = list.get("cardviews") else { continue };
+        let Some(Value::Array(cardviews)) = list.get("cardviews") else {
+            continue;
+        };
         for c in cardviews {
             // if (!c || typeof c !== 'object' || !c.name) continue
             if !matches!(c, Value::Object(_) | Value::Array(_)) || c.is_null() {
@@ -1036,7 +1209,9 @@ fn js_parse_float(s: &str) -> f64 {
     let bytes = rest.as_bytes();
     let mut end = 0usize;
     let mut i = 0usize;
-    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.' || bytes[i] == b'e' || bytes[i] == b'E') {
+    while i < bytes.len()
+        && (bytes[i].is_ascii_digit() || bytes[i] == b'.' || bytes[i] == b'e' || bytes[i] == b'E')
+    {
         if bytes[i] == b'e' || bytes[i] == b'E' {
             let mut j = i + 1;
             if j < bytes.len() && (bytes[j] == b'+' || bytes[j] == b'-') {
@@ -1092,10 +1267,16 @@ mod tests {
     fn number_value_respects_js_safe_integer_bound() {
         // Below 2^53: whole doubles take the integer-cast arm and serialize
         // as JSON integers, matching JS JSON.stringify.
-        assert_eq!(number_value(JS_MAX_SAFE_INTEGER - 1.0).to_string(), "9007199254740991");
+        assert_eq!(
+            number_value(JS_MAX_SAFE_INTEGER - 1.0).to_string(),
+            "9007199254740991"
+        );
         // 2^53 itself is NOT safe (the bound is exclusive): it stays a float
         // and keeps its ".0" shortest-repr, like Node.
-        assert_eq!(number_value(2f64.powi(53)).to_string(), "9007199254740992.0");
+        assert_eq!(
+            number_value(2f64.powi(53)).to_string(),
+            "9007199254740992.0"
+        );
         // Beyond the bound the integer arm must never fire: an `as i64` cast
         // here would saturate and serialize a wrong number (regression: a
         // mistyped literal once raised the bound to ~9e30).
@@ -1118,18 +1299,33 @@ mod tests {
     fn commanderslug_matches_node_vectors() {
         // Vectors pinned from node: require('backend/src/utils/edhrecSynergy').commanderSlug
         // (incl. the U+0131 case that the cards_meta twin would fail).
-        assert_eq!(commander_slug("Atraxa, Praetors' Voice"), "atraxa-praetors-voice");
+        assert_eq!(
+            commander_slug("Atraxa, Praetors' Voice"),
+            "atraxa-praetors-voice"
+        );
         assert_eq!(commander_slug("K'rrik, Son of Andan"), "krrik-son-of-andan");
-        assert_eq!(commander_slug("Èterka, Weathered Explorer"), "eterka-weathered-explorer");
+        assert_eq!(
+            commander_slug("Èterka, Weathered Explorer"),
+            "eterka-weathered-explorer"
+        );
         assert_eq!(commander_slug("A // B"), "a");
         assert_eq!(commander_slug("!!!"), "");
         // Vectors pinned from `node -e commanderSlug(...)` (iter-5 diff of
         // utils/edhrecSynergy.js commanderSlug vs the cards_meta twin).
-        assert_eq!(commander_slug("Atraxa, Praetors\u{2019} Voice"), "atraxa-praetors-voice");
-        assert_eq!(commander_slug("Jodah, Archmage \u{c6}ther\u{2122}"), "jodah-archmage-ther");
+        assert_eq!(
+            commander_slug("Atraxa, Praetors\u{2019} Voice"),
+            "atraxa-praetors-voice"
+        );
+        assert_eq!(
+            commander_slug("Jodah, Archmage \u{c6}ther\u{2122}"),
+            "jodah-archmage-ther"
+        );
         assert_eq!(commander_slug("T\u{131}bir Tam\u{131}"), "t-bir-tam");
         assert_eq!(commander_slug("Mox \u{b1} Diamond"), "mox-diamond");
-        assert_eq!(commander_slug("Nashi, Moon\u{2019}s Bargain"), "nashi-moons-bargain");
+        assert_eq!(
+            commander_slug("Nashi, Moon\u{2019}s Bargain"),
+            "nashi-moons-bargain"
+        );
         assert_eq!(commander_slug("  spaces  here  "), "spaces-here");
         assert_eq!(commander_slug(""), "");
     }
@@ -1158,7 +1354,10 @@ mod tests {
         assert_eq!(cards[1]["name"], "Zombie");
         assert_eq!(cards[1]["synergy"], 0.81);
         // No container at all -> [].
-        assert_eq!(synergy_cards(&Value::Null, SYNERGY_THRESHOLD), Vec::<Value>::new());
+        assert_eq!(
+            synergy_cards(&Value::Null, SYNERGY_THRESHOLD),
+            Vec::<Value>::new()
+        );
     }
 
     #[test]
@@ -1169,14 +1368,24 @@ mod tests {
         assert_eq!(query_commander(Some("other=1")), "");
         assert_eq!(query_commander(Some("commander=a+b%20c")), "a b c");
         let long = "x".repeat(300);
-        assert_eq!(query_commander(Some(&format!("commander={long}"))).len(), 200);
+        assert_eq!(
+            query_commander(Some(&format!("commander={long}"))).len(),
+            200
+        );
     }
 
     #[test]
     fn edhrec_mem_cap_evicts_oldest() {
         let mem = Mutex::new(HashMap::new());
         for i in 0..(MEM_CACHE_CAP as i64 + 5) {
-            mem_insert(&mem, &format!("slug-{i}"), EdhrecEntry { t: 1000 + i, cards: Some(Value::Null) });
+            mem_insert(
+                &mem,
+                &format!("slug-{i}"),
+                EdhrecEntry {
+                    t: 1000 + i,
+                    cards: Some(Value::Null),
+                },
+            );
         }
         let m = mem.lock().unwrap();
         assert_eq!(m.len(), MEM_CACHE_CAP);
@@ -1202,8 +1411,18 @@ mod tests {
         let keys: Vec<&str> = t.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(
             keys,
-            vec!["id", "cards", "templates", "produces", "manaNeeded", "prerequisites",
-                 "description", "bracketTag", "popularity", "identity"]
+            vec![
+                "id",
+                "cards",
+                "templates",
+                "produces",
+                "manaNeeded",
+                "prerequisites",
+                "description",
+                "bracketTag",
+                "popularity",
+                "identity"
+            ]
         );
         // 0 is falsy -> '' (|| collapse), unlike `?? null` on popularity.
         assert_eq!(t["manaNeeded"], "");

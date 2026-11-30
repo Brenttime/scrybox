@@ -15,11 +15,11 @@ use crate::search::js_parse_int;
 use crate::stats;
 use crate::AppState;
 
+use super::client::manapool_recent_order_summaries;
 use super::client::{
     email_valid, fetch_manapool_order, js_len, js_num_json, mask_email, mask_secret,
     order_number_shape_ok, to_str_or_empty, Creds, MpError,
 };
-use super::client::manapool_recent_order_summaries;
 use super::orders::{add_fold, parse_order_payload, preview_fold, AddErr, AddResult, ParsedOrder};
 use super::orders::{MP_NOT_CONNECTED_MSG, MP_SOURCES};
 
@@ -49,9 +49,15 @@ fn account_view(row: &Map<String, Value>) -> Value {
         "configured".into(),
         json!(!js_falsy(row.get("manapool_email")) && !js_falsy(row.get("manapool_token"))),
     );
-    mp.insert("enabled".into(), json!(!js_falsy(row.get("manapool_enabled"))));
+    mp.insert(
+        "enabled".into(),
+        json!(!js_falsy(row.get("manapool_enabled"))),
+    );
     mp.insert("email".into(), json!(mask_email(row.get("manapool_email"))));
-    mp.insert("token".into(), json!(mask_secret(row.get("manapool_token"))));
+    mp.insert(
+        "token".into(),
+        json!(mask_secret(row.get("manapool_token"))),
+    );
     let saved = row.get("manapool_saved_at");
     mp.insert(
         "savedAt".into(),
@@ -69,12 +75,17 @@ fn account_view(row: &Map<String, Value>) -> Value {
 // pool (iter-70/82 shape) — db.rs get() parks on the live-cap Condvar, and
 // a worker parked there starves the whole runtime (iter-82 ALL_mixed stall).
 pub(super) async fn handle_accounts_get(State(st): State<AppState>, req: Request) -> Response {
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
-    let headers = req.headers().clone();
-    let user = match crate::auth::authenticate_async(&pool, crate::auth::bearer_token(&headers), true).await {
-        Ok(u) => u,
-        Err(res) => return res,
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
     };
+    let headers = req.headers().clone();
+    let user =
+        match crate::auth::authenticate_async(&pool, crate::auth::bearer_token(&headers), true)
+            .await
+        {
+            Ok(u) => u,
+            Err(res) => return res,
+        };
     let resp = tokio::task::spawn_blocking(move || -> Response {
         let conn = match pool.get() {
             Ok(c) => c,
@@ -103,7 +114,9 @@ pub(super) async fn handle_accounts_get(State(st): State<AppState>, req: Request
 }
 
 pub(super) async fn handle_accounts_put(State(st): State<AppState>, req: Request) -> Response {
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     // express.json sits above the router: malformed JSON answers the generic
     // 500 and oversize the 413 BEFORE auth (collection_writes convention).
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
@@ -116,10 +129,13 @@ pub(super) async fn handle_accounts_put(State(st): State<AppState>, req: Request
         BodyOutcome::Invalid => return internal_error(),
         BodyOutcome::TooLarge => return too_large(),
     };
-    let user = match crate::auth::authenticate_async(&pool, crate::auth::bearer_token(&headers), false).await {
-        Ok(u) => u,
-        Err(res) => return res,
-    };
+    let user =
+        match crate::auth::authenticate_async(&pool, crate::auth::bearer_token(&headers), false)
+            .await
+        {
+            Ok(u) => u,
+            Err(res) => return res,
+        };
     // `const { manapool } = req.body || {}` — key absent is the 400 branch;
     // an explicit null RUNS the clear arm.
     let mp = match body.get("manapool") {
@@ -129,10 +145,9 @@ pub(super) async fn handle_accounts_put(State(st): State<AppState>, req: Request
     // M5: the whole load-merge-save RMW runs on the blocking pool — pool.get()
     // can park on the live-cap Condvar, which must never happen on a worker.
     let user_id = user.id;
-    let resp = tokio::task::spawn_blocking(move || -> Response {
-        accounts_put_hop(&pool, user_id, &mp)
-    })
-    .await;
+    let resp =
+        tokio::task::spawn_blocking(move || -> Response { accounts_put_hop(&pool, user_id, &mp) })
+            .await;
     match resp {
         Ok(r) => r,
         Err(e) => {
@@ -176,7 +191,10 @@ fn load_row_view(
 ) -> Result<Map<String, Value>, Box<Response>> {
     match load_row(conn, user_id) {
         Ok(Some(r)) => Ok(r),
-        Ok(None) => Err(Box::new(json_error(StatusCode::NOT_FOUND, "User not found"))),
+        Ok(None) => Err(Box::new(json_error(
+            StatusCode::NOT_FOUND,
+            "User not found",
+        ))),
         Err(e) => {
             tracing::error!(error = ?e, "{stage}");
             Err(Box::new(internal_error()))
@@ -267,16 +285,25 @@ fn plan_credential_update(
     Ok((sets, params))
 }
 
-pub(super) async fn handle_recent(State(st): State<AppState>, source: String, req: Request) -> Response {
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+pub(super) async fn handle_recent(
+    State(st): State<AppState>,
+    source: String,
+    req: Request,
+) -> Response {
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let headers = req.headers().clone();
     let query = req.uri().query().unwrap_or("").to_string();
     // authenticateToken is the router's middleware: it answers BEFORE the
     // source gate.
-    let user = match crate::auth::authenticate_async(&pool, crate::auth::bearer_token(&headers), true).await {
-        Ok(u) => u,
-        Err(res) => return res,
-    };
+    let user =
+        match crate::auth::authenticate_async(&pool, crate::auth::bearer_token(&headers), true)
+            .await
+        {
+            Ok(u) => u,
+            Err(res) => return res,
+        };
     let source = source.to_lowercase();
     if source != "manapool" {
         return json_error(StatusCode::BAD_REQUEST, "unknown source");
@@ -295,7 +322,11 @@ pub(super) async fn handle_recent(State(st): State<AppState>, source: String, re
     let offset_raw = form_urlencoded::parse(query.as_bytes())
         .find(|(k, _)| k == "offset")
         .map(|(_, v)| v.into_owned());
-    let offset = offset_raw.as_deref().and_then(js_parse_int).unwrap_or(0).max(0);
+    let offset = offset_raw
+        .as_deref()
+        .and_then(js_parse_int)
+        .unwrap_or(0)
+        .max(0);
 
     let http = std::sync::Arc::clone(&st.mp_http);
     match manapool_recent_order_summaries(http.as_ref(), &creds, RECENT_LIMIT, offset as f64).await
@@ -308,10 +339,7 @@ pub(super) async fn handle_recent(State(st): State<AppState>, source: String, re
 /// The recent route's credential gate on the blocking pool: the row read and
 /// the configured/enabled gates. `Ok(Err(response))` answers in place,
 /// `Err(())` = the hop itself failed (generic 500).
-fn recent_creds_hop(
-    pool: &DbPool,
-    user_id: i64,
-) -> Result<Result<Creds, Response>, ()> {
+fn recent_creds_hop(pool: &DbPool, user_id: i64) -> Result<Result<Creds, Response>, ()> {
     let conn = match pool.get() {
         Ok(c) => c,
         Err(e) => {
@@ -353,10 +381,13 @@ fn recent_ok_response(
     out.insert("source".into(), json!(source));
     out.insert("orders".into(), Value::Array(orders));
     out.insert("offset".into(), json!(offset));
-    out.insert("total".into(), match total {
-        Some(t) => json!(t),
-        None => Value::Null,
-    });
+    out.insert(
+        "total".into(),
+        match total {
+            Some(t) => json!(t),
+            None => Value::Null,
+        },
+    );
     let has_more = match total {
         Some(t) => offset + (RECENT_LIMIT as i64) < t,
         None => false,
@@ -440,10 +471,7 @@ async fn order_from_request(
 /// `/recent` plus the `fetchManapoolOrder` enabled-gate, which has to live here
 /// too: this lookup happens first, so a Settings switch-off would otherwise
 /// be cosmetic for preview/add).
-fn order_creds_hop(
-    pool: &DbPool,
-    user_id: i64,
-) -> Result<Result<Creds, Response>, ()> {
+fn order_creds_hop(pool: &DbPool, user_id: i64) -> Result<Result<Creds, Response>, ()> {
     let conn = match pool.get() {
         Ok(c) => c,
         Err(e) => {
@@ -466,7 +494,10 @@ fn order_creds_hop(
         || js_falsy(row.get("manapool_token"))
         || js_falsy(row.get("manapool_enabled"))
     {
-        return Ok(Err(json_error(StatusCode::BAD_REQUEST, MP_NOT_CONNECTED_MSG)));
+        return Ok(Err(json_error(
+            StatusCode::BAD_REQUEST,
+            MP_NOT_CONNECTED_MSG,
+        )));
     }
     Ok(Ok(Creds {
         email: js_to_string(row.get("manapool_email")),
@@ -502,7 +533,11 @@ fn mp_error_response(e: MpError, fallback: &str, observed: WithObservedKeys) -> 
     let mut out = Map::new();
     out.insert(
         "error".into(),
-        Value::String(if e.message.is_empty() { fallback.to_string() } else { e.message }),
+        Value::String(if e.message.is_empty() {
+            fallback.to_string()
+        } else {
+            e.message
+        }),
     );
     if observed == WithObservedKeys::Yes {
         if let Some(keys) = e.observed_keys {
@@ -533,11 +568,16 @@ pub(super) async fn handle_preview(st: AppState, req: Request) -> Response {
         BodyOutcome::Invalid => return internal_error(),
         BodyOutcome::TooLarge => return too_large(),
     };
-    let Some(pool) = st.db.clone() else { return internal_error() };
-    let user = match crate::auth::authenticate_async(&pool, crate::auth::bearer_token(&headers), false).await {
-        Ok(u) => u,
-        Err(res) => return res,
+    let Some(pool) = st.db.clone() else {
+        return internal_error();
     };
+    let user =
+        match crate::auth::authenticate_async(&pool, crate::auth::bearer_token(&headers), false)
+            .await
+        {
+            Ok(u) => u,
+            Err(res) => return res,
+        };
     // Node's invalidateOnWrite ran right after the global auth gate, for
     // every authenticated non-GET, whatever the handler then answered.
     stats::on_proxied_write(&st, &Method::POST, "/api/marketplace/preview", &headers);
@@ -546,18 +586,23 @@ pub(super) async fn handle_preview(st: AppState, req: Request) -> Response {
         Err(res) => return *res,
     };
     let mut out = parsed.to_json();
-    let preview = match preview_fold(&st, &pool, user.id, &parsed.lines, include_extras.into()).await {
-        Ok(m) => m,
-        Err(msg) if st.cfg.node_upstream.is_empty() => {
-            // Node-free: the route catch — `err.message || 'Could not
-            // resolve the order lines'` (axios errors carry no .status).
-            let msg = if msg.is_empty() { "Could not resolve the order lines".to_string() } else { msg };
-            return mp_error_json(msg);
-        }
-        Err(_) => {
-            return replay_post(st, &headers, "/api/marketplace/preview", &body).await;
-        }
-    };
+    let preview =
+        match preview_fold(&st, &pool, user.id, &parsed.lines, include_extras.into()).await {
+            Ok(m) => m,
+            Err(msg) if st.cfg.node_upstream.is_empty() => {
+                // Node-free: the route catch — `err.message || 'Could not
+                // resolve the order lines'` (axios errors carry no .status).
+                let msg = if msg.is_empty() {
+                    "Could not resolve the order lines".to_string()
+                } else {
+                    msg
+                };
+                return mp_error_json(msg);
+            }
+            Err(_) => {
+                return replay_post(st, &headers, "/api/marketplace/preview", &body).await;
+            }
+        };
     for (k, v) in preview {
         out.insert(k, v);
     }
@@ -576,11 +621,16 @@ pub(super) async fn handle_add(st: AppState, req: Request) -> Response {
         BodyOutcome::Invalid => return internal_error(),
         BodyOutcome::TooLarge => return too_large(),
     };
-    let Some(pool) = st.db.clone() else { return internal_error() };
-    let user = match crate::auth::authenticate_async(&pool, crate::auth::bearer_token(&headers), false).await {
-        Ok(u) => u,
-        Err(res) => return res,
+    let Some(pool) = st.db.clone() else {
+        return internal_error();
     };
+    let user =
+        match crate::auth::authenticate_async(&pool, crate::auth::bearer_token(&headers), false)
+            .await
+        {
+            Ok(u) => u,
+            Err(res) => return res,
+        };
     stats::on_proxied_write(&st, &Method::POST, "/api/marketplace/add", &headers);
     let (parsed, _include_extras) = match order_from_request(&st, &pool, &body, user.id).await {
         Ok(v) => v,
@@ -590,10 +640,16 @@ pub(super) async fn handle_add(st: AppState, req: Request) -> Response {
     let result = match add_fold(&st, &pool, user.id, &parsed.lines, &body_obj).await {
         Ok(r) => r,
         Err(AddErr::Replay(Some(msg))) if st.cfg.node_upstream.is_empty() => {
-            let msg = if msg.is_empty() { "Adding to collection failed".to_string() } else { msg };
+            let msg = if msg.is_empty() {
+                "Adding to collection failed".to_string()
+            } else {
+                msg
+            };
             return mp_error_json(msg);
         }
-        Err(AddErr::Replay(_)) => return replay_post(st, &headers, "/api/marketplace/add", &body).await,
+        Err(AddErr::Replay(_)) => {
+            return replay_post(st, &headers, "/api/marketplace/add", &body).await
+        }
         Err(AddErr::Boom(msg)) => return mp_error_json(msg),
         // Internal to the node-free pre-pass; never escapes add_fold. Treat
         // an escape like a hydration replay.
@@ -623,7 +679,11 @@ fn add_ok_json(parsed: &ParsedOrder, result: AddResult) -> Response {
         format!(
             "Added {} card{} from order {}.",
             js_to_string(Some(&js_num_json(result.added))),
-            if result.added.total_cmp(&1.0) == std::cmp::Ordering::Equal { "" } else { "s" },
+            if result.added.total_cmp(&1.0) == std::cmp::Ordering::Equal {
+                ""
+            } else {
+                "s"
+            },
             if js_falsy(Some(&parsed.number)) {
                 "?".to_string()
             } else {
@@ -644,6 +704,8 @@ async fn replay_post(st: AppState, headers: &HeaderMap, path: &str, body: &Value
             rb = rb.header(k, v);
         }
     }
-    let req = rb.body(Body::from(body.to_string())).unwrap_or_else(|_| Request::new(Body::empty()));
+    let req = rb
+        .body(Body::from(body.to_string()))
+        .unwrap_or_else(|_| Request::new(Body::empty()));
     crate::proxy(State(st), req).await
 }

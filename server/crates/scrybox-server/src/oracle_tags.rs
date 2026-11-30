@@ -25,7 +25,9 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde_json::Value;
 
-use crate::card_norm::{default_search_eligible, normalize_card, oracle_id_for_card, scryfall_uuid};
+use crate::card_norm::{
+    default_search_eligible, normalize_card, oracle_id_for_card, scryfall_uuid,
+};
 use crate::scryfall::{Scry, ScryOpts};
 
 pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -60,7 +62,10 @@ pub struct BulkHttp {
 
 impl BulkHttp {
     pub fn new(base: &str) -> Self {
-        Self { base: base.trim_end_matches('/').to_string(), client: OnceLock::new() }
+        Self {
+            base: base.trim_end_matches('/').to_string(),
+            client: OnceLock::new(),
+        }
     }
 
     fn client(&self) -> Result<&Https, String> {
@@ -88,7 +93,11 @@ impl BulkHttp {
     /// follows these; bulk download URIs may 302 to a CDN).
     fn redirect_target(headers: &hyper::HeaderMap, base: &str) -> Option<String> {
         let loc = headers.get("location").and_then(|v| v.to_str().ok())?;
-        Some(if loc.starts_with("http") { loc.to_string() } else { format!("{base}{loc}") })
+        Some(if loc.starts_with("http") {
+            loc.to_string()
+        } else {
+            format!("{base}{loc}")
+        })
     }
 
     async fn get_resp(&self, url: &str) -> Result<hyper::Response<hyper::body::Incoming>, String> {
@@ -101,10 +110,11 @@ impl BulkHttp {
                 .header("Accept", "application/json")
                 .body(http_body_util::Empty::new())
                 .map_err(|e| e.to_string())?;
-            let resp = tokio::time::timeout(std::time::Duration::from_secs(120), client.request(req))
-                .await
-                .map_err(|_elapsed| format!("timeout of 120000ms exceeded ({url})"))?
-                .map_err(|e| e.to_string())?;
+            let resp =
+                tokio::time::timeout(std::time::Duration::from_secs(120), client.request(req))
+                    .await
+                    .map_err(|_elapsed| format!("timeout of 120000ms exceeded ({url})"))?
+                    .map_err(|e| e.to_string())?;
             let status = resp.status();
             if status.is_redirection() {
                 if let Some(next) = Self::redirect_target(resp.headers(), &self.base) {
@@ -113,7 +123,10 @@ impl BulkHttp {
                 }
             }
             if !status.is_success() {
-                return Err(format!("Request failed with status code {}", status.as_u16()));
+                return Err(format!(
+                    "Request failed with status code {}",
+                    status.as_u16()
+                ));
             }
             return Ok(resp);
         }
@@ -122,7 +135,12 @@ impl BulkHttp {
 
     async fn get_json(&self, path: &str) -> Result<Value, String> {
         let resp = self.get_resp(&format!("{}{}", self.base, path)).await?;
-        let body = resp.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes();
+        let body = resp
+            .into_body()
+            .collect()
+            .await
+            .map_err(|e| e.to_string())?
+            .to_bytes();
         serde_json::from_slice(&body).map_err(|e| e.to_string())
     }
 
@@ -131,9 +149,10 @@ impl BulkHttp {
         let resp = self.get_resp(url).await?;
         let mut file = tempfile_in_tmp()?;
         let mut body = resp.into_body();
-        while let Some(frame) = tokio::time::timeout(std::time::Duration::from_secs(120), body.frame())
-            .await
-            .map_err(|_elapsed| "download stalled (120 s)".to_string())?
+        while let Some(frame) =
+            tokio::time::timeout(std::time::Duration::from_secs(120), body.frame())
+                .await
+                .map_err(|_elapsed| "download stalled (120 s)".to_string())?
         {
             let frame = frame.map_err(|e| e.to_string())?;
             if let Some(d) = frame.data_ref() {
@@ -170,21 +189,34 @@ pub fn bulk_metadata(body: &Value, ty: &str) -> Result<(String, Option<String>),
         _ => body,
     };
     if value.get("type").and_then(|v| v.as_str()) != Some(ty) {
-        return Err(format!("Scryfall bulk-data/{ty} returned an unexpected object"));
+        return Err(format!(
+            "Scryfall bulk-data/{ty} returned an unexpected object"
+        ));
     }
     let url = value
         .get("jsonl_download_uri")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .or_else(|| value.get("download_uri").and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
+        .or_else(|| {
+            value
+                .get("download_uri")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+        })
         .ok_or_else(|| format!("Scryfall bulk-data/{ty} has no JSONL download URI"))?;
-    let updated = value.get("updated_at").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from);
+    let updated = value
+        .get("updated_at")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     Ok((url.to_string(), updated))
 }
 
 /// Node `maybeGunzip` + `streamJsonl`: line iterator over JSON objects,
 /// tolerating a JSON-array file (`[`, `]`, trailing commas).
-pub fn jsonl_objects<R: Read + 'static>(mut input: R) -> impl Iterator<Item = Result<Value, String>> {
+pub fn jsonl_objects<R: Read + 'static>(
+    mut input: R,
+) -> impl Iterator<Item = Result<Value, String>> {
     let mut head = [0u8; 2];
     let mut n = 0;
     while n < 2 {
@@ -212,7 +244,9 @@ pub fn jsonl_objects<R: Read + 'static>(mut input: R) -> impl Iterator<Item = Re
         if t.is_empty() || t == "[" || t == "]" {
             continue;
         }
-        return Some(serde_json::from_str(t).map_err(|e| format!("Invalid JSONL at line {line_no}: {e}")));
+        return Some(
+            serde_json::from_str(t).map_err(|e| format!("Invalid JSONL at line {line_no}: {e}")),
+        );
     })
 }
 
@@ -299,7 +333,11 @@ impl TagAccum {
         let mut aliases = vec![slug.trim().to_lowercase()];
         if let Some(arr) = raw.get("aliases").and_then(|v| v.as_array()) {
             for a in arr {
-                let s = if a.is_null() { String::new() } else { js_string(a) };
+                let s = if a.is_null() {
+                    String::new()
+                } else {
+                    js_string(a)
+                };
                 let clean = s.trim().to_lowercase();
                 if !clean.is_empty() && !aliases.contains(&clean) {
                     aliases.push(clean);
@@ -317,19 +355,46 @@ impl TagAccum {
             self.order.push(id.clone());
         }
         self.tags.insert(id.clone(), row);
-        for p in raw.get("parent_ids").and_then(|v| v.as_array()).into_iter().flatten() {
+        for p in raw
+            .get("parent_ids")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
             if truthy(p) {
-                push_unique(&mut self.edges, &mut self.edge_seen, (js_string(p), id.clone()));
+                push_unique(
+                    &mut self.edges,
+                    &mut self.edge_seen,
+                    (js_string(p), id.clone()),
+                );
             }
         }
-        for c in raw.get("child_ids").and_then(|v| v.as_array()).into_iter().flatten() {
+        for c in raw
+            .get("child_ids")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
             if truthy(c) {
-                push_unique(&mut self.edges, &mut self.edge_seen, (id.clone(), js_string(c)));
+                push_unique(
+                    &mut self.edges,
+                    &mut self.edge_seen,
+                    (id.clone(), js_string(c)),
+                );
             }
         }
-        for t in raw.get("taggings").and_then(|v| v.as_array()).into_iter().flatten() {
+        for t in raw
+            .get("taggings")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
             if let Some(o) = t.get("oracle_id").filter(|v| truthy(v)) {
-                push_unique(&mut self.assignments, &mut self.asg_seen, (id.clone(), js_string(o)));
+                push_unique(
+                    &mut self.assignments,
+                    &mut self.asg_seen,
+                    (id.clone(), js_string(o)),
+                );
             }
         }
     }
@@ -342,7 +407,8 @@ fn build_hierarchy(
     tags: &HashMap<String, TagRow>,
     edges: &[(String, String)],
 ) -> (TagPairs, TagPairs) {
-    let mut children: HashMap<&str, Vec<&str>> = order.iter().map(|id| (id.as_str(), Vec::new())).collect();
+    let mut children: HashMap<&str, Vec<&str>> =
+        order.iter().map(|id| (id.as_str(), Vec::new())).collect();
     let mut clean_edges = Vec::new();
     for (p, c) in edges {
         if !tags.contains_key(p) || !tags.contains_key(c) {
@@ -377,7 +443,9 @@ fn build_hierarchy(
 /// Node `collectTagData`: tags keyed by id (last wins, first-seen order),
 /// insertion-ordered edge/assignment sets, dangling edges dropped, BFS
 /// closure per ancestor (self included).
-pub fn collect_tag_data<I: Iterator<Item = Result<Value, String>>>(objects: I) -> Result<TagData, String> {
+pub fn collect_tag_data<I: Iterator<Item = Result<Value, String>>>(
+    objects: I,
+) -> Result<TagData, String> {
     let mut acc = TagAccum::default();
     for raw in objects {
         acc.consume(&raw?);
@@ -387,12 +455,25 @@ pub fn collect_tag_data<I: Iterator<Item = Result<Value, String>>>(objects: I) -
     }
     let (clean_edges, closure) = build_hierarchy(&acc.order, &acc.tags, &acc.edges);
     // INFALLIBLE: order holds each tag id exactly once, so every remove() hits
-    let tags = acc.order.into_iter().map(|id| acc.tags.remove(&id).expect("ordered tag")).collect();
-    Ok(TagData { tags, edges: clean_edges, assignments: acc.assignments, closure })
+    let tags = acc
+        .order
+        .into_iter()
+        .map(|id| acc.tags.remove(&id).expect("ordered tag"))
+        .collect();
+    Ok(TagData {
+        tags,
+        edges: clean_edges,
+        assignments: acc.assignments,
+        closure,
+    })
 }
 
 /// Node `stageMappedRows`: 6000-row writer transactions of 150-row INSERTs.
-fn stage_rows(conn: &Connection, prefix: &str, rows: &[Vec<rusqlite::types::Value>]) -> rusqlite::Result<()> {
+fn stage_rows(
+    conn: &Connection,
+    prefix: &str,
+    rows: &[Vec<rusqlite::types::Value>],
+) -> rusqlite::Result<()> {
     for tx_chunk in rows.chunks(6000) {
         conn.execute_batch("BEGIN IMMEDIATE")?;
         let res = (|| {
@@ -440,7 +521,10 @@ fn delete_inactive_generation(conn: &Connection, generation_id: i64) -> rusqlite
             }
         }
     }
-    conn.execute("DELETE FROM oracle_tag_generations WHERE id = ? AND active = 0", params![generation_id])?;
+    conn.execute(
+        "DELETE FROM oracle_tag_generations WHERE id = ? AND active = 0",
+        params![generation_id],
+    )?;
     Ok(())
 }
 
@@ -463,7 +547,11 @@ pub struct ImportResult {
 }
 
 /// Node `importTagObjects`.
-pub fn import_tag_data(conn: &Connection, tag_data: &TagData, source_updated_at: Option<&str>) -> Result<ImportResult, String> {
+pub fn import_tag_data(
+    conn: &Connection,
+    tag_data: &TagData,
+    source_updated_at: Option<&str>,
+) -> Result<ImportResult, String> {
     use rusqlite::types::Value as V;
     conn.execute(
         "INSERT INTO oracle_tag_generations (source_updated_at, imported_at, active) VALUES (?, ?, 0)",
@@ -478,17 +566,35 @@ pub fn import_tag_data(conn: &Connection, tag_data: &TagData, source_updated_at:
         let rows: Vec<Vec<V>> = tag_data
             .tags
             .iter()
-            .map(|t| vec![g.clone(), s(&t.id), s(&t.slug), o(&t.label), o(&t.description)])
+            .map(|t| {
+                vec![
+                    g.clone(),
+                    s(&t.id),
+                    s(&t.slug),
+                    o(&t.label),
+                    o(&t.description),
+                ]
+            })
             .collect();
-        stage_rows(conn, "INSERT INTO oracle_tags (generation_id, tag_id, slug, label, description) VALUES", &rows)?;
+        stage_rows(
+            conn,
+            "INSERT INTO oracle_tags (generation_id, tag_id, slug, label, description) VALUES",
+            &rows,
+        )?;
         let rows: Vec<Vec<V>> = tag_data
             .tags
             .iter()
             .flat_map(|t| t.aliases.iter().map(move |a| (t, a)))
             .map(|(t, a)| vec![g.clone(), s(&t.id), s(a)])
             .collect();
-        stage_rows(conn, "INSERT INTO oracle_tag_aliases (generation_id, tag_id, alias) VALUES", &rows)?;
-        let pair = |v: &[(String, String)]| -> Vec<Vec<V>> { v.iter().map(|(a, b)| vec![g.clone(), s(a), s(b)]).collect() };
+        stage_rows(
+            conn,
+            "INSERT INTO oracle_tag_aliases (generation_id, tag_id, alias) VALUES",
+            &rows,
+        )?;
+        let pair = |v: &[(String, String)]| -> Vec<Vec<V>> {
+            v.iter().map(|(a, b)| vec![g.clone(), s(a), s(b)]).collect()
+        };
         stage_rows(
             conn,
             "INSERT INTO oracle_tag_edges (generation_id, parent_tag_id, child_tag_id) VALUES",
@@ -515,7 +621,11 @@ pub fn import_tag_data(conn: &Connection, tag_data: &TagData, source_updated_at:
     if let Err(e) = reap_inactive_generations(conn) {
         tracing::error!("Oracle Tags inactive-generation cleanup failed: {e}");
     }
-    Ok(ImportResult { generation_id: gid, tags: tag_data.tags.len(), assignments: tag_data.assignments.len() })
+    Ok(ImportResult {
+        generation_id: gid,
+        tags: tag_data.tags.len(),
+        assignments: tag_data.assignments.len(),
+    })
 }
 
 /// Whether a maintenance step must honor its stored "already done" gate
@@ -535,7 +645,11 @@ impl From<bool> for Gating {
     /// keep compiling: `false` => `Respect`, `true` => `Force`.
     // INFALLIBLE: total mapping over bool, no failure mode.
     fn from(force: bool) -> Self {
-        if force { Gating::Force } else { Gating::Respect }
+        if force {
+            Gating::Force
+        } else {
+            Gating::Respect
+        }
     }
 }
 
@@ -545,8 +659,16 @@ impl From<bool> for Gating {
 fn swap_active_generation(conn: &Connection, gid: i64) -> rusqlite::Result<()> {
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let swap = conn
-        .execute("UPDATE oracle_tag_generations SET active = 0 WHERE active = 1", [])
-        .and_then(|_| conn.execute("UPDATE oracle_tag_generations SET active = 1 WHERE id = ?", params![gid]));
+        .execute(
+            "UPDATE oracle_tag_generations SET active = 0 WHERE active = 1",
+            [],
+        )
+        .and_then(|_| {
+            conn.execute(
+                "UPDATE oracle_tag_generations SET active = 1 WHERE id = ?",
+                params![gid],
+            )
+        });
     match swap {
         Ok(_) => conn.execute_batch("COMMIT"),
         Err(e) => {
@@ -581,9 +703,11 @@ pub async fn refresh_oracle_tags<G: Into<Gating>>(
 ) -> Result<TagsStatus, String> {
     let gating = gating.into();
     let last: i64 = conn
-        .query_row("SELECT oracle_tags_checked_at FROM app_settings WHERE id = 1", [], |r| {
-            r.get::<_, Option<f64>>(0)
-        })
+        .query_row(
+            "SELECT oracle_tags_checked_at FROM app_settings WHERE id = 1",
+            [],
+            |r| r.get::<_, Option<f64>>(0),
+        )
         .optional()
         .map_err(|e| e.to_string())?
         .flatten()
@@ -594,28 +718,44 @@ pub async fn refresh_oracle_tags<G: Into<Gating>>(
     let meta = http.get_json("/bulk-data/oracle_tags").await?;
     let (url, updated) = bulk_metadata(&meta, "oracle_tags")?;
     let active: Option<Option<String>> = conn
-        .query_row("SELECT source_updated_at FROM oracle_tag_generations WHERE active = 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT source_updated_at FROM oracle_tag_generations WHERE active = 1",
+            [],
+            |r| r.get(0),
+        )
         .optional()
         .map_err(|e| e.to_string())?;
     if let (Some(Some(a)), Some(u)) = (&active, &updated) {
         if a == u {
-            conn.execute("UPDATE app_settings SET oracle_tags_checked_at = ? WHERE id = 1", params![now])
-                .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE app_settings SET oracle_tags_checked_at = ? WHERE id = 1",
+                params![now],
+            )
+            .map_err(|e| e.to_string())?;
             return Ok(TagsStatus::Current);
         }
     }
     let file = http.download(&url).await?;
     let tag_data = collect_tag_data(jsonl_objects(file))?;
     let res = import_tag_data(conn, &tag_data, updated.as_deref())?;
-    conn.execute("UPDATE app_settings SET oracle_tags_checked_at = ? WHERE id = 1", params![now])
-        .map_err(|e| e.to_string())?;
+    conn.execute(
+        "UPDATE app_settings SET oracle_tags_checked_at = ? WHERE id = 1",
+        params![now],
+    )
+    .map_err(|e| e.to_string())?;
     Ok(TagsStatus::Refreshed(res))
 }
 
 /// (`id`, `oracle_id`, eligible) — Node `updateOracleIds` (250-row CASE batches).
-fn update_oracle_ids(conn: &Connection, pairs: &[(String, Option<String>, Option<i64>)]) -> rusqlite::Result<()> {
+fn update_oracle_ids(
+    conn: &Connection,
+    pairs: &[(String, Option<String>, Option<i64>)],
+) -> rusqlite::Result<()> {
     use rusqlite::types::Value as V;
-    let clean: Vec<_> = pairs.iter().filter(|(id, o, e)| !id.is_empty() && (o.is_some() || e.is_some())).collect();
+    let clean: Vec<_> = pairs
+        .iter()
+        .filter(|(id, o, e)| !id.is_empty() && (o.is_some() || e.is_some()))
+        .collect();
     for chunk in clean.chunks(250) {
         let oc = vec!["WHEN ? THEN COALESCE(?, oracle_id)"; chunk.len()].join(" ");
         let ec = vec!["WHEN ? THEN COALESCE(?, scryfall_search_eligible)"; chunk.len()].join(" ");
@@ -683,22 +823,32 @@ pub async fn backfill_oracle_ids(
     gating: Gating,
 ) -> Result<BackfillResult, String> {
     let done: Option<f64> = conn
-        .query_row("SELECT oracle_id_backfill_completed_at FROM app_settings WHERE id = 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT oracle_id_backfill_completed_at FROM app_settings WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
         .optional()
         .map_err(|e| e.to_string())?
         .flatten();
     let bulk_done = gating == Gating::Respect && done.is_some_and(|v| v != 0.0);
     let unresolved = unresolved_rows(conn).map_err(|e| e.to_string())?;
     if unresolved.is_empty() {
-        conn.execute("UPDATE app_settings SET oracle_id_backfill_completed_at = ? WHERE id = 1", params![now])
-            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE app_settings SET oracle_id_backfill_completed_at = ? WHERE id = 1",
+            params![now],
+        )
+        .map_err(|e| e.to_string())?;
         return Ok(BackfillResult::default());
     }
     let mut bulk = 0usize;
     if !bulk_done {
         bulk = bulk_scan_default_cards(conn, http, unresolved).await?;
-        conn.execute("UPDATE app_settings SET oracle_id_backfill_completed_at = ? WHERE id = 1", params![now])
-            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE app_settings SET oracle_id_backfill_completed_at = ? WHERE id = 1",
+            params![now],
+        )
+        .map_err(|e| e.to_string())?;
     }
     let unresolved = unresolved_rows(conn).map_err(|e| e.to_string())?;
     let mut fallback = 0usize;
@@ -714,7 +864,11 @@ pub async fn backfill_oracle_ids(
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())?;
-    Ok(BackfillResult { bulk, fallback, unresolved: remaining })
+    Ok(BackfillResult {
+        bulk,
+        fallback,
+        unresolved: remaining,
+    })
 }
 
 /// Stream the `default_cards` bulk file and update every unresolved row it
@@ -732,9 +886,18 @@ async fn bulk_scan_default_cards(
     let mut buf: Vec<(String, Option<String>, Option<i64>)> = Vec::new();
     for raw in jsonl_objects(file) {
         let raw = raw?;
-        let Some(oid) = oracle_id_for_card(&raw) else { continue };
-        let Some(rid) = raw.get("id").filter(|v| truthy(v)).map(js_string) else { continue };
-        if raw.get("lang").filter(|v| truthy(v)).map(js_string).is_some_and(|l| l != "en") {
+        let Some(oid) = oracle_id_for_card(&raw) else {
+            continue;
+        };
+        let Some(rid) = raw.get("id").filter(|v| truthy(v)).map(js_string) else {
+            continue;
+        };
+        if raw
+            .get("lang")
+            .filter(|v| truthy(v))
+            .map(js_string)
+            .is_some_and(|l| l != "en")
+        {
             continue;
         }
         let id = format!("mtg-{rid}");
@@ -764,7 +927,10 @@ fn matched_collection_pair(
     let norm = normalize_card(raw, None);
     let g = |k: &str| norm.get(k).map_or_default(js_string).to_lowercase();
     let row = *by_key
-        .get(&format!("id:{}", raw.get("id").map_or_default(js_string).to_lowercase()))
+        .get(&format!(
+            "id:{}",
+            raw.get("id").map_or_default(js_string).to_lowercase()
+        ))
         .or_else(|| by_key.get(&format!("sn:{}|{}", g("set_id"), g("number"))))
         .or_else(|| by_key.get(&format!("n:{}", g("name"))))?;
     let oid = oracle_id_for_card(&norm).or_else(|| oracle_id_for_card(raw))?;
@@ -801,10 +967,21 @@ async fn fetch_by_identifier(
             })
             .collect();
         let resp = scry
-            .post_retried("/cards/collection", serde_json::json!({ "identifiers": idents }), &ScryOpts::default(), 4)
+            .post_retried(
+                "/cards/collection",
+                serde_json::json!({ "identifiers": idents }),
+                &ScryOpts::default(),
+                4,
+            )
             .await
             .map_err(|e| e.to_string())?;
-        for raw in resp.as_ref().and_then(|v| v.get("data")).and_then(|v| v.as_array()).into_iter().flatten() {
+        for raw in resp
+            .as_ref()
+            .and_then(|v| v.get("data"))
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
             if let Some(pair) = matched_collection_pair(raw, &by_key) {
                 out.push(pair);
             }
@@ -815,7 +992,9 @@ async fn fetch_by_identifier(
 
 /// Node `checkpointWal`.
 pub fn checkpoint_wal(conn: &Connection) -> bool {
-    match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)) {
+    match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+        r.get::<_, i64>(0)
+    }) {
         Ok(busy) if busy > 0 => {
             tracing::warn!("Oracle Tags WAL truncate deferred because a reader is active.");
             false

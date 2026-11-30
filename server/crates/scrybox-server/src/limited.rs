@@ -185,7 +185,8 @@ fn foil_re() -> &'static regex::Regex {
     R.get_or_init(|| {
         // /\s+\*[^*]+\*\s*$/
         // INFALLIBLE: static regex literal, compiled once and exercised by unit tests (format! only splices the constant JS_WS_CLASS)
-        regex::Regex::new(&format!(r"{JS_WS_CLASS}+\*[^*]+\*{JS_WS_CLASS}*\z")).expect("static regex")
+        regex::Regex::new(&format!(r"{JS_WS_CLASS}+\*[^*]+\*{JS_WS_CLASS}*\z"))
+            .expect("static regex")
     })
 }
 
@@ -195,7 +196,8 @@ fn section_re() -> &'static regex::Regex {
         // /^(sideboard|maybeboard|commander|companion|tokens?)\b/i — the \b
         // checked by hand: JS's \w is ASCII, the crate's \b is Unicode.
         // INFALLIBLE: static regex literal, compiled once and exercised by unit tests (format! only splices the constant JS_WS_CLASS)
-        regex::Regex::new(r"(?i)\A(sideboard|maybeboard|commander|companion|tokens?)").expect("static regex")
+        regex::Regex::new(r"(?i)\A(sideboard|maybeboard|commander|companion|tokens?)")
+            .expect("static regex")
     })
 }
 
@@ -292,7 +294,11 @@ pub fn cost_pips(cost: &str) -> [f64; 6] {
         let upper = caps[1].to_uppercase();
         // split('/').filter(p => p !== 'P')
         let parts: Vec<&str> = upper.split('/').filter(|p| *p != "P").collect();
-        let colors: Vec<&str> = parts.iter().copied().filter(|p| COLOR_IDS.contains(p)).collect();
+        let colors: Vec<&str> = parts
+            .iter()
+            .copied()
+            .filter(|p| COLOR_IDS.contains(p))
+            .collect();
         if upper == "C" {
             pips[5] += 1.0;
         } else if !colors.is_empty() {
@@ -417,7 +423,11 @@ impl CardTallies {
             Some(v) => Some(v),
         };
         // costPips(String(cost || '')) - falsy costs stringify to ''.
-        let mc_str = if js_truthy(mc_val) { js_string_of(mc_val) } else { String::new() };
+        let mc_str = if js_truthy(mc_val) {
+            js_string_of(mc_val)
+        } else {
+            String::new()
+        };
         let p = cost_pips(&mc_str);
         for (id, weight) in p.iter().enumerate() {
             self.pips[id] += weight * (quantity as f64);
@@ -456,7 +466,10 @@ pub fn analyze_cards(cards: &[(i64, Value)]) -> Map<String, Value> {
         } else {
             FaceKind::NotLand
         };
-        if matches!(t.collect_basics(card, *quantity, face_kind), BasicFold::Counted) {
+        if matches!(
+            t.collect_basics(card, *quantity, face_kind),
+            BasicFold::Counted
+        ) {
             continue;
         }
         if matches!(face_kind, FaceKind::Land) {
@@ -504,7 +517,12 @@ fn parse_normal_json(headers: &HeaderMap, bytes: &[u8]) -> BodyOutcome {
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| {
-            let main = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            let main = ct
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             main == "application/json"
                 || (main.starts_with("application/") && main.ends_with("+json"))
         });
@@ -641,14 +659,22 @@ fn decklist_gate(text: &str) -> Result<Vec<DeckEntry>, Box<Response>> {
 /// BATCH=75 chunks through scryPostRetried (4 attempts, 429 re-queue only).
 /// Err = the route-catch's generic 502 (any scry throw or non-iterable
 /// `data`/`not_found` shape).
-async fn resolve_entries(scry: &crate::scryfall::Scry, entries: &[DeckEntry]) -> Option<(HashMap<String, Value>, Vec<Value>)> {
+async fn resolve_entries(
+    scry: &crate::scryfall::Scry,
+    entries: &[DeckEntry],
+) -> Option<(HashMap<String, Value>, Vec<Value>)> {
     let mut found: HashMap<String, Value> = HashMap::new();
     let mut not_found: Vec<Value> = Vec::new();
     let opts = ScryOpts::default();
     for chunk in entries.chunks(BATCH) {
         let identifiers: Vec<Value> = chunk.iter().map(|e| json!({ "name": e.name })).collect();
         let resp = match scry
-            .post_retried("/cards/collection", json!({ "identifiers": identifiers }), &opts, 4)
+            .post_retried(
+                "/cards/collection",
+                json!({ "identifiers": identifiers }),
+                &opts,
+                4,
+            )
             .await
         {
             Ok(r) => r,
@@ -668,7 +694,10 @@ async fn resolve_entries(scry: &crate::scryfall::Scry, entries: &[DeckEntry]) ->
     Some((found, not_found))
 }
 
-fn merge_found_data(obj: Option<&Map<String, Value>>, found: &mut HashMap<String, Value>) -> Option<()> {
+fn merge_found_data(
+    obj: Option<&Map<String, Value>>,
+    found: &mut HashMap<String, Value>,
+) -> Option<()> {
     match obj.and_then(|o| o.get("data")) {
         None | Some(Value::Null) => {}
         Some(Value::Array(arr)) => {

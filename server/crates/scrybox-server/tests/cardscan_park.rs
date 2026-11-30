@@ -46,7 +46,11 @@ fn mock_sidecar() -> &'static str {
         fixture(std_l.set_nonblocking(true));
         let addr = fixture(std_l.local_addr());
         std::thread::spawn(move || {
-            let rt = fixture(tokio::runtime::Builder::new_current_thread().enable_all().build());
+            let rt = fixture(
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build(),
+            );
             rt.block_on(async move {
                 let l = fixture(tokio::net::TcpListener::from_std(std_l));
                 let app = axum::Router::new().fallback(mock_fallback);
@@ -64,13 +68,19 @@ fn mock_json(s: String) -> axum::response::Response {
     (
         axum::http::StatusCode::OK,
         [
-            (axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/json")),
+            (
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("application/json"),
+            ),
             // Keep-alive reuse race (measured ~10% of binary runs): the
             // shared BytesClient pools one connection to this port across
             // pins; when the pool hands a detect request a connection the
             // server had just closed, the POST dies unretried → Up::Failed
             // → 502. close-after-response removes the reuse window.
-            (axum::http::header::CONNECTION, axum::http::HeaderValue::from_static("close")),
+            (
+                axum::http::header::CONNECTION,
+                axum::http::HeaderValue::from_static("close"),
+            ),
         ],
         axum::body::Body::from(s),
     )
@@ -80,7 +90,9 @@ fn mock_json(s: String) -> axum::response::Response {
 async fn mock_fallback(req: axum::extract::Request) -> axum::response::Response {
     let path = req.uri().path().to_string();
     // INFALLIBLE: draining an owned in-memory request body cannot fail.
-    let _body = axum::body::to_bytes(req.into_body(), usize::MAX).await.expect("drain mock body");
+    let _body = axum::body::to_bytes(req.into_body(), usize::MAX)
+        .await
+        .expect("drain mock body");
     match path.as_str() {
         "/api/scan-frame" => mock_json(format!(
             r#"{{"ok":true,"frame":"data:image/jpeg;base64,Zg==","candidates":[{{"number":"7","box":0,"quad":[[0,0],[1,0],[1,1],[0,1]],"eligible":true,"status":"ok"}}],"results":[{{"ok":true,"scene_number":7,"title":"Frame Card","card":{{"id":"{UUID_A}"}},"cached":true}}],"timings":{{"ocr_ms":5}}}}"#
@@ -99,7 +111,8 @@ fn seed(dir: &std::path::Path) -> std::path::PathBuf {
     // INFALLIBLE: any creatable path opens in sqlite; the checked-in fixture
     // SQL applies cleanly to a fresh db; failures are fixture bugs.
     let conn = rusqlite::Connection::open(&path).expect("open probe sqlite db");
-    conn.execute_batch(include_str!("schema_fixture.sql")).expect("apply schema_fixture.sql");
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .expect("apply schema_fixture.sql");
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'u1','x','member','tok-1',1,NULL);
@@ -161,17 +174,26 @@ fn parked_probe(
         // reads (torn reads starved the detect leg — detect failed
         // 'never completed' at default parallelism, green under
         // --test-threads=1). One writer, before any request phase.
-        std::env::set_var("SCAN_TELEMETRY_DIR", std::env::temp_dir().join("scrybox-cspark-telemetry-dir"));
+        std::env::set_var(
+            "SCAN_TELEMETRY_DIR",
+            std::env::temp_dir().join("scrybox-cspark-telemetry-dir"),
+        );
     });
-    let dir = std::env::temp_dir().join(format!("scrybox-cspark-{}", scrybox_server::auth_support::uuid_v4()));
+    let dir = std::env::temp_dir().join(format!(
+        "scrybox-cspark-{}",
+        scrybox_server::auth_support::uuid_v4()
+    ));
     let db_path = seed(&dir);
 
-    let pool = Arc::new(
-        fixture(scrybox_server::db::DbPool::open_with(
-            &db_path,
-            scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
-        )),
-    );
+    let pool = Arc::new(fixture(scrybox_server::db::DbPool::open_with(
+        &db_path,
+        scrybox_server::db::PoolConfig {
+            max: 1,
+            cache_kb: 1024,
+            mmap_kb: 0,
+            live_max: 1,
+        },
+    )));
 
     let (tx, rx) = mpsc::channel::<(u16, Vec<u8>)>();
     // oneshot (not Notify): notify_waiters() stores no permit, so a held
@@ -183,7 +205,12 @@ fn parked_probe(
     // pre-fix, the worker itself parks on the cap and the release task can
     // never run regardless of how release is delivered.
     let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
-    let spec = ProbeSpec { method, uri, content_type, body };
+    let spec = ProbeSpec {
+        method,
+        uri,
+        content_type,
+        body,
+    };
     spawn_parked_runtime(Arc::clone(&pool), db_path, spec, release_rx, tx);
 
     // Give the request task time to reach its cap wait, then free the pool.
@@ -202,7 +229,10 @@ fn parked_probe(
     );
     // INFALLIBLE: the assert above just proved a result arrived.
     let (status, bytes) = received.expect("recv_timeout result just asserted present");
-    assert_eq!(status, expected, "{method} {uri} answered {status}, expected {expected}");
+    assert_eq!(
+        status, expected,
+        "{method} {uri} answered {status}, expected {expected}"
+    );
     ProbeOutcome { body: bytes, pool }
 }
 
@@ -217,7 +247,11 @@ fn spawn_parked_runtime(
     tx: std::sync::mpsc::Sender<(u16, Vec<u8>)>,
 ) {
     std::thread::spawn(move || {
-        let rt = fixture(tokio::runtime::Builder::new_current_thread().enable_all().build());
+        let rt = fixture(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build(),
+        );
         rt.block_on(async move {
             run_parked_request(pool, db_path, spec, release_rx, tx).await;
         });
@@ -238,7 +272,9 @@ async fn run_parked_request(
         // whole scan+hydrate fold must complete on the Rust side.
         node_upstream: String::new(),
         static_dir: None,
-        rust_routes: ["cardscan".to_string(), "scan_match".to_string()].into_iter().collect(),
+        rust_routes: ["cardscan".to_string(), "scan_match".to_string()]
+            .into_iter()
+            .collect(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -274,17 +310,26 @@ async fn run_parked_request(
         // ConnectInfo for the scan-match handler (oneshot bypasses the
         // listener injector; the extractor reads this extension).
         // INFALLIBLE: literal loopback socket address.
-        .extension(axum::extract::ConnectInfo("127.0.0.1:9".parse::<std::net::SocketAddr>().expect("literal ConnectInfo addr")));
+        .extension(axum::extract::ConnectInfo(
+            "127.0.0.1:9"
+                .parse::<std::net::SocketAddr>()
+                .expect("literal ConnectInfo addr"),
+        ));
     if let Some(ct) = spec.content_type {
         b = b.header("content-type", ct);
     }
     // INFALLIBLE: fixed literal request parts cannot fail to build.
-    let req = b.body(axum::body::Body::from(spec.body.unwrap_or(""))).expect("build probe request");
+    let req = b
+        .body(axum::body::Body::from(spec.body.unwrap_or("")))
+        .expect("build probe request");
     // INFALLIBLE: in-memory oneshot over an owned body — no transport layer.
     let resp = r.oneshot(req).await.expect("oneshot probe route");
     let status = resp.status().as_u16();
     // INFALLIBLE: reading an owned in-memory body cannot fail.
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("read probe body").to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("read probe body")
+        .to_vec();
     tx.send((status, bytes)).ok();
 }
 
@@ -303,15 +348,32 @@ fn frame_does_not_park_the_runtime_worker_at_the_live_cap() {
     // Full standalone fold: auth → read body → sidecar /api/scan-frame →
     // prefetch_ids (fetch_card_by_id cache read) → hydrate loop, all with
     // the pool's single live slot held by a runtime task.
-    let probe = parked_probe("POST", "/api/cardscan/frame", Some("image/jpeg"), Some(Box::leak(img(200).into_boxed_str())), 200);
+    let probe = parked_probe(
+        "POST",
+        "/api/cardscan/frame",
+        Some("image/jpeg"),
+        Some(Box::leak(img(200).into_boxed_str())),
+        200,
+    );
     let v = parse(&probe.body);
     assert_eq!(v["ok"], json!(true), "frame ok body expected, got {v}");
     assert_eq!(v["results"].as_array().map(Vec::len), Some(1));
-    assert_eq!(v["results"][0]["card"]["name"], json!("Frame Card"), "hydrated card row expected: {v}");
+    assert_eq!(
+        v["results"][0]["card"]["name"],
+        json!("Frame Card"),
+        "hydrated card row expected: {v}"
+    );
     assert_eq!(v["results"][0]["cached"], json!(true));
     assert_eq!(v["candidates"].as_array().map(Vec::len), Some(1));
-    assert!(v["timings"].get("proxy_ms").is_some(), "proxy_ms timing expected: {v}");
-    assert_eq!(probe.pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert!(
+        v["timings"].get("proxy_ms").is_some(),
+        "proxy_ms timing expected: {v}"
+    );
+    assert_eq!(
+        probe.pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -319,25 +381,49 @@ fn cards_does_not_park_the_runtime_worker_at_the_live_cap() {
     let body = format!(
         r#"{{"results":[{{"scryfallId":"{UUID_A}","number":7,"title":"Frame Card","via":"ocr"}}]}}"#
     );
-    let probe = parked_probe("POST", "/api/cardscan/cards", Some("application/json"), Some(Box::leak(body.into_boxed_str())), 200);
+    let probe = parked_probe(
+        "POST",
+        "/api/cardscan/cards",
+        Some("application/json"),
+        Some(Box::leak(body.into_boxed_str())),
+        200,
+    );
     let v = parse(&probe.body);
     assert_eq!(v["ok"], json!(true), "cards ok body expected, got {v}");
     assert_eq!(v["results"].as_array().map(Vec::len), Some(1));
-    assert_eq!(v["results"][0]["card"]["name"], json!("Frame Card"), "hydrated card row expected: {v}");
-    assert_eq!(probe.pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        v["results"][0]["card"]["name"],
+        json!("Frame Card"),
+        "hydrated card row expected: {v}"
+    );
+    assert_eq!(
+        probe.pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
 fn choices_does_not_park_the_runtime_worker_at_the_live_cap() {
     let body = format!(r#"{{"ids":["{UUID_A}","{UUID_B}"]}}"#);
-    let probe = parked_probe("POST", "/api/cardscan/choices", Some("application/json"), Some(Box::leak(body.into_boxed_str())), 200);
+    let probe = parked_probe(
+        "POST",
+        "/api/cardscan/choices",
+        Some("application/json"),
+        Some(Box::leak(body.into_boxed_str())),
+        200,
+    );
     let v = parse(&probe.body);
     assert_eq!(v["ok"], json!(true), "choices ok body expected, got {v}");
     let cards = v["cards"].as_array().cloned().unwrap_or_default();
     assert_eq!(cards.len(), 2, "two picker rows expected: {v}");
     assert_eq!(cards[0]["name"], json!("Frame Card"));
     assert_eq!(cards[1]["name"], json!("Twin B"));
-    assert_eq!(probe.pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        probe.pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -345,21 +431,46 @@ fn status_does_not_park_the_runtime_worker_at_the_live_cap() {
     // iter-55 same-class pins: handle_status / handle_detect / handle_telemetry
     // ran synchronous authed() (authenticate -> pool.get()) inline on the
     // runtime worker. Full standalone arm with the pool's single live slot held.
-    std::env::set_var("SCAN_TELEMETRY_DIR", std::env::temp_dir().join("scrybox-cspark-telemetry-dir"));
+    std::env::set_var(
+        "SCAN_TELEMETRY_DIR",
+        std::env::temp_dir().join("scrybox-cspark-telemetry-dir"),
+    );
     let probe = parked_probe("GET", "/api/cardscan/status", None, None, 200);
     let v = parse(&probe.body);
-    assert_eq!(v["ok"], json!(true), "status ok=true expected (sidecar /api/health 200): {v}");
-    assert_eq!(probe.pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        v["ok"],
+        json!(true),
+        "status ok=true expected (sidecar /api/health 200): {v}"
+    );
+    assert_eq!(
+        probe.pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
 fn detect_does_not_park_the_runtime_worker_at_the_live_cap() {
     // Full standalone arm: auth → capped body read → parse_raw_image →
     // sidecar /api/detect-cards passthrough.
-    let probe = parked_probe("POST", "/api/cardscan/detect", Some("image/jpeg"), Some(Box::leak(img(200).into_boxed_str())), 200);
+    let probe = parked_probe(
+        "POST",
+        "/api/cardscan/detect",
+        Some("image/jpeg"),
+        Some(Box::leak(img(200).into_boxed_str())),
+        200,
+    );
     let v = parse(&probe.body);
-    assert_eq!(v["ok"], json!(true), "detect passthrough body expected: {v}");
-    assert_eq!(probe.pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        v["ok"],
+        json!(true),
+        "detect passthrough body expected: {v}"
+    );
+    assert_eq!(
+        probe.pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -367,9 +478,23 @@ fn telemetry_does_not_park_the_runtime_worker_at_the_live_cap() {
     // Full standalone arm (NO sidecar leg): auth → body → record fold →
     // JSONL append via the existing spawn_blocking file hop.
     let body = r#"{"session":"s-1","records":[{"ev":"tap"}]}"#;
-    let probe = parked_probe("POST", "/api/cardscan/telemetry", Some("application/json"), Some(body), 204);
-    assert!(probe.body.is_empty(), "204 carries no body, got {:?}", probe.body);
-    assert_eq!(probe.pool.live_count(), 0, "every checkout must be returned to the pool");
+    let probe = parked_probe(
+        "POST",
+        "/api/cardscan/telemetry",
+        Some("application/json"),
+        Some(body),
+        204,
+    );
+    assert!(
+        probe.body.is_empty(),
+        "204 carries no body, got {:?}",
+        probe.body
+    );
+    assert_eq!(
+        probe.pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -390,23 +515,49 @@ fn scan_match_does_not_park_the_runtime_worker_at_the_live_cap() {
     // cvscan mirrors byte-exact). Park-RED is the timeout panic in
     // parked_probe, independent of this status, so the pin stays valid
     // (pre-fix the pin dies at recv_timeout, 'never completed').
-    let probe = parked_probe("POST", "/api/scan-match", Some("application/json"), Some(Box::leak(body.into_boxed_str())), 503);
+    let probe = parked_probe(
+        "POST",
+        "/api/scan-match",
+        Some("application/json"),
+        Some(Box::leak(body.into_boxed_str())),
+        503,
+    );
     let v = parse(&probe.body);
     assert!(
-        v["error"].is_string() && (v["notBuilt"].as_bool() == Some(true) || v["error"] == serde_json::json!("Scan match failed")),
+        v["error"].is_string()
+            && (v["notBuilt"].as_bool() == Some(true)
+                || v["error"] == serde_json::json!("Scan match failed")),
         "expected the pre-ort 503-notBuilt or 500 scan-failed fold, got {:?}",
         probe.body
     );
-    assert_eq!(probe.pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        probe.pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
 fn scan_does_not_park_the_runtime_worker_at_the_live_cap() {
     let body = format!(r#"{{"cards":[{{"scryfallId":"{UUID_D}"}}]}}"#);
-    let probe = parked_probe("POST", "/api/cardscan", Some("application/json"), Some(Box::leak(body.into_boxed_str())), 200);
+    let probe = parked_probe(
+        "POST",
+        "/api/cardscan",
+        Some("application/json"),
+        Some(Box::leak(body.into_boxed_str())),
+        200,
+    );
     let v = parse(&probe.body);
     assert_eq!(v["ok"], json!(true), "scan ok body expected, got {v}");
     assert_eq!(v["results"].as_array().map(Vec::len), Some(1));
-    assert_eq!(v["results"][0]["card"]["name"], json!("Frame Card"), "hydrated card row expected: {v}");
-    assert_eq!(probe.pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        v["results"][0]["card"]["name"],
+        json!("Frame Card"),
+        "hydrated card row expected: {v}"
+    );
+    assert_eq!(
+        probe.pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }

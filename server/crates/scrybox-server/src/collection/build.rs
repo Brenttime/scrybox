@@ -15,8 +15,8 @@ use crate::poison::LockExt;
 use super::alloc::checked_out_allocation;
 use super::etag::etag_from_digest;
 use super::params::filter_clause;
-use super::params::ALL_COLS;
 use super::params::CollectionParams;
+use super::params::ALL_COLS;
 use super::params::SELECT_BODY;
 use super::rowval::json_num;
 use super::rowval::parse_array_col;
@@ -40,10 +40,7 @@ fn panic_reason(payload: &(dyn std::any::Any + Send)) -> String {
 /// Sequential reference implementation — the parallel fast path
 /// (`build_body_parallel`) must stay byte-identical to this; that identity is
 /// what the collection test suite pins.
-pub fn build_body(
-    pool: &DbPool,
-    p: &CollectionParams,
-) -> Result<(Vec<u8>, Option<u64>), String> {
+pub fn build_body(pool: &DbPool, p: &CollectionParams) -> Result<(Vec<u8>, Option<u64>), String> {
     let (values, total) = build_values(pool, p)?;
     let body = serde_json::to_vec(&values).map_err(|e| e.to_string())?;
     Ok((body, total))
@@ -88,7 +85,11 @@ pub fn build_body_parallel(
     pool: &Arc<DbPool>,
     p: &CollectionParams,
 ) -> Result<(Vec<u8>, Option<u64>), String> {
-    let BuildInputs { raw_rows, alloc, total } = query_build_inputs(pool, p)?;
+    let BuildInputs {
+        raw_rows,
+        alloc,
+        total,
+    } = query_build_inputs(pool, p)?;
     let groups = serialize_groups(&raw_rows, alloc.as_ref())?;
     // RowStore released before stitching (queue item 3, second half): the
     // shaped group buffers are all that's needed from here on.
@@ -117,21 +118,27 @@ fn query_build_inputs(pool: &Arc<DbPool>, p: &CollectionParams) -> Result<BuildI
     let alloc_pool = Arc::clone(pool);
     let user_id = p.user_id;
     let (raw_rows, alloc) = if need_alloc {
-        std::thread::scope(|s| -> Result<(RowStore, Option<HashMap<i64, f64>>), String> {
-            let alloc_handle = s.spawn(move || -> Result<HashMap<i64, f64>, String> {
-                let conn = alloc_pool.get().map_err(|e| e.to_string())?;
-                checked_out_allocation(&conn, user_id).map_err(|e| e.to_string())
-            });
-            let raw = collect_raw_rows(&conn, p, &filter_sql, &params)?;
-            let a = alloc_handle
-                .join()
-                .map_err(|e| format!("alloc thread panicked: {}", panic_reason(&e)))??;
-            Ok::<_, String>((raw, Some(a)))
-        })?
+        std::thread::scope(
+            |s| -> Result<(RowStore, Option<HashMap<i64, f64>>), String> {
+                let alloc_handle = s.spawn(move || -> Result<HashMap<i64, f64>, String> {
+                    let conn = alloc_pool.get().map_err(|e| e.to_string())?;
+                    checked_out_allocation(&conn, user_id).map_err(|e| e.to_string())
+                });
+                let raw = collect_raw_rows(&conn, p, &filter_sql, &params)?;
+                let a = alloc_handle
+                    .join()
+                    .map_err(|e| format!("alloc thread panicked: {}", panic_reason(&e)))??;
+                Ok::<_, String>((raw, Some(a)))
+            },
+        )?
     } else {
         (collect_raw_rows(&conn, p, &filter_sql, &params)?, None)
     };
-    Ok(BuildInputs { raw_rows, alloc, total })
+    Ok(BuildInputs {
+        raw_rows,
+        alloc,
+        total,
+    })
 }
 
 /// Shape + serialize one contiguous row range `[lo, hi)` into a single
@@ -170,8 +177,9 @@ fn serialize_groups(
     raw_rows: &RowStore,
     alloc: Option<&HashMap<i64, f64>>,
 ) -> Result<Vec<Vec<u8>>, String> {
-    let nthreads =
-        std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get).clamp(1, 4);
+    let nthreads = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(1, 4);
     let n = raw_rows.len();
     // Each group buffer holds `row,row,...` for one contiguous row range.
     if n < 4000 || nthreads == 1 {
@@ -188,7 +196,10 @@ fn serialize_groups(
             .collect();
         handles
             .into_iter()
-            .map(|h| h.join().map_err(|e| format!("shape thread panicked: {}", panic_reason(&e)))?)
+            .map(|h| {
+                h.join()
+                    .map_err(|e| format!("shape thread panicked: {}", panic_reason(&e)))?
+            })
             .collect::<Vec<Result<Vec<u8>, String>>>()
     });
     let mut groups: Vec<Vec<u8>> = Vec::with_capacity(results.len());
@@ -241,7 +252,13 @@ pub enum StreamedBody {
     /// Body reached the threshold: the multi-member gzip and the Express
     /// body `ETag` were produced straight from the group stream (no raw body,
     /// no materialized members, no concat).
-    Encoded { gz: Vec<u8>, etag: String, raw_len: usize, members: usize, total: Option<u64> },
+    Encoded {
+        gz: Vec<u8>,
+        etag: String,
+        raw_len: usize,
+        members: usize,
+        total: Option<u64>,
+    },
 }
 
 /// Streaming full-body build: query + parallel serialize (identical buffers
@@ -258,7 +275,11 @@ pub fn build_body_stream(
     p: &CollectionParams,
     single_enc_min: u64,
 ) -> Result<StreamedBody, String> {
-    let BuildInputs { raw_rows, alloc, total } = query_build_inputs(pool, p)?;
+    let BuildInputs {
+        raw_rows,
+        alloc,
+        total,
+    } = query_build_inputs(pool, p)?;
     // Cheap estimate of the serialized size (rows × ~1.1 KB) picks the
     // stream path; a shape that ends up under the threshold after all just
     // yields its buffered raw bytes — behaviour is threshold-exact either
@@ -379,12 +400,20 @@ impl BodyStitcher {
         }
         if self.raw_len < self.threshold {
             // INFALLIBLE: small is only dropped once raw_len reaches threshold
-            let raw = self.small.expect("raw_len < threshold ⇒ buffer never dropped");
-            StreamedBody::Small { raw, total: self.total }
+            let raw = self
+                .small
+                .expect("raw_len < threshold ⇒ buffer never dropped");
+            StreamedBody::Small {
+                raw,
+                total: self.total,
+            }
         } else {
             StreamedBody::Encoded {
                 gz: self.gz,
-                etag: etag_from_digest(self.raw_len, <sha1::Sha1 as sha1::Digest>::finalize(self.hasher)),
+                etag: etag_from_digest(
+                    self.raw_len,
+                    <sha1::Sha1 as sha1::Digest>::finalize(self.hasher),
+                ),
                 raw_len: self.raw_len,
                 members: self.members,
                 total: self.total,
@@ -394,7 +423,11 @@ impl BodyStitcher {
 }
 
 /// Stitch groups straight into (etag, gzip) — see `build_body_stream`.
-pub(crate) fn stream_feed(groups: Vec<Vec<u8>>, threshold: u64, total: Option<u64>) -> StreamedBody {
+pub(crate) fn stream_feed(
+    groups: Vec<Vec<u8>>,
+    threshold: u64,
+    total: Option<u64>,
+) -> StreamedBody {
     let mut stitcher = BodyStitcher::new(threshold, total);
     stitcher.feed(b"[");
     let mut first = true;
@@ -514,7 +547,8 @@ fn give_chunk(mut buf: Vec<u8>) {
     if cap == 0 || cap > CHUNK_KEEP_MAX_CAP {
         return;
     }
-    if CHUNK_POOL_BYTES.fetch_add(cap as u64, Ordering::Relaxed) + cap as u64 > CHUNK_POOL_MAX_BYTES {
+    if CHUNK_POOL_BYTES.fetch_add(cap as u64, Ordering::Relaxed) + cap as u64 > CHUNK_POOL_MAX_BYTES
+    {
         CHUNK_POOL_BYTES.fetch_sub(cap as u64, Ordering::Relaxed);
         return;
     }
@@ -540,7 +574,8 @@ fn collect_raw_rows(
     filter_sql: &str,
     params: &[rusqlite::types::Value],
 ) -> Result<RowStore, String> {
-    let mut sql = format!("{SELECT_BODY}\n      {filter_sql}\n      ORDER BY c.added_at DESC, c.id DESC");
+    let mut sql =
+        format!("{SELECT_BODY}\n      {filter_sql}\n      ORDER BY c.added_at DESC, c.id DESC");
     let mut params: Vec<rusqlite::types::Value> = params.to_vec();
     if p.paginated {
         sql.push_str("\n      LIMIT ? OFFSET ?");
@@ -548,14 +583,19 @@ fn collect_raw_rows(
         params.push(rusqlite::types::Value::Integer(p.offset));
     }
     let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
-    let mut rows = stmt.query(rusqlite::params_from_iter(params.iter())).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(params.iter()))
+        .map_err(|e| e.to_string())?;
     let mut vals: Vec<Value> = Vec::with_capacity(ALL_COLS.len() * 512);
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         for i in 0..ALL_COLS.len() {
             vals.push(sqlite_value(row, i).map_err(|e| e.to_string())?);
         }
     }
-    Ok(RowStore { vals: Arc::new(vals), width: ALL_COLS.len() })
+    Ok(RowStore {
+        vals: Arc::new(vals),
+        width: ALL_COLS.len(),
+    })
 }
 
 /// Parity-critical single-row shaping (`parseCardRow` + `applyProxyRarity` +
@@ -563,7 +603,12 @@ fn collect_raw_rows(
 /// parallel paths so the shaping logic lives in exactly one place.
 fn shape_row(raw: &[Value], alloc: Option<&HashMap<i64, f64>>) -> Result<Value, String> {
     // INFALLIBLE: names are literals drawn from ALL_COLS, so they always hit.
-    let idx = |name: &str| ALL_COLS.iter().position(|c| *c == name).expect("column in ALL_COLS");
+    let idx = |name: &str| {
+        ALL_COLS
+            .iter()
+            .position(|c| *c == name)
+            .expect("column in ALL_COLS")
+    };
     let is_proxy = &raw[idx("is_proxy")];
     let printing = &raw[idx("printing")];
     let rarity_raw = &raw[idx("rarity")];
@@ -678,7 +723,10 @@ mod perf_probe {
             return;
         };
         let pool = DbPool::open(&path, 4).expect("open pool");
-        let user_id = std::env::var("SCRYBOX_PROBE_USER").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+        let user_id = std::env::var("SCRYBOX_PROBE_USER")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
         let p = CollectionParams {
             user_id,
             is_trade: None,
@@ -734,17 +782,36 @@ mod perf_probe {
     #[test]
     #[ignore = "perf probe: needs SCRYBOX_DB_PATH pointing at the prod DB copy"]
     fn full_build_substage_timings() {
-        let Ok(path) = std::env::var("SCRYBOX_DB_PATH") else { eprintln!("skip"); return };
+        let Ok(path) = std::env::var("SCRYBOX_DB_PATH") else {
+            eprintln!("skip");
+            return;
+        };
         let pool = DbPool::open(&path, 8).expect("open pool");
-        let user_id = std::env::var("SCRYBOX_PROBE_USER").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
-        let p = CollectionParams { user_id, is_trade: None, card_id: None, paginated: false,
-            limit: 100, offset: 0, alloc: false, count_zero: false, qs: String::new() };
+        let user_id = std::env::var("SCRYBOX_PROBE_USER")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        let p = CollectionParams {
+            user_id,
+            is_trade: None,
+            card_id: None,
+            paginated: false,
+            limit: 100,
+            offset: 0,
+            alloc: false,
+            count_zero: false,
+            qs: String::new(),
+        };
         for round in 0..3 {
             let t0 = Instant::now();
             let (filter_sql, params) = filter_clause(&p);
             let conn = pool.get().unwrap();
-            let mut sql = format!("{SELECT_BODY}\n      {filter_sql}\n      ORDER BY c.added_at DESC, c.id DESC");
-            if p.paginated { sql.push_str("\n      LIMIT ? OFFSET ?"); }
+            let mut sql = format!(
+                "{SELECT_BODY}\n      {filter_sql}\n      ORDER BY c.added_at DESC, c.id DESC"
+            );
+            if p.paginated {
+                sql.push_str("\n      LIMIT ? OFFSET ?");
+            }
             let raw_rows = read_raw_rows(&conn, &sql, &params).unwrap();
             let t1 = Instant::now();
             let _alloc = checked_out_allocation(&conn, p.user_id).unwrap();
@@ -753,19 +820,35 @@ mod perf_probe {
             let vals: Vec<Value> = raw_rows.iter().map(|r| shape_row_probe(r)).collect();
             let t3 = Instant::now();
             // parallel shape+serialize via thread::scope chunks
-            let nthreads = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get).min(4);
+            let nthreads = std::thread::available_parallelism()
+                .map_or(4, std::num::NonZeroUsize::get)
+                .min(4);
             let chunk = raw_rows.len().div_ceil(nthreads);
             let parts: Vec<Vec<u8>> = std::thread::scope(|s| {
-                let handles: Vec<_> = raw_rows.chunks(chunk).map(|chunk_rows| {
-                    s.spawn(move || chunk_rows.iter().map(|r| shape_row_probe(r)).map(|v| serde_json::to_vec(&v).unwrap()).collect::<Vec<_>>())
-                }).collect();
-                handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+                let handles: Vec<_> = raw_rows
+                    .chunks(chunk)
+                    .map(|chunk_rows| {
+                        s.spawn(move || {
+                            chunk_rows
+                                .iter()
+                                .map(|r| shape_row_probe(r))
+                                .map(|v| serde_json::to_vec(&v).unwrap())
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .flat_map(|h| h.join().unwrap())
+                    .collect()
             });
             let t4 = Instant::now();
             let mut par_body = Vec::new();
             par_body.push(b'[');
             for (i, part) in parts.iter().enumerate() {
-                if i > 0 { par_body.push(b','); }
+                if i > 0 {
+                    par_body.push(b',');
+                }
                 par_body.extend_from_slice(part);
             }
             par_body.push(b']');
@@ -776,7 +859,10 @@ mod perf_probe {
             let gz_par = {
                 let chunk = seq_body.len().div_ceil(nthreads);
                 let members: Vec<Vec<u8>> = std::thread::scope(|s| {
-                    let handles: Vec<_> = seq_body.chunks(chunk).map(|c| s.spawn(move || gzip_at(c, 6))).collect();
+                    let handles: Vec<_> = seq_body
+                        .chunks(chunk)
+                        .map(|c| s.spawn(move || gzip_at(c, 6)))
+                        .collect();
                     handles.into_iter().map(|h| h.join().unwrap()).collect()
                 });
                 members.concat()
@@ -812,7 +898,11 @@ mod chunk_arena {
         for v in &vs {
             let mut buf = Vec::new();
             serde_json::to_writer(&mut buf, v).unwrap();
-            assert_eq!(buf, serde_json::to_vec(v).unwrap(), "to_writer bytes must match to_vec");
+            assert_eq!(
+                buf,
+                serde_json::to_vec(v).unwrap(),
+                "to_writer bytes must match to_vec"
+            );
         }
         // Returned buffers come back cleared with capacity intact (reuse),
         // best-fit preferring the smallest sufficient buffer.
@@ -823,7 +913,10 @@ mod chunk_arena {
         give_chunk(big);
         let reused = take_chunk(1024);
         assert!(reused.is_empty(), "returned buffers arrive cleared");
-        assert!(reused.capacity() >= cap, "best-fit must hand back the pooled capacity");
+        assert!(
+            reused.capacity() >= cap,
+            "best-fit must hand back the pooled capacity"
+        );
         give_chunk(reused);
         // Retention stops at the buffer cap; extras drop to the allocator.
         for _ in 0..(CHUNK_POOL_MAX_BUFFERS + 4) {
@@ -837,5 +930,3 @@ mod chunk_arena {
         );
     }
 }
-
-

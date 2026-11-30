@@ -8,7 +8,8 @@
 //! `cardListText.js`) — the Node source is the parity reference. Harness
 //! mirrors tests/collection.rs.
 #![expect(
-    clippy::unwrap_used, clippy::panic,
+    clippy::unwrap_used,
+    clippy::panic,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
 
@@ -45,7 +46,11 @@ async fn send(call: RouteCall<'_>) -> (StatusCode, axum::http::HeaderMap, Vec<u8
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: call.upstream.to_string(),
         static_dir: None,
-        rust_routes: call.routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: call
+            .routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(call.db_path),
         sidecar_url: None,
     };
@@ -55,14 +60,24 @@ async fn send(call: RouteCall<'_>) -> (StatusCode, axum::http::HeaderMap, Vec<u8
     }
     let req = match call.body {
         Some(b) => rb
-            .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
+            .header(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            )
             .body(Body::from(b.to_string()))
             .unwrap(),
         None => rb.body(Body::empty()).unwrap(),
     };
     let res = app(AppState::new(cfg)).oneshot(req).await.unwrap();
     let (parts, body) = res.into_parts();
-    (parts.status, parts.headers, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
+    (
+        parts.status,
+        parts.headers,
+        axum::body::to_bytes(body, usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
 }
 
 /// Call expecting a Node-exact res.json body: application/json; charset=utf-8.
@@ -89,7 +104,11 @@ async fn call_json(
         "content-type for {path} (body: {})",
         String::from_utf8_lossy(&b)
     );
-    (s, serde_json::from_slice(&b).unwrap_or_else(|e| panic!("json {path}: {e}: {}", String::from_utf8_lossy(&b))))
+    (
+        s,
+        serde_json::from_slice(&b)
+            .unwrap_or_else(|e| panic!("json {path}: {e}: {}", String::from_utf8_lossy(&b))),
+    )
 }
 
 async fn put(state_db: PathBuf, path: &str, body: &str) -> (StatusCode, Value) {
@@ -97,7 +116,14 @@ async fn put(state_db: PathBuf, path: &str, body: &str) -> (StatusCode, Value) {
 }
 
 async fn bulk(state_db: PathBuf, body: &str) -> (StatusCode, Value) {
-    call_json(state_db, Method::POST, "/api/collection/bulk", Some("tok-session"), Some(body)).await
+    call_json(
+        state_db,
+        Method::POST,
+        "/api/collection/bulk",
+        Some("tok-session"),
+        Some(body),
+    )
+    .await
 }
 
 fn open(db_path: &PathBuf) -> Connection {
@@ -118,7 +144,9 @@ fn scalar(db_path: &PathBuf, sql: &str) -> i64 {
 
 fn text(db_path: &PathBuf, sql: &str) -> String {
     open(db_path)
-        .query_row(sql, rusqlite::params![], |r| Ok(r.get::<_, Option<String>>(0).ok().flatten()))
+        .query_row(sql, rusqlite::params![], |r| {
+            Ok(r.get::<_, Option<String>>(0).ok().flatten())
+        })
         .ok()
         .flatten()
         .unwrap_or_default()
@@ -126,7 +154,9 @@ fn text(db_path: &PathBuf, sql: &str) -> String {
 
 fn real(db_path: &PathBuf, sql: &str) -> Option<f64> {
     open(db_path)
-        .query_row(sql, rusqlite::params![], |r| Ok(r.get::<_, Option<f64>>(0).ok().flatten()))
+        .query_row(sql, rusqlite::params![], |r| {
+            Ok(r.get::<_, Option<f64>>(0).ok().flatten())
+        })
         .ok()
         .flatten()
 }
@@ -215,7 +245,10 @@ async fn cardlist_plain_exact() {
     );
     assert!(h.get(header::ETAG).is_some());
     // ORDER BY c.added_at DESC, c.id DESC.
-    assert_eq!(String::from_utf8(b).unwrap(), "4 Lightning Bolt\n1 Plains\n1 Ancestral Recall\n1 Counterspell");
+    assert_eq!(
+        String::from_utf8(b).unwrap(),
+        "4 Lightning Bolt\n1 Plains\n1 Ancestral Recall\n1 Counterspell"
+    );
 }
 
 #[tokio::test]
@@ -252,7 +285,10 @@ async fn cardlist_empty_is_empty_string() {
     })
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get(header::CONTENT_TYPE).unwrap().to_str().unwrap(), "text/plain; charset=utf-8");
+    assert_eq!(
+        h.get(header::CONTENT_TYPE).unwrap().to_str().unwrap(),
+        "text/plain; charset=utf-8"
+    );
     assert_eq!(b, Vec::<u8>::new());
 }
 
@@ -267,8 +303,14 @@ async fn cardlist_422_when_unresolved() {
          INSERT INTO collection (card_id, user_id, quantity) VALUES ('ghost', 3, 1);
          DELETE FROM card_cache WHERE id = 'ghost';",
     );
-    let (s, body) =
-        call_json(db, Method::GET, "/api/collection/cardlist", Some("tok-empty"), None).await;
+    let (s, body) = call_json(
+        db,
+        Method::GET,
+        "/api/collection/cardlist",
+        Some("tok-empty"),
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
         body["error"],
@@ -304,10 +346,21 @@ async fn put_404_unknown_and_other_user() {
 #[tokio::test]
 async fn put_printing_holofoil_success() {
     let (_d, db) = db();
-    let (s, body) = put(db.clone(), "/api/collection/104", r#"{"printing":"Holofoil"}"#).await;
+    let (s, body) = put(
+        db.clone(),
+        "/api/collection/104",
+        r#"{"printing":"Holofoil"}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, json!({ "message": "Collection entry updated successfully" }));
-    assert_eq!(text(&db, "SELECT printing FROM collection WHERE id = 104"), "Holofoil");
+    assert_eq!(
+        body,
+        json!({ "message": "Collection entry updated successfully" })
+    );
+    assert_eq!(
+        text(&db, "SELECT printing FROM collection WHERE id = 104"),
+        "Holofoil"
+    );
 }
 
 #[tokio::test]
@@ -317,7 +370,10 @@ async fn put_printing_invalid_400() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     // collection.js:730 — `Invalid printing: ${printing}`.
     assert_eq!(body["error"], "Invalid printing: Gold");
-    assert_eq!(text(&db, "SELECT printing FROM collection WHERE id = 104"), "Normal");
+    assert_eq!(
+        text(&db, "SELECT printing FROM collection WHERE id = 104"),
+        "Normal"
+    );
 }
 
 #[tokio::test]
@@ -327,13 +383,22 @@ async fn put_card_id_change_same_name_ok_different_name_400() {
     let (s, body) = put(db.clone(), "/api/collection/101", r#"{"card_id":"c1b"}"#).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(body["message"], "Collection entry updated successfully");
-    assert_eq!(text(&db, "SELECT card_id FROM collection WHERE id = 101"), "c1b");
+    assert_eq!(
+        text(&db, "SELECT card_id FROM collection WHERE id = 101"),
+        "c1b"
+    );
 
     // Different card name: rejected verbatim.
     let (s, body) = put(db.clone(), "/api/collection/102", r#"{"card_id":"c1"}"#).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    assert_eq!(body["error"], "A printing change must stay on the same card.");
-    assert_eq!(text(&db, "SELECT card_id FROM collection WHERE id = 102"), "c2");
+    assert_eq!(
+        body["error"],
+        "A printing change must stay on the same card."
+    );
+    assert_eq!(
+        text(&db, "SELECT card_id FROM collection WHERE id = 102"),
+        "c2"
+    );
 }
 
 #[tokio::test]
@@ -353,10 +418,21 @@ async fn put_card_id_cache_miss_forwards_to_node() {
         body: Some(r#"{"card_id":"not-in-cache-404"}"#),
     })
     .await;
-    assert_eq!(s, StatusCode::BAD_GATEWAY, "expected the proxy forward to fail: {}", String::from_utf8_lossy(&b));
-    assert_eq!(serde_json::from_slice::<Value>(&b).unwrap()["error"], "Upstream unavailable");
+    assert_eq!(
+        s,
+        StatusCode::BAD_GATEWAY,
+        "expected the proxy forward to fail: {}",
+        String::from_utf8_lossy(&b)
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&b).unwrap()["error"],
+        "Upstream unavailable"
+    );
     // The native path must NOT have touched the row.
-    assert_eq!(text(&db, "SELECT card_id FROM collection WHERE id = 101"), "c1");
+    assert_eq!(
+        text(&db, "SELECT card_id FROM collection WHERE id = 101"),
+        "c1"
+    );
 }
 
 #[tokio::test]
@@ -367,11 +443,17 @@ async fn put_quantity_grow_inserts_single_copy_rows() {
     assert_eq!(body["message"], "Collection entry updated successfully");
     // Stack reconciled to 3 copies, every row a single copy.
     assert_eq!(
-        scalar(&db, "SELECT COALESCE(SUM(quantity),0) FROM collection WHERE card_id='c2' AND user_id=1"),
+        scalar(
+            &db,
+            "SELECT COALESCE(SUM(quantity),0) FROM collection WHERE card_id='c2' AND user_id=1"
+        ),
         3
     );
     assert_eq!(
-        scalar(&db, "SELECT COUNT(*) FROM collection WHERE card_id='c2' AND user_id=1 AND quantity <> 1"),
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE card_id='c2' AND user_id=1 AND quantity <> 1"
+        ),
         0
     );
 }
@@ -391,11 +473,23 @@ async fn put_quantity_shrink_trims_siblings_then_row() {
     let (s, body) = put(db.clone(), "/api/collection/102", r#"{"quantity":2}"#).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(body["message"], "Collection entry updated successfully");
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 112"), 0);
-    assert_eq!(scalar(&db, "SELECT quantity FROM collection WHERE id = 111"), 1);
-    assert_eq!(scalar(&db, "SELECT quantity FROM collection WHERE id = 102"), 1);
     assert_eq!(
-        scalar(&db, "SELECT COALESCE(SUM(quantity),0) FROM collection WHERE card_id='c2' AND user_id=1"),
+        scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 112"),
+        0
+    );
+    assert_eq!(
+        scalar(&db, "SELECT quantity FROM collection WHERE id = 111"),
+        1
+    );
+    assert_eq!(
+        scalar(&db, "SELECT quantity FROM collection WHERE id = 102"),
+        1
+    );
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COALESCE(SUM(quantity),0) FROM collection WHERE card_id='c2' AND user_id=1"
+        ),
         2
     );
 
@@ -408,10 +502,16 @@ async fn put_quantity_shrink_trims_siblings_then_row() {
     let (s, _b) = put(db.clone(), "/api/collection/102", r#"{"quantity":1}"#).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(
-        scalar(&db, "SELECT COUNT(*) FROM collection WHERE card_id='c2' AND user_id=1"),
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE card_id='c2' AND user_id=1"
+        ),
         1
     );
-    assert_eq!(scalar(&db, "SELECT quantity FROM collection WHERE id = 102"), 1);
+    assert_eq!(
+        scalar(&db, "SELECT quantity FROM collection WHERE id = 102"),
+        1
+    );
 }
 
 #[tokio::test]
@@ -427,10 +527,16 @@ async fn put_quantity_ignores_zero_rows_and_grows_to_target() {
     let (s, _b) = put(db.clone(), "/api/collection/102", r#"{"quantity":4}"#).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(
-        scalar(&db, "SELECT COALESCE(SUM(quantity),0) FROM collection WHERE card_id='c2' AND user_id=1"),
+        scalar(
+            &db,
+            "SELECT COALESCE(SUM(quantity),0) FROM collection WHERE card_id='c2' AND user_id=1"
+        ),
         4
     );
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 113"), 1);
+    assert_eq!(
+        scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 113"),
+        1
+    );
 }
 
 #[tokio::test]
@@ -442,12 +548,21 @@ async fn put_quantity_zero_floors_at_one_never_deletes() {
     let (s, body) = put(db.clone(), "/api/collection/102", r#"{"quantity":0}"#).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(body["message"], "Collection entry updated successfully");
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 102"), 1);
-    assert_eq!(scalar(&db, "SELECT quantity FROM collection WHERE id = 102"), 1);
+    assert_eq!(
+        scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 102"),
+        1
+    );
+    assert_eq!(
+        scalar(&db, "SELECT quantity FROM collection WHERE id = 102"),
+        1
+    );
 
     let (s, _b) = put(db.clone(), "/api/collection/102", r#"{"quantity":"abc"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(scalar(&db, "SELECT quantity FROM collection WHERE id = 102"), 1);
+    assert_eq!(
+        scalar(&db, "SELECT quantity FROM collection WHERE id = 102"),
+        1
+    );
 }
 
 #[tokio::test]
@@ -456,15 +571,29 @@ async fn put_trade_flip_and_notes() {
     let (s, body) = put(db.clone(), "/api/collection/101", r#"{"is_trade":true}"#).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(body["message"], "Collection entry updated successfully");
-    assert_eq!(scalar(&db, "SELECT is_trade FROM collection WHERE id = 101"), 1);
+    assert_eq!(
+        scalar(&db, "SELECT is_trade FROM collection WHERE id = 101"),
+        1
+    );
 
     let (s, _b) = put(db.clone(), "/api/collection/101", r#"{"is_trade":0}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(scalar(&db, "SELECT is_trade FROM collection WHERE id = 101"), 0);
+    assert_eq!(
+        scalar(&db, "SELECT is_trade FROM collection WHERE id = 101"),
+        0
+    );
 
-    let (s, _b) = put(db.clone(), "/api/collection/101", r#"{"notes":"playtested"}"#).await;
+    let (s, _b) = put(
+        db.clone(),
+        "/api/collection/101",
+        r#"{"notes":"playtested"}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(text(&db, "SELECT notes FROM collection WHERE id = 101"), "playtested");
+    assert_eq!(
+        text(&db, "SELECT notes FROM collection WHERE id = 101"),
+        "playtested"
+    );
 }
 
 #[tokio::test]
@@ -479,24 +608,44 @@ async fn put_allocation_conflict_409() {
          INSERT INTO decks (id, user_id, name, checked_out) VALUES (502, 2, 'Locked', 1);
          INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (502, 'c2', 2);",
     );
-    let (s, body) =
-        call_json(db.clone(), Method::PUT, "/api/collection/201", Some("tok-other"), Some(r#"{"quantity":1}"#))
-            .await;
+    let (s, body) = call_json(
+        db.clone(),
+        Method::PUT,
+        "/api/collection/201",
+        Some("tok-other"),
+        Some(r#"{"quantity":1}"#),
+    )
+    .await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert_eq!(
         body["error"],
         "Check in the deck using this card before reducing the owned quantity."
     );
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE user_id = 2 AND card_id = 'c2'"), 2);
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE user_id = 2 AND card_id = 'c2'"
+        ),
+        2
+    );
 }
 
 #[tokio::test]
 async fn put_api_key_write_403() {
     let (_d, db) = db();
-    let (s, body) =
-        call_json(db, Method::PUT, "/api/collection/101", Some("tok-api"), Some(r#"{"notes":"x"}"#)).await;
+    let (s, body) = call_json(
+        db,
+        Method::PUT,
+        "/api/collection/101",
+        Some("tok-api"),
+        Some(r#"{"notes":"x"}"#),
+    )
+    .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    assert_eq!(body["error"], "API keys are read-only. Use a login session for this request.");
+    assert_eq!(
+        body["error"],
+        "API keys are read-only. Use a login session for this request."
+    );
 }
 
 #[tokio::test]
@@ -515,14 +664,26 @@ async fn put_unauthenticated_401() {
 async fn delete_200_404_409() {
     let (_d, db) = db();
     // 404 unknown.
-    let (s, body) =
-        call_json(db.clone(), Method::DELETE, "/api/collection/999999", Some("tok-session"), None).await;
+    let (s, body) = call_json(
+        db.clone(),
+        Method::DELETE,
+        "/api/collection/999999",
+        Some("tok-session"),
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert_eq!(body["error"], "Collection entry not found");
 
     // 404 other user's entry.
-    let (s, _b) =
-        call_json(db.clone(), Method::DELETE, "/api/collection/201", Some("tok-session"), None).await;
+    let (s, _b) = call_json(
+        db.clone(),
+        Method::DELETE,
+        "/api/collection/201",
+        Some("tok-session"),
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 
     // 409 while a checked-out deck locks the card.
@@ -531,29 +692,66 @@ async fn delete_200_404_409() {
         "INSERT INTO decks (id, user_id, name, checked_out) VALUES (502, 2, 'Locked', 1);
          INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (502, 'c2', 1);",
     );
-    let (s, body) =
-        call_json(db.clone(), Method::DELETE, "/api/collection/201", Some("tok-other"), None).await;
+    let (s, body) = call_json(
+        db.clone(),
+        Method::DELETE,
+        "/api/collection/201",
+        Some("tok-other"),
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::CONFLICT);
-    assert_eq!(body["error"], "Check in the deck using this card before removing it.");
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 201"), 1);
+    assert_eq!(
+        body["error"],
+        "Check in the deck using this card before removing it."
+    );
+    assert_eq!(
+        scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 201"),
+        1
+    );
 
     // 404 without a token.
-    let (s, body) = call_json(db.clone(), Method::DELETE, "/api/collection/101", None, None).await;
+    let (s, body) = call_json(
+        db.clone(),
+        Method::DELETE,
+        "/api/collection/101",
+        None,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "Access denied. No token provided.");
 
     // 403 via API key.
-    let (s, body) =
-        call_json(db.clone(), Method::DELETE, "/api/collection/101", Some("tok-api"), None).await;
+    let (s, body) = call_json(
+        db.clone(),
+        Method::DELETE,
+        "/api/collection/101",
+        Some("tok-api"),
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    assert_eq!(body["error"], "API keys are read-only. Use a login session for this request.");
+    assert_eq!(
+        body["error"],
+        "API keys are read-only. Use a login session for this request."
+    );
 
     // 200 happy path (nothing locks Ancestral Recall).
-    let (s, body) =
-        call_json(db.clone(), Method::DELETE, "/api/collection/103", Some("tok-session"), None).await;
+    let (s, body) = call_json(
+        db.clone(),
+        Method::DELETE,
+        "/api/collection/103",
+        Some("tok-session"),
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(body, json!({ "message": "Card removed from collection" }));
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 103"), 0);
+    assert_eq!(
+        scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 103"),
+        0
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -588,11 +786,19 @@ async fn bulk_validates_entry_ids_action_and_value() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "No valid entry_ids");
 
-    let (s, body) = bulk(db.clone(), r#"{"entry_ids":[101],"action":"condition","value":"Mint"}"#).await;
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[101],"action":"condition","value":"Mint"}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "Invalid condition");
 
-    let (s, body) = bulk(db.clone(), r#"{"entry_ids":[101],"action":"printing","value":"Foil"}"#).await;
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[101],"action":"printing","value":"Foil"}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "Invalid printing");
 
@@ -604,13 +810,23 @@ async fn bulk_validates_entry_ids_action_and_value() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "total must be a non-negative number");
 
-    let (s, body) = bulk(db.clone(), r#"{"entry_ids":[101],"action":"purchase_split"}"#).await;
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[101],"action":"purchase_split"}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "total must be a non-negative number");
 
     // Unauthenticated bulk → 401 (auth runs before validation).
-    let (s, body) =
-        call_json(db.clone(), Method::POST, "/api/collection/bulk", None, Some("{}")).await;
+    let (s, body) = call_json(
+        db.clone(),
+        Method::POST,
+        "/api/collection/bulk",
+        None,
+        Some("{}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "Access denied. No token provided.");
 
@@ -624,7 +840,10 @@ async fn bulk_validates_entry_ids_action_and_value() {
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    assert_eq!(body["error"], "API keys are read-only. Use a login session for this request.");
+    assert_eq!(
+        body["error"],
+        "API keys are read-only. Use a login session for this request."
+    );
 }
 
 #[tokio::test]
@@ -638,33 +857,70 @@ async fn bulk_delete_trade_condition_printing_counts_and_messages() {
 
     let (s, body) = bulk(db.clone(), r#"{"entry_ids":[301,302],"action":"delete"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, json!({ "message": "Deleted 2 card(s)", "affected": 2 }));
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE id IN (301,302)"), 0);
+    assert_eq!(
+        body,
+        json!({ "message": "Deleted 2 card(s)", "affected": 2 })
+    );
+    assert_eq!(
+        scalar(&db, "SELECT COUNT(*) FROM collection WHERE id IN (301,302)"),
+        0
+    );
 
     let (s, body) = bulk(db.clone(), r#"{"entry_ids":[303,304],"action":"trade"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, json!({ "message": "Updated 2 card(s)", "affected": 2 }));
     assert_eq!(
-        scalar(&db, "SELECT COUNT(*) FROM collection WHERE is_trade=1 AND id IN (303,304)"),
+        body,
+        json!({ "message": "Updated 2 card(s)", "affected": 2 })
+    );
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE is_trade=1 AND id IN (303,304)"
+        ),
         2
     );
 
     let (s, body) = bulk(db.clone(), r#"{"entry_ids":[303],"action":"untrade"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, json!({ "message": "Updated 1 card(s)", "affected": 1 }));
-    assert_eq!(scalar(&db, "SELECT is_trade FROM collection WHERE id = 303"), 0);
-
-    let (s, body) = bulk(db.clone(), r#"{"entry_ids":[303],"action":"condition","value":"Damaged"}"#).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, json!({ "message": "Set condition on 1 card(s)", "affected": 1 }));
-    assert_eq!(text(&db, "SELECT condition FROM collection WHERE id = 303"), "Damaged");
-
-    let (s, body) =
-        bulk(db.clone(), r#"{"entry_ids":[303,304],"action":"printing","value":"Holofoil"}"#).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, json!({ "message": "Set printing on 2 card(s)", "affected": 2 }));
     assert_eq!(
-        scalar(&db, "SELECT COUNT(*) FROM collection WHERE printing='Holofoil' AND id IN (303,304)"),
+        body,
+        json!({ "message": "Updated 1 card(s)", "affected": 1 })
+    );
+    assert_eq!(
+        scalar(&db, "SELECT is_trade FROM collection WHERE id = 303"),
+        0
+    );
+
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[303],"action":"condition","value":"Damaged"}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "message": "Set condition on 1 card(s)", "affected": 1 })
+    );
+    assert_eq!(
+        text(&db, "SELECT condition FROM collection WHERE id = 303"),
+        "Damaged"
+    );
+
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[303,304],"action":"printing","value":"Holofoil"}"#,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "message": "Set printing on 2 card(s)", "affected": 2 })
+    );
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE printing='Holofoil' AND id IN (303,304)"
+        ),
         2
     );
 }
@@ -681,8 +937,14 @@ async fn bulk_delete_conflicts_with_checked_out_deck() {
     );
     let (s, body) = bulk(db.clone(), r#"{"entry_ids":[101],"action":"delete"}"#).await;
     assert_eq!(s, StatusCode::CONFLICT);
-    assert_eq!(body["error"], "Check in the deck using the selected card before removing it.");
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 101"), 1);
+    assert_eq!(
+        body["error"],
+        "Check in the deck using the selected card before removing it."
+    );
+    assert_eq!(
+        scalar(&db, "SELECT COUNT(*) FROM collection WHERE id = 101"),
+        1
+    );
 }
 
 #[tokio::test]
@@ -701,10 +963,22 @@ async fn bulk_purchase_split_weighted_and_equal() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, json!({ "message": "Split $50.00 across 3 card(s) (by value)", "affected": 3 }));
-    assert_eq!(real(&db, "SELECT purchase_price FROM collection WHERE id = 311"), Some(45.0));
-    assert_eq!(real(&db, "SELECT purchase_price FROM collection WHERE id = 312"), Some(4.0));
-    assert_eq!(real(&db, "SELECT purchase_price FROM collection WHERE id = 313"), Some(1.0));
+    assert_eq!(
+        body,
+        json!({ "message": "Split $50.00 across 3 card(s) (by value)", "affected": 3 })
+    );
+    assert_eq!(
+        real(&db, "SELECT purchase_price FROM collection WHERE id = 311"),
+        Some(45.0)
+    );
+    assert_eq!(
+        real(&db, "SELECT purchase_price FROM collection WHERE id = 312"),
+        Some(4.0)
+    );
+    assert_eq!(
+        real(&db, "SELECT purchase_price FROM collection WHERE id = 313"),
+        Some(1.0)
+    );
 
     // Equal $10/3 → 3.33 / 3.33 / 3.34 (drift on the last card).
     let (s, body) = bulk(
@@ -713,30 +987,57 @@ async fn bulk_purchase_split_weighted_and_equal() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, json!({ "message": "Split $10.00 across 3 card(s) (evenly)", "affected": 3 }));
-    assert_eq!(real(&db, "SELECT purchase_price FROM collection WHERE id = 311"), Some(3.33));
-    assert_eq!(real(&db, "SELECT purchase_price FROM collection WHERE id = 312"), Some(3.33));
-    assert_eq!(real(&db, "SELECT purchase_price FROM collection WHERE id = 313"), Some(3.34));
+    assert_eq!(
+        body,
+        json!({ "message": "Split $10.00 across 3 card(s) (evenly)", "affected": 3 })
+    );
+    assert_eq!(
+        real(&db, "SELECT purchase_price FROM collection WHERE id = 311"),
+        Some(3.33)
+    );
+    assert_eq!(
+        real(&db, "SELECT purchase_price FROM collection WHERE id = 312"),
+        Some(3.33)
+    );
+    assert_eq!(
+        real(&db, "SELECT purchase_price FROM collection WHERE id = 313"),
+        Some(3.34)
+    );
 
     // Weighted with zero market data falls back to equal and says 'evenly'.
-    exec(&db, "UPDATE card_cache SET price_trend = 0 WHERE id IN ('c1','c2','c3');");
+    exec(
+        &db,
+        "UPDATE card_cache SET price_trend = 0 WHERE id IN ('c1','c2','c3');",
+    );
     let (s, body) = bulk(
         db.clone(),
         r#"{"entry_ids":[311,312,313],"action":"purchase_split","value":{"total":"9"}}"#,
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, json!({ "message": "Split $9.00 across 3 card(s) (evenly)", "affected": 3 }));
-    assert_eq!(real(&db, "SELECT purchase_price FROM collection WHERE id = 311"), Some(3.0));
-    assert_eq!(real(&db, "SELECT purchase_price FROM collection WHERE id = 313"), Some(3.0));
+    assert_eq!(
+        body,
+        json!({ "message": "Split $9.00 across 3 card(s) (evenly)", "affected": 3 })
+    );
+    assert_eq!(
+        real(&db, "SELECT purchase_price FROM collection WHERE id = 311"),
+        Some(3.0)
+    );
+    assert_eq!(
+        real(&db, "SELECT purchase_price FROM collection WHERE id = 313"),
+        Some(3.0)
+    );
 }
 
 #[tokio::test]
 async fn bulk_purchase_split_rejects_others_entries() {
     let (_d, db) = db();
     // Entry 201 belongs to user 2 — user 1 selecting only it finds no rows.
-    let (s, body) =
-        bulk(db, r#"{"entry_ids":[201],"action":"purchase_split","value":{"total":5}}"#).await;
+    let (s, body) = bulk(
+        db,
+        r#"{"entry_ids":[201],"action":"purchase_split","value":{"total":5}}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "No valid entries");
 }
@@ -744,11 +1045,21 @@ async fn bulk_purchase_split_rejects_others_entries() {
 #[tokio::test]
 async fn bulk_add_to_deck_success() {
     let (_d, db) = db();
-    let (s, body) = bulk(db.clone(), r#"{"entry_ids":[101],"action":"add_to_deck","value":501}"#).await;
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[101],"action":"add_to_deck","value":501}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(body, json!({ "message": "Added 4 card(s) to deck", "affected": 4, "rejected": 0 }));
     assert_eq!(
-        scalar(&db, "SELECT quantity FROM deck_cards WHERE deck_id = 501 AND card_id = 'c1'"),
+        body,
+        json!({ "message": "Added 4 card(s) to deck", "affected": 4, "rejected": 0 })
+    );
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT quantity FROM deck_cards WHERE deck_id = 501 AND card_id = 'c1'"
+        ),
         4
     );
 }
@@ -757,15 +1068,25 @@ async fn bulk_add_to_deck_success() {
 async fn bulk_add_to_deck_only_own_rejection() {
     let (_d, db) = db();
     // Deck already carries 2 Counterspell; the user owns only 1 → newQty 3 > owned 1.
-    exec(&db, "INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (501, 'c2', 2);");
-    let (s, body) = bulk(db.clone(), r#"{"entry_ids":[102],"action":"add_to_deck","value":501}"#).await;
+    exec(
+        &db,
+        "INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (501, 'c2', 2);",
+    );
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[102],"action":"add_to_deck","value":501}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(
         body,
         json!({ "message": "You only own 1 copy of Counterspell.", "affected": 0, "rejected": 1 })
     );
     assert_eq!(
-        scalar(&db, "SELECT quantity FROM deck_cards WHERE deck_id = 501 AND card_id = 'c2'"),
+        scalar(
+            &db,
+            "SELECT quantity FROM deck_cards WHERE deck_id = 501 AND card_id = 'c2'"
+        ),
         2
     );
 }
@@ -774,16 +1095,29 @@ async fn bulk_add_to_deck_only_own_rejection() {
 async fn bulk_add_to_deck_over_four_rejection() {
     let (_d, db) = db();
     // Own 10 Bolts (4 + fresh 6), deck already has 4 → newQty 10 > 4.
-    exec(&db, "INSERT INTO collection (id, card_id, user_id, quantity) VALUES (115, 'c1', 1, 6);");
-    exec(&db, "INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (501, 'c1', 4);");
-    let (s, body) = bulk(db.clone(), r#"{"entry_ids":[115],"action":"add_to_deck","value":501}"#).await;
+    exec(
+        &db,
+        "INSERT INTO collection (id, card_id, user_id, quantity) VALUES (115, 'c1', 1, 6);",
+    );
+    exec(
+        &db,
+        "INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (501, 'c1', 4);",
+    );
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[115],"action":"add_to_deck","value":501}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(
         body,
         json!({ "message": "Cannot have more than 4 copies of Lightning Bolt.", "affected": 0, "rejected": 1 })
     );
     assert_eq!(
-        scalar(&db, "SELECT quantity FROM deck_cards WHERE deck_id = 501 AND card_id = 'c1'"),
+        scalar(
+            &db,
+            "SELECT quantity FROM deck_cards WHERE deck_id = 501 AND card_id = 'c1'"
+        ),
         4
     );
 }
@@ -798,12 +1132,19 @@ async fn bulk_add_to_deck_basic_land_bypasses_four_limit() {
         "INSERT INTO collection (id, card_id, user_id, quantity) VALUES (116, 'c4', 1, 8);
          INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (501, 'c4', 1);",
     );
-    let (s, body) = bulk(db.clone(), r#"{"entry_ids":[116],"action":"add_to_deck","value":501}"#).await;
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[116],"action":"add_to_deck","value":501}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(body["message"], "Added 8 card(s) to deck");
     assert_eq!(body["rejected"], 0);
     assert_eq!(
-        scalar(&db, "SELECT quantity FROM deck_cards WHERE deck_id = 501 AND card_id = 'c4'"),
+        scalar(
+            &db,
+            "SELECT quantity FROM deck_cards WHERE deck_id = 501 AND card_id = 'c4'"
+        ),
         9
     );
 }
@@ -811,25 +1152,46 @@ async fn bulk_add_to_deck_basic_land_bypasses_four_limit() {
 #[tokio::test]
 async fn bulk_add_to_deck_invalid_deck_and_checked_out() {
     let (_d, db) = db();
-    let (s, body) = bulk(db.clone(), r#"{"entry_ids":[101],"action":"add_to_deck","value":0}"#).await;
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[101],"action":"add_to_deck","value":0}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(body["error"], "Invalid deck_id");
 
-    let (s, body) =
-        bulk(db.clone(), r#"{"entry_ids":[101],"action":"add_to_deck","value":99999}"#).await;
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[101],"action":"add_to_deck","value":99999}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert_eq!(body["error"], "Deck not found");
 
     // Another user's deck reads as not found.
-    exec(&db, "INSERT INTO decks (id, user_id, name) VALUES (504, 2, 'Theirs');");
-    let (s, body) = bulk(db.clone(), r#"{"entry_ids":[101],"action":"add_to_deck","value":504}"#).await;
+    exec(
+        &db,
+        "INSERT INTO decks (id, user_id, name) VALUES (504, 2, 'Theirs');",
+    );
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[101],"action":"add_to_deck","value":504}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert_eq!(body["error"], "Deck not found");
 
     exec(&db, "UPDATE decks SET checked_out = 1 WHERE id = 501;");
-    let (s, body) = bulk(db, r#"{"entry_ids":[101],"action":"add_to_deck","value":501}"#).await;
+    let (s, body) = bulk(
+        db,
+        r#"{"entry_ids":[101],"action":"add_to_deck","value":501}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::CONFLICT);
-    assert_eq!(body["error"], "Check this deck in before changing its cards.");
+    assert_eq!(
+        body["error"],
+        "Check this deck in before changing its cards."
+    );
 }
 
 #[tokio::test]
@@ -843,18 +1205,28 @@ async fn bulk_add_to_deck_merges_alt_printings() {
         "INSERT INTO collection (id, card_id, user_id, quantity) VALUES (118, 'c1b', 1, 1);
          INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (501, 'c1', 1), (501, 'c1b', 1);",
     );
-    let (s, body) = bulk(db.clone(), r#"{"entry_ids":[118],"action":"add_to_deck","value":501}"#).await;
+    let (s, body) = bulk(
+        db.clone(),
+        r#"{"entry_ids":[118],"action":"add_to_deck","value":501}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     // Node keys newQty on SUM(deck quantity across all printings of the
     // logical card) (collection.js:903-912): 1 + 1 + 1 new = 3 on the keeper.
     assert_eq!(body["affected"], 1);
     assert_eq!(body["message"], "Added 1 card(s) to deck");
     assert_eq!(
-        scalar(&db, "SELECT quantity FROM deck_cards WHERE deck_id = 501 AND card_id = 'c1b'"),
+        scalar(
+            &db,
+            "SELECT quantity FROM deck_cards WHERE deck_id = 501 AND card_id = 'c1b'"
+        ),
         3
     );
     assert_eq!(
-        scalar(&db, "SELECT COUNT(*) FROM deck_cards WHERE deck_id = 501 AND card_id = 'c1'"),
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM deck_cards WHERE deck_id = 501 AND card_id = 'c1'"
+        ),
         0
     );
 }
@@ -865,11 +1237,7 @@ async fn bulk_add_to_deck_merges_alt_printings() {
 // / bulkAddToCollection and utils/{priceHelpers,cardApi,languages}.js.
 // ---------------------------------------------------------------------------
 
-async fn call_add(
-    db: PathBuf,
-    token: Option<&str>,
-    body: &str,
-) -> (StatusCode, Value) {
+async fn call_add(db: PathBuf, token: Option<&str>, body: &str) -> (StatusCode, Value) {
     let (s, h, b) = send(RouteCall {
         db_path: db,
         routes: &["collection_writes", "collection_adds"],
@@ -926,13 +1294,22 @@ async fn add_api_key_write_403() {
     let (_d, db) = db();
     let (s, body) = call_add(db, Some("tok-api"), r#"{"card_id":"c1"}"#).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    assert_eq!(body["error"], "API keys are read-only. Use a login session for this request.");
+    assert_eq!(
+        body["error"],
+        "API keys are read-only. Use a login session for this request."
+    );
 }
 
 #[tokio::test]
 async fn add_missing_card_id_400() {
     let (_d, db) = db();
-    for body in ["{}", r#"{"card_id":""}"#, r#"{"card_id":null}"#, r#"{"card_id":0}"#, r#"{"card_id":false}"#] {
+    for body in [
+        "{}",
+        r#"{"card_id":""}"#,
+        r#"{"card_id":null}"#,
+        r#"{"card_id":0}"#,
+        r#"{"card_id":false}"#,
+    ] {
         let (s, json) = add(db.clone(), body).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(json["error"], "card_id is required", "{body}");
@@ -961,9 +1338,15 @@ async fn add_single_success_defaults_price_and_revisions() {
     // The fixture's stub tables own collection_snapshot/deck_list_revision;
     // the live-schema revision ROWS (which the prod triggers UPDATE) are
     // seeded here, as tests/collection.rs seeds its own.
-    exec(&db, "INSERT OR IGNORE INTO collection_read_revision (id, revision) VALUES (1, 0);
-               INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0);");
-    let rev = scalar(&db, "SELECT revision FROM collection_read_revision WHERE id = 1");
+    exec(
+        &db,
+        "INSERT OR IGNORE INTO collection_read_revision (id, revision) VALUES (1, 0);
+               INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0);",
+    );
+    let rev = scalar(
+        &db,
+        "SELECT revision FROM collection_read_revision WHERE id = 1",
+    );
     let aux = scalar(&db, "SELECT revision FROM stats_aux_revision WHERE id = 1");
     let (s, json) = add(db.clone(), r#"{"card_id":"c1"}"#).await;
     assert_eq!(s, StatusCode::OK);
@@ -972,20 +1355,68 @@ async fn add_single_success_defaults_price_and_revisions() {
     assert_eq!(json["ids"], json!([id]));
     // Key order message,id,ids (deepDiff compares key order in parity too).
     assert_eq!(
-        json.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+        json.as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
         ["message", "id", "ids"]
     );
     assert_eq!(scalar(&db, &format!("SELECT COUNT(*) FROM collection WHERE id = {id} AND user_id = 1 AND card_id = 'c1' AND quantity = 1")), 1);
-    assert_eq!(text(&db, &format!("SELECT condition FROM collection WHERE id = {id}")), "Near Mint");
-    assert_eq!(text(&db, &format!("SELECT printing FROM collection WHERE id = {id}")), "Normal");
-    assert_eq!(text(&db, &format!("SELECT language FROM collection WHERE id = {id}")), "English");
-    assert_eq!(real(&db, &format!("SELECT purchase_price FROM collection WHERE id = {id}")), Some(0.0));
-    assert_eq!(scalar(&db, &format!("SELECT is_trade FROM collection WHERE id = {id}")), 0);
+    assert_eq!(
+        text(
+            &db,
+            &format!("SELECT condition FROM collection WHERE id = {id}")
+        ),
+        "Near Mint"
+    );
+    assert_eq!(
+        text(
+            &db,
+            &format!("SELECT printing FROM collection WHERE id = {id}")
+        ),
+        "Normal"
+    );
+    assert_eq!(
+        text(
+            &db,
+            &format!("SELECT language FROM collection WHERE id = {id}")
+        ),
+        "English"
+    );
+    assert_eq!(
+        real(
+            &db,
+            &format!("SELECT purchase_price FROM collection WHERE id = {id}")
+        ),
+        Some(0.0)
+    );
+    assert_eq!(
+        scalar(
+            &db,
+            &format!("SELECT is_trade FROM collection WHERE id = {id}")
+        ),
+        0
+    );
     // recordPrice moved on the fresh card (c1 price_trend 45.0).
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM price_history WHERE card_id = 'c1'"), 1);
-    assert_eq!(real(&db, "SELECT price FROM price_history WHERE card_id = 'c1'"), Some(45.0));
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM price_history WHERE card_id = 'c1'"
+        ),
+        1
+    );
+    assert_eq!(
+        real(&db, "SELECT price FROM price_history WHERE card_id = 'c1'"),
+        Some(45.0)
+    );
     // BEGIN IMMEDIATE commit fired the prod revision triggers.
-    assert!(scalar(&db, "SELECT revision FROM collection_read_revision WHERE id = 1") > rev);
+    assert!(
+        scalar(
+            &db,
+            "SELECT revision FROM collection_read_revision WHERE id = 1"
+        ) > rev
+    );
     assert!(scalar(&db, "SELECT revision FROM stats_aux_revision WHERE id = 1") > aux);
 }
 
@@ -997,24 +1428,57 @@ async fn add_price_history_dedupes_on_no_movement() {
     let (s, _) = add(db.clone(), r#"{"card_id":"c1"}"#).await;
     assert_eq!(s, StatusCode::OK);
     // Same price again → the movement guard keeps ONE row (priceHelpers.js).
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM price_history WHERE card_id = 'c1'"), 1);
-    exec(&db, "UPDATE card_cache SET price_trend = 50 WHERE id = 'c1';");
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM price_history WHERE card_id = 'c1'"
+        ),
+        1
+    );
+    exec(
+        &db,
+        "UPDATE card_cache SET price_trend = 50 WHERE id = 'c1';",
+    );
     let (s, _) = add(db.clone(), r#"{"card_id":"c1"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM price_history WHERE card_id = 'c1'"), 2);
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM price_history WHERE card_id = 'c1'"
+        ),
+        2
+    );
 }
 
 #[tokio::test]
 async fn add_zero_or_null_price_records_nothing() {
     let (_d, db) = db();
-    exec(&db, "UPDATE card_cache SET price_trend = 0 WHERE id = 'c4';");
+    exec(
+        &db,
+        "UPDATE card_cache SET price_trend = 0 WHERE id = 'c4';",
+    );
     let (s, _) = add(db.clone(), r#"{"card_id":"c4"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM price_history WHERE card_id = 'c4'"), 0);
-    exec(&db, "UPDATE card_cache SET price_trend = NULL WHERE id = 'c4';");
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM price_history WHERE card_id = 'c4'"
+        ),
+        0
+    );
+    exec(
+        &db,
+        "UPDATE card_cache SET price_trend = NULL WHERE id = 'c4';",
+    );
     let (s, _) = add(db.clone(), r#"{"card_id":"c4"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM price_history WHERE card_id = 'c4'"), 0);
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM price_history WHERE card_id = 'c4'"
+        ),
+        0
+    );
 }
 
 #[tokio::test]
@@ -1026,8 +1490,14 @@ async fn add_quantity_rows_vs_stack() {
     let ids = json["ids"].as_array().unwrap();
     assert_eq!(ids.len(), 3);
     assert_eq!(json["id"], ids[2]);
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE card_id = 'c4' AND user_id = 1 AND quantity = 1"), 4); // 1 seeded + 3
-    // String quantity parses like parseInt.
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE card_id = 'c4' AND user_id = 1 AND quantity = 1"
+        ),
+        4
+    ); // 1 seeded + 3
+       // String quantity parses like parseInt.
     let (s, json) = add(db.clone(), r#"{"card_id":"c4","quantity":"2"}"#).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json["ids"].as_array().unwrap().len(), 2);
@@ -1038,11 +1508,21 @@ async fn add_quantity_rows_vs_stack() {
         assert_eq!(json["ids"].as_array().unwrap().len(), 1, "{q}");
     }
     // Stack: one row with quantity=count.
-    let (s, json) = add(db.clone(), r#"{"card_id":"c4","quantity":4,"stackable":true}"#).await;
+    let (s, json) = add(
+        db.clone(),
+        r#"{"card_id":"c4","quantity":4,"stackable":true}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     let id = json["id"].as_i64().unwrap();
     assert_eq!(json["ids"].as_array().unwrap().len(), 1);
-    assert_eq!(scalar(&db, &format!("SELECT quantity FROM collection WHERE id = {id}")), 4);
+    assert_eq!(
+        scalar(
+            &db,
+            &format!("SELECT quantity FROM collection WHERE id = {id}")
+        ),
+        4
+    );
 }
 
 #[tokio::test]
@@ -1052,17 +1532,53 @@ async fn add_body_value_coercions() {
     // REAL affinity converts them (same as Node's raw binding).
     let (s, json) = add(db.clone(), r#"{"card_id":"c1","purchase_price":""}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(real(&db, &format!("SELECT purchase_price FROM collection WHERE id = {}", json["id"].as_i64().unwrap())), Some(0.0));
+    assert_eq!(
+        real(
+            &db,
+            &format!(
+                "SELECT purchase_price FROM collection WHERE id = {}",
+                json["id"].as_i64().unwrap()
+            )
+        ),
+        Some(0.0)
+    );
     let (s, json) = add(db.clone(), r#"{"card_id":"c1","purchase_price":"12.5"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(real(&db, &format!("SELECT purchase_price FROM collection WHERE id = {}", json["id"].as_i64().unwrap())), Some(12.5));
+    assert_eq!(
+        real(
+            &db,
+            &format!(
+                "SELECT purchase_price FROM collection WHERE id = {}",
+                json["id"].as_i64().unwrap()
+            )
+        ),
+        Some(12.5)
+    );
     // is_trade ? 1 : 0 — ANY truthy value, including the string "no".
     let (s, json) = add(db.clone(), r#"{"card_id":"c1","is_trade":"no"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(scalar(&db, &format!("SELECT is_trade FROM collection WHERE id = {}", json["id"].as_i64().unwrap())), 1);
+    assert_eq!(
+        scalar(
+            &db,
+            &format!(
+                "SELECT is_trade FROM collection WHERE id = {}",
+                json["id"].as_i64().unwrap()
+            )
+        ),
+        1
+    );
     let (s, json) = add(db.clone(), r#"{"card_id":"c1","is_trade":0}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(scalar(&db, &format!("SELECT is_trade FROM collection WHERE id = {}", json["id"].as_i64().unwrap())), 0);
+    assert_eq!(
+        scalar(
+            &db,
+            &format!(
+                "SELECT is_trade FROM collection WHERE id = {}",
+                json["id"].as_i64().unwrap()
+            )
+        ),
+        0
+    );
 }
 
 #[tokio::test]
@@ -1075,11 +1591,35 @@ async fn add_localized_printing_wins() {
     let id = json["id"].as_i64().unwrap();
     // cardId follows the localized row; the column keeps the RAW language
     // value from the body (Node binds `language`, not the display name).
-    assert_eq!(text(&db, &format!("SELECT card_id FROM collection WHERE id = {id}")), "c2ja");
-    assert_eq!(text(&db, &format!("SELECT language FROM collection WHERE id = {id}")), "ja");
+    assert_eq!(
+        text(
+            &db,
+            &format!("SELECT card_id FROM collection WHERE id = {id}")
+        ),
+        "c2ja"
+    );
+    assert_eq!(
+        text(
+            &db,
+            &format!("SELECT language FROM collection WHERE id = {id}")
+        ),
+        "ja"
+    );
     // recordPrice ran against the LOCALIZED card.
-    assert_eq!(real(&db, "SELECT price FROM price_history WHERE card_id = 'c2ja'"), Some(4.4));
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM price_history WHERE card_id = 'c2'"), 0);
+    assert_eq!(
+        real(
+            &db,
+            "SELECT price FROM price_history WHERE card_id = 'c2ja'"
+        ),
+        Some(4.4)
+    );
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM price_history WHERE card_id = 'c2'"
+        ),
+        0
+    );
 }
 
 #[tokio::test]
@@ -1098,7 +1638,13 @@ async fn add_localized_cache_miss_forwards() {
     })
     .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE user_id = 1 AND language = 'Japanese'"), 0);
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE user_id = 1 AND language = 'Japanese'"
+        ),
+        0
+    );
 }
 
 #[tokio::test]
@@ -1123,16 +1669,35 @@ async fn add_english_equivalent_languages_stay_native() {
     // 'en'/'English'/unknown all resolve to English → printingInLanguage
     // early-outs (code === 'en' / same name), no cache probe, no forward.
     for lang in ["en", "English", "xx", "42"] {
-        let (s, json) = add(db.clone(), &format!(r#"{{"card_id":"c2","language":"{lang}"}}"#)).await;
+        let (s, json) = add(
+            db.clone(),
+            &format!(r#"{{"card_id":"c2","language":"{lang}"}}"#),
+        )
+        .await;
         assert_eq!(s, StatusCode::OK, "{lang}");
-        assert_eq!(text(&db, &format!("SELECT language FROM collection WHERE id = {}", json["id"].as_i64().unwrap())), lang);
+        assert_eq!(
+            text(
+                &db,
+                &format!(
+                    "SELECT language FROM collection WHERE id = {}",
+                    json["id"].as_i64().unwrap()
+                )
+            ),
+            lang
+        );
     }
     // null language: destructuring keeps null (NOT the default) → resolve
     // falls to English; the column stores NULL like Node binds it.
     let (s, json) = add(db.clone(), r#"{"card_id":"c2","language":null}"#).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(
-        text(&db, &format!("SELECT COALESCE(language, '<NULL>') FROM collection WHERE id = {}", json["id"].as_i64().unwrap())),
+        text(
+            &db,
+            &format!(
+                "SELECT COALESCE(language, '<NULL>') FROM collection WHERE id = {}",
+                json["id"].as_i64().unwrap()
+            )
+        ),
         "<NULL>"
     );
 }
@@ -1171,13 +1736,23 @@ async fn add_get_still_native_and_proxied_alone() {
 #[tokio::test]
 async fn bulk_add_validation_400s() {
     let (_d, db) = db();
-    for body in ["{}", r#"{"card_ids":[]}"#, r#"{"card_ids":"x"}"#, r#"{"card_ids":null}"#, r#"{"card_ids":{}}"#] {
+    for body in [
+        "{}",
+        r#"{"card_ids":[]}"#,
+        r#"{"card_ids":"x"}"#,
+        r#"{"card_ids":null}"#,
+        r#"{"card_ids":{}}"#,
+    ] {
         let (s, json) = bulk_add(db.clone(), body).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(json["error"], "card_ids is required", "{body}");
     }
     let many: Vec<String> = (0..251).map(|_| "\"c2\"".to_string()).collect();
-    let (s, json) = bulk_add(db.clone(), &format!(r#"{{"card_ids":[{}]}}"#, many.join(","))).await;
+    let (s, json) = bulk_add(
+        db.clone(),
+        &format!(r#"{{"card_ids":[{}]}}"#, many.join(",")),
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(json["error"], "Cannot add more than 250 cards at once.");
 }
@@ -1185,18 +1760,31 @@ async fn bulk_add_validation_400s() {
 #[tokio::test]
 async fn bulk_add_success_message_and_rows() {
     let (_d, db) = db();
-    let (s, json) = bulk_add(db.clone(), r#"{"card_ids":["c1","c2"],"condition":"Lightly Played"}"#).await;
+    let (s, json) = bulk_add(
+        db.clone(),
+        r#"{"card_ids":["c1","c2"],"condition":"Lightly Played"}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json["message"], "Added 2 cards to collection.");
     assert_eq!(json["added"], 2);
     assert_eq!(json["failed"].as_array().unwrap().len(), 0);
     assert_eq!(
-        json.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+        json.as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
         ["message", "added", "entries", "failed"]
     );
     let entries = json["entries"].as_array().unwrap();
     assert_eq!(
-        entries[0].as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+        entries[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
         ["card_id", "id", "ids", "index"]
     );
     assert_eq!(entries[0]["card_id"], "c1");
@@ -1204,7 +1792,10 @@ async fn bulk_add_success_message_and_rows() {
     assert_eq!(entries[1]["card_id"], "c2");
     assert_eq!(entries[1]["index"], 1);
     assert_eq!(
-        scalar(&db, "SELECT COUNT(*) FROM collection WHERE user_id = 1 AND condition = 'Lightly Played'"),
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE user_id = 1 AND condition = 'Lightly Played'"
+        ),
         2
     );
 }
@@ -1218,7 +1809,10 @@ async fn bulk_add_quantity_message_and_multipliers() {
     assert_eq!(json["message"], "Added 1 card (x3 each) to collection.");
     assert_eq!(json["entries"][0]["ids"].as_array().unwrap().len(), 3);
     assert_eq!(
-        scalar(&db, "SELECT COUNT(*) FROM collection WHERE card_id = 'c2' AND user_id = 1 AND quantity = 1"),
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE card_id = 'c2' AND user_id = 1 AND quantity = 1"
+        ),
         1 + 3 // seeded row + three copies
     );
     // Unparseable shared quantity → qty 1, no suffix.
@@ -1270,7 +1864,15 @@ async fn bulk_add_mixed_report_shape() {
     assert_eq!(json["added"], 2);
     let failed = json["failed"].as_array().unwrap();
     assert_eq!(failed.len(), 1);
-    assert_eq!(failed[0].as_object().unwrap().keys().cloned().collect::<Vec<_>>(), ["error", "index"]);
+    assert_eq!(
+        failed[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
+        ["error", "index"]
+    );
     assert_eq!(failed[0]["error"], "card_id is required");
     assert_eq!(failed[0]["index"], 1);
     assert_eq!(json["entries"][1]["index"], 2);
@@ -1279,7 +1881,12 @@ async fn bulk_add_mixed_report_shape() {
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     let failed = json["failed"].as_array().unwrap();
     assert_eq!(
-        failed[0].as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+        failed[0]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
         ["card_id", "error", "index"]
     );
     assert!(failed[0]["card_id"].is_null());
@@ -1295,7 +1902,11 @@ async fn bulk_add_all_failed_is_500() {
     assert_eq!(json["message"], "Added 0 of 2 cards; 2 failed.");
     assert_eq!(json["added"], 0);
     // A bad printing fails just that entry; the rest still land (200).
-    let (s, json) = bulk_add(db.clone(), r#"{"card_ids":["c2",{"card_id":"c1","printing":"Foil"}]}"#).await;
+    let (s, json) = bulk_add(
+        db.clone(),
+        r#"{"card_ids":["c2",{"card_id":"c1","printing":"Foil"}]}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json["message"], "Added 1 of 2 cards; 1 failed.");
     assert_eq!(json["failed"][0]["error"], "Invalid printing: Foil");
@@ -1319,7 +1930,13 @@ async fn bulk_add_forward_on_any_cache_miss() {
     .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     // c2 got no extra copies (pass 1 wrote nothing): seeded 1 row for user 1.
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE card_id = 'c2' AND user_id = 1"), 1);
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE card_id = 'c2' AND user_id = 1"
+        ),
+        1
+    );
 }
 
 #[tokio::test]
@@ -1349,7 +1966,13 @@ async fn bulk_add_ownership_and_auth_gates() {
     let body: Value = serde_json::from_slice(&b).unwrap();
     assert_eq!(s, StatusCode::OK);
     assert_eq!(body["entries"][0]["card_id"], "c2");
-    assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE card_id = 'c2' AND user_id = 2"), 2);
+    assert_eq!(
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE card_id = 'c2' AND user_id = 2"
+        ),
+        2
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1398,7 +2021,11 @@ async fn add_huge_quantity_nonstack_streams_copies() {
 async fn bulk_add_huge_quantity_fails_entries_not_process() {
     let (_d, db) = db();
     install_row_cap(&db, 6); // exactly 1 new row per attempt
-    let (s, body) = bulk_add(db.clone(), r#"{"card_ids":["c2","c3"],"quantity":"4000000000"}"#).await;
+    let (s, body) = bulk_add(
+        db.clone(),
+        r#"{"card_ids":["c2","c3"],"quantity":"4000000000"}"#,
+    )
+    .await;
     // Each entry's copy loop dies on the trip-wire → per-entry generic
     // failure (collection.js bulkAddToCollection), process unharmed.
     // Node's route (collection.js:673) answers 500 when everything failed
@@ -1420,10 +2047,20 @@ async fn add_huge_quantity_stack_single_row_control() {
     let (_d, db) = db();
     // stackable → ONE row with quantity=count (collection.js:555-567); no
     // per-copy iteration at all, so the eager Vec never formed here either.
-    let (s, body) = add(db.clone(), r#"{"card_id":"c4","quantity":"4000000000","stackable":true}"#).await;
+    let (s, body) = add(
+        db.clone(),
+        r#"{"card_id":"c4","quantity":"4000000000","stackable":true}"#,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     let id = body["id"].as_i64().unwrap();
-    assert_eq!(scalar(&db, &format!("SELECT quantity FROM collection WHERE id = {id}")), 4_000_000_000);
+    assert_eq!(
+        scalar(
+            &db,
+            &format!("SELECT quantity FROM collection WHERE id = {id}")
+        ),
+        4_000_000_000
+    );
     assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection"), 6);
 }
 
@@ -1436,7 +2073,10 @@ async fn add_quantity_two_two_rows_control() {
     assert_eq!(ids.len(), 2);
     assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection"), 7);
     assert_eq!(
-        scalar(&db, "SELECT COUNT(*) FROM collection WHERE quantity = 1 AND card_id = 'c4'"),
+        scalar(
+            &db,
+            "SELECT COUNT(*) FROM collection WHERE quantity = 1 AND card_id = 'c4'"
+        ),
         3 // 1 seeded + the two streamed copies
     );
 }

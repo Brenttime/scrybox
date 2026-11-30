@@ -84,7 +84,15 @@ fn unregex(s: &[char], i: usize) -> String {
 pub fn split_atom(text: &str) -> Result<Atom, SyntaxError> {
     let s: Vec<char> = text.chars().collect();
     let mut i = 0;
-    let mut a = Atom { neg: false, exact: false, key: None, cmp: String::new(), value: String::new(), quoted: false, regex: false };
+    let mut a = Atom {
+        neg: false,
+        exact: false,
+        key: None,
+        cmp: String::new(),
+        value: String::new(),
+        quoted: false,
+        regex: false,
+    };
     if s.first() == Some(&'-') {
         a.neg = true;
         i = 1;
@@ -96,7 +104,11 @@ pub fn split_atom(text: &str) -> Result<Atom, SyntaxError> {
         i += 1;
         a.exact = true;
         a.quoted = s.get(i) == Some(&'"');
-        a.value = if a.quoted { unquote(&s, i) } else { s[i..].iter().collect() };
+        a.value = if a.quoted {
+            unquote(&s, i)
+        } else {
+            s[i..].iter().collect()
+        };
         if a.value.is_empty() {
             return Err(SyntaxError("\"!\" needs a card name".into()));
         }
@@ -120,7 +132,9 @@ pub fn split_atom(text: &str) -> Result<Atom, SyntaxError> {
             _ => a.value = s[end..].iter().collect(),
         }
         if a.value.is_empty() && !a.quoted {
-            return Err(SyntaxError(format!("Operator \"{key}{cmp}\" needs a value")));
+            return Err(SyntaxError(format!(
+                "Operator \"{key}{cmp}\" needs a value"
+            )));
         }
         a.key = Some(key);
         a.cmp = cmp;

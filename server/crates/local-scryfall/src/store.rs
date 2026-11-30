@@ -19,7 +19,10 @@ pub struct StrArena {
 
 impl StrArena {
     pub fn with_capacity(n: usize, bytes: usize) -> Self {
-        Self { buf: String::with_capacity(bytes), ends: Vec::with_capacity(n) }
+        Self {
+            buf: String::with_capacity(bytes),
+            ends: Vec::with_capacity(n),
+        }
     }
     #[inline]
     pub fn len(&self) -> usize {
@@ -32,7 +35,10 @@ impl StrArena {
     /// Append `s`; returns its id.
     pub fn push(&mut self, s: &str) -> u32 {
         self.buf.push_str(s);
-        assert!(u32::try_from(self.buf.len()).is_ok(), "string arena > 4 GiB");
+        assert!(
+            u32::try_from(self.buf.len()).is_ok(),
+            "string arena > 4 GiB"
+        );
         self.ends.push(self.buf.len() as u32);
         (self.ends.len() - 1) as u32
     }
@@ -177,21 +183,31 @@ impl JsonReader<'_> {
             out.push_str(&store.pending[i - store.ends.len()]);
             return;
         }
-        let start = if i == 0 { 0 } else { store.ends[i - 1] as usize };
+        let start = if i == 0 {
+            0
+        } else {
+            store.ends[i - 1] as usize
+        };
         let frame = &store.blob[start..store.ends[i] as usize];
         let plain_len = store.raw_len[i] as usize;
         if self.decompressor.is_none() {
             // INFALLIBLE: frames in `blob` only exist after training sets ddict; the dictionary was built in-process so dctx creation cannot fail on its content.
             let dict = store.ddict.as_ref().expect("json store not trained");
-            self.decompressor = Some(zstd::bulk::Decompressor::with_prepared_dictionary(dict).expect("zstd dctx"));
+            self.decompressor =
+                Some(zstd::bulk::Decompressor::with_prepared_dictionary(dict).expect("zstd dctx"));
         }
         // INFALLIBLE: initialised just above when None.
-        let decompressor = self.decompressor.as_mut().expect("decompressor initialised");
+        let decompressor = self
+            .decompressor
+            .as_mut()
+            .expect("decompressor initialised");
         let mut bytes = std::mem::take(out).into_bytes();
         let at = bytes.len();
         bytes.resize(at + plain_len, 0);
         // INFALLIBLE: frame was produced by this store's compressor with the same dictionary; output buffer is sized to raw_len.
-        let got = decompressor.decompress_to_buffer(frame, &mut bytes[at..]).expect("zstd decompress");
+        let got = decompressor
+            .decompress_to_buffer(frame, &mut bytes[at..])
+            .expect("zstd decompress");
         assert_eq!(got, plain_len, "json store length mismatch");
         // SAFETY: `bytes[..at]` came from a String and `bytes[at..]` is the exact
         // byte image of a pushed &str (zstd is lossless).
@@ -218,7 +234,11 @@ impl JsonStore {
     /// Append one document (build phase). Compression happens in batches.
     pub fn push(&mut self, doc: String) {
         self.pending.push(doc);
-        let threshold = if self.ddict.is_none() { TRAIN_DOCS } else { BATCH };
+        let threshold = if self.ddict.is_none() {
+            TRAIN_DOCS
+        } else {
+            BATCH
+        };
         if self.pending.len() >= threshold {
             self.flush();
         }
@@ -258,7 +278,10 @@ impl JsonStore {
                 c.include_contentsize(false).ok();
                 c.include_dictid(false).ok();
                 // INFALLIBLE: in-memory compression against an in-process dictionary; zstd's compress only errors on OOM here.
-                chunk.iter().map(move |d| c.compress(d.as_bytes()).expect("zstd compress")).collect::<Vec<_>>()
+                chunk
+                    .iter()
+                    .map(move |d| c.compress(d.as_bytes()).expect("zstd compress"))
+                    .collect::<Vec<_>>()
             })
             .collect();
         for (f, d) in frames.iter().zip(self.pending.iter()) {
@@ -308,7 +331,10 @@ impl JsonStore {
     }
 
     pub fn heap_bytes(&self) -> usize {
-        self.blob.capacity() + self.ends.capacity() * 4 + self.raw_len.capacity() * 4 + self.dict_raw.capacity()
+        self.blob.capacity()
+            + self.ends.capacity() * 4
+            + self.raw_len.capacity() * 4
+            + self.dict_raw.capacity()
     }
 }
 

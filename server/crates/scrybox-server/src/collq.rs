@@ -44,11 +44,11 @@ use std::{
 };
 use tokio::sync::OnceCell;
 
+use crate::poison::LockExt;
 use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use crate::poison::LockExt;
 
 use crate::{
     collection::{parse_array_col, resolve_card_price, sqlite_value, truthy},
@@ -115,7 +115,13 @@ impl CollectionQ {
     pub fn cache_key(&self) -> String {
         format!(
             "q|{}|{}|{}|{}|{}|{}|{}",
-            self.user_id, self.walk_base, self.lang_code, self.page, self.limit, self.has_window, self.include_total
+            self.user_id,
+            self.walk_base,
+            self.lang_code,
+            self.page,
+            self.limit,
+            self.has_window,
+            self.include_total
         )
     }
     /// `fetchCollectionNames` key: `${q}\u{0}${langCode}` where q is the
@@ -130,7 +136,11 @@ impl CollectionQ {
         } else {
             format!("({})", self.walk_base)
         };
-        if self.by_printing { format!("{base} unique:prints") } else { base }
+        if self.by_printing {
+            format!("{base} unique:prints")
+        } else {
+            base
+        }
     }
     /// The engine query: `runWalk` fetches `${q} unique:cards` (byPrinting is
     /// always false on this branch — printing operators fail the gate).
@@ -146,7 +156,11 @@ impl CollectionQ {
     }
     /// The membership predicate matching this plan's `by_printing` mode.
     fn owned_match(&self) -> OwnedMatch {
-        if self.by_printing { OwnedMatch::ByCardId } else { OwnedMatch::ByName }
+        if self.by_printing {
+            OwnedMatch::ByCardId
+        } else {
+            OwnedMatch::ByName
+        }
     }
 }
 
@@ -182,7 +196,10 @@ fn subset_leaves(raw: &str) -> Option<(crate::scryq::Node, Vec<crate::scryq::Nod
         Node::And(ts) => ts.clone(),
         n => vec![n.clone()],
     };
-    if leaves.iter().any(|l| matches!(l, Node::And(_) | Node::Or(_) | Node::Not(_))) {
+    if leaves
+        .iter()
+        .any(|l| matches!(l, Node::And(_) | Node::Or(_) | Node::Not(_)))
+    {
         return None;
     }
     Some((ast, leaves))
@@ -192,9 +209,11 @@ fn subset_leaves(raw: &str) -> Option<(crate::scryq::Node, Vec<crate::scryq::Nod
 /// does not start with `!`/`-`/`/` and is not the word `not`.
 fn plain_name(n: &crate::scryq::Node) -> bool {
     match n {
-        crate::scryq::Node::Name { value, exact: false, quoted: false } => {
-            !value.starts_with(['!', '-', '/']) && value != "not" && value != "or"
-        }
+        crate::scryq::Node::Name {
+            value,
+            exact: false,
+            quoted: false,
+        } => !value.starts_with(['!', '-', '/']) && value != "not" && value != "or",
         _ => false,
     }
 }
@@ -202,7 +221,11 @@ fn plain_name(n: &crate::scryq::Node) -> bool {
 /// An operator leaf typed with the bare `:` comparator on a plain value.
 fn colon_op(n: &crate::scryq::Node) -> Option<&crate::scryq::OpLeaf> {
     match n {
-        crate::scryq::Node::Op(l) if l.cmp == ":" && !l.quoted && !l.regex && !l.value.is_empty() => Some(l),
+        crate::scryq::Node::Op(l)
+            if l.cmp == ":" && !l.quoted && !l.regex && !l.value.is_empty() =>
+        {
+            Some(l)
+        }
         _ => None,
     }
 }
@@ -223,7 +246,10 @@ fn colon_op(n: &crate::scryq::Node) -> Option<&crate::scryq::OpLeaf> {
 /// bare word `colorless` (the parser rewrites it to `c:c`, a walk Node
 /// never sends verbatim).
 pub fn walk_base(raw: &str) -> Option<String> {
-    if raw.split(is_js_ws).any(|t| t.eq_ignore_ascii_case("colorless")) {
+    if raw
+        .split(is_js_ws)
+        .any(|t| t.eq_ignore_ascii_case("colorless"))
+    {
         return None;
     }
     let (ast, leaves) = subset_leaves(raw)?;
@@ -232,7 +258,10 @@ pub fn walk_base(raw: &str) -> Option<String> {
             continue;
         }
         let op = colon_op(l)?;
-        if !matches!(op.raw.as_str(), "is" | "t" | "type" | "c" | "color" | "colour" | "otag" | "oracletag" | "function") {
+        if !matches!(
+            op.raw.as_str(),
+            "is" | "t" | "type" | "c" | "color" | "colour" | "otag" | "oracletag" | "function"
+        ) {
             return None;
         }
     }
@@ -305,7 +334,13 @@ impl CollQCache {
         g.entries.insert(key, e);
     }
     fn slot(&self, key: &str) -> Arc<WalkSlot> {
-        Arc::clone(self.inner.guard().inflight.entry(key.to_string()).or_default())
+        Arc::clone(
+            self.inner
+                .guard()
+                .inflight
+                .entry(key.to_string())
+                .or_default(),
+        )
     }
     fn finish(&self, key: &str) {
         self.inner.guard().inflight.remove(key);
@@ -321,7 +356,13 @@ impl crate::flight::FlightCache for CollQCache {
         self.slot(key)
     }
     fn flight_remove(&self, key: &str, slot: &Arc<Self::Slot>) {
-        if self.inner.guard().inflight.get(key).is_some_and(|c| Arc::ptr_eq(c, slot)) {
+        if self
+            .inner
+            .guard()
+            .inflight
+            .get(key)
+            .is_some_and(|c| Arc::ptr_eq(c, slot))
+        {
             self.finish(key);
         }
     }
@@ -356,15 +397,29 @@ fn durable_read(pool: &DbPool, cq: &CollectionQ) -> Option<Arc<QEntry>> {
             "SELECT names, upstream_total, fetched_count, complete, resolved_at FROM collection_query_cache WHERE query = ? AND lang = ?",
         )
         .ok()?;
-    let mut rows = stmt.query(rusqlite::params![cq.cqc_q(), cq.lang_code]).ok()?;
+    let mut rows = stmt
+        .query(rusqlite::params![cq.cqc_q(), cq.lang_code])
+        .ok()?;
     let row = rows.next().ok().flatten()?;
     let names_raw = row.get::<_, String>(0).ok()?;
     let names: Vec<String> = serde_json::from_str(&names_raw).ok()?;
     let total = sqlite_value(row, 1).ok().filter(|v| !v.is_null());
-    let fetched_count = sqlite_value(row, 2).ok().and_then(|v| v.as_u64()).unwrap_or(0);
+    let fetched_count = sqlite_value(row, 2)
+        .ok()
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
     let complete = sqlite_value(row, 3).is_ok_and(|v| truthy(&v));
-    let resolved_at = sqlite_value(row, 4).ok().and_then(|v| v.as_i64()).unwrap_or(0);
-    Some(Arc::new(QEntry { names, complete, total, fetched_count, resolved_at }))
+    let resolved_at = sqlite_value(row, 4)
+        .ok()
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    Some(Arc::new(QEntry {
+        names,
+        complete,
+        total,
+        fetched_count,
+        resolved_at,
+    }))
 }
 
 /// Best-effort persist of a walked entry, matching Node's upsert column-for-
@@ -420,7 +475,10 @@ pub async fn get_names(st: AppState, cq: &Arc<CollectionQ>) -> NamesOutcome {
     };
     let pool_h = Arc::clone(pool);
     let cq_d = Arc::clone(cq);
-    if let Some(e) = tokio::task::spawn_blocking(move || durable_read(&pool_h, &cq_d)).await.unwrap_or(None) {
+    if let Some(e) = tokio::task::spawn_blocking(move || durable_read(&pool_h, &cq_d))
+        .await
+        .unwrap_or(None)
+    {
         let usable = e.complete || now_ms() - e.resolved_at <= STALE_MS;
         if usable {
             st.collq_cache.mem_put(key, Arc::clone(&e));
@@ -494,7 +552,9 @@ async fn run_names_walk(
     let pool_w = Arc::clone(st.db.as_ref().expect("db present above"));
     let cq_w = Arc::clone(cq);
     let e_w = Arc::clone(&entry);
-    if let Err(join_err) = tokio::task::spawn_blocking(move || durable_write(&pool_w, &cq_w, &e_w)).await {
+    if let Err(join_err) =
+        tokio::task::spawn_blocking(move || durable_write(&pool_w, &cq_w, &e_w)).await
+    {
         tracing::warn!(error = %join_err, "collection_query_cache write task failed");
     }
     Ok((entry, true))
@@ -517,8 +577,7 @@ fn spawn_card_backfill(st: &AppState, cq: &CollectionQ, backfill_raw: Vec<Value>
                 .map(|raw| sidecar::normalize_card(raw, &lang_name))
                 .collect();
             let conn = backfill_pool.get().map_err(|e| e.to_string())?;
-            crate::card_cache::cache_normalized_cards(&conn, &maps)
-                .map_err(|e| e.to_string())
+            crate::card_cache::cache_normalized_cards(&conn, &maps).map_err(|e| e.to_string())
         })
         .await;
         match res {
@@ -536,11 +595,40 @@ fn spawn_card_backfill(st: &AppState, cq: &CollectionQ, backfill_raw: Vec<Value>
 /// `ownedByNames` projection column order — the q-leg's row shape (differs
 /// from /api/collection's SELECT by carrying `oracle_id` and `price_etched`).
 const Q_COLS: &[&str] = &[
-    "entry_id", "card_id", "quantity", "condition", "printing", "language", "purchase_price",
-    "added_at", "is_trade", "notes", "is_proxy", "oracle_id", "name", "printed_name", "supertype",
-    "subtypes", "types", "cmc", "color_identity", "rarity", "set_id", "set_name", "number",
-    "image_url", "price_trend", "price_normal", "price_holofoil", "price_etched", "price_currency",
-    "price_source", "price_estimated", "tcgplayer_url", "cardmarket_url", "tcgplayer_product_id",
+    "entry_id",
+    "card_id",
+    "quantity",
+    "condition",
+    "printing",
+    "language",
+    "purchase_price",
+    "added_at",
+    "is_trade",
+    "notes",
+    "is_proxy",
+    "oracle_id",
+    "name",
+    "printed_name",
+    "supertype",
+    "subtypes",
+    "types",
+    "cmc",
+    "color_identity",
+    "rarity",
+    "set_id",
+    "set_name",
+    "number",
+    "image_url",
+    "price_trend",
+    "price_normal",
+    "price_holofoil",
+    "price_etched",
+    "price_currency",
+    "price_source",
+    "price_estimated",
+    "tcgplayer_url",
+    "cardmarket_url",
+    "tcgplayer_product_id",
 ];
 
 const OWNED_BASE: &str = "
@@ -660,7 +748,13 @@ fn clean_member_names(cq: &CollectionQ, entry: &QEntry) -> Vec<String> {
     entry
         .names
         .iter()
-        .map(|n| if cq.by_printing { n.clone() } else { n.trim().to_lowercase() })
+        .map(|n| {
+            if cq.by_printing {
+                n.clone()
+            } else {
+                n.trim().to_lowercase()
+            }
+        })
         .filter(|n| !n.is_empty())
         .filter(|n| seen.insert(n.clone()))
         .collect()
@@ -669,7 +763,11 @@ fn clean_member_names(cq: &CollectionQ, entry: &QEntry) -> Vec<String> {
 /// The pinned (rows, X-Total-Count) pair of the walk leg: ownedByNames rows,
 /// plus the count on the SAME pinned view only when the caller wants the
 /// header; empty-name answers pin the total to 0 without touching SQL.
-fn rows_and_total(conn: &Connection, cq: &CollectionQ, clean: &[String]) -> Result<(Vec<Value>, Option<String>), String> {
+fn rows_and_total(
+    conn: &Connection,
+    cq: &CollectionQ,
+    clean: &[String],
+) -> Result<(Vec<Value>, Option<String>), String> {
     if clean.is_empty() {
         return Ok((Vec::new(), cq.include_total.then(|| "0".to_string())));
     }
@@ -748,7 +846,9 @@ fn owned_rows(conn: &Connection, cq: &CollectionQ, membership: &str) -> Result<V
 /// Run one ownedByNames-projection SELECT over the pinned connection and
 /// shape each row like parseCardRow + resolveCardPrice (`shape_q_row`).
 fn query_shaped_rows(conn: &Connection, sql: &str, params: &[Sql]) -> Result<Vec<Value>, String> {
-    let mut stmt = conn.prepare_cached(sql).map_err(|e| format!("prepare rows: {e}"))?;
+    let mut stmt = conn
+        .prepare_cached(sql)
+        .map_err(|e| format!("prepare rows: {e}"))?;
     let mut rows = stmt
         .query(rusqlite::params_from_iter(params.iter()))
         .map_err(|e| format!("rows query: {e}"))?;
@@ -763,15 +863,25 @@ fn query_shaped_rows(conn: &Connection, sql: &str, params: &[Sql]) -> Result<Vec
     Ok(out)
 }
 
-fn owned_count(conn: &Connection, user_id: i64, membership: &str, m: OwnedMatch) -> Result<i64, String> {
+fn owned_count(
+    conn: &Connection,
+    user_id: i64,
+    membership: &str,
+    m: OwnedMatch,
+) -> Result<i64, String> {
     let sql = format!("SELECT COUNT(*) AS n {}", owned_base(m));
-    let mut stmt = conn.prepare_cached(&sql).map_err(|e| format!("prepare count: {e}"))?;
+    let mut stmt = conn
+        .prepare_cached(&sql)
+        .map_err(|e| format!("prepare count: {e}"))?;
     let mut rows = stmt
         .query(rusqlite::params![user_id, membership])
         .map_err(|e| format!("count query: {e}"))?;
     let row = rows.next().map_err(|e| e.to_string())?;
     let n = match row {
-        Some(r) => sqlite_value(r, 0).ok().and_then(|v| v.as_i64()).unwrap_or(0),
+        Some(r) => sqlite_value(r, 0)
+            .ok()
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
         None => 0,
     };
     // `Number(count && count.n) || 0`
@@ -785,7 +895,12 @@ fn shape_q_row(raw: &[Value]) -> Result<Map<String, Value>, String> {
     // INFALLIBLE: every name looked up here is a literal that appears in the
     // Q_COLS projection const above (checked against it by the tests); a
     // typo is a build-time bug, never runtime input.
-    let idx = |name: &str| Q_COLS.iter().position(|c| *c == name).expect("column present in Q_COLS");
+    let idx = |name: &str| {
+        Q_COLS
+            .iter()
+            .position(|c| *c == name)
+            .expect("column present in Q_COLS")
+    };
     let is_proxy = &raw[idx("is_proxy")];
     let printing = &raw[idx("printing")];
     let rarity_raw = &raw[idx("rarity")];
@@ -837,7 +952,10 @@ fn shape_q_row(raw: &[Value]) -> Result<Map<String, Value>, String> {
 // Reviewer note: these flags mirror query-string options and the two leg
 // kinds; the field set is struct-literal-initialized by search.rs (outside
 // this lane's files), so the shape is pinned there.
-#[expect(clippy::struct_excessive_bools, reason = "field set is pinned by search.rs struct-literal call sites outside this lane; collapsing flags needs a coordinated cross-file redesign (tracked in scrybox#197)")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "field set is pinned by search.rs struct-literal call sites outside this lane; collapsing flags needs a coordinated cross-file redesign (tracked in scrybox#197)"
+)]
 #[derive(Clone, Debug)]
 pub struct LocalQ {
     pub user_id: i64,
@@ -874,7 +992,14 @@ fn local_kind(n: &crate::scryq::Node) -> Option<LocalKind> {
     let l = colon_op(n)?;
     Some(match l.op.as_str() {
         "is" | "type" => LocalKind::Type, // is:<TYPE_WORD> (isflag refuses)
-        "color" | "identity" if matches!(l.raw.as_str(), "c" | "color" | "colour" | "id" | "ci" | "commander" | "cmd") => LocalKind::Color,
+        "color" | "identity"
+            if matches!(
+                l.raw.as_str(),
+                "c" | "color" | "colour" | "id" | "ci" | "commander" | "cmd"
+            ) =>
+        {
+            LocalKind::Color
+        }
         "otag" => LocalKind::Otag,
         op if crate::scryq::DIRECTIVES.contains(&op) => LocalKind::Directive,
         _ => return None,
@@ -890,8 +1015,14 @@ fn local_kind(n: &crate::scryq::Node) -> Option<LocalKind> {
 // Reviewer note: the signature is pinned by search.rs's call sites (outside
 // this lane's files), so the bool/arity lints are suppressed rather than
 // fixed here.
-#[expect(clippy::too_many_arguments, reason = "signature pinned by search.rs call sites outside this lane; redesign needs a coordinated cross-file parameter struct (tracked in scrybox#197)")]
-#[expect(clippy::fn_params_excessive_bools, reason = "has_window/tag_leg flags mirror the query string and search.rs's mode gate; the public signature is pinned outside this lane (tracked in scrybox#197)")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "signature pinned by search.rs call sites outside this lane; redesign needs a coordinated cross-file parameter struct (tracked in scrybox#197)"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "has_window/tag_leg flags mirror the query string and search.rs's mode gate; the public signature is pinned outside this lane (tracked in scrybox#197)"
+)]
 pub fn local_plan(
     user_id: i64,
     qraw: &str,
@@ -914,7 +1045,17 @@ pub fn local_plan(
     if tag_leg != has_otag {
         return None;
     }
-    Some(LocalQ { user_id, tag_leg, has_window, page, limit, include_total, expected_snapshot, ast, outage_fallback: false })
+    Some(LocalQ {
+        user_id,
+        tag_leg,
+        has_window,
+        page,
+        limit,
+        include_total,
+        expected_snapshot,
+        ast,
+        outage_fallback: false,
+    })
 }
 
 /// Node's `QuerySyntaxError` verdict for the upstream-mode pre-reject
@@ -974,10 +1115,16 @@ const PROJECTION: &str = "
     ";
 
 pub enum LocalOutcome {
-    Built { cards: Vec<Value>, total: Option<String>, snapshot: String },
+    Built {
+        cards: Vec<Value>,
+        total: Option<String>,
+        snapshot: String,
+    },
     /// `expectedSnapshot` mismatch — Node throws `CATALOG_SNAPSHOT_CHANGED` and
     /// the route answers 409; carries the ACTUAL token for the log.
-    Mismatch { actual: String },
+    Mismatch {
+        actual: String,
+    },
     /// tag leg, isReady gate failed → Node continues to the walk.
     NotReady,
     Failed(String),
@@ -1029,7 +1176,11 @@ pub fn build_local(pool: &DbPool, lq: &LocalQ) -> LocalOutcome {
         Ok(s) => s,
         Err(e) => return LocalOutcome::Failed(e),
     };
-    let eligible = if lq.tag_leg { "\n      AND cc.scryfall_search_eligible = 1" } else { "" };
+    let eligible = if lq.tag_leg {
+        "\n      AND cc.scryfall_search_eligible = 1"
+    } else {
+        ""
+    };
     let base = format!("{LOCAL_BASE}{eligible}");
 
     let cards = match local_rows(&conn, lq, &base, &where_sql, &params) {
@@ -1047,7 +1198,11 @@ pub fn build_local(pool: &DbPool, lq: &LocalQ) -> LocalOutcome {
     if txn.commit().is_err() {
         return LocalOutcome::Failed("COMMIT".to_string());
     }
-    LocalOutcome::Built { cards, total, snapshot: token }
+    LocalOutcome::Built {
+        cards,
+        total,
+        snapshot: token,
+    }
 }
 
 /// oracleTags readiness for the tag leg: the active generation id when
@@ -1099,7 +1254,11 @@ fn local_rows(
 ) -> Result<Vec<Value>, String> {
     let rows_sql = format!(
         "SELECT {PROJECTION} {base} {where_sql}\n      ORDER BY c.added_at DESC, c.id DESC{}",
-        if lq.has_window { " LIMIT ? OFFSET ?" } else { "" }
+        if lq.has_window {
+            " LIMIT ? OFFSET ?"
+        } else {
+            ""
+        }
     );
     let mut row_params = params.to_vec();
     if let Some((limit, offset)) = lq.row_window() {
@@ -1118,7 +1277,9 @@ fn local_total(
 ) -> Result<i64, String> {
     let count_sql = format!("SELECT COUNT(*) AS n {base} {where_sql}");
     let n: i64 = conn
-        .query_row(&count_sql, rusqlite::params_from_iter(params.iter()), |r| r.get::<_, Option<i64>>(0))
+        .query_row(&count_sql, rusqlite::params_from_iter(params.iter()), |r| {
+            r.get::<_, Option<i64>>(0)
+        })
         .map_err(|e| e.to_string())?
         .unwrap_or(0);
     // `Number(count && count.n) || 0`

@@ -7,10 +7,12 @@ use axum::response::Response;
 use crate::collection_writes::node_exact;
 use crate::AppState;
 
-use super::{Access, authed, forward_or_500, owns, replay};
+use super::{authed, forward_or_500, owns, replay, Access};
 use crate::cardscan::body::{parse_outer_json, parse_raw_image};
 use crate::cardscan::respond::res_json;
-use crate::cardscan::upstream::{MIN_IMAGE_BYTES, Up, call_bytes, passthrough_json, upstream_error};
+use crate::cardscan::upstream::{
+    call_bytes, passthrough_json, upstream_error, Up, MIN_IMAGE_BYTES,
+};
 
 /// POST /api/cardscan/detect — raw image → /api/detect-cards passthrough.
 pub async fn handle_detect(State(st): State<AppState>, req: Request) -> Response {
@@ -21,7 +23,8 @@ pub async fn handle_detect(State(st): State<AppState>, req: Request) -> Response
         return node_exact(res).await;
     }
     // REVIEW-auth H1: capped stream read at the route's Node parser ceiling.
-    let (parts, bytes, oversize) = crate::cards_tags::read_body(req, crate::collection_writes::BODY_BIG).await;
+    let (parts, bytes, oversize) =
+        crate::cards_tags::read_body(req, crate::collection_writes::BODY_BIG).await;
     if oversize && crate::cardscan::body::oversize_ct_is_parsed(&parts.headers) {
         return crate::collection_writes::too_large();
     }
@@ -38,7 +41,14 @@ pub async fn handle_detect(State(st): State<AppState>, req: Request) -> Response
         Err(()) => return forward_or_500(&st, replay(parts, bytes, headers)).await,
     };
     // Node pins BOTH Content-Type and X-Scan-Source on the detect leg.
-    match call_bytes("/api/detect-cards", raw, "image/jpeg", &[("x-scan-source", "browser-camera".into())]).await {
+    match call_bytes(
+        "/api/detect-cards",
+        raw,
+        "image/jpeg",
+        &[("x-scan-source", "browser-camera".into())],
+    )
+    .await
+    {
         up @ Up::Resp { .. } => passthrough_json(&up),
         up => upstream_error(&up),
     }
@@ -47,5 +57,8 @@ pub async fn handle_detect(State(st): State<AppState>, req: Request) -> Response
 /// The `req.body.length < 100` (or non-buffer) arm both raw-image routes
 /// answer identically.
 pub(super) fn missing_image() -> Response {
-    res_json(StatusCode::BAD_REQUEST, &serde_json::json!({"ok":false,"error":"Missing image"}))
+    res_json(
+        StatusCode::BAD_REQUEST,
+        &serde_json::json!({"ok":false,"error":"Missing image"}),
+    )
 }

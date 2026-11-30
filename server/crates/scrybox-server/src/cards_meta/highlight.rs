@@ -29,7 +29,10 @@ const HIGHLIGHT_CHUNK: usize = 100;
 /// (tokenize.js:331 matches /^or|and$/i). With that, the tokenizer can
 /// only produce bare name leaves — analyze(q) cannot throw.
 pub fn safe_free_text(q: &str) -> bool {
-    if q.is_empty() || !q.chars().any(|c| !is_js_ws(c)) || !q.chars().all(|c| c.is_ascii_alphanumeric() || is_js_ws(c)) {
+    if q.is_empty()
+        || !q.chars().any(|c| !is_js_ws(c))
+        || !q.chars().all(|c| c.is_ascii_alphanumeric() || is_js_ws(c))
+    {
         return false;
     }
     q.split(is_js_ws).all(|t| {
@@ -81,7 +84,11 @@ enum NodeUpstream {
 ///    undefined → same 400);
 ///  - malformed JSON or a strict-rejected scalar → body-parser's
 ///    error-middleware path → replay the raw bytes to Node verbatim.
-fn highlight_body_json(bytes: &[u8], content_type: JsonContentType, upstream: NodeUpstream) -> BodyVerdict {
+fn highlight_body_json(
+    bytes: &[u8],
+    content_type: JsonContentType,
+    upstream: NodeUpstream,
+) -> BodyVerdict {
     let json_ct = matches!(content_type, JsonContentType::Yes);
     if !json_ct || bytes.is_empty() {
         return BodyVerdict::Parsed(None);
@@ -90,9 +97,10 @@ fn highlight_body_json(bytes: &[u8], content_type: JsonContentType, upstream: No
         Ok(v @ (Value::Object(_) | Value::Array(_))) => BodyVerdict::Parsed(Some(v)),
         // Node-free: body-parser's error reaches the global handler —
         // strict-mode SyntaxError → `500 {error:'Internal server error'}`.
-        _ if matches!(upstream, NodeUpstream::Free) => {
-            BodyVerdict::Respond(err_json(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"))
-        }
+        _ if matches!(upstream, NodeUpstream::Free) => BodyVerdict::Respond(err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal server error",
+        )),
         Ok(_) | Err(_) => BodyVerdict::ReplayNode,
     }
 }
@@ -103,7 +111,11 @@ fn is_json_content_type(headers: &axum::http::HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.to_ascii_lowercase().replace(' ', "").starts_with("application/json"))
+        .is_some_and(|v| {
+            v.to_ascii_lowercase()
+                .replace(' ', "")
+                .starts_with("application/json")
+        })
 }
 
 /// Body destructuring: `q` (trimmed) and the deduped `names` list
@@ -164,7 +176,13 @@ async fn matched_name_set(
         let full_q = format!("({q}) ({chunk_q})");
         let win = match fetch_window(
             st,
-            &WindowRequest { base, q: &full_q, offset: 0, limit: chunk_len * 4, order: Some("name") },
+            &WindowRequest {
+                base,
+                q: &full_q,
+                offset: 0,
+                limit: chunk_len * 4,
+                order: Some("name"),
+            },
         )
         .await
         {
@@ -176,9 +194,17 @@ async fn matched_name_set(
                 )))
             }
             Err(WinErr::Status(404)) => {
-                return Err(Box::new(res_json(&obj(&[("names", Value::Array(vec![]))]), &Cond::Post)))
+                return Err(Box::new(res_json(
+                    &obj(&[("names", Value::Array(vec![]))]),
+                    &Cond::Post,
+                )))
             }
-            Err(_) => return Err(Box::new(err_json(StatusCode::BAD_GATEWAY, "Search engine unavailable"))),
+            Err(_) => {
+                return Err(Box::new(err_json(
+                    StatusCode::BAD_GATEWAY,
+                    "Search engine unavailable",
+                )))
+            }
         };
         for c in win.cards {
             // const full = String(c.name || '')
@@ -223,12 +249,22 @@ pub async fn handle_highlight(State(st): State<AppState>, req: Request) -> Respo
     }
     let parsed = match highlight_body_json(
         &bytes,
-        if is_json_ct { JsonContentType::Yes } else { JsonContentType::No },
-        if st.cfg.node_upstream.is_empty() { NodeUpstream::Free } else { NodeUpstream::Present },
+        if is_json_ct {
+            JsonContentType::Yes
+        } else {
+            JsonContentType::No
+        },
+        if st.cfg.node_upstream.is_empty() {
+            NodeUpstream::Free
+        } else {
+            NodeUpstream::Present
+        },
     ) {
         BodyVerdict::Parsed(p) => p,
         BodyVerdict::Respond(r) => return r,
-        BodyVerdict::ReplayNode => return replay_post_raw(&st, &headers, "/api/cards/highlight", &bytes).await,
+        BodyVerdict::ReplayNode => {
+            return replay_post_raw(&st, &headers, "/api/cards/highlight", &bytes).await
+        }
     };
 
     let (q, names) = highlight_query_and_names(parsed.as_ref());

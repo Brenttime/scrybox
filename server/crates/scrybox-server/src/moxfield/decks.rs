@@ -8,7 +8,10 @@ use crate::AppState;
 
 use super::error::SyncError;
 use super::pull::pull_deck_content;
-use super::sql::{db, delete_mirror, exec, params_of, query_one, report, row_i64, row_str, row_val, set_deck_error, Row};
+use super::sql::{
+    db, delete_mirror, exec, params_of, query_one, report, row_i64, row_str, row_val,
+    set_deck_error, Row,
+};
 
 /// The requested state of a deck's import switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,10 +61,17 @@ async fn enable_deck(st: &AppState, row: &Row, public_id: &str) -> Result<Row, S
         .map_err(SyncError::plain)?;
     }
     if js_truthy(row.get("bindarr_deck_id")) {
-        return Ok(report([("ok", Value::from(true)), ("enabled", Value::from(true)), ("imported", Value::from(true))]));
+        return Ok(report([
+            ("ok", Value::from(true)),
+            ("enabled", Value::from(true)),
+            ("imported", Value::from(true)),
+        ]));
     }
     let pull_error = match load_author_of(st, row)? {
-        Some(author) => pull_deck_content(st, &author, public_id, Some(row.clone())).await.err().map(|e| e.message),
+        Some(author) => pull_deck_content(st, &author, public_id, Some(row.clone()))
+            .await
+            .err()
+            .map(|e| e.message),
         None => Some(NO_AUTHOR.to_string()),
     };
     if let Some(message) = pull_error {
@@ -78,7 +88,11 @@ async fn enable_deck(st: &AppState, row: &Row, public_id: &str) -> Result<Row, S
         .map_err(SyncError::plain)?
     };
     let imported = js_truthy(fresh.as_ref().and_then(|f| f.get("bindarr_deck_id")));
-    Ok(report([("ok", Value::from(true)), ("enabled", Value::from(true)), ("imported", Value::from(imported))]))
+    Ok(report([
+        ("ok", Value::from(true)),
+        ("enabled", Value::from(true)),
+        ("imported", Value::from(imported)),
+    ]))
 }
 
 /// Disable a deck: drop its local mirror (refused while Built) but keep the
@@ -102,7 +116,9 @@ async fn disable_deck(st: &AppState, row: &Row) -> Result<Row, SyncError> {
     };
     if js_truthy(current.get("checked_out")) {
         tx.rollback();
-        return Err(SyncError::conflict("Check this deck in before disabling its Moxfield mirror"));
+        return Err(SyncError::conflict(
+            "Check this deck in before disabling its Moxfield mirror",
+        ));
     }
     let sql = if let Some(bind) = row_val(&current, "bindarr_deck_id") {
         delete_mirror(&conn, bind)?;
@@ -112,8 +128,14 @@ async fn disable_deck(st: &AppState, row: &Row) -> Result<Row, SyncError> {
     };
     exec(&conn, sql, &params_of(vec![row_i64(row, "id").into()])).map_err(SyncError::plain)?;
     tx.commit().map_err(SyncError::tx)?;
-    tracing::info!("Moxfield sync: deck \"{}\" import disabled (mirror removed)", row_str(row, "name").unwrap_or_default());
-    Ok(report([("ok", Value::from(true)), ("enabled", Value::from(false))]))
+    tracing::info!(
+        "Moxfield sync: deck \"{}\" import disabled (mirror removed)",
+        row_str(row, "name").unwrap_or_default()
+    );
+    Ok(report([
+        ("ok", Value::from(true)),
+        ("enabled", Value::from(false)),
+    ]))
 }
 
 /// Flip one deck's import switch. Disabling removes the local mirror (and its
@@ -151,7 +173,11 @@ pub async fn set_deck_enabled(
 /// Re-pull one specific deck's contents for a user, regardless of its stamp.
 /// Finds the tracking row under that user's authors (a public id belongs to
 /// one author on Moxfield, so this is unique once found).
-pub async fn pull_deck_content_by_public_id(st: &AppState, user_id: i64, public_id: &str) -> Result<Row, SyncError> {
+pub async fn pull_deck_content_by_public_id(
+    st: &AppState,
+    user_id: i64,
+    public_id: &str,
+) -> Result<Row, SyncError> {
     let row = {
         let conn = db(st)?;
         query_one(

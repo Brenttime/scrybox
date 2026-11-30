@@ -36,7 +36,10 @@ use std::time::Instant;
 fn log_line(args: std::fmt::Arguments<'_>) {
     use std::io::Write;
     // Best-effort: a failed stderr write during boot must not abort startup.
-    std::io::stderr().lock().write_all(format!("{args}\n").as_bytes()).ok();
+    std::io::stderr()
+        .lock()
+        .write_all(format!("{args}\n").as_bytes())
+        .ok();
 }
 
 /// Side price field order (DIFFERENT from `Card::prices` which lacks
@@ -253,7 +256,10 @@ fn parse_prices(v: &Value) -> [f32; 6] {
     let Some(pr) = v.get("prices") else {
         return prices;
     };
-    for (i, k) in ["usd", "usd_foil", "usd_etched", "eur", "eur_foil", "tix"].iter().enumerate() {
+    for (i, k) in ["usd", "usd_foil", "usd_etched", "eur", "eur_foil", "tix"]
+        .iter()
+        .enumerate()
+    {
         if let Some(x) = price_value(pr, k) {
             prices[i] = x;
         }
@@ -388,7 +394,10 @@ struct Interner<'a> {
 
 impl<'a> Interner<'a> {
     fn with_capacity(cap: usize) -> Self {
-        Self { offsets: HashMap::with_capacity(cap), strings: Vec::with_capacity(cap) }
+        Self {
+            offsets: HashMap::with_capacity(cap),
+            strings: Vec::with_capacity(cap),
+        }
     }
 
     /// Offset of `s` in the string table, appending it on first sight.
@@ -463,7 +472,9 @@ fn lang_code<'a>(
 }
 
 /// Read up to `CHUNK` lines; the bool is true once EOF is reached.
-fn read_chunk(reader: &mut BufReader<GzDecoder<File>>) -> Result<(Vec<String>, bool), std::io::Error> {
+fn read_chunk(
+    reader: &mut BufReader<GzDecoder<File>>,
+) -> Result<(Vec<String>, bool), std::io::Error> {
     let mut chunk: Vec<String> = Vec::with_capacity(4096);
     for _ in 0..4096 {
         let mut line = String::new();
@@ -478,10 +489,7 @@ fn read_chunk(reader: &mut BufReader<GzDecoder<File>>) -> Result<(Vec<String>, b
 }
 
 /// Chunked parallel parse of the gz bulk (same shape as `index::load`).
-fn parse_bulk(
-    src: &Path,
-    intern: &HashMap<Box<str>, u32>,
-) -> Result<Vec<RawSide>, String> {
+fn parse_bulk(src: &Path, intern: &HashMap<Box<str>, u32>) -> Result<Vec<RawSide>, String> {
     use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
     let file = File::open(src).map_err(|e| format!("cannot open {}: {e}", src.display()))?;
     let dec = GzDecoder::new(file);
@@ -489,8 +497,10 @@ fn parse_bulk(
     let mut raws: Vec<RawSide> = Vec::with_capacity(600_000);
     loop {
         let (chunk, eof) = read_chunk(&mut reader).map_err(|e| format!("read error: {e}"))?;
-        let parsed: Vec<RawSide> =
-            chunk.par_iter().filter_map(|l| parse_side_line(l, intern)).collect();
+        let parsed: Vec<RawSide> = chunk
+            .par_iter()
+            .filter_map(|l| parse_side_line(l, intern))
+            .collect();
         raws.extend(parsed);
         if eof {
             break;
@@ -602,7 +612,11 @@ fn put_str(b: &mut Vec<u8>, s: &str) {
 }
 fn get_u32(bytes: &[u8], cursor: &mut usize) -> u32 {
     // INFALLIBLE: a 4-byte slice always converts to [u8; 4].
-    let x = u32::from_le_bytes(bytes[*cursor..*cursor + 4].try_into().expect("4-byte slice"));
+    let x = u32::from_le_bytes(
+        bytes[*cursor..*cursor + 4]
+            .try_into()
+            .expect("4-byte slice"),
+    );
     *cursor += 4;
     x
 }
@@ -649,14 +663,21 @@ pub fn write_side_cache(ix: &Index, cache: &Path, src: &Path) -> bool {
     for p in &ix.side.prints {
         write_print(&mut b, p);
     }
-    for table in
-        [&ix.side.fin_or, &ix.side.rar_or, &ix.side.promo_or, &ix.side.art_or, &ix.side.mdfc_or]
-    {
+    for table in [
+        &ix.side.fin_or,
+        &ix.side.rar_or,
+        &ix.side.promo_or,
+        &ix.side.art_or,
+        &ix.side.mdfc_or,
+    ] {
         put_u32(&mut b, table.len() as u32);
         b.extend_from_slice(table);
     }
     let staging = cache.with_extension("tmp");
-    if File::create(&staging).and_then(|mut f| f.write_all(&b)).is_err() {
+    if File::create(&staging)
+        .and_then(|mut f| f.write_all(&b))
+        .is_err()
+    {
         return false;
     }
     std::fs::rename(&staging, cache).is_ok()
@@ -694,15 +715,24 @@ fn read_print_table(bytes: &[u8], cursor: &mut usize) -> Vec<PrintRec> {
         let mut prices = [f32::NAN; 6];
         for slot in &mut prices {
             // INFALLIBLE: a 4-byte slice always converts to [u8; 4].
-            *slot = f32::from_le_bytes(bytes[*cursor..*cursor + 4].try_into().expect("4-byte slice"));
+            *slot = f32::from_le_bytes(
+                bytes[*cursor..*cursor + 4]
+                    .try_into()
+                    .expect("4-byte slice"),
+            );
             *cursor += 4;
         }
         let cn = get_u32(bytes, cursor);
         let cn_val = get_u32(bytes, cursor);
         let artist = get_u32(bytes, cursor);
         let ffx = get_u32(bytes, cursor);
-        let (lang, finishes, rarity, border, flags) =
-            (bytes[*cursor], bytes[*cursor + 1], bytes[*cursor + 2], bytes[*cursor + 3], bytes[*cursor + 4]);
+        let (lang, finishes, rarity, border, flags) = (
+            bytes[*cursor],
+            bytes[*cursor + 1],
+            bytes[*cursor + 2],
+            bytes[*cursor + 3],
+            bytes[*cursor + 4],
+        );
         *cursor += 5;
         let released = get_u32(bytes, cursor);
         prints.push(PrintRec {
@@ -730,17 +760,17 @@ pub fn load_side_cache(ix: &mut Index, cache: &Path, src: &Path) -> bool {
         return false;
     };
     let mut bytes = Vec::new();
-    if file.read_to_end(&mut bytes).is_err()
-        || bytes.len() < 24
-        || &bytes[..8] != CACHE_MAGIC
-    {
+    if file.read_to_end(&mut bytes).is_err() || bytes.len() < 24 || &bytes[..8] != CACHE_MAGIC {
         return false;
     }
     // INFALLIBLE: bytes.len() >= 24 checked above; 8-byte slices convert to [u8; 8].
     if u64::from_le_bytes(bytes[8..16].try_into().expect("8-byte slice")) != len
         || u64::from_le_bytes(bytes[16..24].try_into().expect("8-byte slice")) != mtime
     {
-        log_line(format_args!("side index: cache stale for {}", src.display()));
+        log_line(format_args!(
+            "side index: cache stale for {}",
+            src.display()
+        ));
         return false;
     }
     let t0 = Instant::now();

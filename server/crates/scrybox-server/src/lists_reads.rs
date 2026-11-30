@@ -37,10 +37,10 @@
 use std::collections::HashMap;
 
 use axum::body::Body;
+use axum::extract::Request;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::extract::Request;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
@@ -49,7 +49,7 @@ use crate::collection::{body_etag, etag_matches, gzip_bytes, json_num, wants_enc
 use crate::collection_writes::{js_parse_int_v, js_to_string, json_error, tr};
 use crate::decks_reads::{
     chunked, current_printing_price, deck_current_print_values, empty_deck_minimum_value,
-    fresh_allows_304, get_cheapest_prices, guard_get, json_read_response, js_number, one_row,
+    fresh_allows_304, get_cheapest_prices, guard_get, js_number, json_read_response, one_row,
     parse_card_row, round_cents, rows_map, sql_card_key,
 };
 use crate::AppState;
@@ -72,7 +72,10 @@ pub async fn handle_collection(State(st): State<AppState>, req: Request) -> Resp
         .await;
         match outcome {
             Ok(Ok(raw)) => json_read_response(&headers, raw, Vec::<(String, String)>::new()),
-            _ => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to retrieve lists"),
+            _ => json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to retrieve lists",
+            ),
         }
     })
     .await
@@ -89,7 +92,12 @@ pub async fn handle_deck_card_matches(State(st): State<AppState>, req: Request) 
     card_matches(st, req, "decks_reads", DECK_MATCH_SQL).await
 }
 
-async fn card_matches(st: AppState, req: Request, group: &'static str, sql: &'static str) -> Response {
+async fn card_matches(
+    st: AppState,
+    req: Request,
+    group: &'static str,
+    sql: &'static str,
+) -> Response {
     let uri = req.uri().clone();
     guard_get(st, req, group, move |pool, headers, user| async move {
         // const q = String(req.query.q || '').trim(); if (q.length < 2) return res.json({});
@@ -127,14 +135,22 @@ async fn card_matches(st: AppState, req: Request, group: &'static str, sql: &'st
 
 /// Dispatcher for `/api/lists/{id}`: GET is owned by `lists_reads`, PUT/DELETE by
 /// `lists_writes` (iter-32); every other method forwards, so shapes never 405.
-pub async fn route_entry(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn route_entry(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if req.method() == Method::GET && st.owns("lists_reads") {
         return handle_detail(Path(id), State(st), req).await;
     }
     if st.owns("lists_writes") {
         match *req.method() {
-            Method::PUT => return crate::lists_writes::handle_update(Path(id), State(st), req).await,
-            Method::DELETE => return crate::lists_writes::handle_delete(Path(id), State(st), req).await,
+            Method::PUT => {
+                return crate::lists_writes::handle_update(Path(id), State(st), req).await
+            }
+            Method::DELETE => {
+                return crate::lists_writes::handle_delete(Path(id), State(st), req).await
+            }
             _ => {}
         }
     }
@@ -142,7 +158,11 @@ pub async fn route_entry(Path(id): Path<String>, State(st): State<AppState>, req
 }
 
 /// GET /api/lists/:id (routes/lists.js:153).
-pub async fn handle_detail(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_detail(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     guard_get(st, req, "lists_reads", move |pool, headers, user| async move {
         let outcome = tokio::task::spawn_blocking(move || {
             let conn = pool.get().map_err(|e| {
@@ -168,7 +188,11 @@ pub async fn handle_detail(Path(id): Path<String>, State(st): State<AppState>, r
 }
 
 /// GET /api/lists/:id/cardlist (routes/lists.js:233).
-pub async fn handle_cardlist(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_cardlist(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     let uri = req.uri().clone();
     guard_get(st, req, "lists_reads", move |pool, headers, user| async move {
         // Node: style = req.query.style === 'detailed' ? 'detailed' : 'plain';
@@ -222,7 +246,9 @@ pub(crate) enum QsVal {
 }
 
 pub(crate) fn qs_get(query: Option<&str>, key: &str) -> QsVal {
-    let Some(q) = query else { return QsVal::Missing };
+    let Some(q) = query else {
+        return QsVal::Missing;
+    };
     let mut result: Option<QsVal> = None;
     for (k, v) in form_urlencoded::parse(q.as_bytes()) {
         // Bracket forms: `key[]` pushes onto the array; a numeric index
@@ -370,7 +396,10 @@ fn normalize_list_ids(list_ids: &[i64]) -> Vec<i64> {
 }
 
 /// getListRequirements verbatim (chunked IN-list over `list_cards`).
-fn list_requirements(conn: &Connection, ids: &[i64]) -> Result<Vec<Map<String, Value>>, rusqlite::Error> {
+fn list_requirements(
+    conn: &Connection,
+    ids: &[i64],
+) -> Result<Vec<Map<String, Value>>, rusqlite::Error> {
     let mut requirements: Vec<Map<String, Value>> = Vec::new();
     for chunk in chunked(ids, 500) {
         let placeholders = vec!["?"; chunk.len()].join(", ");
@@ -414,10 +443,15 @@ fn fold_minimum_values(
     cheapest: &HashMap<String, f64>,
     normalized: &[i64],
 ) -> HashMap<i64, Map<String, Value>> {
-    let mut values: HashMap<i64, (f64, f64, i64)> = normalized.iter().map(|id| (*id, (0.0, 0.0, 0))).collect();
+    let mut values: HashMap<i64, (f64, f64, i64)> =
+        normalized.iter().map(|id| (*id, (0.0, 0.0, 0))).collect();
     for r in requirements {
-        let Some(owner) = r.get("list_id").and_then(Value::as_i64) else { continue };
-        let Some(value) = values.get_mut(&owner) else { continue };
+        let Some(owner) = r.get("list_id").and_then(Value::as_i64) else {
+            continue;
+        };
+        let Some(value) = values.get_mut(&owner) else {
+            continue;
+        };
         let quantity = {
             let q = js_number(r.get("quantity"));
             if q.is_nan() {
@@ -429,7 +463,11 @@ fn fold_minimum_values(
         if quantity <= 0.0 {
             continue;
         }
-        match r.get("card_key").and_then(|v| v.as_str()).and_then(|k| cheapest.get(k)) {
+        match r
+            .get("card_key")
+            .and_then(|v| v.as_str())
+            .and_then(|k| cheapest.get(k))
+        {
             None => {
                 value.1 += quantity;
                 value.2 += 1;
@@ -486,26 +524,47 @@ const LIST_SQL: &str = "
 /// Copy the four minimum-value fields from a fold result onto a response
 /// body (missing source/keys answer `null`, like the JS spread of a
 /// possibly-empty row).
-fn merge_fields<const N: usize>(target: &mut Map<String, Value>, source: Option<&Map<String, Value>>, keys: [&str; N]) {
+fn merge_fields<const N: usize>(
+    target: &mut Map<String, Value>,
+    source: Option<&Map<String, Value>>,
+    keys: [&str; N],
+) {
     for k in keys {
-        target.insert(k.into(), source.and_then(|s| s.get(k)).cloned().unwrap_or(Value::Null));
+        target.insert(
+            k.into(),
+            source
+                .and_then(|s| s.get(k))
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
     }
 }
 
 fn build_list_collection(conn: &Connection, user_id: i64) -> Result<Vec<u8>, rusqlite::Error> {
     let rows = rows_map(conn, LIST_SQL, &[SqlValue::Integer(user_id)])?;
-    let ids: Vec<i64> = rows.iter().filter_map(|r| r.get("id").and_then(Value::as_i64)).collect();
+    let ids: Vec<i64> = rows
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_i64))
+        .collect();
     let values = get_list_minimum_values(conn, &ids)?;
     let empty_mins = empty_deck_minimum_value();
     let out: Vec<Value> = rows
         .iter()
         .map(|r| {
             let mut body = r.clone();
-            let mins = r.get("id").and_then(Value::as_i64).and_then(|i| values.get(&i));
+            let mins = r
+                .get("id")
+                .and_then(Value::as_i64)
+                .and_then(|i| values.get(&i));
             merge_fields(
                 &mut body,
                 Some(mins.unwrap_or(&empty_mins)),
-                ["minimum_value", "minimum_value_currency", "unpriced_cards", "unpriced_card_types"],
+                [
+                    "minimum_value",
+                    "minimum_value_currency",
+                    "unpriced_cards",
+                    "unpriced_card_types",
+                ],
             );
             Value::Object(body)
         })
@@ -533,7 +592,12 @@ const DECK_MATCH_SQL: &str = "
           WHERE d.user_id = ? AND cc.name LIKE ? ESCAPE '\\'
           ORDER BY cc.name";
 
-fn build_card_matches(conn: &Connection, sql: &str, user_id: i64, like: &str) -> Result<Vec<u8>, rusqlite::Error> {
+fn build_card_matches(
+    conn: &Connection,
+    sql: &str,
+    user_id: i64,
+    like: &str,
+) -> Result<Vec<u8>, rusqlite::Error> {
     let rows = rows_map(
         conn,
         sql,
@@ -543,8 +607,14 @@ fn build_card_matches(conn: &Connection, sql: &str, user_id: i64, like: &str) ->
     // JS object: integer-like keys enumerate ASCENDING NUMERICALLY.
     let mut buckets: Vec<(i64, Vec<String>)> = Vec::new();
     for r in &rows {
-        let Some(list_id) = r.get("list_id").and_then(Value::as_i64) else { continue };
-        let name = r.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let Some(list_id) = r.get("list_id").and_then(Value::as_i64) else {
+            continue;
+        };
+        let name = r
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         match buckets.iter_mut().find(|(k, _)| *k == list_id) {
             Some((_, v)) => v.push(name),
             None => buckets.push((list_id, vec![name])),
@@ -553,7 +623,10 @@ fn build_card_matches(conn: &Connection, sql: &str, user_id: i64, like: &str) ->
     buckets.sort_by_key(|(k, _)| *k);
     let mut map = Map::new();
     for (k, names) in buckets {
-        map.insert(k.to_string(), Value::Array(names.into_iter().map(Value::String).collect()));
+        map.insert(
+            k.to_string(),
+            Value::Array(names.into_iter().map(Value::String).collect()),
+        );
     }
     Ok(serde_json::to_vec(&Value::Object(map)).unwrap_or_else(|_| b"{}".to_vec()))
 }
@@ -566,7 +639,10 @@ fn build_list_detail(conn: &Connection, list_id: &str, user_id: i64) -> Result<V
     let list = one_row(
         conn,
         "SELECT * FROM card_lists WHERE id = ? AND user_id = ?",
-        &[SqlValue::Text(list_id.to_string()), SqlValue::Integer(user_id)],
+        &[
+            SqlValue::Text(list_id.to_string()),
+            SqlValue::Integer(user_id),
+        ],
     )
     .map_err(|e| list_db_error("detail list row", e))?
     .ok_or(ListError::NotFound)?;
@@ -581,7 +657,11 @@ fn build_list_detail(conn: &Connection, list_id: &str, user_id: i64) -> Result<V
     merge_current_print_values(&mut body, conn, list_id)?;
     let cards: Vec<Value> = cards_rows
         .iter()
-        .map(|r| parse_card_row(r).map(Value::Object).map_err(|e| list_db_error("detail card row", e)))
+        .map(|r| {
+            parse_card_row(r)
+                .map(Value::Object)
+                .map_err(|e| list_db_error("detail card row", e))
+        })
         .collect::<Result<_, _>>()?;
     body.insert("cards".into(), Value::Array(cards));
     Ok(serde_json::to_vec(&Value::Object(body)).unwrap_or_else(|_| b"{}".to_vec()))
@@ -589,7 +669,11 @@ fn build_list_detail(conn: &Connection, list_id: &str, user_id: i64) -> Result<V
 
 /// requested/owned CTE fold (verbatim): representative card per identity
 /// with requested and owned quantities.
-fn fetch_detail_cards(conn: &Connection, list_id: &str, user_id: i64) -> Result<Vec<Map<String, Value>>, ListError> {
+fn fetch_detail_cards(
+    conn: &Connection,
+    list_id: &str,
+    user_id: i64,
+) -> Result<Vec<Map<String, Value>>, ListError> {
     rows_map(
         conn,
         &format!(
@@ -629,16 +713,24 @@ fn fetch_detail_cards(conn: &Connection, list_id: &str, user_id: i64) -> Result<
             key = sql_card_key("list_cc"),
             own_key = sql_card_key("owned_cc"),
         ),
-        &[SqlValue::Text(list_id.to_string()), SqlValue::Integer(user_id)],
+        &[
+            SqlValue::Text(list_id.to_string()),
+            SqlValue::Integer(user_id),
+        ],
     )
     .map_err(|e| list_db_error("detail cards CTE", e))
 }
 
 /// `const values = await getListMinimumValues(db, [Number(id)])` folded onto
 /// the body (raw param, JS Number semantics, non-safe integers filtered).
-fn merge_minimum_values(body: &mut Map<String, Value>, conn: &Connection, list_id: &str) -> Result<(), ListError> {
+fn merge_minimum_values(
+    body: &mut Map<String, Value>,
+    conn: &Connection,
+    list_id: &str,
+) -> Result<(), ListError> {
     let values = match number_param(list_id) {
-        Some(n) => get_list_minimum_values(conn, &[n]).map_err(|e| list_db_error("detail minimum values", e))?,
+        Some(n) => get_list_minimum_values(conn, &[n])
+            .map_err(|e| list_db_error("detail minimum values", e))?,
         None => HashMap::new(),
     };
     let mins = number_param(list_id)
@@ -648,14 +740,23 @@ fn merge_minimum_values(body: &mut Map<String, Value>, conn: &Connection, list_i
     merge_fields(
         body,
         Some(&mins),
-        ["minimum_value", "minimum_value_currency", "unpriced_cards", "unpriced_card_types"],
+        [
+            "minimum_value",
+            "minimum_value_currency",
+            "unpriced_cards",
+            "unpriced_card_types",
+        ],
     );
     Ok(())
 }
 
 /// currentRows: PER `list_cards` row (unfolded), priced through
 /// currentPrintingPrice, folded by deckCurrentPrintValues.
-fn merge_current_print_values(body: &mut Map<String, Value>, conn: &Connection, list_id: &str) -> Result<(), ListError> {
+fn merge_current_print_values(
+    body: &mut Map<String, Value>,
+    conn: &Connection,
+    list_id: &str,
+) -> Result<(), ListError> {
     let current_rows = rows_map(
         conn,
         "
@@ -672,12 +773,18 @@ fn merge_current_print_values(body: &mut Map<String, Value>, conn: &Connection, 
         .iter()
         .map(|row| {
             let mut m = Map::new();
-            m.insert("quantity".into(), row.get("quantity").cloned().unwrap_or(Value::Null));
+            m.insert(
+                "quantity".into(),
+                row.get("quantity").cloned().unwrap_or(Value::Null),
+            );
             m.insert(
                 "current_price".into(),
                 current_printing_price(row).map_or(Value::Null, json_num),
             );
-            m.insert("price_estimated".into(), row.get("price_estimated").cloned().unwrap_or(Value::Null));
+            m.insert(
+                "price_estimated".into(),
+                row.get("price_estimated").cloned().unwrap_or(Value::Null),
+            );
             m
         })
         .collect();
@@ -685,7 +792,11 @@ fn merge_current_print_values(body: &mut Map<String, Value>, conn: &Connection, 
     merge_fields(
         body,
         Some(&current_values),
-        ["current_printing_value", "current_unpriced_cards", "current_estimated_cards"],
+        [
+            "current_printing_value",
+            "current_unpriced_cards",
+            "current_estimated_cards",
+        ],
     );
     Ok(())
 }
@@ -737,7 +848,10 @@ fn require_list_owner(conn: &Connection, list_id: &str, user_id: i64) -> Result<
     let found = one_row(
         conn,
         "SELECT id FROM card_lists WHERE id = ? AND user_id = ?",
-        &[SqlValue::Text(list_id.to_string()), SqlValue::Integer(user_id)],
+        &[
+            SqlValue::Text(list_id.to_string()),
+            SqlValue::Integer(user_id),
+        ],
     )
     .map_err(|e| list_db_error("cardlist list check", e))?;
     if found.is_none() {
@@ -799,7 +913,10 @@ fn fetch_cardlist_rows(
 
 /// shared/cardListText.js buildCardListText(rows, style).
 fn build_card_list_text(rows: &[Map<String, Value>], style: CardListStyle) -> String {
-    rows.iter().filter_map(|row| card_list_line(row, style)).collect::<Vec<_>>().join("\n")
+    rows.iter()
+        .filter_map(|row| card_list_line(row, style))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// One buildCardListText line: `parseInt(quantity,10)` NaN -> qty 1, qty<=0
@@ -849,20 +966,32 @@ fn norm(v: Option<&Value>) -> String {
 fn text_read_response(headers: &HeaderMap, bytes: &[u8]) -> Response {
     let tag = body_etag(bytes);
     if fresh_allows_304(headers) {
-        if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        if let Some(inm) = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+        {
             if etag_matches(Some(inm), &tag) {
                 return (
                     StatusCode::NOT_MODIFIED,
                     // INFALLIBLE: body/stat ETags are quoted hex/base64 (visible ASCII), always valid header values
-                    [(header::ETAG, HeaderValue::from_str(&tag).expect("etag header"))],
+                    [(
+                        header::ETAG,
+                        HeaderValue::from_str(&tag).expect("etag header"),
+                    )],
                 )
                     .into_response();
             }
         }
     }
-    let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok());
+    let ae = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
     let use_gzip = wants_encoding(ae, "gzip", bytes.len());
-    let body = if use_gzip { Body::from(gzip_bytes(bytes)) } else { Body::from(bytes.to_vec()) };
+    let body = if use_gzip {
+        Body::from(gzip_bytes(bytes))
+    } else {
+        Body::from(bytes.to_vec())
+    };
     let mut resp = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
@@ -899,7 +1028,11 @@ mod tests {
         assert_eq!(qs_string(Some("missing=&q=ab"), "q"), "ab");
         // Repeated key -> ARRAY: === 'detailed'/'1' false, String() joins.
         assert!(!qs_equals(Some("style=a&style=b"), "style", "detailed"));
-        assert!(!qs_equals(Some("style=detailed&style=x"), "style", "detailed"));
+        assert!(!qs_equals(
+            Some("style=detailed&style=x"),
+            "style",
+            "detailed"
+        ));
         assert!(!qs_equals(Some("missing=1&missing=0"), "missing", "1"));
         assert_eq!(qs_string(Some("q=a&q=b"), "q"), "a,b");
         // Bracket forms.
@@ -936,7 +1069,11 @@ mod tests {
         assert_eq!(number_param("1e2"), Some(100));
         assert_eq!(number_param("abc"), None);
         assert_eq!(number_param("12.5"), None);
-        assert_eq!(number_param(""), Some(0), "JS Number('') === 0 (safe integer)");
+        assert_eq!(
+            number_param(""),
+            Some(0),
+            "JS Number('') === 0 (safe integer)"
+        );
     }
 
     #[test]
@@ -953,7 +1090,10 @@ mod tests {
         .collect();
         // The route's own renderer, so the test pins the shipped code path.
         // parseInt('2x')=2; null name -> "1 " trailing space (truthy line kept).
-        assert_eq!(build_card_list_text(&rows, CardListStyle::Plain), "4 Lightning Bolt\n1 \n2 Weird");
+        assert_eq!(
+            build_card_list_text(&rows, CardListStyle::Plain),
+            "4 Lightning Bolt\n1 \n2 Weird"
+        );
         assert_eq!(
             build_card_list_text(&rows, CardListStyle::Detailed),
             "4 Lightning Bolt (JUD) 124\n1 \n2 Weird"

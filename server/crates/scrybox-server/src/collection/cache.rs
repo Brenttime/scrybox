@@ -130,7 +130,11 @@ impl RevPair {
     pub fn for_shape(p: &CollectionParams, coll: Option<i64>, deck: Option<i64>) -> RevPair {
         RevPair {
             coll: coll.unwrap_or(-1),
-            deck: if p.needs_alloc() { deck.unwrap_or(DECK_MISSING) } else { NO_DECK },
+            deck: if p.needs_alloc() {
+                deck.unwrap_or(DECK_MISSING)
+            } else {
+                NO_DECK
+            },
         }
     }
 }
@@ -138,7 +142,10 @@ impl RevPair {
 impl From<i64> for RevPair {
     /// Plain-collection-revision construction (non-alloc shapes, tests).
     fn from(coll: i64) -> Self {
-        RevPair { coll, deck: NO_DECK }
+        RevPair {
+            coll,
+            deck: NO_DECK,
+        }
     }
 }
 
@@ -202,7 +209,9 @@ impl CacheEntry {
             .cloned()
             .ok_or_else(|| "gz-only entry has no gz (put invariant broken)".to_string())?;
         tokio::task::spawn_blocking(move || {
-            gunzip_bytes(&gz).map(Bytes::from).map_err(|e| format!("gunzip: {e}"))
+            gunzip_bytes(&gz)
+                .map(Bytes::from)
+                .map_err(|e| format!("gunzip: {e}"))
         })
         .await
         .map_err(|e| format!("gunzip task panicked: {e}"))?
@@ -331,7 +340,13 @@ impl crate::flight::FlightCache for CollectionCache {
         self.slot(key)
     }
     fn flight_remove(&self, key: &str, slot: &Arc<Self::Slot>) {
-        if self.inner.guard().inflight.get(key).is_some_and(|c| Arc::ptr_eq(c, slot)) {
+        if self
+            .inner
+            .guard()
+            .inflight
+            .get(key)
+            .is_some_and(|c| Arc::ptr_eq(c, slot))
+        {
             self.finish(key);
         }
     }
@@ -356,7 +371,10 @@ impl CollectionCache {
         if let Some(entry) = &hit {
             // Serve = most-recently-used; the byte-budget eviction reads
             // this clock to pick its victim.
-            entry.seen.store(self.clock.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+            entry.seen.store(
+                self.clock.fetch_add(1, Ordering::Relaxed),
+                Ordering::Relaxed,
+            );
         }
         hit
     }
@@ -430,7 +448,13 @@ impl CollectionCache {
     /// - a big enough drop arms `trim_dirty` so the refresher tick returns
     ///   the freed heap to the OS off the request path (glibc keeps large
     ///   freed blocks in its arenas otherwise).
-    fn put(&self, key: &str, rev: impl Into<RevPair>, raw: Vec<u8>, meta: StoreMeta) -> Arc<CacheEntry> {
+    fn put(
+        &self,
+        key: &str,
+        rev: impl Into<RevPair>,
+        raw: Vec<u8>,
+        meta: StoreMeta,
+    ) -> Arc<CacheEntry> {
         let rp = rev.into();
         let StoreMeta { total, cost } = meta;
         let etag = body_etag(&raw);
@@ -517,20 +541,43 @@ impl CollectionCache {
         let t0 = Instant::now();
         let min = self.single_enc_min.load(Ordering::Relaxed);
         match build_body_stream(pool, p, min)? {
-            StreamedBody::Small { raw, total } => {
-                Ok(self.put(key, rev, raw, StoreMeta { total, cost: t0.elapsed() }))
-            }
-            StreamedBody::Encoded { gz, etag, raw_len, total, .. } => {
+            StreamedBody::Small { raw, total } => Ok(self.put(
+                key,
+                rev,
+                raw,
+                StoreMeta {
+                    total,
+                    cost: t0.elapsed(),
+                },
+            )),
+            StreamedBody::Encoded {
+                gz,
+                etag,
+                raw_len,
+                total,
+                ..
+            } => {
                 if gz.len().saturating_mul(2) < raw_len {
                     Ok(self.put_encoded(
                         key,
                         rev,
                         EncodedBody { gz, etag, raw_len },
-                        StoreMeta { total, cost: t0.elapsed() },
+                        StoreMeta {
+                            total,
+                            cost: t0.elapsed(),
+                        },
                     ))
                 } else {
                     let (body, total) = build_body_parallel(pool, p)?;
-                    Ok(self.put(key, rev, body, StoreMeta { total, cost: t0.elapsed() }))
+                    Ok(self.put(
+                        key,
+                        rev,
+                        body,
+                        StoreMeta {
+                            total,
+                            cost: t0.elapsed(),
+                        },
+                    ))
                 }
             }
         }
@@ -591,7 +638,8 @@ impl CollectionCache {
         let key = p.cache_key();
         let mut e = self.inner.guard();
         if e.recent.len() > RECENT_MAX && !e.recent.contains_key(&key) {
-            e.recent.retain(|_, (_, seen)| seen.elapsed() < RECENT_WINDOW);
+            e.recent
+                .retain(|_, (_, seen)| seen.elapsed() < RECENT_WINDOW);
             e.cooldown.retain(|_, t| t.elapsed() < REFRESH_COOLDOWN);
             let alive: std::collections::HashSet<String> = e.recent.keys().cloned().collect();
             e.cost.retain(|k, _| alive.contains(k));
@@ -605,7 +653,12 @@ impl CollectionCache {
     /// `budget_ms` of estimated build time is spent. Never-built shapes are
     /// excluded — the request path pays their first build and records the
     /// cost for a later generation.
-    pub(crate) fn prewarm_keys(&self, window: Duration, min_cost_ms: u64, budget_ms: u64) -> Vec<(String, CollectionParams)> {
+    pub(crate) fn prewarm_keys(
+        &self,
+        window: Duration,
+        min_cost_ms: u64,
+        budget_ms: u64,
+    ) -> Vec<(String, CollectionParams)> {
         let e = self.inner.guard();
         let mut v: Vec<_> = e
             .recent
@@ -649,7 +702,10 @@ impl CollectionCache {
         }
     }
     pub(crate) fn refresh_failed(&self, key: &str) {
-        self.inner.guard().cooldown.insert(key.to_string(), Instant::now());
+        self.inner
+            .guard()
+            .cooldown
+            .insert(key.to_string(), Instant::now());
     }
     /// Observability for the single-flight test and ops dashboards.
     pub fn computes(&self) -> u64 {
@@ -658,7 +714,10 @@ impl CollectionCache {
     pub(crate) async fn build_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
         // INFALLIBLE: acquire_owned only fails once the semaphore is
         // closed, and this cache-owned semaphore is never closed.
-        Arc::clone(&self.builds).acquire_owned().await.expect("build semaphore")
+        Arc::clone(&self.builds)
+            .acquire_owned()
+            .await
+            .expect("build semaphore")
     }
 }
 
@@ -684,7 +743,15 @@ mod prewarm_gate {
 
     fn seed(cache: &CollectionCache, p: &CollectionParams, cost_ms: u64) {
         cache.touch(p);
-        let _entry = cache.put(&p.cache_key(), 1, b"{}".to_vec(), StoreMeta { total: None, cost: Duration::from_millis(cost_ms) });
+        let _entry = cache.put(
+            &p.cache_key(),
+            1,
+            b"{}".to_vec(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(cost_ms),
+            },
+        );
     }
 
     #[test]
@@ -692,8 +759,15 @@ mod prewarm_gate {
         let cache = CollectionCache::new();
         seed(&cache, &params(0), 2); // below the 40 ms gate
         cache.touch(&params(100)); // touched but never built
-        let keys = cache.prewarm_keys(REFRESH_ACTIVE, PREWARM_MIN_COST_MS_DEFAULT, PREWARM_GEN_BUDGET_MS);
-        assert!(keys.is_empty(), "cheap or never-built shapes must not fan out: {keys:?}");
+        let keys = cache.prewarm_keys(
+            REFRESH_ACTIVE,
+            PREWARM_MIN_COST_MS_DEFAULT,
+            PREWARM_GEN_BUDGET_MS,
+        );
+        assert!(
+            keys.is_empty(),
+            "cheap or never-built shapes must not fan out: {keys:?}"
+        );
     }
 
     #[test]
@@ -704,8 +778,16 @@ mod prewarm_gate {
         seed(&cache, &params(100), 900);
         seed(&cache, &params(200), 900);
         seed(&cache, &params(300), 5); // cheapest but freshest: must be skipped
-        let keys = cache.prewarm_keys(REFRESH_ACTIVE, PREWARM_MIN_COST_MS_DEFAULT, PREWARM_GEN_BUDGET_MS);
-        assert_eq!(keys.len(), 2, "budget must cut the third 900 ms shape: {keys:?}");
+        let keys = cache.prewarm_keys(
+            REFRESH_ACTIVE,
+            PREWARM_MIN_COST_MS_DEFAULT,
+            PREWARM_GEN_BUDGET_MS,
+        );
+        assert_eq!(
+            keys.len(),
+            2,
+            "budget must cut the third 900 ms shape: {keys:?}"
+        );
         assert_eq!(keys[0].1.offset, 200, "fan-out must be MRU-first");
         assert_eq!(keys[1].1.offset, 100);
     }
@@ -753,26 +835,69 @@ mod store_budget {
     fn superseded_generation_bodies_are_dropped() {
         let cache = CollectionCache::new();
         // Two bodies from generation 1.
-        cache.put(&params(0).cache_key(), 1, vec![1u8; 1000], StoreMeta { total: None, cost: Duration::from_millis(50) });
-        cache.put(&params(100).cache_key(), 1, vec![2u8; 1000], StoreMeta { total: None, cost: Duration::from_millis(50) });
+        cache.put(
+            &params(0).cache_key(),
+            1,
+            vec![1u8; 1000],
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
+        cache.put(
+            &params(100).cache_key(),
+            1,
+            vec![2u8; 1000],
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         assert_eq!(cache.inner.guard().entries.len(), 2);
         // A generation-2 body lands: the generation-1 bodies are dead weight
         // (get filters by exact rev) and must be dropped, not just shadowed.
-        cache.put(&params(200).cache_key(), 2, vec![3u8; 32], StoreMeta { total: None, cost: Duration::from_millis(50) });
+        cache.put(
+            &params(200).cache_key(),
+            2,
+            vec![3u8; 32],
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         let inner = cache.inner.guard();
-        assert_eq!(inner.entries.len(), 1, "superseded-generation bodies must be dropped");
+        assert_eq!(
+            inner.entries.len(),
+            1,
+            "superseded-generation bodies must be dropped"
+        );
         assert_eq!(inner.entries.values().next().unwrap().rev, 2);
     }
 
     #[test]
     fn late_stale_put_does_not_resurrect_old_generation() {
         let cache = CollectionCache::new();
-        cache.put(&params(0).cache_key(), 2, vec![1u8; 64], StoreMeta { total: None, cost: Duration::from_millis(50) });
+        cache.put(
+            &params(0).cache_key(),
+            2,
+            vec![1u8; 64],
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         // A slow generation-1 build lands after generation 2 settled: its
         // body is served to its own requester (returned Arc) but never
         // stored.
-        let stale =
-            cache.put(&params(100).cache_key(), 1, vec![2u8; 1000], StoreMeta { total: None, cost: Duration::from_millis(50) });
+        let stale = cache.put(
+            &params(100).cache_key(),
+            1,
+            vec![2u8; 1000],
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         assert_eq!(stale.rev, 1, "the caller still gets its own body");
         let inner = cache.inner.guard();
         assert_eq!(inner.entries.len(), 1);
@@ -786,13 +911,45 @@ mod store_budget {
         // eviction and the LRU clock picks the victim.
         cache.max_bytes.store(3000, Ordering::Relaxed);
         let body = vec![9u8; 1000];
-        cache.put(&params(0).cache_key(), 1, body.clone(), StoreMeta { total: None, cost: Duration::from_millis(50) });
-        cache.put(&params(100).cache_key(), 1, body.clone(), StoreMeta { total: None, cost: Duration::from_millis(50) });
-        cache.put(&params(200).cache_key(), 1, body.clone(), StoreMeta { total: None, cost: Duration::from_millis(50) });
+        cache.put(
+            &params(0).cache_key(),
+            1,
+            body.clone(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
+        cache.put(
+            &params(100).cache_key(),
+            1,
+            body.clone(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
+        cache.put(
+            &params(200).cache_key(),
+            1,
+            body.clone(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         // Serving refreshes the LRU clock, so offset-0 must survive eviction
         // even though it was inserted first.
         assert!(cache.get(&params(0).cache_key(), 1).is_some());
-        cache.put(&params(300).cache_key(), 1, body, StoreMeta { total: None, cost: Duration::from_millis(50) });
+        cache.put(
+            &params(300).cache_key(),
+            1,
+            body,
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         let inner = cache.inner.guard();
         let stored: usize = inner
             .entries
@@ -800,8 +957,14 @@ mod store_budget {
             .map(|e| e.raw.as_ref().map_or(0, Bytes::len))
             .sum();
         assert!(stored <= 3000, "stored bytes must fit the budget: {stored}");
-        assert!(inner.entries.contains_key(&params(0).cache_key()), "recently served survives");
-        assert!(inner.entries.contains_key(&params(300).cache_key()), "the new entry survives");
+        assert!(
+            inner.entries.contains_key(&params(0).cache_key()),
+            "recently served survives"
+        );
+        assert!(
+            inner.entries.contains_key(&params(300).cache_key()),
+            "the new entry survives"
+        );
         assert!(
             !inner.entries.contains_key(&params(100).cache_key()),
             "oldest serve (unrefreshed) is the victim"
@@ -814,12 +977,39 @@ mod store_budget {
         cache.max_bytes.store(2500, Ordering::Relaxed);
         cache.trim_dirty_bytes.store(1000, Ordering::Relaxed);
         let body = vec![7u8; 1000];
-        cache.put(&params(0).cache_key(), 1, body.clone(), StoreMeta { total: None, cost: Duration::from_millis(50) });
-        cache.put(&params(100).cache_key(), 1, body.clone(), StoreMeta { total: None, cost: Duration::from_millis(50) });
+        cache.put(
+            &params(0).cache_key(),
+            1,
+            body.clone(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
+        cache.put(
+            &params(100).cache_key(),
+            1,
+            body.clone(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         assert!(!cache.take_trim(), "no big drop yet");
         // Third body forces one eviction (>= trim_dirty_bytes freed).
-        cache.put(&params(200).cache_key(), 1, body, StoreMeta { total: None, cost: Duration::from_millis(50) });
-        assert!(cache.take_trim(), "evicting >= trim_dirty_bytes must arm the trim");
+        cache.put(
+            &params(200).cache_key(),
+            1,
+            body,
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
+        assert!(
+            cache.take_trim(),
+            "evicting >= trim_dirty_bytes must arm the trim"
+        );
         assert!(!cache.take_trim(), "take_trim swaps the flag off");
     }
 
@@ -831,19 +1021,48 @@ mod store_budget {
         let cache = CollectionCache::new();
         let body = vec![5u8; 1000];
         for i in 0..64 {
-            cache.put(&params(i * 100).cache_key(), 1, body.clone(), StoreMeta { total: None, cost: Duration::from_millis(50) });
+            cache.put(
+                &params(i * 100).cache_key(),
+                1,
+                body.clone(),
+                StoreMeta {
+                    total: None,
+                    cost: Duration::from_millis(50),
+                },
+            );
         }
         // Serve the FIRST shape so its LRU clock is fresher than every other
         // stored shape. (Under the old unconditional clear() this get is the
         // green half only; the breach below wipes everything.)
-        assert!(cache.get(&params(0).cache_key(), 1).is_some(), "at-cap shapes all survive");
+        assert!(
+            cache.get(&params(0).cache_key(), 1).is_some(),
+            "at-cap shapes all survive"
+        );
         for i in 64..71 {
-            cache.put(&params(i * 100).cache_key(), 1, body.clone(), StoreMeta { total: None, cost: Duration::from_millis(50) });
+            cache.put(
+                &params(i * 100).cache_key(),
+                1,
+                body.clone(),
+                StoreMeta {
+                    total: None,
+                    cost: Duration::from_millis(50),
+                },
+            );
         }
         let inner = cache.inner.guard();
-        assert!(inner.entries.contains_key(&params(0).cache_key()), "recently served survives the cap");
-        assert!(inner.entries.contains_key(&params(7000).cache_key()), "the new entry survives");
-        assert!(inner.entries.len() <= 64, "count cap holds: {}", inner.entries.len());
+        assert!(
+            inner.entries.contains_key(&params(0).cache_key()),
+            "recently served survives the cap"
+        );
+        assert!(
+            inner.entries.contains_key(&params(7000).cache_key()),
+            "the new entry survives"
+        );
+        assert!(
+            inner.entries.len() <= 64,
+            "count cap holds: {}",
+            inner.entries.len()
+        );
         assert!(
             !inner.entries.contains_key(&params(100).cache_key()),
             "oldest serve (unrefreshed) is the victim"
@@ -854,8 +1073,24 @@ mod store_budget {
     fn lazily_built_gz_copy_counts_toward_budget() {
         let cache = CollectionCache::new();
         cache.max_bytes.store(2500, Ordering::Relaxed);
-        let a = cache.put(&params(0).cache_key(), 1, vec![1u8; 1000], StoreMeta { total: None, cost: Duration::from_millis(50) });
-        cache.put(&params(100).cache_key(), 1, vec![2u8; 1000], StoreMeta { total: None, cost: Duration::from_millis(50) });
+        let a = cache.put(
+            &params(0).cache_key(),
+            1,
+            vec![1u8; 1000],
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
+        cache.put(
+            &params(100).cache_key(),
+            1,
+            vec![2u8; 1000],
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         // gz for offset-0 lands after put (as in the serve path): 2000 + 800 > 2500.
         a.gz.set(Bytes::from(vec![0u8; 800])).unwrap();
         cache.account_encoded();
@@ -868,7 +1103,15 @@ mod store_budget {
     fn single_oversized_entry_is_never_self_evicted() {
         let cache = CollectionCache::new();
         cache.max_bytes.store(500, Ordering::Relaxed);
-        cache.put(&params(0).cache_key(), 1, vec![3u8; 4000], StoreMeta { total: None, cost: Duration::from_millis(50) });
+        cache.put(
+            &params(0).cache_key(),
+            1,
+            vec![3u8; 4000],
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         let inner = cache.inner.guard();
         assert!(
             inner.entries.contains_key(&params(0).cache_key()),
@@ -881,7 +1124,10 @@ mod store_budget {
     #[test]
     fn rev_pair_keys_deck_counter_only_for_alloc_shapes() {
         // Alloc shape: EITHER counter moving changes the validity key.
-        let a = CollectionParams { alloc: true, ..params(0) };
+        let a = CollectionParams {
+            alloc: true,
+            ..params(0)
+        };
         assert_ne!(
             RevPair::for_shape(&a, Some(1), Some(1)),
             RevPair::for_shape(&a, Some(1), Some(2)),
@@ -904,7 +1150,10 @@ mod store_budget {
             "deck edits must not invalidate plain pages"
         );
         // Full (unpaginated) shape needs alloc keying even without the flag.
-        let full = CollectionParams { paginated: false, ..params(0) };
+        let full = CollectionParams {
+            paginated: false,
+            ..params(0)
+        };
         assert_ne!(
             RevPair::for_shape(&full, Some(1), Some(1)),
             RevPair::for_shape(&full, Some(1), Some(2)),
@@ -914,23 +1163,52 @@ mod store_budget {
     #[test]
     fn deck_revision_bump_misses_alloc_entries_only() {
         let cache = CollectionCache::new();
-        let ka = CollectionParams { alloc: true, ..params(0) }.cache_key();
+        let ka = CollectionParams {
+            alloc: true,
+            ..params(0)
+        }
+        .cache_key();
         let page = params(0);
         let kp = page.cache_key();
-        cache.put(&ka, RevPair { coll: 1, deck: 1 }, b"a".to_vec(), StoreMeta { total: None, cost: Duration::from_millis(50) });
+        cache.put(
+            &ka,
+            RevPair { coll: 1, deck: 1 },
+            b"a".to_vec(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         // Stored exactly the way the handler stores a plain page: NO_DECK.
-        cache.put(&kp, RevPair::for_shape(&page, Some(1), Some(1)), b"p".to_vec(), StoreMeta { total: None, cost: Duration::from_millis(50) });
-        let a = CollectionParams { alloc: true, ..params(0) };
+        cache.put(
+            &kp,
+            RevPair::for_shape(&page, Some(1), Some(1)),
+            b"p".to_vec(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
+        let a = CollectionParams {
+            alloc: true,
+            ..params(0)
+        };
         assert!(
-            cache.get(&ka, RevPair::for_shape(&a, Some(1), Some(2))).is_none(),
+            cache
+                .get(&ka, RevPair::for_shape(&a, Some(1), Some(2)))
+                .is_none(),
             "stale allocation body must not survive a deck edit"
         );
         assert!(
-            cache.get(&kp, RevPair::for_shape(&page, Some(1), Some(2))).is_some(),
+            cache
+                .get(&kp, RevPair::for_shape(&page, Some(1), Some(2)))
+                .is_some(),
             "plain page survives deck traffic"
         );
         // Unmoved counter still hits.
-        assert!(cache.get(&ka, RevPair::for_shape(&a, Some(1), Some(1))).is_some());
+        assert!(cache
+            .get(&ka, RevPair::for_shape(&a, Some(1), Some(1)))
+            .is_some());
     }
 
     // --- review 2026-11-13 H1: single-flight slots keyed by revision --------
@@ -960,7 +1238,10 @@ mod store_budget {
         );
         // Same revision still coalesces onto one cell.
         let same = cache.slot(&slot_key(&key, rp1));
-        assert!(Arc::ptr_eq(&old_build, &same), "same-revision misses must coalesce");
+        assert!(
+            Arc::ptr_eq(&old_build, &same),
+            "same-revision misses must coalesce"
+        );
     }
 }
 
@@ -1001,21 +1282,50 @@ mod single_encoding {
         let cache = CollectionCache::new();
         cache.single_enc_min.store(1 << 20, Ordering::Relaxed);
         let body = compressible(5 << 20); // 5 MiB -> multi-member gzip path
-        let entry =
-            cache.put(&params(0).cache_key(), 1, body.clone(), StoreMeta { total: None, cost: Duration::from_millis(50) });
-        assert!(entry.raw.is_none(), "M4: the raw copy must not be retained once gz exists");
-        let gz = entry.gz.get().expect("M4: gz must be stored at put time for large shapes");
+        let entry = cache.put(
+            &params(0).cache_key(),
+            1,
+            body.clone(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
+        assert!(
+            entry.raw.is_none(),
+            "M4: the raw copy must not be retained once gz exists"
+        );
+        let gz = entry
+            .gz
+            .get()
+            .expect("M4: gz must be stored at put time for large shapes");
         assert!(
             (gz.len() as u64) < (body.len() / 4) as u64,
             "gzip should dominate JSON: gz={} raw={}",
             gz.len(),
             body.len()
         );
-        assert_eq!(entry.bytes(), gz.len() as u64, "stored bytes count the ONE encoding");
-        assert_eq!(entry.raw_len, body.len(), "raw_len survives the dropped copy");
-        assert_eq!(entry.etag, body_etag(&body), "ETag is computed over RAW regardless");
+        assert_eq!(
+            entry.bytes(),
+            gz.len() as u64,
+            "stored bytes count the ONE encoding"
+        );
+        assert_eq!(
+            entry.raw_len,
+            body.len(),
+            "raw_len survives the dropped copy"
+        );
+        assert_eq!(
+            entry.etag,
+            body_etag(&body),
+            "ETag is computed over RAW regardless"
+        );
         // Multi-member round-trip: gunzip must reassemble every member.
-        assert_eq!(gunzip_bytes(gz).unwrap(), body, "identity re-inflate is byte-exact");
+        assert_eq!(
+            gunzip_bytes(gz).unwrap(),
+            body,
+            "identity re-inflate is byte-exact"
+        );
     }
 
     #[test]
@@ -1034,10 +1344,23 @@ mod single_encoding {
                 s as u8
             })
             .collect();
-        let entry =
-            cache.put(&params(0).cache_key(), 1, body.clone(), StoreMeta { total: None, cost: Duration::from_millis(50) });
-        assert!(entry.raw.is_some(), "a losing gzip copy must not replace raw");
-        assert!(entry.gz.get().is_none(), "no gz stored when compression does not win >= 2x");
+        let entry = cache.put(
+            &params(0).cache_key(),
+            1,
+            body.clone(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
+        assert!(
+            entry.raw.is_some(),
+            "a losing gzip copy must not replace raw"
+        );
+        assert!(
+            entry.gz.get().is_none(),
+            "no gz stored when compression does not win >= 2x"
+        );
         assert_eq!(entry.bytes(), body.len() as u64);
     }
 
@@ -1045,9 +1368,19 @@ mod single_encoding {
     fn small_bodies_keep_raw_and_lazy_gz() {
         let cache = CollectionCache::new();
         let body = compressible(1000);
-        let entry =
-            cache.put(&params(0).cache_key(), 1, body, StoreMeta { total: None, cost: Duration::from_millis(50) });
-        assert!(entry.raw.is_some(), "below the threshold the serve-latency trade stands");
+        let entry = cache.put(
+            &params(0).cache_key(),
+            1,
+            body,
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
+        assert!(
+            entry.raw.is_some(),
+            "below the threshold the serve-latency trade stands"
+        );
         assert!(entry.gz.get().is_none(), "gz stays lazy for small shapes");
     }
 
@@ -1056,29 +1389,53 @@ mod single_encoding {
         let cache = CollectionCache::new();
         cache.single_enc_min.store(1 << 20, Ordering::Relaxed);
         let body = compressible(5 << 20);
-        let entry =
-            cache.put(&params(0).cache_key(), 1, body.clone(), StoreMeta { total: None, cost: Duration::from_millis(50) });
+        let entry = cache.put(
+            &params(0).cache_key(),
+            1,
+            body.clone(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         // gzip client: the stored copy, no re-compression (pointer-stable).
         let gz1 = entry.gz_body().await.unwrap();
         let gz2 = entry.gz_body().await.unwrap();
-        assert!(gz1.as_ptr() == gz2.as_ptr() && gz1.len() == gz2.len(), "one shared stored gz copy per entry");
+        assert!(
+            gz1.as_ptr() == gz2.as_ptr() && gz1.len() == gz2.len(),
+            "one shared stored gz copy per entry"
+        );
         let decoded = gunzip_bytes(&gz1).unwrap();
         assert_eq!(decoded, body, "gzip client body decodes to the exact raw");
         // identity client: re-inflated on demand, byte-identical to Node's raw.
         let raw = entry.raw_body().await.unwrap();
         assert_eq!(&raw[..], &body[..], "identity body must be byte-identical");
-        assert_eq!(entry.bytes(), gz1.len() as u64, "re-inflation must not store a second copy");
+        assert_eq!(
+            entry.bytes(),
+            gz1.len() as u64,
+            "re-inflation must not store a second copy"
+        );
     }
 
     #[tokio::test]
     async fn small_entry_gz_fills_lazily_and_stays_shared() {
         let cache = CollectionCache::new();
         let body = compressible(2000);
-        let entry =
-            cache.put(&params(0).cache_key(), 1, body.clone(), StoreMeta { total: None, cost: Duration::from_millis(50) });
+        let entry = cache.put(
+            &params(0).cache_key(),
+            1,
+            body.clone(),
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         let (a, b) = tokio::join!(entry.gz_body(), entry.gz_body());
         let (a, b) = (a.unwrap(), b.unwrap());
-        assert!(a.as_ptr() == b.as_ptr() && a.len() == b.len(), "concurrent first gzip hits coalesce on the OnceCell");
+        assert!(
+            a.as_ptr() == b.as_ptr() && a.len() == b.len(),
+            "concurrent first gzip hits coalesce on the OnceCell"
+        );
         assert_eq!(gunzip_bytes(&a).unwrap(), body);
     }
 }
@@ -1111,7 +1468,15 @@ mod poison_m2 {
     fn poisoned_store_still_serves_and_stores() {
         let cache = CollectionCache::new();
         let key = params(0).cache_key();
-        cache.put(&key, 1, vec![7u8; 64], StoreMeta { total: None, cost: Duration::from_millis(50) });
+        cache.put(
+            &key,
+            1,
+            vec![7u8; 64],
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         // Poison the store WHILE HELD, without mutating: the panic unwinds
         // through the guard and the mutex is poisoned from then on.
         let poisoned = catch_unwind(AssertUnwindSafe(|| {
@@ -1122,11 +1487,25 @@ mod poison_m2 {
                 });
             });
         }));
-        assert!(poisoned.is_err(), "precondition: the poisoning thread must panic");
+        assert!(
+            poisoned.is_err(),
+            "precondition: the poisoning thread must panic"
+        );
         // Pre-fix (`.lock().unwrap()`) BOTH of these panicked with "mutex is poisoned".
-        assert!(cache.get(&key, 1).is_some(), "reads must survive a poisoned store");
+        assert!(
+            cache.get(&key, 1).is_some(),
+            "reads must survive a poisoned store"
+        );
         let k2 = params(100).cache_key();
-        cache.put(&k2, 1, vec![8u8; 64], StoreMeta { total: None, cost: Duration::from_millis(50) });
+        cache.put(
+            &k2,
+            1,
+            vec![8u8; 64],
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(50),
+            },
+        );
         assert!(
             cache.inner.guard().entries.contains_key(&k2),
             "writes must survive a poisoned store"
@@ -1141,13 +1520,13 @@ mod stream_build {
     //! (Express body `ETag`) and the rolling 4 `MiB-member` gzip encoder — the
     //! whole raw body, the member copies and the gz concat never exist.
 
-    use super::*;
     use super::super::build::stream_feed;
     use super::super::build::CHUNK_KEEP_MAX_CAP;
     use super::super::build::CHUNK_POOL_MAX_BUFFERS;
     use super::super::build::CHUNK_POOL_MAX_BYTES;
-    use std::time::Duration;
+    use super::*;
     use std::io::Write;
+    use std::time::Duration;
 
     fn one_shot_gzip(raw: &[u8]) -> Vec<u8> {
         let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
@@ -1167,12 +1546,26 @@ mod stream_build {
         let oracle = br#"[{"a":1},{"b":2},{"c":3}]"#;
         let s = stream_feed(groups, 1, Some(3));
         match s {
-            StreamedBody::Encoded { gz, etag, raw_len, members, total } => {
+            StreamedBody::Encoded {
+                gz,
+                etag,
+                raw_len,
+                members,
+                total,
+            } => {
                 assert_eq!(raw_len, oracle.len());
                 assert_eq!(total, Some(3));
                 assert_eq!(members, 1);
-                assert_eq!(gunzip_bytes(&gz).unwrap(), oracle, "streamed gz must inflate to the oracle bytes");
-                assert_eq!(etag, body_etag(oracle), "streamed etag must equal body_etag(oracle)");
+                assert_eq!(
+                    gunzip_bytes(&gz).unwrap(),
+                    oracle,
+                    "streamed gz must inflate to the oracle bytes"
+                );
+                assert_eq!(
+                    etag,
+                    body_etag(oracle),
+                    "streamed etag must equal body_etag(oracle)"
+                );
             }
             StreamedBody::Small { .. } => panic!("threshold 1 must yield the encoded arm"),
         }
@@ -1183,7 +1576,10 @@ mod stream_build {
         // raw = "[ab,cd]" → 7 bytes.
         let mk = || groups_of(&[b"ab", b"cd"]);
         match stream_feed(mk(), 7, None) {
-            StreamedBody::Encoded { raw_len, .. } => assert_eq!(raw_len, 7, "raw_len == threshold ⇒ encoded (matches put's >=)"),
+            StreamedBody::Encoded { raw_len, .. } => assert_eq!(
+                raw_len, 7,
+                "raw_len == threshold ⇒ encoded (matches put's >=)"
+            ),
             StreamedBody::Small { .. } => panic!("raw_len == threshold must take the encoded arm"),
         }
         match stream_feed(mk(), 8, None) {
@@ -1199,12 +1595,18 @@ mod stream_build {
     fn single_member_is_byte_identical_to_one_shot_gzip() {
         // Same flate2 write encoder + level ⇒ identical bytes whether the
         // member is fed slice-by-slice (stream) or in one write (gzip_at).
-        let chunks: Vec<String> = (0..500).map(|i| format!("{{\"n\":{i},\"s\":\"{:0>40}\"}}", i * 7)).collect();
+        let chunks: Vec<String> = (0..500)
+            .map(|i| format!("{{\"n\":{i},\"s\":\"{:0>40}\"}}", i * 7))
+            .collect();
         let joined: Vec<&[u8]> = chunks.iter().map(String::as_bytes).collect();
         let oracle_str = format!("[{}]", chunks.join(","));
         let oracle = oracle_str.as_bytes();
         match stream_feed(groups_of(&joined), 1, None) {
-            StreamedBody::Encoded { gz, .. } => assert_eq!(gz, one_shot_gzip(oracle), "single member must be byte-identical to one-shot gzip_at"),
+            StreamedBody::Encoded { gz, .. } => assert_eq!(
+                gz,
+                one_shot_gzip(oracle),
+                "single member must be byte-identical to one-shot gzip_at"
+            ),
             StreamedBody::Small { .. } => panic!(),
         }
     }
@@ -1215,9 +1617,17 @@ mod stream_build {
         // raw = "[" + a*(M-2) + "]" → exactly 4 MiB ⇒ ONE member (no trailing
         // empty member after an exact boundary, matching raw.chunks(MEMBER)).
         match stream_feed(groups_of(&[vec![b'a'; M - 2].as_slice()]), 1, None) {
-            StreamedBody::Encoded { gz, members, raw_len, .. } => {
+            StreamedBody::Encoded {
+                gz,
+                members,
+                raw_len,
+                ..
+            } => {
                 assert_eq!(raw_len, M);
-                assert_eq!(members, 1, "exact member multiple must not emit a trailing empty member");
+                assert_eq!(
+                    members, 1,
+                    "exact member multiple must not emit a trailing empty member"
+                );
                 assert_eq!(gunzip_bytes(&gz).unwrap().len(), M);
             }
             StreamedBody::Small { .. } => panic!(),
@@ -1232,10 +1642,23 @@ mod stream_build {
         oracle.extend_from_slice(&bigger);
         oracle.push(b']');
         match stream_feed(vec![big, bigger], 1, None) {
-            StreamedBody::Encoded { gz, members, raw_len, .. } => {
+            StreamedBody::Encoded {
+                gz,
+                members,
+                raw_len,
+                ..
+            } => {
                 assert_eq!(raw_len, oracle.len());
-                assert_eq!(members, oracle.len().div_ceil(M), "members must split at exact 4 MiB raw boundaries");
-                assert_eq!(gunzip_bytes(&gz).unwrap(), oracle, "multi-member concat must inflate to the exact raw bytes");
+                assert_eq!(
+                    members,
+                    oracle.len().div_ceil(M),
+                    "members must split at exact 4 MiB raw boundaries"
+                );
+                assert_eq!(
+                    gunzip_bytes(&gz).unwrap(),
+                    oracle,
+                    "multi-member concat must inflate to the exact raw bytes"
+                );
             }
             StreamedBody::Small { .. } => panic!(),
         }
@@ -1244,7 +1667,13 @@ mod stream_build {
     #[test]
     fn empty_and_single_group_shapes() {
         match stream_feed(Vec::new(), 1, None) {
-            StreamedBody::Encoded { gz, etag, raw_len, members, .. } => {
+            StreamedBody::Encoded {
+                gz,
+                etag,
+                raw_len,
+                members,
+                ..
+            } => {
                 assert_eq!(raw_len, 2);
                 assert_eq!(members, 1);
                 assert_eq!(gunzip_bytes(&gz).unwrap(), b"[]");
@@ -1275,28 +1704,55 @@ mod stream_build {
         let e = cache.put_encoded(
             "k1",
             5i64,
-            EncodedBody { gz: gz.clone(), etag: etag.clone(), raw_len: raw.len() },
-            StoreMeta { total: Some(9), cost: Duration::from_millis(10) },
+            EncodedBody {
+                gz: gz.clone(),
+                etag: etag.clone(),
+                raw_len: raw.len(),
+            },
+            StoreMeta {
+                total: Some(9),
+                cost: Duration::from_millis(10),
+            },
         );
         assert!(e.raw.is_none(), "streamed large entry must not keep raw");
         assert_eq!(e.raw_len, raw.len());
         assert_eq!(e.etag, etag);
-        assert_eq!(e.bytes(), gz.len() as u64, "budget counts only the stored encoding");
+        assert_eq!(
+            e.bytes(),
+            gz.len() as u64,
+            "budget counts only the stored encoding"
+        );
         assert_eq!(gunzip_bytes(&gz).unwrap(), raw);
         // Identity client path inflates deterministically to the raw bytes.
         assert_eq!(&e.raw_body().await.unwrap()[..], &raw[..]);
-        assert_eq!(cache.computes(), 1, "put_encoded counts as one computed body");
+        assert_eq!(
+            cache.computes(),
+            1,
+            "put_encoded counts as one computed body"
+        );
         // LRU budget accounting sees the gz bytes: budget for exactly one
         // entry ⇒ the second evicts the first.
-        cache.max_bytes.store(gz.len() as u64 + 64, Ordering::Relaxed);
+        cache
+            .max_bytes
+            .store(gz.len() as u64 + 64, Ordering::Relaxed);
         let _e2 = cache.put_encoded(
             "k2",
             5i64,
-            EncodedBody { gz: gz.clone(), etag: etag.clone(), raw_len: raw.len() },
-            StoreMeta { total: None, cost: Duration::from_millis(10) },
+            EncodedBody {
+                gz: gz.clone(),
+                etag: etag.clone(),
+                raw_len: raw.len(),
+            },
+            StoreMeta {
+                total: None,
+                cost: Duration::from_millis(10),
+            },
         );
         let inner = cache.inner.guard();
-        assert!(!inner.entries.contains_key("k1"), "gz bytes must count toward eviction");
+        assert!(
+            !inner.entries.contains_key("k1"),
+            "gz bytes must count toward eviction"
+        );
         assert!(inner.entries.contains_key("k2"));
     }
 
@@ -1308,9 +1764,19 @@ mod stream_build {
     fn owner_bounds_guards() {
         // BRIEF memory queue item 3 (owner ruling 2026-11-14): one full
         // build at a time; the arena holds at most one full-build set.
-        assert_eq!(CollectionCache::new().builds.available_permits(), 1, "one concurrent full build");
-        assert!(CHUNK_POOL_MAX_BYTES <= 32 << 20, "chunk pool must stay ≤ one full set (32 MiB), got {CHUNK_POOL_MAX_BYTES}");
-        assert!(CHUNK_POOL_MAX_BUFFERS <= 4, "chunk pool must hold ≤ one 4-worker build set, got {CHUNK_POOL_MAX_BUFFERS}");
+        assert_eq!(
+            CollectionCache::new().builds.available_permits(),
+            1,
+            "one concurrent full build"
+        );
+        assert!(
+            CHUNK_POOL_MAX_BYTES <= 32 << 20,
+            "chunk pool must stay ≤ one full set (32 MiB), got {CHUNK_POOL_MAX_BYTES}"
+        );
+        assert!(
+            CHUNK_POOL_MAX_BUFFERS <= 4,
+            "chunk pool must hold ≤ one 4-worker build set, got {CHUNK_POOL_MAX_BUFFERS}"
+        );
         assert!(CHUNK_KEEP_MAX_CAP <= 32 << 20);
     }
 }

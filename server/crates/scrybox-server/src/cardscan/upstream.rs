@@ -10,8 +10,8 @@ use axum::extract::Request;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use http_body_util::BodyExt;
-use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::Client;
 use serde_json::Value;
 
 use super::respond::res_json;
@@ -57,7 +57,10 @@ fn json_client() -> &'static JsonClient {
 
 fn bytes_client() -> &'static BytesClient {
     static C: OnceLock<BytesClient> = OnceLock::new();
-    C.get_or_init(|| Client::builder(hyper_util::rt::TokioExecutor::new()).build_http::<http_body_util::Full<axum::body::Bytes>>())
+    C.get_or_init(|| {
+        Client::builder(hyper_util::rt::TokioExecutor::new())
+            .build_http::<http_body_util::Full<axum::body::Bytes>>()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -112,13 +115,26 @@ fn is_down_error_text(t: &str) -> bool {
 /// pool; an engine that cannot load (no `SCRYBOX_CARDSCAN_DATA` / model) maps
 /// to the same 503 'not running' arm a missing sidecar produced.
 pub(super) async fn call_inproc(call: InprocCall<'_>) -> Up {
-    let InprocCall { method, path, body, content_type, extra, timeout } = call;
-    let mut headers: Vec<(String, String)> = vec![("content-type".into(), content_type.to_string())];
+    let InprocCall {
+        method,
+        path,
+        body,
+        content_type,
+        extra,
+        timeout,
+    } = call;
+    let mut headers: Vec<(String, String)> =
+        vec![("content-type".into(), content_type.to_string())];
     headers.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
     let path = path.to_string();
-    let job = tokio::task::spawn_blocking(move || crate::scan_engine::handle(method, &path, &headers, &body));
+    let job = tokio::task::spawn_blocking(move || {
+        crate::scan_engine::handle(method, &path, &headers, &body)
+    });
     match tokio::time::timeout(timeout, job).await {
-        Ok(Ok(Some((status, json)))) => Up::Resp { status, json: Some(json) },
+        Ok(Ok(Some((status, json)))) => Up::Resp {
+            status,
+            json: Some(json),
+        },
         Ok(Ok(None)) => Up::Down,
         _ => Up::Failed,
     }
@@ -132,7 +148,15 @@ pub(super) async fn call_json(
     timeout: Duration,
 ) -> Up {
     if !crate::scan_engine::http_mode() {
-        return call_inproc(InprocCall { method: "POST", path, body: body.into_bytes(), content_type, extra, timeout }).await;
+        return call_inproc(InprocCall {
+            method: "POST",
+            path,
+            body: body.into_bytes(),
+            content_type,
+            extra,
+            timeout,
+        })
+        .await;
     }
     let mut builder = hyper::Request::post(format!("{}{}", base_url(), path))
         .header(header::CONTENT_TYPE, content_type);
@@ -141,7 +165,9 @@ pub(super) async fn call_json(
             builder = builder.header(*k, hv);
         }
     }
-    let Ok(req) = builder.body(body) else { return Up::Failed };
+    let Ok(req) = builder.body(body) else {
+        return Up::Failed;
+    };
     match tokio::time::timeout(timeout, json_client().request(req)).await {
         Ok(Ok(res)) => finish(res).await,
         Ok(Err(e)) => map_err(&e),
@@ -149,17 +175,33 @@ pub(super) async fn call_json(
     }
 }
 
-pub(super) async fn call_bytes(path: &str, body: Vec<u8>, content_type: &str, extra: &[(&'static str, String)]) -> Up {
+pub(super) async fn call_bytes(
+    path: &str,
+    body: Vec<u8>,
+    content_type: &str,
+    extra: &[(&'static str, String)],
+) -> Up {
     if !crate::scan_engine::http_mode() {
-        return call_inproc(InprocCall { method: "POST", path, body, content_type, extra, timeout: TIMEOUT }).await;
+        return call_inproc(InprocCall {
+            method: "POST",
+            path,
+            body,
+            content_type,
+            extra,
+            timeout: TIMEOUT,
+        })
+        .await;
     }
-    let mut builder = hyper::Request::post(format!("{}{}", base_url(), path)).header(header::CONTENT_TYPE, content_type);
+    let mut builder = hyper::Request::post(format!("{}{}", base_url(), path))
+        .header(header::CONTENT_TYPE, content_type);
     for (k, v) in extra {
         if let Ok(hv) = HeaderValue::from_str(v) {
             builder = builder.header(*k, hv);
         }
     }
-    let Ok(req) = builder.body(http_body_util::Full::from(axum::body::Bytes::from(body))) else { return Up::Failed };
+    let Ok(req) = builder.body(http_body_util::Full::from(axum::body::Bytes::from(body))) else {
+        return Up::Failed;
+    };
     match tokio::time::timeout(TIMEOUT, bytes_client().request(req)).await {
         Ok(Ok(res)) => finish(res).await,
         Ok(Err(e)) => map_err(&e),
@@ -169,9 +211,19 @@ pub(super) async fn call_bytes(path: &str, body: Vec<u8>, content_type: &str, ex
 
 pub(super) async fn call_get(path: &str, timeout: Duration) -> Up {
     if !crate::scan_engine::http_mode() {
-        return call_inproc(InprocCall { method: "GET", path, body: vec![], content_type: "", extra: &[], timeout }).await;
+        return call_inproc(InprocCall {
+            method: "GET",
+            path,
+            body: vec![],
+            content_type: "",
+            extra: &[],
+            timeout,
+        })
+        .await;
     }
-    let Ok(req) = hyper::Request::get(format!("{}{}", base_url(), path)).body(String::new()) else { return Up::Failed };
+    let Ok(req) = hyper::Request::get(format!("{}{}", base_url(), path)).body(String::new()) else {
+        return Up::Failed;
+    };
     match tokio::time::timeout(timeout, json_client().request(req)).await {
         Ok(Ok(res)) => finish(res).await,
         Ok(Err(e)) => map_err(&e),
@@ -181,7 +233,9 @@ pub(super) async fn call_get(path: &str, timeout: Duration) -> Up {
 
 async fn finish(res: hyper::Response<hyper::body::Incoming>) -> Up {
     let status = res.status().as_u16();
-    let Ok(raw) = BodyExt::collect(res.into_body()).await else { return Up::Failed };
+    let Ok(raw) = BodyExt::collect(res.into_body()).await else {
+        return Up::Failed;
+    };
     let raw = raw.to_bytes().to_vec();
     if raw.len() > MAX_UPSTREAM_BODY {
         return Up::Failed; // maxContentLength
@@ -189,7 +243,10 @@ async fn finish(res: hyper::Response<hyper::body::Incoming>) -> Up {
     // axios tryParse() attempts JSON.parse on ANY stringy body (content-type
     // is not consulted); a parse throw surfaces as an axios error → 502 arm.
     match serde_json::from_slice::<Value>(&raw) {
-        Ok(v) => Up::Resp { status, json: Some(v) },
+        Ok(v) => Up::Resp {
+            status,
+            json: Some(v),
+        },
         Err(_) => Up::Failed,
     }
 }
@@ -230,7 +287,11 @@ pub(super) fn upstream_error(up: &Up) -> Response {
 /// (`finish()` maps a `JSON.parse` throw to Failed → the 502 arm).
 pub(super) fn passthrough_json(up: &Up) -> Response {
     match up {
-        Up::Resp { status, json: Some(v), .. } => res_json(StatusCode::from_u16(*status).unwrap_or(StatusCode::OK), v),
+        Up::Resp {
+            status,
+            json: Some(v),
+            ..
+        } => res_json(StatusCode::from_u16(*status).unwrap_or(StatusCode::OK), v),
         up => upstream_error(up),
     }
 }
@@ -263,19 +324,28 @@ pub(crate) async fn compress(req: Request, next: axum::middleware::Next) -> Resp
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.starts_with("application/json"));
-    if !compressible || !ae.as_deref().is_some_and(|a| a.to_ascii_lowercase().contains("gzip")) {
+    if !compressible
+        || !ae
+            .as_deref()
+            .is_some_and(|a| a.to_ascii_lowercase().contains("gzip"))
+    {
         return Response::from_parts(parts, body);
     }
-    let Ok(raw) = BodyExt::collect(body).await else { return Response::from_parts(parts, Body::empty()) };
+    let Ok(raw) = BodyExt::collect(body).await else {
+        return Response::from_parts(parts, Body::empty());
+    };
     let raw = raw.to_bytes();
     if raw.len() < COMPRESS_MIN_BYTES {
         return Response::from_parts(parts, Body::from(raw)); // below threshold, identity
     }
     let gz = crate::collection::gzip_bytes(&raw);
-    parts.headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-    parts.headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    parts
+        .headers
+        .insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    parts
+        .headers
+        .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     parts.headers.remove(header::CONTENT_LENGTH);
     let b = Body::from(gz);
     Response::from_parts(parts, Body::from_stream(b.into_data_stream()))
 }
-

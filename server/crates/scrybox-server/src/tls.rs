@@ -32,9 +32,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use tokio::net::TcpListener;
 use tokio_rustls::rustls::pki_types::CertificateDer;
 use tokio_rustls::rustls::ServerConfig;
-use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
 use hyper_util::rt::TokioIo;
@@ -46,7 +46,13 @@ const CERT_DAYS: i64 = 397;
 /// The non-internal host addresses behind `os.networkInterfaces()` `flatMap`.
 fn host_addresses() -> Vec<IpAddr> {
     if_addrs::get_if_addrs()
-        .map(|ifaces| ifaces.into_iter().filter(|i| !i.is_loopback()).map(|i| i.ip()).collect())
+        .map(|ifaces| {
+            ifaces
+                .into_iter()
+                .filter(|i| !i.is_loopback())
+                .map(|i| i.ip())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -80,7 +86,9 @@ pub fn load_or_create_cert(db_path: Option<&Path>) -> Result<(Vec<u8>, Vec<u8>),
 /// True when either operator-override env var is set (Node checks both in
 /// one `if`).
 fn operator_pair_configured() -> bool {
-    !std::env::var("SSL_CERT_PATH").unwrap_or_default().is_empty()
+    !std::env::var("SSL_CERT_PATH")
+        .unwrap_or_default()
+        .is_empty()
         || !std::env::var("SSL_KEY_PATH").unwrap_or_default().is_empty()
 }
 
@@ -93,9 +101,9 @@ fn load_operator_pair() -> Result<(Vec<u8>, Vec<u8>), String> {
     let c = std::fs::read(&cert_path);
     match (k, c) {
         (Ok(k), Ok(c)) => Ok((k, c)),
-        (Err(e), _) | (Ok(_), Err(e)) => {
-            Err(format!("SSL_CERT_PATH/SSL_KEY_PATH set but unreadable: {e}"))
-        }
+        (Err(e), _) | (Ok(_), Err(e)) => Err(format!(
+            "SSL_CERT_PATH/SSL_KEY_PATH set but unreadable: {e}"
+        )),
     }
 }
 
@@ -133,9 +141,12 @@ fn mint_self_signed(
     cert_file: &Path,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     let (key_pem, cert_pem) = generate_cert()?;
-    std::fs::create_dir_all(cert_dir).map_err(|e| format!("TLS certificate generation failed: {e}"))?;
-    write_private(key_file, &key_pem).map_err(|e| format!("TLS certificate generation failed: {e}"))?;
-    std::fs::write(cert_file, &cert_pem).map_err(|e| format!("TLS certificate generation failed: {e}"))?;
+    std::fs::create_dir_all(cert_dir)
+        .map_err(|e| format!("TLS certificate generation failed: {e}"))?;
+    write_private(key_file, &key_pem)
+        .map_err(|e| format!("TLS certificate generation failed: {e}"))?;
+    std::fs::write(cert_file, &cert_pem)
+        .map_err(|e| format!("TLS certificate generation failed: {e}"))?;
     tracing::info!(dir = %cert_dir.display(), "Generated self-signed HTTPS certificate (trust it on each device, or set SSL_CERT_PATH + SSL_KEY_PATH)");
     Ok((key_pem, cert_pem))
 }
@@ -152,7 +163,9 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// notAfter <= now (or an unparseable cert) => regenerate.
 fn cert_expired(cert_pem: &[u8]) -> bool {
-    let Ok(der) = pem_to_der(cert_pem) else { return true };
+    let Ok(der) = pem_to_der(cert_pem) else {
+        return true;
+    };
     match x509_parser::parse_x509_certificate(&der) {
         Ok((_, c)) => {
             let not_after = c.validity().not_after.timestamp();
@@ -181,20 +194,26 @@ fn pem_to_der(bytes: &[u8]) -> Result<Vec<u8>, String> {
 /// `openssl x509 -text` of the container's cert THIS iter), CA:false,
 /// `digitalSignature`+`keyEncipherment`, EKU `serverAuth`, SAN localhost +
 /// `127.0.0.1` + `::1` + host addrs.
-#[expect(clippy::unwrap_in_result, reason = "the const-DNS-name try_into below is marked INFALLIBLE; a multi-line attr hides the reason from the SB005 linter")]
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "the const-DNS-name try_into below is marked INFALLIBLE; a multi-line attr hides the reason from the SB005 linter"
+)]
 fn generate_cert() -> Result<(Vec<u8>, Vec<u8>), String> {
     use rcgen::{
-        CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyUsagePurpose, SanType,
-        SerialNumber,
+        CertificateParams, DnType, ExtendedKeyUsagePurpose, KeyUsagePurpose, SanType, SerialNumber,
     };
     let mut params = CertificateParams::default();
     params.distinguished_name = rcgen::DistinguishedName::new();
-    params.distinguished_name.push(DnType::CommonName, "scrybox");
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "scrybox");
     let mut sans = vec![
         // INFALLIBLE: "localhost" is a constant valid DNS name.
         SanType::DnsName("localhost".try_into().expect("valid dns name")),
         SanType::IpAddress(IpAddr::V4([127, 0, 0, 1].into())),
-        SanType::IpAddress(IpAddr::V6([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1].into())),
+        SanType::IpAddress(IpAddr::V6(
+            [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1].into(),
+        )),
     ];
     for ip in host_addresses() {
         sans.push(SanType::IpAddress(ip));
@@ -208,10 +227,18 @@ fn generate_cert() -> Result<(Vec<u8>, Vec<u8>), String> {
     params.serial_number = Some(SerialNumber::from_slice(&serial));
     params.is_ca = rcgen::IsCa::ExplicitNoCa;
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    params.key_usages = vec![KeyUsagePurpose::DigitalSignature, KeyUsagePurpose::KeyEncipherment];
+    params.key_usages = vec![
+        KeyUsagePurpose::DigitalSignature,
+        KeyUsagePurpose::KeyEncipherment,
+    ];
     let key_pair = gen_keypair()?;
-    let cert = params.self_signed(&key_pair).map_err(|e| format!("TLS certificate generation failed: {e}"))?;
-    Ok((key_pair.serialize_pem().into_bytes(), cert.pem().into_bytes()))
+    let cert = params
+        .self_signed(&key_pair)
+        .map_err(|e| format!("TLS certificate generation failed: {e}"))?;
+    Ok((
+        key_pair.serialize_pem().into_bytes(),
+        cert.pem().into_bytes(),
+    ))
 }
 
 fn gen_keypair() -> Result<rcgen::KeyPair, String> {
@@ -277,7 +304,9 @@ pub async fn serve(
             };
             // ConnectInfo rides in as an Extension so every handler sees the
             // TLS peer exactly as Node sees req.socket.remoteAddress.
-            let svc = router.layer(axum::Extension(axum::extract::connect_info::ConnectInfo(peer)));
+            let svc = router.layer(axum::Extension(axum::extract::connect_info::ConnectInfo(
+                peer,
+            )));
             let io = TokioIo::new(tls);
             let conn = hyper::server::conn::http1::Builder::new()
                 .serve_connection(io, TowerToHyperService::new(svc));
@@ -306,7 +335,10 @@ mod tests {
         // Issuer == Subject == CN=scrybox.
         let names = |n: &x509_parser::x509::X509Name<'_>| {
             n.iter()
-                .flat_map(|rdn| rdn.iter().filter_map(|a| a.as_str().ok().map(ToString::to_string)))
+                .flat_map(|rdn| {
+                    rdn.iter()
+                        .filter_map(|a| a.as_str().ok().map(ToString::to_string))
+                })
                 .collect::<Vec<_>>()
                 .join(",")
         };
@@ -315,12 +347,27 @@ mod tests {
         assert_eq!(sub, "scrybox", "subject CN");
         // validity ~397 days
         let secs = c.validity().not_after.timestamp() - c.validity().not_before.timestamp();
-        assert!((CERT_DAYS * 86400 - 120..=CERT_DAYS * 86400 + 120).contains(&secs), "{secs}");
+        assert!(
+            (CERT_DAYS * 86400 - 120..=CERT_DAYS * 86400 + 120).contains(&secs),
+            "{secs}"
+        );
         // EC P-256 (rcgen ring) — the ONE documented deviation from Node's
         // RSA-2048 selfsigned cert (see gen_keypair); the container dump
         // pins every other field, asserted below.
-        assert_eq!(c.tbs_certificate.subject_pki.algorithm.algorithm.to_string(), "1.2.840.10045.2.1", "id-ecPublicKey");
-        assert_eq!(c.signature_algorithm.algorithm.to_string(), "1.2.840.10045.4.3.2", "ecdsa-with-SHA256");
+        assert_eq!(
+            c.tbs_certificate
+                .subject_pki
+                .algorithm
+                .algorithm
+                .to_string(),
+            "1.2.840.10045.2.1",
+            "id-ecPublicKey"
+        );
+        assert_eq!(
+            c.signature_algorithm.algorithm.to_string(),
+            "1.2.840.10045.4.3.2",
+            "ecdsa-with-SHA256"
+        );
         // basicConstraints CA:false, keyUsage a0 (digitalSignature +
         // keyEncipherment only), EKU serverAuth.
         let bc = c.basic_constraints().unwrap().unwrap().value;
@@ -351,7 +398,9 @@ mod tests {
 
     #[test]
     fn reuse_reuses_until_expiry_then_regenerates() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let d = tempfile::tempdir().unwrap();
         let db = d.path().join("bindarr.db");
         std::fs::write(&db, b"").unwrap();
@@ -363,14 +412,19 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(d.path().join("ssl").join("key.pem")).unwrap().permissions().mode();
+            let mode = std::fs::metadata(d.path().join("ssl").join("key.pem"))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
         // An expired cert (notAfter in the past) is replaced.
         let cert_file = d.path().join("ssl").join("cert.pem");
         let mut params = rcgen::CertificateParams::default();
         params.distinguished_name = rcgen::DistinguishedName::new();
-        params.distinguished_name.push(rcgen::DnType::CommonName, "scrybox");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "scrybox");
         let now = time::OffsetDateTime::now_utc();
         params.not_before = now - time::Duration::days(400);
         params.not_after = now - time::Duration::days(3);
@@ -387,7 +441,9 @@ mod tests {
 
     #[test]
     fn operator_cert_arms_and_missing_db() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _g = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let d = tempfile::tempdir().unwrap();
         let key = d.path().join("k.pem");
         let cert = d.path().join("c.pem");
@@ -395,7 +451,10 @@ mod tests {
         std::env::set_var("SSL_KEY_PATH", &key);
         // Unreadable pair => the exact Node message.
         let e = load_or_create_cert(None).unwrap_err();
-        assert!(e.starts_with("SSL_CERT_PATH/SSL_KEY_PATH set but unreadable:"), "{e}");
+        assert!(
+            e.starts_with("SSL_CERT_PATH/SSL_KEY_PATH set but unreadable:"),
+            "{e}"
+        );
         let (k, c) = generate_cert().expect("generate cert");
         std::fs::write(&key, &k).unwrap();
         std::fs::write(&cert, &c).unwrap();

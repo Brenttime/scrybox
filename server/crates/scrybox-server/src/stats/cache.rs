@@ -97,7 +97,10 @@ impl StatsEntry {
     }
     // `&Option<&Bytes>`-style ref_option rewrite would change the accessor
     // shape out-of-lane callers (stats_subs.rs) destructure, so it stays.
-    #[expect(clippy::ref_option, reason = "out-of-lane caller clones the &Option<Bytes> directly")]
+    #[expect(
+        clippy::ref_option,
+        reason = "out-of-lane caller clones the &Option<Bytes> directly"
+    )]
     pub(crate) fn gz(&self) -> &Option<Bytes> {
         &self.gz
     }
@@ -146,7 +149,14 @@ impl crate::flight::FlightCache for StatsCache {
     }
     fn flight_remove(&self, key: &str, slot: &Arc<Self::Slot>) {
         // INFALLIBLE: mutex poisoning only follows a panic while held; crashing on it is the deliberate policy
-        if self.inner.lock().expect("stats cache lock poisoned").inflight.get(key).is_some_and(|c| Arc::ptr_eq(c, slot)) {
+        if self
+            .inner
+            .lock()
+            .expect("stats cache lock poisoned")
+            .inflight
+            .get(key)
+            .is_some_and(|c| Arc::ptr_eq(c, slot))
+        {
             self.finish(key);
         }
     }
@@ -188,7 +198,10 @@ impl StatsCache {
     /// around the blocking build — waiters on the same key never take one.
     pub async fn build_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
         // acquire() only fails on close(), which never happens here.
-        Arc::clone(&self.builds).acquire_owned().await.expect("build semaphore")
+        Arc::clone(&self.builds)
+            .acquire_owned()
+            .await
+            .expect("build semaphore")
     }
 
     /// Observability + budget guard tests.
@@ -237,7 +250,14 @@ impl StatsCache {
         inner.seq += 1;
         let seq = inner.seq;
         let _ = user_id;
-        inner.store.insert(key, StoreEntry { at: Instant::now(), seq, entry });
+        inner.store.insert(
+            key,
+            StoreEntry {
+                at: Instant::now(),
+                seq,
+                entry,
+            },
+        );
     }
 
     pub(crate) fn get_entry(&self, key: &str) -> Option<Arc<StatsEntry>> {
@@ -311,7 +331,9 @@ impl StatsCache {
             .latest_key
             .get(&user_id)
             .zip(inner.latest.get(&user_id).map(|(_, at)| *at))
-            .is_some_and(|((g, r), at)| *g == cur.0 && *r == cur.1 && Instant::now().duration_since(at) <= STALE_GRACE);
+            .is_some_and(|((g, r), at)| {
+                *g == cur.0 && *r == cur.1 && Instant::now().duration_since(at) <= STALE_GRACE
+            });
         if swr_covers {
             inner.observed.remove(&user_id);
             return None;
@@ -360,11 +382,18 @@ impl StatsCache {
         }
         inner.seq += 1;
         let seq = inner.seq;
-        inner.latest.insert(user_id, (Arc::clone(&entry), Instant::now()));
         inner
-            .latest_key
-            .insert(user_id, parse_key_parts(&key));
-        inner.store.insert(key, StoreEntry { at: Instant::now(), seq, entry });
+            .latest
+            .insert(user_id, (Arc::clone(&entry), Instant::now()));
+        inner.latest_key.insert(user_id, parse_key_parts(&key));
+        inner.store.insert(
+            key,
+            StoreEntry {
+                at: Instant::now(),
+                seq,
+                entry,
+            },
+        );
     }
 
     /// Stale-while-revalidate lookup (iter 12): the user's most recently
@@ -420,8 +449,12 @@ fn parse_key_parts(key: &str) -> (u64, Option<String>) {
 mod store_tests {
     use super::*;
 
-        fn entry(tag: &str) -> Arc<StatsEntry> {
-        Arc::new(StatsEntry { raw: Bytes::from(tag.to_string()), gz: None, etag: format!("W/\"{tag}\"") })
+    fn entry(tag: &str) -> Arc<StatsEntry> {
+        Arc::new(StatsEntry {
+            raw: Bytes::from(tag.to_string()),
+            gz: None,
+            etag: format!("W/\"{tag}\""),
+        })
     }
 
     #[test]
@@ -432,24 +465,27 @@ mod store_tests {
         assert_eq!(STALE_GRACE, Duration::from_secs(5));
     }
 
-
     #[test]
     fn stale_for_returns_the_newest_computed_body_after_a_key_change() {
         let cache = StatsCache::new();
         let e1 = entry("b1");
         cache.set(2, StatsCache::key_for(2, 0, Some("1.1.1")), Arc::clone(&e1));
         // A write bumps the rev counter → the NEXT request's key misses…
-        assert!(cache.get(&StatsCache::key_for(2, 0, Some("1.2.1"))).is_none());
+        assert!(cache
+            .get(&StatsCache::key_for(2, 0, Some("1.2.1")))
+            .is_none());
         // …but SWR still has the recent body to serve while it rebuilds.
         let stale = cache.stale_for(2).expect("recent body available");
         assert!(Arc::ptr_eq(&stale, &e1));
     }
 
-
     #[test]
     fn stale_for_is_none_when_cold_or_past_grace() {
         let cache = StatsCache::new();
-        assert!(cache.stale_for(2).is_none(), "cold cache must block-and-compute");
+        assert!(
+            cache.stale_for(2).is_none(),
+            "cold cache must block-and-compute"
+        );
         cache.set(2, StatsCache::key_for(2, 0, Some("1.1.1")), entry("b1"));
         assert!(cache.stale_for(2).is_some());
         // Age the newest body past the grace window: stale is no longer
@@ -466,7 +502,6 @@ mod store_tests {
         assert!(cache.stale_for(2).is_none());
     }
 
-
     #[test]
     fn stale_body_survives_store_eviction_within_grace() {
         // write-mix churn fills the store with dead rev keys; the newest
@@ -477,7 +512,10 @@ mod store_tests {
         for i in 0..(MAX_ENTRIES + 10) {
             cache.set(2, format!("u|0|{i}|stats"), entry("filler"));
         }
-        assert!(cache.get("u|0|old|stats").is_none(), "old key evicted from the store");
+        assert!(
+            cache.get("u|0|old|stats").is_none(),
+            "old key evicted from the store"
+        );
         // The last set replaced `latest` with filler — that is the entry SWR
         // serves (it is the newest COMPUTED body, matching the DB at its
         // compute time); the point is it is Some, not None.
@@ -506,11 +544,18 @@ mod poison_m2 {
                 });
             });
         }));
-        assert!(poisoned.is_err(), "precondition: the poisoning thread must panic");
+        assert!(
+            poisoned.is_err(),
+            "precondition: the poisoning thread must panic"
+        );
         // Pre-fix (`.lock().unwrap()`) ALL of these panicked with "mutex is poisoned".
         c.bump(7);
         assert_eq!(c.gen_of(7), 2, "bump must survive a poisoned store");
         assert_eq!(c.touch(7), 2, "touch must survive a poisoned store");
-        assert_eq!(c.active_users(Duration::from_secs(60)), vec![7], "active set survives");
+        assert_eq!(
+            c.active_users(Duration::from_secs(60)),
+            vec![7],
+            "active set survives"
+        );
     }
 }

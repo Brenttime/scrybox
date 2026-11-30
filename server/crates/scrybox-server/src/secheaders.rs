@@ -58,12 +58,16 @@ pub struct NodeProxied;
 pub fn self_signed_tls() -> bool {
     let https_port = std::env::var("HTTPS_PORT").unwrap_or_default();
     !https_port.is_empty()
-        && std::env::var("SSL_CERT_PATH").unwrap_or_default().is_empty()
+        && std::env::var("SSL_CERT_PATH")
+            .unwrap_or_default()
+            .is_empty()
         && std::env::var("TRUST_PROXY").unwrap_or_default().is_empty()
 }
 
 fn has_digit_or_dot_first(s: &str) -> bool {
-    s.as_bytes().first().is_some_and(|c| c.is_ascii_digit() || *c == b'.')
+    s.as_bytes()
+        .first()
+        .is_some_and(|c| c.is_ascii_digit() || *c == b'.')
 }
 
 /// Scan every "Version/" occurrence for the /Version\/[\d.]+.*Safari\// shape.
@@ -92,7 +96,10 @@ pub fn is_webkit_only(ua: &str) -> bool {
     if ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod") {
         return true;
     }
-    if ["Chrome/", "Chromium/", "Edg/", "OPR/", "Android/"].iter().any(|t| ua.contains(t)) {
+    if ["Chrome/", "Chromium/", "Edg/", "OPR/", "Android/"]
+        .iter()
+        .any(|t| ua.contains(t))
+    {
         return false;
     }
     version_safari(ua)
@@ -108,7 +115,11 @@ pub fn coep_for(ua: &str) -> Option<&'static str> {
     )
 }
 
-pub fn coep_for_env(ua: &str, scan_isolation: &str, scan_isolation_webkit: &str) -> Option<&'static str> {
+pub fn coep_for_env(
+    ua: &str,
+    scan_isolation: &str,
+    scan_isolation_webkit: &str,
+) -> Option<&'static str> {
     if scan_isolation == "0" {
         return None;
     }
@@ -159,7 +170,10 @@ pub fn is_private_origin(origin: &str) -> bool {
     }
     let octets = |h: &str, n: usize| -> bool {
         let parts: Vec<&str> = h.split('.').collect();
-        parts.len() == n && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        parts.len() == n
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
     };
     // 127\.\d+\.\d+\.\d+ / 10\.\d+\.\d+\.\d+ / 192\.168\.\d+\.\d+
     if octets(host, 4) {
@@ -196,7 +210,11 @@ pub fn url_origin(raw: &str) -> Option<String> {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let authority = authority.rsplit('@').next().unwrap_or("");
     let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && !h.contains(':') => (h, Some(p)),
+        Some((h, p))
+            if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && !h.contains(':') =>
+        {
+            (h, Some(p))
+        }
         _ => (authority, None),
     };
     if host.is_empty() {
@@ -230,14 +248,20 @@ pub fn origin_allowed(origin: &str) -> bool {
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .collect();
-    let public_base = std::env::var("PUBLIC_BASE_URL").ok().filter(|s| !s.trim().is_empty());
+    let public_base = std::env::var("PUBLIC_BASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     origin_allowed_with(origin, &explicit, public_base.as_deref())
 }
 
 /// `public_base_url` mirrors server.js's `new URL(process.env.PUBLIC_BASE_URL)
 /// .origin` push: the entry joins the explicit list only when the URL parses
 /// (malformed values are ignored, Node's `catch`).
-pub fn origin_allowed_with(origin: &str, explicit: &[String], public_base_url: Option<&str>) -> bool {
+pub fn origin_allowed_with(
+    origin: &str,
+    explicit: &[String],
+    public_base_url: Option<&str>,
+) -> bool {
     if is_private_origin(origin) {
         return true;
     }
@@ -347,40 +371,69 @@ fn compose_headers(mut existing: HeaderMap, opts: &TwinOptions<'_>) -> HeaderMap
     // HeaderMap::index returns only the first value, so an equality assert
     // alone cannot see the duplicate).
     existing.remove(header::VARY);
-    let slot = |out: &mut HeaderMap, existing: &mut HeaderMap, name: HeaderName, computed: Option<HeaderValue>| {
+    let slot = |out: &mut HeaderMap,
+                existing: &mut HeaderMap,
+                name: HeaderName,
+                computed: Option<HeaderValue>| {
         if let Some(prev) = existing.remove(&name) {
             out.append(name, prev);
         } else if let Some(v) = computed {
             out.append(name, v);
         }
     };
-    slot(&mut out, &mut existing, coep_name(), opts.coep.and_then(|c| HeaderValue::from_str(c).ok()));
+    slot(
+        &mut out,
+        &mut existing,
+        coep_name(),
+        opts.coep.and_then(|c| HeaderValue::from_str(c).ok()),
+    );
     if !opts.vary.is_empty() {
         // INFALLIBLE: tokens come from constants or existing HeaderValue::to_str() (visible ASCII)
-        out.insert(header::VARY, HeaderValue::from_str(&opts.vary.join(", ")).expect("vary tokens are visible ASCII"));
+        out.insert(
+            header::VARY,
+            HeaderValue::from_str(&opts.vary.join(", ")).expect("vary tokens are visible ASCII"),
+        );
     }
     for (n, val) in helmet_pre() {
-        if opts.portal_content == PortalContent::Strip && n == "content-security-policy-report-only" {
+        if opts.portal_content == PortalContent::Strip && n == "content-security-policy-report-only"
+        {
             continue;
         }
         // INFALLIBLE: helmet_pre/post are constant, valid header name/value tables
-        slot(&mut out, &mut existing, HeaderName::from_bytes(n.as_bytes()).expect("static helmet header"), Some(HeaderValue::from_str(val).expect("static helmet header")));
+        slot(
+            &mut out,
+            &mut existing,
+            HeaderName::from_bytes(n.as_bytes()).expect("static helmet header"),
+            Some(HeaderValue::from_str(val).expect("static helmet header")),
+        );
     }
     if opts.hsts == Hsts::On {
         slot(
             &mut out,
             &mut existing,
             HeaderName::from_static("strict-transport-security"),
-            Some(HeaderValue::from_static("max-age=31536000; includeSubDomains")),
+            Some(HeaderValue::from_static(
+                "max-age=31536000; includeSubDomains",
+            )),
         );
     }
     for (n, val) in helmet_post() {
         // INFALLIBLE: helmet_pre/post are constant, valid header name/value tables
-        slot(&mut out, &mut existing, HeaderName::from_bytes(n.as_bytes()).expect("static helmet header"), Some(HeaderValue::from_str(val).expect("static helmet header")));
+        slot(
+            &mut out,
+            &mut existing,
+            HeaderName::from_bytes(n.as_bytes()).expect("static helmet header"),
+            Some(HeaderValue::from_str(val).expect("static helmet header")),
+        );
     }
     if let Some(o) = opts.acao {
         if let Ok(v) = HeaderValue::from_str(o) {
-            slot(&mut out, &mut existing, header::ACCESS_CONTROL_ALLOW_ORIGIN, Some(v));
+            slot(
+                &mut out,
+                &mut existing,
+                header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                Some(v),
+            );
         }
     }
     for (name, value) in existing {
@@ -413,7 +466,11 @@ pub async fn guard(req: Request, next: Next) -> Response<Body> {
     // Node's helmet config turns HSTS OFF exactly when selfSignedTls() is
     // true (a self-signed HTTPS listener would make the HTTP port
     // unreachable behind a pinned HSTS).
-    let hsts = if self_signed_tls() { Hsts::Off } else { Hsts::On };
+    let hsts = if self_signed_tls() {
+        Hsts::Off
+    } else {
+        Hsts::On
+    };
 
     if let Some(o) = &origin {
         if !origin_allowed(o) {
@@ -440,13 +497,20 @@ pub async fn guard(req: Request, next: Next) -> Response<Body> {
     // content only (its 301/405/502 arms return before the removes). The
     // portal handler marks the content replies; honour that here.
     let portal_content = if (path == "/scryfall-portal" || path.starts_with("/scryfall-portal/"))
-        && resp.extensions().get::<crate::static_assets::ProxiedContent>().is_some()
+        && resp
+            .extensions()
+            .get::<crate::static_assets::ProxiedContent>()
+            .is_some()
     {
         PortalContent::Strip
     } else {
         PortalContent::Keep
     };
-    let coep = if portal_content == PortalContent::Strip { None } else { coep };
+    let coep = if portal_content == PortalContent::Strip {
+        None
+    } else {
+        coep
+    };
     let (mut parts, body) = resp.into_parts();
     let vary = twin_vary(&parts);
     let vary_refs: Vec<&str> = vary.iter().map(String::as_str).collect();
@@ -484,7 +548,13 @@ fn cors_reject_response(coep: Option<&str>, hsts: Hsts) -> Response<Body> {
     };
     parts.headers = compose_headers(
         std::mem::take(&mut parts.headers),
-        &TwinOptions { coep, vary: &["User-Agent"], hsts, acao: None, portal_content: PortalContent::Keep },
+        &TwinOptions {
+            coep,
+            vary: &["User-Agent"],
+            hsts,
+            acao: None,
+            portal_content: PortalContent::Keep,
+        },
     );
     Response::from_parts(parts, body)
 }
@@ -533,7 +603,12 @@ fn cors_preflight_response(coep: Option<&str>, hsts: Hsts, origin: Option<&str>)
 /// json likewise, while native 401 JSON keeps the Accept-Encoding leg.
 fn twin_vary(parts: &Parts) -> Vec<String> {
     let mut vary: Vec<String> = vec!["User-Agent".to_string(), "Origin".to_string()];
-    for existing in parts.headers.get_all(header::VARY).iter().filter_map(|v| v.to_str().ok()) {
+    for existing in parts
+        .headers
+        .get_all(header::VARY)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+    {
         for tok in existing.split(',') {
             let tok = tok.trim();
             if !tok.is_empty()
@@ -546,10 +621,7 @@ fn twin_vary(parts: &Parts) -> Vec<String> {
         }
     }
     let st_code = parts.status.as_u16();
-    let no_vary_ae = parts
-        .extensions
-        .get::<NoCompressionVary>()
-        .is_some()
+    let no_vary_ae = parts.extensions.get::<NoCompressionVary>().is_some()
         || st_code == 204
         || st_code == 304
         || parts
@@ -558,9 +630,16 @@ fn twin_vary(parts: &Parts) -> Vec<String> {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v == "0")
         || !compressible_ct(
-            parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+            parts
+                .headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
         );
-    if !no_vary_ae && !vary.iter().any(|v| v.eq_ignore_ascii_case("accept-encoding")) {
+    if !no_vary_ae
+        && !vary
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case("accept-encoding"))
+    {
         vary.push("Accept-Encoding".to_string());
     }
     vary
@@ -638,7 +717,7 @@ mod tests {
         assert!(!ok("http://127.evil.example"));
         assert!(!ok("https://a.b.local")); // [a-z0-9-]+ is single-label
         assert!(!ok("http://a_b.local")); // underscore not in the class
-        // Bare / truncated private prefixes are NOT matches either.
+                                          // Bare / truncated private prefixes are NOT matches either.
         assert!(!ok("http://192.168"));
         assert!(!ok("https://172.16"));
         assert!(!ok("http://10"));
@@ -671,13 +750,28 @@ mod tests {
 
     #[test]
     fn explicit_capacitor_and_public_base_url_origins() {
-        let explicit = vec!["https://scry.example.com".to_string(), "https://other.example.com".to_string()];
-        assert!(origin_allowed_with("https://scry.example.com", &explicit, None));
-        assert!(!origin_allowed_with("https://nope.example.com", &explicit, None));
+        let explicit = vec![
+            "https://scry.example.com".to_string(),
+            "https://other.example.com".to_string(),
+        ];
+        assert!(origin_allowed_with(
+            "https://scry.example.com",
+            &explicit,
+            None
+        ));
+        assert!(!origin_allowed_with(
+            "https://nope.example.com",
+            &explicit,
+            None
+        ));
         // H3: Node compares the RAW CORS_ORIGIN entries — a bare host is
         // NOT implicitly https (pre-fix Rust silently rewrote it).
         let bare = vec!["scry.example.com".to_string()];
-        assert!(!origin_allowed_with("https://scry.example.com", &bare, None));
+        assert!(!origin_allowed_with(
+            "https://scry.example.com",
+            &bare,
+            None
+        ));
         assert!(origin_allowed_with("scry.example.com", &bare, None));
         // H3: the iOS WebView origin is allowed by Node's literal arm.
         assert!(origin_allowed_with("capacitor://localhost", &[], None));
@@ -694,12 +788,28 @@ mod tests {
             &[],
             Some("https://proxy.example.com:8443/base/decks?x=1")
         ));
-        assert!(!origin_allowed_with("https://proxy.example.com:8443", &[], Some("not a url")));
+        assert!(!origin_allowed_with(
+            "https://proxy.example.com:8443",
+            &[],
+            Some("not a url")
+        ));
         // url_origin only ever yields scheme://host[:port] — no path.
-        assert_eq!(url_origin("https://app.example.com:8443/index.html#/decks"), Some("https://app.example.com:8443".into()));
-        assert_eq!(url_origin("https://app.example.com:443"), Some("https://app.example.com".into()));
-        assert_eq!(url_origin("http://app.example.com:80/x"), Some("http://app.example.com".into()));
-        assert_eq!(url_origin("https://user:pass@auth.example.com"), Some("https://auth.example.com".into()));
+        assert_eq!(
+            url_origin("https://app.example.com:8443/index.html#/decks"),
+            Some("https://app.example.com:8443".into())
+        );
+        assert_eq!(
+            url_origin("https://app.example.com:443"),
+            Some("https://app.example.com".into())
+        );
+        assert_eq!(
+            url_origin("http://app.example.com:80/x"),
+            Some("http://app.example.com".into())
+        );
+        assert_eq!(
+            url_origin("https://user:pass@auth.example.com"),
+            Some("https://auth.example.com".into())
+        );
         assert_eq!(url_origin("not-a-url"), None);
         assert_eq!(url_origin("ftp://x.com"), None);
     }
@@ -709,7 +819,9 @@ mod tests {
         // Byte-exact vs the Node instance (curl -D /api/health, captured
         // 2026-11-11): ';' join, no spaces between directives, helmet
         // defaults merged after the user directives.
-        assert!(CSP_REPORT_ONLY.starts_with("default-src 'self';script-src 'self' 'wasm-unsafe-eval';"));
+        assert!(
+            CSP_REPORT_ONLY.starts_with("default-src 'self';script-src 'self' 'wasm-unsafe-eval';")
+        );
         assert!(CSP_REPORT_ONLY.ends_with(";frame-ancestors 'self';script-src-attr 'none'"));
         assert!(!CSP_REPORT_ONLY.contains("upgrade-insecure-requests"));
         assert!(!CSP_REPORT_ONLY.contains("; "));
@@ -721,7 +833,10 @@ mod tests {
         use axum::routing::get;
         use axum::Router;
         Router::new()
-            .route("/api/thing", get(|| async { (StatusCode::OK, "{\"a\":1}") }))
+            .route(
+                "/api/thing",
+                get(|| async { (StatusCode::OK, "{\"a\":1}") }),
+            )
             .layer(axum::middleware::from_fn(guard))
     }
 
@@ -753,10 +868,16 @@ mod tests {
         assert_eq!(pos("content-security-policy-report-only"), 2);
         assert!(pos("x-xss-protection") < pos("content-type"));
         assert_eq!(res.headers()["vary"], "User-Agent, Origin, Accept-Encoding");
-        assert_eq!(res.headers()["access-control-allow-origin"], "https://192.168.4.37:3002");
+        assert_eq!(
+            res.headers()["access-control-allow-origin"],
+            "https://192.168.4.37:3002"
+        );
         assert_eq!(res.headers()["x-xss-protection"], "0");
         assert_eq!(res.headers()["x-permitted-cross-domain-policies"], "none");
-        assert_eq!(res.headers()["strict-transport-security"], "max-age=31536000; includeSubDomains");
+        assert_eq!(
+            res.headers()["strict-transport-security"],
+            "max-age=31536000; includeSubDomains"
+        );
     }
 
     #[tokio::test]
@@ -799,9 +920,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::NO_CONTENT);
-        assert_eq!(res.headers()["vary"], "User-Agent, Origin, Access-Control-Request-Headers");
-        assert_eq!(res.headers()["access-control-allow-origin"], "http://localhost:5173");
-        assert_eq!(res.headers()["access-control-allow-methods"], "GET,HEAD,PUT,PATCH,POST,DELETE");
+        assert_eq!(
+            res.headers()["vary"],
+            "User-Agent, Origin, Access-Control-Request-Headers"
+        );
+        assert_eq!(
+            res.headers()["access-control-allow-origin"],
+            "http://localhost:5173"
+        );
+        assert_eq!(
+            res.headers()["access-control-allow-methods"],
+            "GET,HEAD,PUT,PATCH,POST,DELETE"
+        );
     }
 
     #[tokio::test]
@@ -840,12 +970,23 @@ mod tests {
             )
             .await
             .unwrap();
-        let coep_count = res.headers().get_all("cross-origin-embedder-policy").iter().count();
+        let coep_count = res
+            .headers()
+            .get_all("cross-origin-embedder-policy")
+            .iter()
+            .count();
         assert_eq!(coep_count, 1, "forwarded twin headers must not double");
         let vary_count = res.headers().get_all(header::VARY).iter().count();
-        assert_eq!(vary_count, 1, "vary must merge into ONE line, not replay the forwarded one");
+        assert_eq!(
+            vary_count, 1,
+            "vary must merge into ONE line, not replay the forwarded one"
+        );
         assert_eq!(res.headers()["vary"], "User-Agent, Origin, Accept-Encoding");
-        let names: Vec<String> = res.headers().keys().map(|k| k.as_str().to_string()).collect();
+        let names: Vec<String> = res
+            .headers()
+            .keys()
+            .map(|k| k.as_str().to_string())
+            .collect();
         let pos = |n: &str| names.iter().position(|k| k == n).unwrap();
         assert!(pos("content-security-policy-report-only") < pos("content-type"));
         assert!(pos("x-xss-protection") < pos("content-type"));

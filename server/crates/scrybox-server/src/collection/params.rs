@@ -43,11 +43,24 @@ pub fn parse_params(user_id: i64, raw_query: Option<&str>) -> CollectionParams {
     let limit_raw = first("limit").and_then(|v| js_parse_int(&v)).unwrap_or(0);
     let limit = if limit_raw == 0 { 100 } else { limit_raw }.clamp(1, 2000);
     // Math.max(0, parseInt(offset,10) || 0)
-    let offset = first("offset").and_then(|v| js_parse_int(&v)).unwrap_or(0).max(0);
+    let offset = first("offset")
+        .and_then(|v| js_parse_int(&v))
+        .unwrap_or(0)
+        .max(0);
     let alloc = first("include_allocation").as_deref() == Some("1");
     let count_zero = first("count").as_deref() == Some("0");
     let qs = raw_query.unwrap_or("").to_string();
-    CollectionParams { user_id, is_trade, card_id, paginated, limit, offset, alloc, count_zero, qs }
+    CollectionParams {
+        user_id,
+        is_trade,
+        card_id,
+        paginated,
+        limit,
+        offset,
+        alloc,
+        count_zero,
+        qs,
+    }
 }
 
 impl CollectionParams {
@@ -80,18 +93,45 @@ impl CollectionParams {
 
 /// The SELECT list, in Node's exact order (collection part).
 const COLLECT_COLS: &[&str] = &[
-    "entry_id", "card_id", "quantity", "condition", "printing", "language", "purchase_price",
-    "added_at", "is_trade", "notes", "is_proxy",
+    "entry_id",
+    "card_id",
+    "quantity",
+    "condition",
+    "printing",
+    "language",
+    "purchase_price",
+    "added_at",
+    "is_trade",
+    "notes",
+    "is_proxy",
 ];
 /// The SELECT list, in Node's exact order (the `card_cache` part).
 const CARD_COLS: &[&str] = &[
-    "name", "printed_name", "supertype", "subtypes", "types", "cmc", "color_identity", "rarity",
-    "set_id", "set_name", "number", "image_url", "price_trend", "price_normal", "price_holofoil",
-    "price_currency", "price_source", "price_estimated", "tcgplayer_url", "cardmarket_url",
+    "name",
+    "printed_name",
+    "supertype",
+    "subtypes",
+    "types",
+    "cmc",
+    "color_identity",
+    "rarity",
+    "set_id",
+    "set_name",
+    "number",
+    "image_url",
+    "price_trend",
+    "price_normal",
+    "price_holofoil",
+    "price_currency",
+    "price_source",
+    "price_estimated",
+    "tcgplayer_url",
+    "cardmarket_url",
     "tcgplayer_product_id",
 ];
 pub(crate) const ALL_COLS: &[&str] = &{
-    let mut cols: [&str; COLLECT_COLS.len() + CARD_COLS.len()] = [""; COLLECT_COLS.len() + CARD_COLS.len()];
+    let mut cols: [&str; COLLECT_COLS.len() + CARD_COLS.len()] =
+        [""; COLLECT_COLS.len() + CARD_COLS.len()];
     let mut i = 0;
     while i < COLLECT_COLS.len() {
         cols[i] = COLLECT_COLS[i];
@@ -157,4 +197,3 @@ pub(crate) fn filter_clause(p: &CollectionParams) -> (String, Vec<rusqlite::type
     }
     (sql, params)
 }
-

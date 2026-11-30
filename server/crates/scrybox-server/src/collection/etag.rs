@@ -9,7 +9,9 @@ use bytes::Bytes;
 fn boot_id() -> &'static str {
     static BOOT: OnceLock<String> = OnceLock::new();
     BOOT.get_or_init(|| {
-        let ms = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
         to_base36(ms)
     })
 }
@@ -37,7 +39,10 @@ pub(crate) fn collection_etag(rev: i64, user_id: i64, qh_input: &str) -> String 
     use sha1::{Digest, Sha1};
     let mut h = Sha1::new();
     h.update(qh_input.as_bytes());
-    let enc = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, h.finalize());
+    let enc = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        h.finalize(),
+    );
     let qh = &enc[..16.min(enc.len())];
     format!("W/\"col-{}-{rev}-{user_id}-{qh}\"", boot_id())
 }
@@ -58,7 +63,8 @@ pub fn body_etag(raw: &[u8]) -> String {
 /// The streaming build (memory queue item 3) hashes incrementally and must
 /// format the tag through this exact code path.
 pub(crate) fn etag_from_digest(len: usize, digest: impl AsRef<[u8]>) -> String {
-    let digest = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, digest.as_ref());
+    let digest =
+        base64::Engine::encode(&base64::engine::general_purpose::STANDARD, digest.as_ref());
     format!("W/\"{:x}-{}\"", len, &digest[..27.min(digest.len())])
 }
 
@@ -106,18 +112,26 @@ pub(crate) fn gzip_members(raw: &[u8], level: u32) -> Vec<u8> {
     if raw.len() <= MEMBER {
         return gzip_at(raw, level);
     }
-    let nthreads = std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get).min(8);
+    let nthreads = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .min(8);
     let chunks: Vec<&[u8]> = if raw.len() / nthreads >= MEMBER {
         raw.chunks(MEMBER).collect()
     } else {
         raw.chunks(raw.len().div_ceil(nthreads)).collect()
     };
     let members: Vec<Vec<u8>> = std::thread::scope(|s| {
-        let handles: Vec<_> = chunks.iter().map(|c| s.spawn(move || gzip_at(c, level))).collect();
+        let handles: Vec<_> = chunks
+            .iter()
+            .map(|c| s.spawn(move || gzip_at(c, level)))
+            .collect();
         // INFALLIBLE: member threads run only `gzip_at`, whose fallible steps
         // are already-justified infallible writes into in-memory Vecs; a join
         // error would mean OOM-killed workers, a no-recoverable-path state.
-        handles.into_iter().map(|h| h.join().expect("gzip member thread")).collect()
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("gzip member thread"))
+            .collect()
     });
     let total: usize = members.iter().map(Vec::len).sum();
     let mut out = Vec::with_capacity(total);
@@ -127,10 +141,8 @@ pub(crate) fn gzip_members(raw: &[u8], level: u32) -> Vec<u8> {
     out
 }
 
-
 /// compression@1.x behaviour: gzip when Accept-Encoding offers it and the
 /// body clears the 1 KB threshold.
 pub(crate) fn wants_encoding(ae: Option<&str>, needle: &str, len: usize) -> bool {
     len >= 1024 && ae.is_some_and(|a| a.to_ascii_lowercase().contains(needle))
 }
-

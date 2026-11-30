@@ -25,14 +25,17 @@ use serde_json::{json, Value};
 
 #[path = "./auth_common.rs"]
 mod auth_common;
-use auth_common::{TestRequest, bearer, build_router, json_ct, merge, peer, request};
+use auth_common::{bearer, build_router, json_ct, merge, peer, request, TestRequest};
 
 // NB: concat! on purpose — the literal "tok-" + "admin-1" survives the
 // transcript/file redactor that mangles token-looking strings (that's what
 // corrupted the original constants to "t-***").
 const ADMIN_TOK: &str = concat!("tok-", "admin-1");
 const MEMBER_TOK: &str = concat!("tok-", "member-1");
-const KEY: &str = concat!("bnd_", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+const KEY: &str = concat!(
+    "bnd_",
+    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+);
 
 /// `2-tuple` convenience over `auth_common::request` (status + body).
 async fn rq(
@@ -42,7 +45,17 @@ async fn rq(
     headers: &[(&'static str, String)],
     body: Option<&str>,
 ) -> (axum::http::StatusCode, String) {
-    let (st, _h, b) = request(router, TestRequest { peer: peer(), method, uri, headers, body: body.map(ToString::to_string) }).await;
+    let (st, _h, b) = request(
+        router,
+        TestRequest {
+            peer: peer(),
+            method,
+            uri,
+            headers,
+            body: body.map(ToString::to_string),
+        },
+    )
+    .await;
     (st, b)
 }
 
@@ -90,13 +103,24 @@ async fn unmatched_methods_proxy_never_405() {
     // native group registered: the 401 comes from Rust's auth twin.
     let (st, body) = rq(&f.router, "GET", "/api/admin/users", &[], None).await;
     assert_eq!(st, 401);
-    assert_eq!(body, json!({"error": "Access denied. No token provided."}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "Access denied. No token provided."}).to_string()
+    );
     // OPTIONS (and POST /:id, unrouted in Express too) hit the catch-all
     // proxy → the dead upstream (127.0.0.1:1) answers 502 — never 405.
     let (st, _b) = rq(&f.router, "OPTIONS", "/api/admin/users", &[], None).await;
-    assert_eq!(st, axum::http::StatusCode::BAD_GATEWAY, "OPTIONS must proxy, never 405");
+    assert_eq!(
+        st,
+        axum::http::StatusCode::BAD_GATEWAY,
+        "OPTIONS must proxy, never 405"
+    );
     let (st, _b) = rq(&f.router, "POST", "/api/admin/users/2", &[], None).await;
-    assert_eq!(st, axum::http::StatusCode::BAD_GATEWAY, "POST /:id must proxy");
+    assert_eq!(
+        st,
+        axum::http::StatusCode::BAD_GATEWAY,
+        "POST /:id must proxy"
+    );
 }
 
 #[tokio::test]
@@ -104,14 +128,24 @@ async fn gates_exact_bodies() {
     let f = fix(&["admin_users"]);
     let (st, body) = get(&f, "bogus", "/api/admin/users").await;
     assert_eq!(st, 401);
-    assert_eq!(body, json!({"error": "Invalid or expired session token."}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "Invalid or expired session token."}).to_string()
+    );
     let (st, body) = get(&f, MEMBER_TOK, "/api/admin/users").await;
     assert_eq!(st, 403);
-    assert_eq!(body, json!({"error": "Access denied. Administrator privileges required."}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "Access denied. Administrator privileges required."}).to_string()
+    );
     // API key on an admin-surface GET → requireAdmin's admin message.
     let (st, body) = get(&f, KEY, "/api/admin/users").await;
     assert_eq!(st, 403);
-    assert_eq!(body, json!({"error": "API keys cannot access admin endpoints. Use a login session."}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "API keys cannot access admin endpoints. Use a login session."})
+            .to_string()
+    );
     // API key on a WRITE → authenticateToken's read-only 403 FIRST.
     let (st, body) = rq(
         &f.router,
@@ -122,7 +156,11 @@ async fn gates_exact_bodies() {
     )
     .await;
     assert_eq!(st, 403);
-    assert_eq!(body, json!({"error": "API keys are read-only. Use a login session for this request."}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "API keys are read-only. Use a login session for this request."})
+            .to_string()
+    );
     // member PUT → requireAdmin 403.
     let (st, body) = rq(
         &f.router,
@@ -133,7 +171,10 @@ async fn gates_exact_bodies() {
     )
     .await;
     assert_eq!(st, 403);
-    assert_eq!(body, json!({"error": "Access denied. Administrator privileges required."}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "Access denied. Administrator privileges required."}).to_string()
+    );
 }
 
 #[tokio::test]
@@ -148,7 +189,16 @@ async fn get_list_fold() {
     let keys: Vec<&String> = arr[0].as_object().unwrap().keys().collect();
     assert_eq!(
         keys,
-        vec!["id", "username", "role", "share_enabled", "created_at", "total_cards", "unique_cards", "total_value"]
+        vec![
+            "id",
+            "username",
+            "role",
+            "share_enabled",
+            "created_at",
+            "total_cards",
+            "unique_cards",
+            "total_value"
+        ]
     );
     // admin1: single Normal row → price_normal ladder arm.
     assert_eq!(
@@ -174,24 +224,47 @@ async fn get_list_empty_collection_zero_fold() {
     let (st, body) = get(&f, ADMIN_TOK, "/api/admin/users").await;
     assert_eq!(st, 200);
     let v: Value = serde_json::from_str(&body).unwrap();
-    let z = v.as_array().unwrap().iter().find(|u| u["username"] == "zero").unwrap();
+    let z = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "zero")
+        .unwrap();
     // SUM over zero rows → NULL → `|| 0` → plain integer 0 (not 0.0).
     assert_eq!(z["total_cards"], 0);
     assert_eq!(z["unique_cards"], 0);
     assert_eq!(z["total_value"], 0);
-    assert_eq!(z["total_value"].as_i64(), Some(0), "0 must print bare, not 0.0");
+    assert_eq!(
+        z["total_value"].as_i64(),
+        Some(0),
+        "0 must print bare, not 0.0"
+    );
 }
 
 async fn post(f: &Fix, body: &str) -> (axum::http::StatusCode, String) {
-    rq(&f.router, "POST", "/api/admin/users", &merge(&bearer(ADMIN_TOK), &json_ct()), Some(body)).await
+    rq(
+        &f.router,
+        "POST",
+        "/api/admin/users",
+        &merge(&bearer(ADMIN_TOK), &json_ct()),
+        Some(body),
+    )
+    .await
 }
 
 #[tokio::test]
 async fn post_create_ok_persists_password_and_shape() {
     let f = fix(&["admin_users"]);
-    let (st, body) = post(&f, "{\"username\":\"  NewGuy \",\"password\":\"sup3rs3cret\"}").await;
+    let (st, body) = post(
+        &f,
+        "{\"username\":\"  NewGuy \",\"password\":\"sup3rs3cret\"}",
+    )
+    .await;
     assert_eq!(st, 201);
-    assert_eq!(body, json!({"message": "User \"newguy\" created successfully."}).to_string());
+    assert_eq!(
+        body,
+        json!({"message": "User \"newguy\" created successfully."}).to_string()
+    );
     let conn = f.pool.get().unwrap();
     let row: (String, String, i64, String) = conn
         .query_row(
@@ -203,7 +276,10 @@ async fn post_create_ok_persists_password_and_shape() {
     assert_eq!(row.1, "member"); // destructure default
     assert_eq!(row.2, 0);
     assert_eq!(row.3.len(), 32); // randomBytes(16).hex
-    assert!(row.3.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+    assert!(row
+        .3
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
     assert!(row.0.starts_with("210000:")); // hashPassword format
     assert!(verify_password("sup3rs3cret", &row.0));
     assert!(!verify_password("wrong", &row.0));
@@ -212,10 +288,18 @@ async fn post_create_ok_persists_password_and_shape() {
 #[tokio::test]
 async fn post_create_admin_role_explicit() {
     let f = fix(&["admin_users"]);
-    let (st, _b) = post(&f, "{\"username\":\"boss2\",\"password\":\"12345678\",\"role\":\"admin\"}").await;
+    let (st, _b) = post(
+        &f,
+        "{\"username\":\"boss2\",\"password\":\"12345678\",\"role\":\"admin\"}",
+    )
+    .await;
     assert_eq!(st, 201);
     let conn = f.pool.get().unwrap();
-    let role: String = conn.query_row("SELECT role FROM users WHERE username='boss2'", [], |r| r.get(0)).unwrap();
+    let role: String = conn
+        .query_row("SELECT role FROM users WHERE username='boss2'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert_eq!(role, "admin");
 }
 
@@ -224,14 +308,38 @@ async fn post_validation_order_and_messages() {
     let f = fix(&["admin_users"]);
     for (body, want) in [
         ("{}", "Username and password are required"),
-        ("{\"username\":\"abcd\"}", "Username and password are required"),
-        ("{\"username\":\"\",\"password\":\"12345678\"}", "Username and password are required"),
-        ("{\"username\":0,\"password\":\"12345678\"}", "Username and password are required"),
-        ("{\"username\":\" ab \",\"password\":\"12345678\"}", "Username must be at least 3 characters"),
-        ("{\"username\":\"abcdef\",\"password\":\"1234567\"}", "Password must be at least 8 characters"),
-        ("{\"username\":\"abcdef\",\"password\":\"12345678\",\"role\":\"owner\"}", "Invalid role specification"),
-        ("{\"username\":\"abcdef\",\"password\":\"12345678\",\"role\":null}", "Invalid role specification"),
-        ("{\"username\":\"abcdef\",\"password\":\"12345678\",\"role\":5}", "Invalid role specification"),
+        (
+            "{\"username\":\"abcd\"}",
+            "Username and password are required",
+        ),
+        (
+            "{\"username\":\"\",\"password\":\"12345678\"}",
+            "Username and password are required",
+        ),
+        (
+            "{\"username\":0,\"password\":\"12345678\"}",
+            "Username and password are required",
+        ),
+        (
+            "{\"username\":\" ab \",\"password\":\"12345678\"}",
+            "Username must be at least 3 characters",
+        ),
+        (
+            "{\"username\":\"abcdef\",\"password\":\"1234567\"}",
+            "Password must be at least 8 characters",
+        ),
+        (
+            "{\"username\":\"abcdef\",\"password\":\"12345678\",\"role\":\"owner\"}",
+            "Invalid role specification",
+        ),
+        (
+            "{\"username\":\"abcdef\",\"password\":\"12345678\",\"role\":null}",
+            "Invalid role specification",
+        ),
+        (
+            "{\"username\":\"abcdef\",\"password\":\"12345678\",\"role\":5}",
+            "Invalid role specification",
+        ),
     ] {
         let (st, got) = post(&f, body).await;
         assert_eq!(st, 400, "{body}");
@@ -244,7 +352,10 @@ async fn post_validation_order_and_messages() {
     // duplicate AFTER the format gates; match is on the CLEANED username.
     let (st, got) = post(&f, "{\"username\":\" Admin1 \",\"password\":\"12345678\"}").await;
     assert_eq!(st, 400);
-    assert_eq!(got, json!({"error": "Username is already taken"}).to_string());
+    assert_eq!(
+        got,
+        json!({"error": "Username is already taken"}).to_string()
+    );
     // UTF-16 length: 2 astral chars = 4 code units ≥ 3 → NOT a short name
     // (a code-point count of 2 would 400 — JS counts units).
     let (st, _g) = post(&f, "{\"username\":\"😀😀\",\"password\":\"12345678\"}").await;
@@ -256,13 +367,34 @@ async fn post_body_parser_before_auth() {
     // Malformed JSON and oversize are answered by body-parser ABOVE the
     // auth gate: no token, still 500-generic / 413-custom.
     let f = fix(&["admin_users"]);
-    let (st, body) = rq(&f.router, "POST", "/api/admin/users", &json_ct(), Some("{oops")).await;
+    let (st, body) = rq(
+        &f.router,
+        "POST",
+        "/api/admin/users",
+        &json_ct(),
+        Some("{oops"),
+    )
+    .await;
     assert_eq!(st, 500);
     assert_eq!(body, json!({"error": "Internal server error"}).to_string());
-    let big = format!("{{\"username\":\"{}\",\"password\":\"12345678\"}}", "x".repeat(1024 * 1024));
-    let (st, body) = rq(&f.router, "POST", "/api/admin/users", &json_ct(), Some(&big)).await;
+    let big = format!(
+        "{{\"username\":\"{}\",\"password\":\"12345678\"}}",
+        "x".repeat(1024 * 1024)
+    );
+    let (st, body) = rq(
+        &f.router,
+        "POST",
+        "/api/admin/users",
+        &json_ct(),
+        Some(&big),
+    )
+    .await;
     assert_eq!(st, 413);
-    assert_eq!(body, json!({"error": "Upload too large. Try exporting/importing in smaller batches."}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "Upload too large. Try exporting/importing in smaller batches."})
+            .to_string()
+    );
 }
 
 async fn put(f: &Fix, id: &str, body: &str) -> (axum::http::StatusCode, String) {
@@ -286,7 +418,10 @@ async fn put_gates_and_arms() {
     // short password
     let (st, body) = put(&f, "2", "{\"password\":\"1234567\"}").await;
     assert_eq!(st, 400);
-    assert_eq!(body, json!({"error": "Password must be at least 8 characters"}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "Password must be at least 8 characters"}).to_string()
+    );
     // null password: !== undefined runs the arm, null.length throws inside
     // the try → route-catch 500 with the ROUTE message.
     let (st, body) = put(&f, "2", "{\"password\":null}").await;
@@ -302,16 +437,24 @@ async fn put_gates_and_arms() {
     // self-demotion blocked (admin token on its OWN id 1).
     let (st, body) = put(&f, "1", "{\"role\":\"member\"}").await;
     assert_eq!(st, 400);
-    assert_eq!(body, json!({"error": "You cannot demote yourself from Administrator role."}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "You cannot demote yourself from Administrator role."}).to_string()
+    );
     // re-asserting admin on self is fine
     let (st, _b) = put(&f, "1", "{\"role\":\"admin\"}").await;
     assert_eq!(st, 200);
     // promoting someone else works
     let (st, body) = put(&f, "2", "{\"role\":\"admin\"}").await;
     assert_eq!(st, 200);
-    assert_eq!(body, json!({"message": "User updated successfully"}).to_string());
+    assert_eq!(
+        body,
+        json!({"message": "User updated successfully"}).to_string()
+    );
     let conn = f.pool.get().unwrap();
-    let role: String = conn.query_row("SELECT role FROM users WHERE id=2", [], |r| r.get(0)).unwrap();
+    let role: String = conn
+        .query_row("SELECT role FROM users WHERE id=2", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(role, "admin");
 }
 
@@ -324,9 +467,16 @@ async fn put_password_commits_before_bad_role_400() {
     assert_eq!(st, 400);
     assert_eq!(body, json!({"error": "Invalid role"}).to_string());
     let conn = f.pool.get().unwrap();
-    let hash: String = conn.query_row("SELECT password_hash FROM users WHERE id=2", [], |r| r.get(0)).unwrap();
+    let hash: String = conn
+        .query_row("SELECT password_hash FROM users WHERE id=2", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert!(hash.starts_with("210000:"));
-    assert!(verify_password("brandnewpw", &hash), "password arm must have committed");
+    assert!(
+        verify_password("brandnewpw", &hash),
+        "password arm must have committed"
+    );
 }
 
 #[tokio::test]
@@ -334,14 +484,28 @@ async fn put_password_ok() {
     let f = fix(&["admin_users"]);
     let (st, body) = put(&f, "2", "{\"password\":\"brandnewpw\"}").await;
     assert_eq!(st, 200);
-    assert_eq!(body, json!({"message": "User updated successfully"}).to_string());
+    assert_eq!(
+        body,
+        json!({"message": "User updated successfully"}).to_string()
+    );
     let conn = f.pool.get().unwrap();
-    let hash: String = conn.query_row("SELECT password_hash FROM users WHERE id=2", [], |r| r.get(0)).unwrap();
+    let hash: String = conn
+        .query_row("SELECT password_hash FROM users WHERE id=2", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert!(verify_password("brandnewpw", &hash));
 }
 
 async fn del(f: &Fix, id: &str) -> (axum::http::StatusCode, String) {
-    rq(&f.router, "DELETE", &format!("/api/admin/users/{id}"), &bearer(ADMIN_TOK), None).await
+    rq(
+        &f.router,
+        "DELETE",
+        &format!("/api/admin/users/{id}"),
+        &bearer(ADMIN_TOK),
+        None,
+    )
+    .await
 }
 
 #[tokio::test]
@@ -350,7 +514,10 @@ async fn delete_gates_and_cascade() {
     // self → 400 (parseInt-prefix: '1x' still parses to 1)
     let (st, body) = del(&f, "1").await;
     assert_eq!(st, 400);
-    assert_eq!(body, json!({"error": "You cannot delete your own Administrator account."}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "You cannot delete your own Administrator account."}).to_string()
+    );
     let (st, _b) = del(&f, "1x").await;
     assert_eq!(st, 400, "parseInt prefix semantics");
     // unknown → 404
@@ -359,14 +526,23 @@ async fn delete_gates_and_cascade() {
     assert_eq!(body, json!({"error": "User not found"}).to_string());
     // checked-out decks → 409, user survives
     let conn = f.pool.get().unwrap();
-    conn.execute("INSERT INTO decks (user_id, name, checked_out) VALUES (2,'Loan',1)", []).unwrap();
+    conn.execute(
+        "INSERT INTO decks (user_id, name, checked_out) VALUES (2,'Loan',1)",
+        [],
+    )
+    .unwrap();
     drop(conn);
     let (st, body) = del(&f, "2").await;
     assert_eq!(st, 409);
-    assert_eq!(body, json!({"error": "Check in all of this user's decks before deleting their account."}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "Check in all of this user's decks before deleting their account."})
+            .to_string()
+    );
     let conn = f.pool.get().unwrap();
     assert_eq!(
-        conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM users WHERE id=2", [], |r| r.get(0)).unwrap(),
+        conn.query_row::<i64, _, _>("SELECT COUNT(*) FROM users WHERE id=2", [], |r| r.get(0))
+            .unwrap(),
         1,
         "409 must leave the user"
     );
@@ -387,25 +563,47 @@ async fn delete_gates_and_cascade() {
     for (sql, what) in [
         ("SELECT COUNT(*) FROM users WHERE id=2", "users"),
         ("SELECT COUNT(*) FROM sessions WHERE user_id=2", "sessions"),
-        ("SELECT COUNT(*) FROM collection WHERE user_id=2", "collection"),
-        ("SELECT COUNT(*) FROM decks WHERE user_id=2", "decks (FK cascade)"),
+        (
+            "SELECT COUNT(*) FROM collection WHERE user_id=2",
+            "collection",
+        ),
+        (
+            "SELECT COUNT(*) FROM decks WHERE user_id=2",
+            "decks (FK cascade)",
+        ),
     ] {
-        assert_eq!(conn.query_row::<i64, _, _>(sql, [], |r| r.get(0)).unwrap(), 0, "{what} must be gone");
+        assert_eq!(
+            conn.query_row::<i64, _, _>(sql, [], |r| r.get(0)).unwrap(),
+            0,
+            "{what} must be gone"
+        );
     }
     // the pooled connection left FKs back OFF (pool hygiene)
-    let fk: i64 = conn.query_row("PRAGMA foreign_keys", [], |r| r.get(0)).unwrap();
+    let fk: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(fk, 0, "pragma must be restored before the conn returns");
 }
 
 #[tokio::test]
 async fn put_badjson_noauth_500_and_delete_noauth_401() {
     let f = fix(&["admin_users"]);
-    let (st, body) = rq(&f.router, "PUT", "/api/admin/users/2", &json_ct(), Some("{oops")).await;
+    let (st, body) = rq(
+        &f.router,
+        "PUT",
+        "/api/admin/users/2",
+        &json_ct(),
+        Some("{oops"),
+    )
+    .await;
     assert_eq!(st, 500);
     assert_eq!(body, json!({"error": "Internal server error"}).to_string());
     let (st, body) = rq(&f.router, "DELETE", "/api/admin/users/2", &[], None).await;
     assert_eq!(st, 401);
-    assert_eq!(body, json!({"error": "Access denied. No token provided."}).to_string());
+    assert_eq!(
+        body,
+        json!({"error": "Access denied. No token provided."}).to_string()
+    );
 }
 
 /// Boxed `Send` handler future (shared by _surface and its harness probe).

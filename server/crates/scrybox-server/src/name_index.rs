@@ -126,7 +126,10 @@ impl NameIndex {
     /// Test hook: an index that never serves a snapshot (forces the plain
     /// scan path through the rest of the route for A/B comparison).
     pub fn disabled() -> Self {
-        Self { disabled: true, ..Self::new() }
+        Self {
+            disabled: true,
+            ..Self::new()
+        }
     }
 
     /// The cached snapshot, but only when it exactly reflects `rev`.
@@ -151,7 +154,9 @@ impl NameIndex {
         if self.disabled || self.rev.load(Ordering::Acquire) == rev {
             return;
         }
-        let Ok(_guard) = self.build.try_lock() else { return };
+        let Ok(_guard) = self.build.try_lock() else {
+            return;
+        };
         if self.rev.load(Ordering::Acquire) == rev {
             return;
         }
@@ -174,7 +179,9 @@ impl NameIndex {
         let txn = Txn::begin(&conn).map_err(|e| e.to_string())?;
         let rev_now = db::current_revision(&conn).map_err(|e| e.to_string())?;
         if rev_now != Some(want_rev) {
-            return Err(format!("revision moved during build (wanted {want_rev}, saw {rev_now:?})"));
+            return Err(format!(
+                "revision moved during build (wanted {want_rev}, saw {rev_now:?})"
+            ));
         }
         let mut stmt = conn
             .prepare_cached("SELECT rowid, name, printed_name FROM card_cache")
@@ -190,14 +197,23 @@ impl NameIndex {
                     .get::<_, Option<String>>(2)?
                     .unwrap_or_default()
                     .to_ascii_lowercase();
-                Ok(Entry { rowid, name, printed })
+                Ok(Entry {
+                    rowid,
+                    name,
+                    printed,
+                })
             })
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
         drop(stmt);
         txn.commit().map_err(|e| e.to_string())?;
-        tracing::debug!(rows = entries.len(), rev = want_rev, ms = started.elapsed().as_millis(), "name index rebuilt");
+        tracing::debug!(
+            rows = entries.len(),
+            rev = want_rev,
+            ms = started.elapsed().as_millis(),
+            "name index rebuilt"
+        );
         Ok(Snapshot { entries })
     }
 }
@@ -255,13 +271,20 @@ impl Default for OwnedCache {
 
 impl OwnedCache {
     pub fn new() -> Self {
-        Self { slots: RwLock::new(HashMap::new()), build: Mutex::new(()), disabled: false }
+        Self {
+            slots: RwLock::new(HashMap::new()),
+            build: Mutex::new(()),
+            disabled: false,
+        }
     }
 
     /// Test hook: never serves a snapshot (forces the SQL attach path for
     /// A/B comparison against the in-memory attach).
     pub fn disabled() -> Self {
-        Self { disabled: true, ..Self::new() }
+        Self {
+            disabled: true,
+            ..Self::new()
+        }
     }
 
     /// The user's owned map when it reflects `rev`; builds single-flight when
@@ -269,7 +292,12 @@ impl OwnedCache {
     /// raced a write, the aggregate didn't come back as integers, or another
     /// builder is already in flight — same non-blocking rationale as
     /// `NameIndex::ensure_fresh`).
-    pub fn owned_map(&self, pool: &DbPool, user_id: i64, rev: i64) -> Option<Arc<HashMap<String, i64>>> {
+    pub fn owned_map(
+        &self,
+        pool: &DbPool,
+        user_id: i64,
+        rev: i64,
+    ) -> Option<Arc<HashMap<String, i64>>> {
         if self.disabled {
             return None;
         }
@@ -278,7 +306,9 @@ impl OwnedCache {
                 return Some(Arc::clone(&slot.qty_by_key));
             }
         }
-        let Ok(_guard) = self.build.try_lock() else { return None };
+        let Ok(_guard) = self.build.try_lock() else {
+            return None;
+        };
         // Re-check: a parallel request may have built it while we waited.
         if let Some(slot) = self.slots.guard().get(&user_id).cloned() {
             if slot.rev == rev {
@@ -305,7 +335,9 @@ impl OwnedCache {
         // every write to collection/card_cache bumps the counter atomically.
         let now = db::current_revision(&conn).map_err(|e| e.to_string())?;
         if now != Some(want_rev) {
-            return Err(format!("revision moved during owned build (wanted {want_rev}, saw {now:?})"));
+            return Err(format!(
+                "revision moved during owned build (wanted {want_rev}, saw {now:?})"
+            ));
         }
         let mut stmt = conn
             .prepare_cached(
@@ -318,7 +350,9 @@ impl OwnedCache {
             .map_err(|e| e.to_string())?;
         let mut qty_by_key = HashMap::new();
         let rows = stmt
-            .query_map([user_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .query_map([user_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })
             .map_err(|e| e.to_string())?;
         for row in rows {
             let (k, q) = row.map_err(|e| e.to_string())?;
@@ -326,7 +360,10 @@ impl OwnedCache {
         }
         drop(stmt);
         txn.commit().map_err(|e| e.to_string())?;
-        Ok(OwnedSlot { rev: want_rev, qty_by_key: Arc::new(qty_by_key) })
+        Ok(OwnedSlot {
+            rev: want_rev,
+            qty_by_key: Arc::new(qty_by_key),
+        })
     }
 }
 
@@ -343,7 +380,9 @@ pub fn attach_owned_from_snapshot<S: std::hash::BuildHasher>(
     map: &HashMap<String, i64, S>,
 ) -> bool {
     for card in cards.iter_mut() {
-        let Some(obj) = card.as_object() else { return false };
+        let Some(obj) = card.as_object() else {
+            return false;
+        };
         // targets: card_id = card.card_id || card.id (JS ||), then the
         // card_cache row for it; only id-as-key is the shape this route
         // produces, everything else falls back to SQL.
@@ -354,8 +393,14 @@ pub fn attach_owned_from_snapshot<S: std::hash::BuildHasher>(
         }
         let name = obj.get("name").and_then(Value::as_str).unwrap_or("");
         let key = sql_lower_trim(name);
-        let qty: i64 = if key.is_empty() { 0 } else { map.get(&key).copied().unwrap_or(0) };
-        let Some(obj) = card.as_object_mut() else { return false };
+        let qty: i64 = if key.is_empty() {
+            0
+        } else {
+            map.get(&key).copied().unwrap_or(0)
+        };
+        let Some(obj) = card.as_object_mut() else {
+            return false;
+        };
         obj.insert("owned_qty".to_string(), Value::from(qty));
     }
     true

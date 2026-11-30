@@ -21,7 +21,11 @@ fn db(dir: &std::path::Path) -> (std::path::PathBuf, Connection) {
     let p = dir.join("t.db");
     scrybox_server::migrations::run_boot_migration(
         &p,
-        &scrybox_server::migrations::MigOpts { admin_password: None, model_dir: None, user_art_dir: None },
+        &scrybox_server::migrations::MigOpts {
+            admin_password: None,
+            model_dir: None,
+            user_art_dir: None,
+        },
     )
     .unwrap();
     let c = Connection::open(&p).unwrap();
@@ -105,45 +109,98 @@ async fn oracle_tags_refresh_import_gate_and_backfill() {
     *st.tags_updated.lock().unwrap() = "2026-11-14T00:00:00Z".into();
     let base = mock(Arc::clone(&st)).await;
     let http = BulkHttp::new(&base);
-    let scry = Scry::new(ScryEnv { local: false, local_url: base.clone(), base_url: base.clone(), gap_scale: 0.0 });
+    let scry = Scry::new(ScryEnv {
+        local: false,
+        local_url: base.clone(),
+        base_url: base.clone(),
+        gap_scale: 0.0,
+    });
 
     let r = oracle_tags::run_maintenance(&conn, &http, &scry).await;
-    let TagsStatus::Refreshed(imp) = r.tags.expect("tags ok") else { panic!("expected refresh") };
-    assert_eq!((imp.tags, imp.assignments), (2, 2), "non-oracle tag skipped, duplicate tagging deduped");
+    let TagsStatus::Refreshed(imp) = r.tags.expect("tags ok") else {
+        panic!("expected refresh")
+    };
+    assert_eq!(
+        (imp.tags, imp.assignments),
+        (2, 2),
+        "non-oracle tag skipped, duplicate tagging deduped"
+    );
     let q = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
-    assert_eq!(q("SELECT COUNT(*) FROM oracle_tag_generations WHERE active = 1"), 1);
-    assert_eq!(q("SELECT COUNT(*) FROM oracle_tag_edges"), 1, "dangling child edge dropped");
-    assert_eq!(q("SELECT COUNT(*) FROM oracle_tag_closure"), 3, "root->root, root->kid, kid->kid");
-    assert_eq!(q("SELECT COUNT(*) FROM oracle_tag_aliases WHERE tag_id='t-root'"), 2, "removal + kill (trim/lower/dedup)");
+    assert_eq!(
+        q("SELECT COUNT(*) FROM oracle_tag_generations WHERE active = 1"),
+        1
+    );
+    assert_eq!(
+        q("SELECT COUNT(*) FROM oracle_tag_edges"),
+        1,
+        "dangling child edge dropped"
+    );
+    assert_eq!(
+        q("SELECT COUNT(*) FROM oracle_tag_closure"),
+        3,
+        "root->root, root->kid, kid->kid"
+    );
+    assert_eq!(
+        q("SELECT COUNT(*) FROM oracle_tag_aliases WHERE tag_id='t-root'"),
+        2,
+        "removal + kill (trim/lower/dedup)"
+    );
     assert!(q("SELECT oracle_tags_checked_at FROM app_settings WHERE id=1") > 0);
 
     let b = r.backfill.expect("backfill ok");
-    assert_eq!((b.bulk, b.fallback, b.unresolved), (2, 1, 0), "bulk 1+2 (ja skipped), fallback 3");
+    assert_eq!(
+        (b.bulk, b.fallback, b.unresolved),
+        (2, 1, 0),
+        "bulk 1+2 (ja skipped), fallback 3"
+    );
     let row = |id: &str| -> (Option<String>, Option<i64>) {
-        conn.query_row("SELECT oracle_id, scryfall_search_eligible FROM card_cache WHERE id = ?", [id], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
+        conn.query_row(
+            "SELECT oracle_id, scryfall_search_eligible FROM card_cache WHERE id = ?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap()
     };
-    assert_eq!(row("mtg-00000000-0000-0000-0000-000000000001"), (Some("o-1".into()), Some(1)));
-    assert_eq!(row("mtg-00000000-0000-0000-0000-000000000002"), (Some("o-tok".into()), Some(0)));
-    assert_eq!(row("mtg-00000000-0000-0000-0000-000000000003"), (Some("o-3".into()), Some(1)));
+    assert_eq!(
+        row("mtg-00000000-0000-0000-0000-000000000001"),
+        (Some("o-1".into()), Some(1))
+    );
+    assert_eq!(
+        row("mtg-00000000-0000-0000-0000-000000000002"),
+        (Some("o-tok".into()), Some(0))
+    );
+    assert_eq!(
+        row("mtg-00000000-0000-0000-0000-000000000003"),
+        (Some("o-3".into()), Some(1))
+    );
     assert!(q("SELECT oracle_id_backfill_completed_at FROM app_settings WHERE id=1") > 0);
 
     // Second run inside the day: not due, no network for tags or bulk.
     let before = st.hits.lock().unwrap().len();
     let r2 = oracle_tags::run_maintenance(&conn, &http, &scry).await;
     assert_eq!(r2.tags.unwrap(), TagsStatus::NotDue);
-    assert_eq!(st.hits.lock().unwrap().len(), before, "gated run is offline");
+    assert_eq!(
+        st.hits.lock().unwrap().len(),
+        before,
+        "gated run is offline"
+    );
 
     // Forced re-check with the same updated_at: 'current', no download, one generation.
-    let r3 = oracle_tags::refresh_oracle_tags(&conn, &http, i64::MAX / 2, true).await.unwrap();
+    let r3 = oracle_tags::refresh_oracle_tags(&conn, &http, i64::MAX / 2, true)
+        .await
+        .unwrap();
     assert_eq!(r3, TagsStatus::Current);
     // New upstream stamp: swap generation, old one reaped.
     *st.tags_updated.lock().unwrap() = "2026-11-15T00:00:00Z".into();
-    let r4 = oracle_tags::refresh_oracle_tags(&conn, &http, i64::MAX / 2, true).await.unwrap();
+    let r4 = oracle_tags::refresh_oracle_tags(&conn, &http, i64::MAX / 2, true)
+        .await
+        .unwrap();
     assert!(matches!(r4, TagsStatus::Refreshed(_)));
-    assert_eq!(q("SELECT COUNT(*) FROM oracle_tag_generations"), 1, "old generation reaped");
+    assert_eq!(
+        q("SELECT COUNT(*) FROM oracle_tag_generations"),
+        1,
+        "old generation reaped"
+    );
     assert_eq!(q("SELECT COUNT(*) FROM oracle_tags"), 2);
 }
 
@@ -151,12 +208,18 @@ async fn oracle_tags_refresh_import_gate_and_backfill() {
 async fn oracle_tags_failed_download_keeps_gate_open() {
     let dir = tempfile::tempdir().unwrap();
     let (_p, conn) = db(dir.path());
-    conn.execute_batch("INSERT OR IGNORE INTO app_settings (id) VALUES (1)").unwrap();
+    conn.execute_batch("INSERT OR IGNORE INTO app_settings (id) VALUES (1)")
+        .unwrap();
     let http = BulkHttp::new("http://127.0.0.1:9"); // nothing listens
     let err = oracle_tags::refresh_oracle_tags(&conn, &http, 1_000_000_000_000, false).await;
     assert!(err.is_err());
-    let checked: Option<i64> =
-        conn.query_row("SELECT oracle_tags_checked_at FROM app_settings WHERE id=1", [], |r| r.get(0)).unwrap();
+    let checked: Option<i64> = conn
+        .query_row(
+            "SELECT oracle_tags_checked_at FROM app_settings WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(checked, None, "failure must not advance the daily gate");
 }
 
@@ -170,16 +233,40 @@ fn session_purge_removes_only_expired() {
     )
     .unwrap();
     assert_eq!(purge_sessions(&conn).unwrap(), 1);
-    let left: String = conn.query_row("SELECT group_concat(token) FROM sessions", [], |r| r.get(0)).unwrap();
+    let left: String = conn
+        .query_row("SELECT group_concat(token) FROM sessions", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(left, "new");
 }
 
 #[test]
 fn rust_jobs_parse_standalone_implies_oracle_and_sessions() {
-    let all = JobSet { scryfall: true, oracle: true, sessions: true };
-    assert_eq!(JobSet::parse("scryfall", true), all, "Node-free image (Dockerfile.rust) runs every job");
-    assert_eq!(JobSet::parse("scryfall", false), JobSet { scryfall: true, oracle: false, sessions: false });
-    assert_eq!(JobSet::parse("oracle, sessions", false), JobSet { scryfall: false, oracle: true, sessions: true });
+    let all = JobSet {
+        scryfall: true,
+        oracle: true,
+        sessions: true,
+    };
+    assert_eq!(
+        JobSet::parse("scryfall", true),
+        all,
+        "Node-free image (Dockerfile.rust) runs every job"
+    );
+    assert_eq!(
+        JobSet::parse("scryfall", false),
+        JobSet {
+            scryfall: true,
+            oracle: false,
+            sessions: false
+        }
+    );
+    assert_eq!(
+        JobSet::parse("oracle, sessions", false),
+        JobSet {
+            scryfall: false,
+            oracle: true,
+            sessions: true
+        }
+    );
     assert_eq!(JobSet::parse("all", false), all);
     assert!(!JobSet::parse("", true).any());
 }

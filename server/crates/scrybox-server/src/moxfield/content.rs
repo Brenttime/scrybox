@@ -13,8 +13,8 @@ use super::error::{ErrKind, SyncError};
 use super::mirror::retire_deck;
 use super::pull::pull_deck_content;
 use super::sql::{
-    count_param, db, exec, js_or, params_of, query_one, query_rows, report, row_i64, row_str, row_val_or_null,
-    set_deck_error, Row,
+    count_param, db, exec, js_or, params_of, query_one, query_rows, report, row_i64, row_str,
+    row_val_or_null, set_deck_error, Row,
 };
 
 /// What the per-deck check did, for the run report.
@@ -66,7 +66,12 @@ fn load_tracked(st: &AppState, author: &Row) -> Result<Vec<Row>, SyncError> {
 }
 
 /// Refresh the stored stamp and the summary fields of one tracking row.
-fn refresh_listing(conn: &Connection, row: &Row, summary: &Value, stamp: &Value) -> Result<(), SyncError> {
+fn refresh_listing(
+    conn: &Connection,
+    row: &Row,
+    summary: &Value,
+    stamp: &Value,
+) -> Result<(), SyncError> {
     exec(
         conn,
         "UPDATE moxfield_decks SET last_updated_at = ?, name = ?, format = ?,
@@ -74,8 +79,12 @@ fn refresh_listing(conn: &Connection, row: &Row, summary: &Value, stamp: &Value)
          WHERE id = ?",
         &params_of(vec![
             stamp.clone().into(),
-            js_or(summary.get("name"), &row_val_or_null(row, "name")).clone().into(),
-            js_or(summary.get("format"), &row_val_or_null(row, "format")).clone().into(),
+            js_or(summary.get("name"), &row_val_or_null(row, "name"))
+                .clone()
+                .into(),
+            js_or(summary.get("format"), &row_val_or_null(row, "format"))
+                .clone()
+                .into(),
             count_param(summary.get("mainboardCount")),
             count_param(summary.get("sideboardCount")),
             count_param(summary.get("maybeboardCount")),
@@ -88,7 +97,12 @@ fn refresh_listing(conn: &Connection, row: &Row, summary: &Value, stamp: &Value)
 
 /// Pull a deck whose stamp moved; a failure is logged (unless it is the
 /// expected checkout conflict) and recorded on the tracking row.
-async fn pull_changed(st: &AppState, author: &Row, row: &Row, pid: &str) -> Result<DeckCheck, SyncError> {
+async fn pull_changed(
+    st: &AppState,
+    author: &Row,
+    row: &Row,
+    pid: &str,
+) -> Result<DeckCheck, SyncError> {
     let Err(err) = pull_deck_content(st, author, pid, Some(row.clone())).await else {
         return Ok(DeckCheck::Updated);
     };
@@ -105,7 +119,12 @@ async fn pull_changed(st: &AppState, author: &Row, row: &Row, pid: &str) -> Resu
 }
 
 /// Check one tracked deck that is still listed on Moxfield.
-async fn check_deck(st: &AppState, author: &Row, row: &Row, summary: &Value) -> Result<DeckCheck, SyncError> {
+async fn check_deck(
+    st: &AppState,
+    author: &Row,
+    row: &Row,
+    summary: &Value,
+) -> Result<DeckCheck, SyncError> {
     let pid = row_str(row, "public_id").unwrap_or_default();
     let stamp = js_or(summary.get("lastUpdatedAtUtc"), &Value::Null).clone();
     // Unchecked deck: keep its listing row fresh (name, counts, remote
@@ -117,7 +136,8 @@ async fn check_deck(st: &AppState, author: &Row, row: &Row, summary: &Value) -> 
     }
     // Stamp moved since we last mirrored this deck (or never mirrored it).
     let last_synced = row.get("last_synced_updated_at");
-    let needs_pull = !js_truthy(last_synced) || stamp != last_synced.cloned().unwrap_or(Value::Null);
+    let needs_pull =
+        !js_truthy(last_synced) || stamp != last_synced.cloned().unwrap_or(Value::Null);
     // A Built (checked-out) mirror refuses content changes, so its synced
     // stamp never advances and it used to be re-pulled on every 20s tick.
     // Pull it once per Moxfield change (that pull still mirrors the
@@ -140,7 +160,11 @@ async fn check_deck(st: &AppState, author: &Row, row: &Row, summary: &Value) -> 
 /// deck's `lastUpdatedAtUtc`; each tracked deck whose stamp moved (or has
 /// never been mirrored) gets its full contents pulled and mirrored. Decks
 /// that vanished are retired.
-pub async fn run_content_sync(st: &AppState, author_id: Option<i64>, user: Option<i64>) -> Result<Row, SyncError> {
+pub async fn run_content_sync(
+    st: &AppState,
+    author_id: Option<i64>,
+    user: Option<i64>,
+) -> Result<Row, SyncError> {
     let author = load_owned_author(st, author_id, user)?;
     if !has_enabled_decks(st, &author)? {
         return Ok(report([

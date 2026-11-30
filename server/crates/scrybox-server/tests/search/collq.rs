@@ -84,7 +84,10 @@ fn walked(seen: &std::sync::Mutex<Vec<(String, i64)>>, query: &str) -> bool {
 /// upstream total 4, complete=1 — under the given query key.
 fn assert_sol_ring_durable_row(path: &std::path::Path, query: &str) {
     let (names, total, complete) = cqc_row(path, query, "en").expect("row persisted");
-    assert_eq!(names, r#"["sol ring"]"#, "durable names for query {query:?}");
+    assert_eq!(
+        names, r#"["sol ring"]"#,
+        "durable names for query {query:?}"
+    );
     assert_eq!(total, Some(4), "durable upstream total for query {query:?}");
     assert_eq!(complete, 1, "durable complete flag for query {query:?}");
 }
@@ -98,9 +101,18 @@ fn assert_native_operator_hit(status: StatusCode, headers: &HeaderMap, body: &[u
         headers.get("x-node").is_none(),
         "operator conjunction must not proxy"
     );
-    assert_eq!(headers["x-catalog-cache"], "resolved", "operator hit must resolve via walk");
-    assert_eq!(headers["x-source"], "sidecar", "operator hit must be sidecar-sourced");
-    assert_eq!(headers["x-total-count"], "3", "operator hit must report 3 printings");
+    assert_eq!(
+        headers["x-catalog-cache"], "resolved",
+        "operator hit must resolve via walk"
+    );
+    assert_eq!(
+        headers["x-source"], "sidecar",
+        "operator hit must be sidecar-sourced"
+    );
+    assert_eq!(
+        headers["x-total-count"], "3",
+        "operator hit must report 3 printings"
+    );
     let v: Value = serde_json::from_slice(body).unwrap();
     let rows = v.as_array().unwrap();
     assert_eq!(rows.len(), 3, "operator hit body must carry 3 rows");

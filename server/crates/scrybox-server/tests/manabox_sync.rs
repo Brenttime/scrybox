@@ -27,7 +27,7 @@ use scrybox_server::{
     backup::{backup_dir, create_backup, keep_last, list_backups, spawn_auto_backup},
     manabox::{
         identity_mismatch, js_number_pub, parse_csv, parse_manabox_export, plan_collection,
-        plan_lists, CardRow, CollRow, Expectation, ExistingList, OwnedRow,
+        plan_lists, CardRow, CollRow, ExistingList, Expectation, OwnedRow,
     },
     scryfall::Scry,
     AppState, Config,
@@ -59,7 +59,16 @@ struct BinderCells<'a> {
 fn binder_row(row: &BinderCells<'_>) -> String {
     format!(
         "{},binder,{},{},{},{},{},{},{},{},{}",
-        row.binder, row.name, row.set, row.num, row.foil, row.qty, row.sid, row.cond, row.lang, row.added
+        row.binder,
+        row.name,
+        row.set,
+        row.num,
+        row.foil,
+        row.qty,
+        row.sid,
+        row.cond,
+        row.lang,
+        row.added
     )
 }
 
@@ -138,8 +147,10 @@ fn seeded_db(name: &str) -> Fixture {
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
-    conn.execute_batch(include_str!("manabox_schema.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("manabox_schema.sql"))
+        .unwrap();
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, api_key, share_token) VALUES (1,'admin1','x','admin','tok-api','share-1');
          INSERT INTO users (id, username, password_hash, role, share_token) VALUES (2,'member1','x','member','share-2');
@@ -200,18 +211,25 @@ fn json_post(uri: &str, body: &Value) -> Request<Body> {
 }
 
 async fn body_of(resp: Response) -> Value {
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
 async fn body_text(resp: Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
     String::from_utf8_lossy(&bytes).to_string()
 }
 
 /// Converts one raw SQLite row into a JSON map. `Blob` values read as
 /// `Value::Null`; non-finite reals fall back to `Value::Null`.
-fn row_to_json(row: &rusqlite::Row<'_>, cols: &[String]) -> rusqlite::Result<HashMap<String, Value>> {
+fn row_to_json(
+    row: &rusqlite::Row<'_>,
+    cols: &[String],
+) -> rusqlite::Result<HashMap<String, Value>> {
     let mut m = HashMap::new();
     for (i, c) in cols.iter().enumerate() {
         let v: rusqlite::types::Value = row.get(i)?;
@@ -220,7 +238,9 @@ fn row_to_json(row: &rusqlite::Row<'_>, cols: &[String]) -> rusqlite::Result<Has
             match v {
                 rusqlite::types::Value::Null | rusqlite::types::Value::Blob(_) => Value::Null,
                 rusqlite::types::Value::Integer(i) => Value::from(i),
-                rusqlite::types::Value::Real(f) => serde_json::Number::from_f64(f).map_or(Value::Null, Value::Number),
+                rusqlite::types::Value::Real(f) => {
+                    serde_json::Number::from_f64(f).map_or(Value::Null, Value::Number)
+                }
                 rusqlite::types::Value::Text(t) => Value::String(t),
             },
         );
@@ -228,20 +248,36 @@ fn row_to_json(row: &rusqlite::Row<'_>, cols: &[String]) -> rusqlite::Result<Has
     Ok(m)
 }
 
-fn query_json_rows(conn: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Vec<HashMap<String, Value>> {
+fn query_json_rows(
+    conn: &Connection,
+    sql: &str,
+    p: &[&dyn rusqlite::ToSql],
+) -> Vec<HashMap<String, Value>> {
     let mut stmt = conn.prepare(sql).unwrap();
-    let cols: Vec<String> = stmt.column_names().iter().map(ToString::to_string).collect();
+    let cols: Vec<String> = stmt
+        .column_names()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
     stmt.query_map(p, |row| row_to_json(row, &cols))
         .unwrap()
         .map(|r| r.unwrap())
         .collect()
 }
 
-fn one_row(conn: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Option<HashMap<String, Value>> {
+fn one_row(
+    conn: &Connection,
+    sql: &str,
+    p: &[&dyn rusqlite::ToSql],
+) -> Option<HashMap<String, Value>> {
     query_json_rows(conn, sql, p).into_iter().next()
 }
 
-fn rows_of(conn: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Vec<HashMap<String, Value>> {
+fn rows_of(
+    conn: &Connection,
+    sql: &str,
+    p: &[&dyn rusqlite::ToSql],
+) -> Vec<HashMap<String, Value>> {
     query_json_rows(conn, sql, p)
 }
 
@@ -296,7 +332,10 @@ fn good_row(qty: &str, added: &str) -> String {
 fn parse_export_reports_file_errors() {
     // Empty input and header-only input both report 'The file is empty.'.
     assert_eq!(parse_manabox_export("").unwrap_err(), "The file is empty.");
-    assert_eq!(parse_manabox_export(&format!("{HEADER}\n")).unwrap_err(), "The file is empty.");
+    assert_eq!(
+        parse_manabox_export(&format!("{HEADER}\n")).unwrap_err(),
+        "The file is empty."
+    );
     // Missing required columns enumerate in REQUIRED order.
     let err = parse_manabox_export("Name,Quantity\nx,2\n").unwrap_err();
     assert_eq!(err, "This is not a ManaBox collection export (missing Binder Name, Binder Type, Set code, Collector number, Foil, Scryfall ID, Condition, Language, Added).");
@@ -304,7 +343,8 @@ fn parse_export_reports_file_errors() {
 
 #[test]
 fn parse_export_maps_good_rows() {
-    let p = parse_manabox_export(&owned_csv(&[good_row("2.9", "2024-01-02T03:04:05.000Z")])).unwrap();
+    let p =
+        parse_manabox_export(&owned_csv(&[good_row("2.9", "2024-01-02T03:04:05.000Z")])).unwrap();
     assert_eq!(p.rows, 1);
     assert_eq!(p.owned.len(), 1);
     // parseInt('2.9', 10) === 2 — quantity truncates.
@@ -312,15 +352,32 @@ fn parse_export_maps_good_rows() {
     assert_eq!(p.owned[0].printing, "Normal");
     assert_eq!(p.owned[0].condition, "Near Mint");
     assert_eq!(p.owned[0].language, "English");
-    assert_eq!(p.owned[0].dates, vec![Some("2024-01-02 03:04:05".to_string()); 2]);
+    assert_eq!(
+        p.owned[0].dates,
+        vec![Some("2024-01-02 03:04:05".to_string()); 2]
+    );
     assert_eq!(p.owned[0].card_id, format!("mtg-{UUID_A}"));
-    assert_eq!(p.owned[0].key, format!("mtg-{UUID_A}|Normal|Near Mint|English"));
+    assert_eq!(
+        p.owned[0].key,
+        format!("mtg-{UUID_A}|Normal|Near Mint|English")
+    );
 }
 
 /// A one-row export for `X` in binder `B` at `xyz` #1, qty 1, no added date;
 /// only the cells each rejection arm probes vary.
 fn bad_row_cells(foil: &str, sid: &str, cond: &str, lang: &str) -> String {
-    binder_row(&BinderCells { name: "X", binder: "B", set: "xyz", num: "1", foil, qty: "1", sid, cond, lang, added: "" })
+    binder_row(&BinderCells {
+        name: "X",
+        binder: "B",
+        set: "xyz",
+        num: "1",
+        foil,
+        qty: "1",
+        sid,
+        cond,
+        lang,
+        added: "",
+    })
 }
 
 #[test]
@@ -332,31 +389,54 @@ fn parse_export_rejects_bad_rows() {
     assert_eq!(p.errors[0].line, Some(2));
     assert_eq!(p.errors[1].reason, "bad quantity");
     // bad Scryfall ID arms (checked BEFORE quantity): non-hex, wrong length.
-    let p = parse_manabox_export(&owned_csv(&[bad_row_cells("normal", "ZZ000000-0000-4000-8000-00000000000a", "near_mint", "en")]))
+    let p = parse_manabox_export(&owned_csv(&[bad_row_cells(
+        "normal",
+        "ZZ000000-0000-4000-8000-00000000000a",
+        "near_mint",
+        "en",
+    )]))
     .unwrap();
     assert_eq!(p.errors[0].reason, "missing Scryfall ID");
     // unknown foil / condition / language arms (first-missing wins).
-    let p = parse_manabox_export(&owned_csv(&[bad_row_cells("metal", UUID_A, "near_mint", "en")]))
+    let p = parse_manabox_export(&owned_csv(&[bad_row_cells(
+        "metal",
+        UUID_A,
+        "near_mint",
+        "en",
+    )]))
     .unwrap();
     assert_eq!(p.errors[0].reason, "unknown foil \"metal\"");
-    let p = parse_manabox_export(&owned_csv(&[bad_row_cells("foil", UUID_A, "minty", "en")]))
-    .unwrap();
+    let p =
+        parse_manabox_export(&owned_csv(&[bad_row_cells("foil", UUID_A, "minty", "en")])).unwrap();
     assert_eq!(p.errors[0].reason, "unknown condition \"minty\"");
-    let p = parse_manabox_export(&owned_csv(&[bad_row_cells("etched", UUID_A, "poor", "xx")]))
-    .unwrap();
+    let p =
+        parse_manabox_export(&owned_csv(&[bad_row_cells("etched", UUID_A, "poor", "xx")])).unwrap();
     assert_eq!(p.errors[0].reason, "unknown language \"xx\"");
     // foil etched -> Holofoil, condition poor -> Damaged, mint -> Near Mint.
-    let p = parse_manabox_export(&owned_csv(&[bad_row_cells("etched", UUID_A, "mint", "zhs")]))
+    let p = parse_manabox_export(&owned_csv(&[bad_row_cells(
+        "etched", UUID_A, "mint", "zhs",
+    )]))
     .unwrap();
-    assert_eq!((p.owned[0].printing.as_str(), p.owned[0].condition.as_str(), p.owned[0].language.as_str()), ("Holofoil", "Near Mint", "Chinese Simplified"));
+    assert_eq!(
+        (
+            p.owned[0].printing.as_str(),
+            p.owned[0].condition.as_str(),
+            p.owned[0].language.as_str()
+        ),
+        ("Holofoil", "Near Mint", "Chinese Simplified")
+    );
 }
 
 #[test]
 fn parse_export_aggregates_duplicates() {
     // Aggregate duplicates; dates sorted; purchase price = first parseFloat>0.
     let rows = [
-        format!("B,binder,Alpha Card,xyz,1,normal,2,{UUID_A},near_mint,en,2024-05-01T00:00:00.000Z"),
-        format!("B,binder,Alpha Card,xyz,1,normal,1,{UUID_A},near_mint,en,2024-01-01T00:00:00.000Z"),
+        format!(
+            "B,binder,Alpha Card,xyz,1,normal,2,{UUID_A},near_mint,en,2024-05-01T00:00:00.000Z"
+        ),
+        format!(
+            "B,binder,Alpha Card,xyz,1,normal,1,{UUID_A},near_mint,en,2024-01-01T00:00:00.000Z"
+        ),
     ];
     let mut csv = format!("{HEADER},Purchase price\n{}", rows.join("\n"));
     // Row two gets an unparseable purchase price ('abc'); row three carries
@@ -381,9 +461,30 @@ fn parse_export_aggregates_duplicates() {
 fn parse_export_lists_and_dates() {
     // List rows aggregate by (name, cardId); empty Binder Name defaults.
     let csv = owned_csv(&[
-        list_row(&ListCells { binder: "Gems", name: "Gamma Card", set: "xyz", num: "3", qty: "2", sid: UUID_C }),
-        list_row(&ListCells { binder: "Gems", name: "Gamma Card", set: "xyz", num: "3", qty: "1", sid: UUID_C }),
-        list_row(&ListCells { binder: "", name: "Alpha Card", set: "xyz", num: "1", qty: "1", sid: UUID_A }),
+        list_row(&ListCells {
+            binder: "Gems",
+            name: "Gamma Card",
+            set: "xyz",
+            num: "3",
+            qty: "2",
+            sid: UUID_C,
+        }),
+        list_row(&ListCells {
+            binder: "Gems",
+            name: "Gamma Card",
+            set: "xyz",
+            num: "3",
+            qty: "1",
+            sid: UUID_C,
+        }),
+        list_row(&ListCells {
+            binder: "",
+            name: "Alpha Card",
+            set: "xyz",
+            num: "1",
+            qty: "1",
+            sid: UUID_A,
+        }),
     ]);
     let p = parse_manabox_export(&csv).unwrap();
     assert_eq!(p.lists.len(), 2);
@@ -402,32 +503,100 @@ fn parse_export_lists_and_dates() {
 // ---------------------------------------------------------------------------
 
 fn exp(set: &str, number: &str, name: &str) -> Expectation {
-    Expectation { set: set.into(), number: number.into(), name: name.into() }
+    Expectation {
+        set: set.into(),
+        number: number.into(),
+        name: name.into(),
+    }
 }
 
-fn card(name: Option<&str>, printed: Option<&str>, set: Option<&str>, number: Option<&str>) -> CardRow {
-    CardRow { id: "mtg-x".into(), name: name.map(Into::into), printed_name: printed.map(Into::into), set_id: set.map(Into::into), number: number.map(Into::into) }
+fn card(
+    name: Option<&str>,
+    printed: Option<&str>,
+    set: Option<&str>,
+    number: Option<&str>,
+) -> CardRow {
+    CardRow {
+        id: "mtg-x".into(),
+        name: name.map(Into::into),
+        printed_name: printed.map(Into::into),
+        set_id: set.map(Into::into),
+        number: number.map(Into::into),
+    }
 }
 
 #[test]
 fn identity_mismatch_arms() {
-    assert_eq!(identity_mismatch(&exp("xyz", "1", "Alpha Card"), None).unwrap(), "Scryfall has no card with this ID");
-    assert!(identity_mismatch(&exp("xyz", "1", "Alpha Card"), Some(&card(Some("Alpha Card"), None, Some("xyz"), Some("1")))).is_none());
-    // Set compared case-insensitively, reported uppercased; mtg- stripped.
-    assert_eq!(identity_mismatch(&exp("abc", "1", "Alpha Card"), Some(&card(Some("Alpha Card"), None, Some("xyz"), Some("1")))).unwrap(), "set ABC vs XYZ");
-    assert!(identity_mismatch(&exp("xyz", "1", "X"), Some(&card(Some("X"), None, Some("mtg-xyz"), Some("1")))).is_none());
-    assert_eq!(identity_mismatch(&exp("xyz", "1", "X"), Some(&card(Some("X"), None, Some(""), Some("1")))).unwrap(), "set XYZ vs ");
-    // Collector number strict string compare.
-    assert_eq!(identity_mismatch(&exp("xyz", "01", "X"), Some(&card(Some("X"), None, Some("xyz"), Some("1")))).unwrap(), "collector number 01 vs 1");
-    // Name: face before ' // ', then printed_name fallback, report quotes card.name.
-    assert!(identity_mismatch(&exp("xyz", "1", "Gamma Named"), Some(&card(Some("Whatever"), Some("Gamma Named"), Some("xyz"), Some("1")))).is_none());
-    assert!(identity_mismatch(&exp("xyz", "1", "Front"), Some(&card(Some("Front // Back"), None, Some("xyz"), Some("1")))).is_none());
     assert_eq!(
-        identity_mismatch(&exp("xyz", "1", "Nope"), Some(&card(Some("Other"), None, Some("xyz"), Some("1")))).unwrap(),
+        identity_mismatch(&exp("xyz", "1", "Alpha Card"), None).unwrap(),
+        "Scryfall has no card with this ID"
+    );
+    assert!(identity_mismatch(
+        &exp("xyz", "1", "Alpha Card"),
+        Some(&card(Some("Alpha Card"), None, Some("xyz"), Some("1")))
+    )
+    .is_none());
+    // Set compared case-insensitively, reported uppercased; mtg- stripped.
+    assert_eq!(
+        identity_mismatch(
+            &exp("abc", "1", "Alpha Card"),
+            Some(&card(Some("Alpha Card"), None, Some("xyz"), Some("1")))
+        )
+        .unwrap(),
+        "set ABC vs XYZ"
+    );
+    assert!(identity_mismatch(
+        &exp("xyz", "1", "X"),
+        Some(&card(Some("X"), None, Some("mtg-xyz"), Some("1")))
+    )
+    .is_none());
+    assert_eq!(
+        identity_mismatch(
+            &exp("xyz", "1", "X"),
+            Some(&card(Some("X"), None, Some(""), Some("1")))
+        )
+        .unwrap(),
+        "set XYZ vs "
+    );
+    // Collector number strict string compare.
+    assert_eq!(
+        identity_mismatch(
+            &exp("xyz", "01", "X"),
+            Some(&card(Some("X"), None, Some("xyz"), Some("1")))
+        )
+        .unwrap(),
+        "collector number 01 vs 1"
+    );
+    // Name: face before ' // ', then printed_name fallback, report quotes card.name.
+    assert!(identity_mismatch(
+        &exp("xyz", "1", "Gamma Named"),
+        Some(&card(
+            Some("Whatever"),
+            Some("Gamma Named"),
+            Some("xyz"),
+            Some("1")
+        ))
+    )
+    .is_none());
+    assert!(identity_mismatch(
+        &exp("xyz", "1", "Front"),
+        Some(&card(Some("Front // Back"), None, Some("xyz"), Some("1")))
+    )
+    .is_none());
+    assert_eq!(
+        identity_mismatch(
+            &exp("xyz", "1", "Nope"),
+            Some(&card(Some("Other"), None, Some("xyz"), Some("1")))
+        )
+        .unwrap(),
         "name \"Nope\" vs \"Other\""
     );
     // Empty expectations skip their checks.
-    assert!(identity_mismatch(&exp("", "", ""), Some(&card(Some("Anything"), None, Some("qrs"), Some("9")))).is_none());
+    assert!(identity_mismatch(
+        &exp("", "", ""),
+        Some(&card(Some("Anything"), None, Some("qrs"), Some("9")))
+    )
+    .is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +617,13 @@ fn owned_row(card_id: &str, qty: i64, dates: Vec<Option<String>>) -> OwnedRow {
     }
 }
 
-fn coll_row(id: i64, card_id: &str, qty: i64, source: Option<&str>, added: Option<&str>) -> CollRow {
+fn coll_row(
+    id: i64,
+    card_id: &str,
+    qty: i64,
+    source: Option<&str>,
+    added: Option<&str>,
+) -> CollRow {
     CollRow {
         id,
         card_id: card_id.into(),
@@ -473,15 +648,34 @@ fn plan_collection_fold() {
     // owned 2: keep both (ids 3 then 5), redate both from the CSV dates.
     let plan = plan_collection(
         &rows,
-        &[owned_row(&a, 2, vec![Some("2024-01-01 00:00:00".into()), Some("2024-02-01 00:00:00".into())])],
+        &[owned_row(
+            &a,
+            2,
+            vec![
+                Some("2024-01-01 00:00:00".into()),
+                Some("2024-02-01 00:00:00".into()),
+            ],
+        )],
     );
     assert!(plan.remove.is_empty(), "nothing to remove in this plan");
-    assert_eq!(plan.redate, vec![(3, "2024-01-01 00:00:00".to_string()), (5, "2024-02-01 00:00:00".to_string())]);
+    assert_eq!(
+        plan.redate,
+        vec![
+            (3, "2024-01-01 00:00:00".to_string()),
+            (5, "2024-02-01 00:00:00".to_string())
+        ]
+    );
     assert!(plan.add.is_empty(), "nothing to add in this plan");
 
     // owned 1: keep id 3, remove id 5 (kept=3 total-1 removed >= ownedQty=1 -> no add).
-    let plan = plan_collection(&rows, &[owned_row(&a, 1, vec![Some("2024-01-01 00:00:00".into())])]);
-    assert_eq!(plan.remove.iter().map(|r| r.id).collect::<Vec<_>>(), vec![5]);
+    let plan = plan_collection(
+        &rows,
+        &[owned_row(&a, 1, vec![Some("2024-01-01 00:00:00".into())])],
+    );
+    assert_eq!(
+        plan.remove.iter().map(|r| r.id).collect::<Vec<_>>(),
+        vec![5]
+    );
     assert!(plan.add.is_empty(), "nothing to add in this plan");
     assert_eq!(plan.redate, vec![(3, "2024-01-01 00:00:00".to_string())]);
 
@@ -489,7 +683,14 @@ fn plan_collection_fold() {
     // exhausted -> added_at null. purchase_price carried from the owned row.
     let plan = plan_collection(
         &rows,
-        &[owned_row(&a, 4, vec![Some("2024-01-01 00:00:00".into()), Some("2024-02-01 00:00:00".into())])],
+        &[owned_row(
+            &a,
+            4,
+            vec![
+                Some("2024-01-01 00:00:00".into()),
+                Some("2024-02-01 00:00:00".into()),
+            ],
+        )],
     );
     assert!(plan.remove.is_empty(), "nothing to remove in this plan");
     assert_eq!(plan.add.len(), 1);
@@ -500,27 +701,74 @@ fn plan_collection_fold() {
     // owned 2 with no DB rows: kept=0 -> two adds consuming both dates.
     let plan = plan_collection(
         &[],
-        &[owned_row(&a, 2, vec![Some("2024-01-01 00:00:00".into()), Some("2024-02-01 00:00:00".into())])],
+        &[owned_row(
+            &a,
+            2,
+            vec![
+                Some("2024-01-01 00:00:00".into()),
+                Some("2024-02-01 00:00:00".into()),
+            ],
+        )],
     );
-    assert_eq!(plan.add.iter().map(|a| a.added_at.as_deref()).collect::<Vec<_>>(), vec![Some("2024-01-01 00:00:00"), Some("2024-02-01 00:00:00")]);
+    assert_eq!(
+        plan.add
+            .iter()
+            .map(|a| a.added_at.as_deref())
+            .collect::<Vec<_>>(),
+        vec![Some("2024-01-01 00:00:00"), Some("2024-02-01 00:00:00")]
+    );
 
     // Redate only when the date differs from the row's added_at.
-    let rows = vec![coll_row(1, &a, 1, Some("manabox"), Some("2024-01-01 00:00:00"))];
-    let plan = plan_collection(&rows, &[owned_row(&a, 1, vec![Some("2024-01-01 00:00:00".into())])]);
-    assert!(plan.redate.is_empty(), "an unchanged date must not schedule a redate");
+    let rows = vec![coll_row(
+        1,
+        &a,
+        1,
+        Some("manabox"),
+        Some("2024-01-01 00:00:00"),
+    )];
+    let plan = plan_collection(
+        &rows,
+        &[owned_row(&a, 1, vec![Some("2024-01-01 00:00:00".into())])],
+    );
+    assert!(
+        plan.redate.is_empty(),
+        "an unchanged date must not schedule a redate"
+    );
     // Null DB added_at still redate-pairs with a CSV date.
     let rows = vec![coll_row(2, &a, 1, Some("manabox"), None)];
-    let plan = plan_collection(&rows, &[owned_row(&a, 1, vec![Some("2024-03-03 00:00:00".into())])]);
+    let plan = plan_collection(
+        &rows,
+        &[owned_row(&a, 1, vec![Some("2024-03-03 00:00:00".into())])],
+    );
     assert_eq!(plan.redate, vec![(2, "2024-03-03 00:00:00".to_string())]);
 }
 
 #[test]
 fn plan_lists_arms() {
     use scrybox_server::manabox::ListEntry;
-    let e = |id: &str, q: i64| (id.to_string(), ListEntry { card_id: id.into(), quantity: q, expect: exp("xyz", "1", "X") });
+    let e = |id: &str, q: i64| {
+        (
+            id.to_string(),
+            ListEntry {
+                card_id: id.into(),
+                quantity: q,
+                expect: exp("xyz", "1", "X"),
+            },
+        )
+    };
     let existing = vec![
-        ExistingList { id: 1, name: "Gems".into(), source: Some("manabox".into()), cards: vec![(format!("mtg-{UUID_C}"), 3)] },
-        ExistingList { id: 2, name: "Stash".into(), source: None, cards: vec![] },
+        ExistingList {
+            id: 1,
+            name: "Gems".into(),
+            source: Some("manabox".into()),
+            cards: vec![(format!("mtg-{UUID_C}"), 3)],
+        },
+        ExistingList {
+            id: 2,
+            name: "Stash".into(),
+            source: None,
+            cards: vec![],
+        },
     ];
     let csv = vec![
         ("Gems".to_string(), vec![e(&format!("mtg-{UUID_C}"), 3)]),
@@ -528,7 +776,13 @@ fn plan_lists_arms() {
         ("New".to_string(), vec![e(&format!("mtg-{UUID_A}"), 1)]),
     ];
     let plan = plan_lists(&existing, &csv);
-    assert_eq!(plan.create.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), vec!["New"]);
+    assert_eq!(
+        plan.create
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .collect::<Vec<_>>(),
+        vec!["New"]
+    );
     assert_eq!(plan.skipped, vec!["Stash".to_string()]);
     assert!(plan.update.is_empty(), "identical content must not update");
 
@@ -536,7 +790,13 @@ fn plan_lists_arms() {
     let plan = plan_lists(&existing, &csv);
     assert_eq!(plan.update.len(), 1);
     assert_eq!(plan.update[0].0, 1);
-    let csv = vec![("Gems".to_string(), vec![e(&format!("mtg-{UUID_C}"), 3), e(&format!("mtg-{UUID_A}"), 1)])];
+    let csv = vec![(
+        "Gems".to_string(),
+        vec![
+            e(&format!("mtg-{UUID_C}"), 3),
+            e(&format!("mtg-{UUID_A}"), 1),
+        ],
+    )];
     let plan = plan_lists(&existing, &csv);
     assert_eq!(plan.update.len(), 1, "size mismatch updates");
 }
@@ -547,7 +807,11 @@ fn js_number_semantics() {
     assert_eq!(js_number_pub(&json!("5")), Some(5.0));
     assert_eq!(js_number_pub(&json!(" 12 ")), Some(12.0));
     assert_eq!(js_number_pub(&json!("")), Some(0.0));
-    assert_eq!(js_number_pub(&json!("12abc")), None, "Number() is strict, not parseFloat");
+    assert_eq!(
+        js_number_pub(&json!("12abc")),
+        None,
+        "Number() is strict, not parseFloat"
+    );
     assert_eq!(js_number_pub(&json!(true)), Some(1.0));
     assert_eq!(js_number_pub(&json!([5])), Some(5.0));
     assert_eq!(js_number_pub(&json!([])), Some(0.0));
@@ -566,19 +830,37 @@ fn manabox_schema_fixture_shape() {
     // Node backend. What survives is the Rust-side pin: the fixture must apply
     // cleanly and keep exactly the column shape the Rust code queries.
     let mine = Connection::open_in_memory().unwrap();
-    mine.execute_batch("CREATE TABLE users (id INTEGER PRIMARY KEY);").unwrap();
-    mine.execute_batch(include_str!("manabox_schema.sql")).unwrap();
+    mine.execute_batch("CREATE TABLE users (id INTEGER PRIMARY KEY);")
+        .unwrap();
+    mine.execute_batch(include_str!("manabox_schema.sql"))
+        .unwrap();
 
     let expected: HashMap<&str, Vec<&str>> = [
-        ("card_lists", vec!["id", "user_id", "name", "description", "accent_color", "created_at", "source"]),
+        (
+            "card_lists",
+            vec![
+                "id",
+                "user_id",
+                "name",
+                "description",
+                "accent_color",
+                "created_at",
+                "source",
+            ],
+        ),
         ("list_cards", vec!["list_id", "card_id", "quantity"]),
-        ("manabox_sync_runs", vec!["id", "user_id", "created_at", "summary", "report"]),
+        (
+            "manabox_sync_runs",
+            vec!["id", "user_id", "created_at", "summary", "report"],
+        ),
     ]
     .into_iter()
     .collect();
 
     for (table, want) in expected {
-        let mut stmt = mine.prepare(&format!("PRAGMA table_info({table})")).unwrap();
+        let mut stmt = mine
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap();
         let cols: Vec<String> = stmt
             .query_map([], |r| r.get::<_, String>(1))
             .unwrap()
@@ -592,7 +874,10 @@ fn manabox_schema_fixture_shape() {
 // Routes — auth ladder + preview
 // ---------------------------------------------------------------------------
 
-fn preview_router(fx: &Fixture, mock: Option<&(SocketAddr, Arc<mock_scryfall::MockState>)>) -> Router {
+fn preview_router(
+    fx: &Fixture,
+    mock: Option<&(SocketAddr, Arc<mock_scryfall::MockState>)>,
+) -> Router {
     let scry = mock.map(|(addr, _)| scry_for(*addr, 0.0));
     app(state_for(fx, scry))
 }
@@ -603,33 +888,76 @@ async fn preview_auth_ladder() {
     let router = preview_router(&fx, None);
 
     // No token -> 401 from the shared gate (before body parse).
-    let resp = router.clone().oneshot(json_post("/api/manabox-sync/preview", &json!({"csv": "x"}))).await.unwrap();
+    let resp = router
+        .clone()
+        .oneshot(json_post("/api/manabox-sync/preview", &json!({"csv": "x"})))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "no token is 401");
-    assert_eq!(body_of(resp).await["error"], json!("Access denied. No token provided."), "401 error body");
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("Access denied. No token provided."),
+        "401 error body"
+    );
 
     // API key on POST -> 403 read-only (gate runs before the 40mb parser).
     let resp = router
         .clone()
-        .oneshot(with_auth(json_post("/api/manabox-sync/preview", &json!({"csv": "x"})), "tok-api"))
+        .oneshot(with_auth(
+            json_post("/api/manabox-sync/preview", &json!({"csv": "x"})),
+            "tok-api",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "api key on POST is 403");
-    assert_eq!(body_of(resp).await["error"], json!("API keys are read-only. Use a login session for this request."), "403 error body");
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "api key on POST is 403"
+    );
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("API keys are read-only. Use a login session for this request."),
+        "403 error body"
+    );
 
     // Member session -> ALLOWED (no requireAdmin on this router): parses the
     // body as the member and plans against the member's own collection.
     let resp = router
         .clone()
-        .oneshot(with_auth(json_post("/api/manabox-sync/preview", &json!({"csv": "x"})), "tok-member"))
+        .oneshot(with_auth(
+            json_post("/api/manabox-sync/preview", &json!({"csv": "x"})),
+            "tok-member",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "member session reaches the handler");
-    assert_eq!(body_of(resp).await["error"], json!("The file is empty."), "member preview reports the empty file");
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "member session reaches the handler"
+    );
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("The file is empty."),
+        "member preview reports the empty file"
+    );
 
     // GET runs with an API key -> plain authenticateToken lets GETs through.
-    let resp = router.clone().oneshot(with_auth(Request::get("/api/manabox-sync/runs").body(Body::empty()).unwrap(), "tok-api")).await.unwrap();
+    let resp = router
+        .clone()
+        .oneshot(with_auth(
+            Request::get("/api/manabox-sync/runs")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-api",
+        ))
+        .await
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "api key may GET runs");
-    assert_eq!(body_of(resp).await, json!([]), "a fresh fixture has no runs");
+    assert_eq!(
+        body_of(resp).await,
+        json!([]),
+        "a fresh fixture has no runs"
+    );
 }
 
 #[tokio::test]
@@ -640,11 +968,22 @@ async fn preview_body_errors() {
     // csv missing -> String(undefined) one-cell CSV -> 400 'The file is empty.'.
     let resp = router
         .clone()
-        .oneshot(with_auth(json_post("/api/manabox-sync/preview", &json!({})), "tok-session"))
+        .oneshot(with_auth(
+            json_post("/api/manabox-sync/preview", &json!({})),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "missing csv field is 400");
-    assert_eq!(body_of(resp).await["error"], json!("The file is empty."), "missing csv reports the empty file");
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "missing csv field is 400"
+    );
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("The file is empty."),
+        "missing csv reports the empty file"
+    );
 
     // Wrong content type -> req.body undefined -> same 400 (body not parsed).
     let resp = router
@@ -658,8 +997,16 @@ async fn preview_body_errors() {
         ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "wrong content type is 400");
-    assert_eq!(body_of(resp).await["error"], json!("The file is empty."), "unparsed body reports the empty file");
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "wrong content type is 400"
+    );
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("The file is empty."),
+        "unparsed body reports the empty file"
+    );
 
     // Malformed JSON body -> global error handler's 500.
     let resp = router
@@ -673,25 +1020,58 @@ async fn preview_body_errors() {
         ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR, "malformed json reaches the global handler");
-    assert_eq!(body_of(resp).await["error"], json!("Internal server error"), "malformed json error body");
+    assert_eq!(
+        resp.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "malformed json reaches the global handler"
+    );
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("Internal server error"),
+        "malformed json error body"
+    );
 
     // GET runs is native (not proxied): no x-node marker, 200 empty array.
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/manabox-sync/runs").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::get("/api/manabox-sync/runs")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "native GET runs answers 200");
-    assert!(resp.headers().get("x-node").is_none(), "native route carries no x-node marker");
-    assert_eq!(body_of(resp).await, json!([]), "a fresh fixture has no runs");
+    assert!(
+        resp.headers().get("x-node").is_none(),
+        "native route carries no x-node marker"
+    );
+    assert_eq!(
+        body_of(resp).await,
+        json!([]),
+        "a fresh fixture has no runs"
+    );
 }
 
 /// Summary key order and plan counts of the preview response (Node order).
 fn assert_preview_summary(s: &serde_json::Map<String, Value>) {
     assert_eq!(
         s.keys().collect::<Vec<_>>(),
-        vec!["csvRows", "owned", "before", "after", "add", "remove", "redate", "handAdded", "listsCreate", "listsUpdate", "listsSkipped", "rejected"],
+        vec![
+            "csvRows",
+            "owned",
+            "before",
+            "after",
+            "add",
+            "remove",
+            "redate",
+            "handAdded",
+            "listsCreate",
+            "listsUpdate",
+            "listsSkipped",
+            "rejected"
+        ],
         "summary keys stay in Node order"
     );
     assert_eq!(s["csvRows"], json!(5), "every csv row counted");
@@ -704,18 +1084,38 @@ fn assert_preview_summary(s: &serde_json::Map<String, Value>) {
     assert_eq!(s["redate"], json!(0), "nothing to redate");
     assert_eq!(s["handAdded"], json!(0), "no hand rows");
     assert_eq!(s["listsCreate"], json!(1), "one list created");
-    assert_eq!(s["listsUpdate"], json!(0), "create and update are separate buckets (Node planLists)");
+    assert_eq!(
+        s["listsUpdate"],
+        json!(0),
+        "create and update are separate buckets (Node planLists)"
+    );
     assert_eq!(s["listsSkipped"], json!([]), "nothing skipped");
-    assert_eq!(s["rejected"], json!(2), "dead-id + bad-quantity rows rejected");
+    assert_eq!(
+        s["rejected"],
+        json!(2),
+        "dead-id + bad-quantity rows rejected"
+    );
 }
 
 /// The bulk fetch ran through the paced client with object identifiers:
 /// deduped missing cache ids in parse order (owned before list entries).
 fn assert_bulk_collection_request(mock: &mock_scryfall::MockState) {
     let hits = mock.hits.lock().unwrap().clone();
-    assert_eq!(hits.iter().filter(|(k, _)| k.starts_with("POST /cards/collection")).count(), 1, "exactly one bulk fetch");
-    let req_body: Value =
-        serde_json::from_str(&hits.iter().find(|(k, _)| k.starts_with("POST /cards/collection")).unwrap().1).unwrap();
+    assert_eq!(
+        hits.iter()
+            .filter(|(k, _)| k.starts_with("POST /cards/collection"))
+            .count(),
+        1,
+        "exactly one bulk fetch"
+    );
+    let req_body: Value = serde_json::from_str(
+        &hits
+            .iter()
+            .find(|(k, _)| k.starts_with("POST /cards/collection"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
     assert_eq!(
         req_body["identifiers"],
         json!([{"id": UUID_B}, {"id": "00000000-0000-4000-8000-00000000dead"}]),
@@ -732,18 +1132,35 @@ fn assert_preview_db_state(conn: &Connection) {
         &[&format!("mtg-{UUID_B}")],
     )
     .expect("Beta cached");
-    assert_eq!(row["name"], json!("Beta Card"), "Beta cached with its resolved name");
-    assert_eq!(row["price_source"], json!("scryfall"), "Beta cached with Scryfall price data");
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM collection", [], |r| r.get(0)).unwrap();
+    assert_eq!(
+        row["name"],
+        json!("Beta Card"),
+        "Beta cached with its resolved name"
+    );
+    assert_eq!(
+        row["price_source"],
+        json!("scryfall"),
+        "Beta cached with Scryfall price data"
+    );
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM collection", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(n, 0, "preview writes nothing to collection");
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM manabox_sync_runs", [], |r| r.get(0)).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM manabox_sync_runs", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(n, 0, "preview writes nothing to manabox_sync_runs");
 }
 
 /// Report: exact markdown modulo the timestamp line.
 fn assert_preview_report(md: &str) {
     let lines: Vec<&str> = md.split('\n').collect();
-    assert!(lines[0].starts_with("# ManaBox sync ") && lines[0].ends_with(" UTC (PREVIEW - nothing changed)"), "{}", lines[0]);
+    assert!(
+        lines[0].starts_with("# ManaBox sync ")
+            && lines[0].ends_with(" UTC (PREVIEW - nothing changed)"),
+        "{}",
+        lines[0]
+    );
     let tail = [
         "",
         "- File: manabox.csv (5 rows, 3 owned copies)",
@@ -776,14 +1193,20 @@ fn assert_preview_report(md: &str) {
         "- Ghost: Scryfall has no card with this ID",
         "",
     ];
-    assert_eq!(&lines[1..], &tail[..], "report body must match the Node template verbatim\n{md}");
+    assert_eq!(
+        &lines[1..],
+        &tail[..],
+        "report body must match the Node template verbatim\n{md}"
+    );
 }
 
 #[tokio::test]
 async fn preview_plan_and_report() {
     let fx = seeded_db("preview_plan.db");
     let (addr, mock) = spawn_mock().await;
-    mock.collection_batches.lock().unwrap().push(json!({"data": [raw_card(UUID_B, "Beta Card", "xyz", "2", Some(2.5))], "not_found": []}));
+    mock.collection_batches.lock().unwrap().push(
+        json!({"data": [raw_card(UUID_B, "Beta Card", "xyz", "2", Some(2.5))], "not_found": []}),
+    );
     let router = preview_router(&fx, Some(&(addr, Arc::clone(&mock))));
 
     // 2 owned copies of Alpha (cached), 1 list copy of Gamma (cached, printed
@@ -802,7 +1225,14 @@ async fn preview_plan_and_report() {
             lang: "en",
             added: "2024-01-02T03:04:05.000Z",
         }),
-        list_row(&ListCells { binder: "Gems", name: "Gamma Named", set: "xyz", num: "3", qty: "1", sid: UUID_C }),
+        list_row(&ListCells {
+            binder: "Gems",
+            name: "Gamma Named",
+            set: "xyz",
+            num: "3",
+            qty: "1",
+            sid: UUID_C,
+        }),
         binder_row(&BinderCells {
             name: "Beta Card",
             binder: "Bind",
@@ -831,13 +1261,23 @@ async fn preview_plan_and_report() {
     ]);
     let resp = router
         .clone()
-        .oneshot(with_auth(json_post("/api/manabox-sync/preview", &json!({"csv": csv, "fileName": "manabox.csv"})), "tok-session"))
+        .oneshot(with_auth(
+            json_post(
+                "/api/manabox-sync/preview",
+                &json!({"csv": csv, "fileName": "manabox.csv"}),
+            ),
+            "tok-session",
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "preview answers 200");
     let body = body_of(resp).await;
     // Top-level key order.
-    assert_eq!(body.as_object().unwrap().keys().collect::<Vec<_>>(), vec!["summary", "report"], "top-level keys stay in Node order");
+    assert_eq!(
+        body.as_object().unwrap().keys().collect::<Vec<_>>(),
+        vec!["summary", "report"],
+        "top-level keys stay in Node order"
+    );
     let s = body["summary"].as_object().unwrap();
     assert_preview_summary(s);
     assert_bulk_collection_request(&mock);
@@ -865,23 +1305,48 @@ async fn preview_identity_and_list_rejects() {
             lang: "en",
             added: "",
         }),
-        list_row(&ListCells { binder: "Gems", name: "Not Gamma", set: "xyz", num: "3", qty: "1", sid: UUID_C }),
+        list_row(&ListCells {
+            binder: "Gems",
+            name: "Not Gamma",
+            set: "xyz",
+            num: "3",
+            qty: "1",
+            sid: UUID_C,
+        }),
     ]);
     let resp = router
         .clone()
-        .oneshot(with_auth(json_post("/api/manabox-sync/preview", &json!({"csv": csv})), "tok-session"))
+        .oneshot(with_auth(
+            json_post("/api/manabox-sync/preview", &json!({"csv": csv})),
+            "tok-session",
+        ))
         .await
         .unwrap();
     let body = body_of(resp).await;
-    assert_eq!(body["summary"]["rejected"], json!(2), "both mismatched rows rejected");
-    assert_eq!(body["summary"]["owned"], json!(0), "no owned row survives identity checks");
+    assert_eq!(
+        body["summary"]["rejected"],
+        json!(2),
+        "both mismatched rows rejected"
+    );
+    assert_eq!(
+        body["summary"]["owned"],
+        json!(0),
+        "no owned row survives identity checks"
+    );
     // Node deletes the rejected entry from the list's Map but the (now empty)
     // list still plans a CREATE — the port must create an EMPTY 'Gems'.
-    assert_eq!(body["summary"]["listsCreate"], json!(1), "the emptied list still plans a create");
+    assert_eq!(
+        body["summary"]["listsCreate"],
+        json!(1),
+        "the emptied list still plans a create"
+    );
     let md = body["report"].as_str().unwrap();
     assert!(md.contains("- Created **Gems** (0 cards)"), "{md}");
     assert!(md.contains("- Alpha Card: set WRONGSET vs XYZ"), "{md}");
-    assert!(md.contains("- Not Gamma: name \"Not Gamma\" vs \"Gamma Card\" (list Gems)"), "{md}");
+    assert!(
+        md.contains("- Not Gamma: name \"Not Gamma\" vs \"Gamma Card\" (list Gems)"),
+        "{md}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -903,7 +1368,16 @@ struct SeedRow<'a> {
 
 impl Default for SeedRow<'_> {
     fn default() -> Self {
-        Self { user: 0, card_id: "", qty: 0, source: "", added: "", printing: "Normal", condition: "Near Mint", language: "English" }
+        Self {
+            user: 0,
+            card_id: "",
+            qty: 0,
+            source: "",
+            added: "",
+            printing: "Normal",
+            condition: "Near Mint",
+            language: "English",
+        }
     }
 }
 
@@ -921,16 +1395,32 @@ fn seed_collection_row(fx: &Fixture, row: &SeedRow<'_>) -> i64 {
 fn assert_apply_summary(s: &serde_json::Map<String, Value>) {
     assert_eq!(s["csvRows"], json!(4), "every csv row counted");
     assert_eq!(s["owned"], json!(3), "csv owns three copies");
-    assert_eq!(s["before"], json!(6), "user-1 quantities only: 1+2+3; other user excluded");
+    assert_eq!(
+        s["before"],
+        json!(6),
+        "user-1 quantities only: 1+2+3; other user excluded"
+    );
     assert_eq!(s["remove"], json!(2), "the Gamma manabox row (qty 2)");
-    assert_eq!(s["add"], json!(0), "owned 3 <= kept 1 manabox + 3 hand -> no add");
+    assert_eq!(
+        s["add"],
+        json!(0),
+        "owned 3 <= kept 1 manabox + 3 hand -> no add"
+    );
     assert_eq!(s["redate"], json!(1), "the surviving manabox row redates");
     assert_eq!(s["handAdded"], json!(1), "the hand row counts toward owned");
     assert_eq!(s["listsCreate"], json!(1), "Fresh is created");
     assert_eq!(s["listsUpdate"], json!(1), "Gems content differs");
-    assert_eq!(s["listsSkipped"], json!(["Stash"]), "manual lists are skipped");
+    assert_eq!(
+        s["listsSkipped"],
+        json!(["Stash"]),
+        "manual lists are skipped"
+    );
     assert_eq!(s["rejected"], json!(0), "nothing rejected");
-    assert_eq!(s["after"].as_i64().unwrap(), 6 - 2, "after = before 6 - removed 2 + added 0");
+    assert_eq!(
+        s["after"].as_i64().unwrap(),
+        6 - 2,
+        "after = before 6 - removed 2 + added 0"
+    );
 }
 
 /// Ids of the four pre-seeded collection rows the apply test inspects.
@@ -943,43 +1433,131 @@ struct CollectionRowIds {
 
 /// Row-level state after apply: removals, survivors, and the redated row.
 fn assert_apply_collection_rows(conn: &Connection, ids: &CollectionRowIds) {
-    let CollectionRowIds { keep, gone, hand, other } = *ids;
+    let CollectionRowIds {
+        keep,
+        gone,
+        hand,
+        other,
+    } = *ids;
     // Removed / kept / hand / other rows.
-    assert!(one_row(conn, "SELECT id FROM collection WHERE id = ?", &[&gone]).is_none(), "the stale manabox row is removed");
-    assert!(one_row(conn, "SELECT id FROM collection WHERE id = ?", &[&keep]).is_some(), "the surviving manabox row is kept");
-    assert!(one_row(conn, "SELECT id FROM collection WHERE id = ?", &[&hand]).is_some(), "the hand row survives untouched");
-    assert!(one_row(conn, "SELECT id FROM collection WHERE id = ?", &[&other]).is_some(), "the other user's row survives");
+    assert!(
+        one_row(conn, "SELECT id FROM collection WHERE id = ?", &[&gone]).is_none(),
+        "the stale manabox row is removed"
+    );
+    assert!(
+        one_row(conn, "SELECT id FROM collection WHERE id = ?", &[&keep]).is_some(),
+        "the surviving manabox row is kept"
+    );
+    assert!(
+        one_row(conn, "SELECT id FROM collection WHERE id = ?", &[&hand]).is_some(),
+        "the hand row survives untouched"
+    );
+    assert!(
+        one_row(conn, "SELECT id FROM collection WHERE id = ?", &[&other]).is_some(),
+        "the other user's row survives"
+    );
     // Kept row got the ManaBox date.
-    let kept = one_row(conn, "SELECT added_at FROM collection WHERE id = ?", &[&keep]).unwrap();
-    assert_eq!(kept["added_at"], json!("2024-06-07 08:09:10"), "the kept row carries the ManaBox date");
+    let kept = one_row(
+        conn,
+        "SELECT added_at FROM collection WHERE id = ?",
+        &[&keep],
+    )
+    .unwrap();
+    assert_eq!(
+        kept["added_at"],
+        json!("2024-06-07 08:09:10"),
+        "the kept row carries the ManaBox date"
+    );
     // No adds this plan; nothing else touched.
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM collection WHERE user_id = 1", [], |r| r.get(0)).unwrap();
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM collection WHERE user_id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(n, 2, "user 1 keeps exactly the two surviving rows");
 }
 
 /// List state after apply: Gems replaced, Stash untouched, Fresh created.
 fn assert_apply_lists(conn: &Connection, gamma_card_id: &str) {
-    let gems: Vec<_> = rows_of(conn, "SELECT card_id, quantity FROM list_cards WHERE list_id = 1", NO_PARAMS);
+    let gems: Vec<_> = rows_of(
+        conn,
+        "SELECT card_id, quantity FROM list_cards WHERE list_id = 1",
+        NO_PARAMS,
+    );
     assert_eq!(gems.len(), 1, "Gems was replaced with the CSV contents");
-    assert_eq!(gems[0]["card_id"], json!(gamma_card_id), "Gems holds the CSV card");
+    assert_eq!(
+        gems[0]["card_id"],
+        json!(gamma_card_id),
+        "Gems holds the CSV card"
+    );
     assert_eq!(gems[0]["quantity"], json!(2), "Gems holds the CSV quantity");
-    let stash: Vec<_> = rows_of(conn, "SELECT card_id FROM list_cards WHERE list_id = 2", NO_PARAMS);
-    assert_eq!(stash[0]["card_id"], json!("keep-me"), "the manual Stash list is untouched");
-    let fresh = one_row(conn, "SELECT id, description, source FROM card_lists WHERE name = 'Fresh'", NO_PARAMS).unwrap();
-    assert_eq!(fresh["description"], json!("Synced from ManaBox"), "created list carries the sync description");
-    assert_eq!(fresh["source"], json!("manabox"), "created list is sourced from manabox");
+    let stash: Vec<_> = rows_of(
+        conn,
+        "SELECT card_id FROM list_cards WHERE list_id = 2",
+        NO_PARAMS,
+    );
+    assert_eq!(
+        stash[0]["card_id"],
+        json!("keep-me"),
+        "the manual Stash list is untouched"
+    );
+    let fresh = one_row(
+        conn,
+        "SELECT id, description, source FROM card_lists WHERE name = 'Fresh'",
+        NO_PARAMS,
+    )
+    .unwrap();
+    assert_eq!(
+        fresh["description"],
+        json!("Synced from ManaBox"),
+        "created list carries the sync description"
+    );
+    assert_eq!(
+        fresh["source"],
+        json!("manabox"),
+        "created list is sourced from manabox"
+    );
     let fresh_id = fresh["id"].as_i64().unwrap();
-    let fresh_cards = rows_of(conn, "SELECT card_id, quantity FROM list_cards WHERE list_id = ?", &[&fresh_id]);
-    assert_eq!(fresh_cards[0]["quantity"], json!(1), "Fresh carries the CSV quantity");
+    let fresh_cards = rows_of(
+        conn,
+        "SELECT card_id, quantity FROM list_cards WHERE list_id = ?",
+        &[&fresh_id],
+    );
+    assert_eq!(
+        fresh_cards[0]["quantity"],
+        json!(1),
+        "Fresh carries the CSV quantity"
+    );
 }
 
 /// The run row stored verbatim from the response.
 fn assert_apply_run_row(conn: &Connection, body: &Value) {
-    let run = one_row(conn, "SELECT summary, report, created_at FROM manabox_sync_runs WHERE user_id = 1", NO_PARAMS).unwrap();
-    assert_eq!(run["summary"], Value::String(serde_json::to_string(&body["summary"]).unwrap()), "stored summary is the response summary JSON");
-    assert_eq!(run["report"], json!(body["report"].as_str().unwrap()), "stored report is the response report");
-    assert!(run["report"].as_str().unwrap().contains("APPLIED"), "applied run report says APPLIED");
-    assert!(run["created_at"].as_str().unwrap().contains('-'), "run row carries a real timestamp");
+    let run = one_row(
+        conn,
+        "SELECT summary, report, created_at FROM manabox_sync_runs WHERE user_id = 1",
+        NO_PARAMS,
+    )
+    .unwrap();
+    assert_eq!(
+        run["summary"],
+        Value::String(serde_json::to_string(&body["summary"]).unwrap()),
+        "stored summary is the response summary JSON"
+    );
+    assert_eq!(
+        run["report"],
+        json!(body["report"].as_str().unwrap()),
+        "stored report is the response report"
+    );
+    assert!(
+        run["report"].as_str().unwrap().contains("APPLIED"),
+        "applied run report says APPLIED"
+    );
+    assert!(
+        run["created_at"].as_str().unwrap().contains('-'),
+        "run row carries a real timestamp"
+    );
 }
 
 #[tokio::test]
@@ -992,17 +1570,73 @@ async fn apply_writes_everything() {
     // Pre-existing: one manabox row that survives (will redate), one manabox
     // row that must be removed, one hand row that must survive untouched, and
     // one row belonging to another user.
-    let keep = seed_collection_row(&fx, &SeedRow { user: 1, card_id: &a, qty: 1, source: "manabox", added: "2020-01-01 00:00:00", ..Default::default() });
-    let gone = seed_collection_row(&fx, &SeedRow { user: 1, card_id: &c, qty: 2, source: "manabox", added: "2020-01-02 00:00:00", ..Default::default() });
-    let hand = seed_collection_row(&fx, &SeedRow { user: 1, card_id: &a, qty: 3, source: "manual", added: "2019-01-01 00:00:00", ..Default::default() });
-    let other = seed_collection_row(&fx, &SeedRow { user: 2, card_id: &a, qty: 1, source: "manabox", added: "2019-01-01 00:00:00", ..Default::default() });
+    let keep = seed_collection_row(
+        &fx,
+        &SeedRow {
+            user: 1,
+            card_id: &a,
+            qty: 1,
+            source: "manabox",
+            added: "2020-01-01 00:00:00",
+            ..Default::default()
+        },
+    );
+    let gone = seed_collection_row(
+        &fx,
+        &SeedRow {
+            user: 1,
+            card_id: &c,
+            qty: 2,
+            source: "manabox",
+            added: "2020-01-02 00:00:00",
+            ..Default::default()
+        },
+    );
+    let hand = seed_collection_row(
+        &fx,
+        &SeedRow {
+            user: 1,
+            card_id: &a,
+            qty: 3,
+            source: "manual",
+            added: "2019-01-01 00:00:00",
+            ..Default::default()
+        },
+    );
+    let other = seed_collection_row(
+        &fx,
+        &SeedRow {
+            user: 2,
+            card_id: &a,
+            qty: 1,
+            source: "manabox",
+            added: "2019-01-01 00:00:00",
+            ..Default::default()
+        },
+    );
     // Lists: 'Gems' (manabox, must update), 'Stash' (manual, must skip).
     {
         let conn = Connection::open(&fx.path).unwrap();
-        conn.execute("INSERT INTO card_lists (id, user_id, name, source) VALUES (1, 1, 'Gems', 'manabox')", []).unwrap();
-        conn.execute("INSERT INTO list_cards (list_id, card_id, quantity) VALUES (1, 'stale-card', 9)", []).unwrap();
-        conn.execute("INSERT INTO card_lists (id, user_id, name) VALUES (2, 1, 'Stash')", []).unwrap();
-        conn.execute("INSERT INTO list_cards (list_id, card_id, quantity) VALUES (2, 'keep-me', 5)", []).unwrap();
+        conn.execute(
+            "INSERT INTO card_lists (id, user_id, name, source) VALUES (1, 1, 'Gems', 'manabox')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (1, 'stale-card', 9)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO card_lists (id, user_id, name) VALUES (2, 1, 'Stash')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (2, 'keep-me', 5)",
+            [],
+        )
+        .unwrap();
     }
     // CSV: keep Alpha x2 (1 manabox kept + 1 hand counts... owned 2, total
     // after remove of Gamma = 1 manabox + 3 hand = 4 >= 2 -> add 0) — make
@@ -1020,14 +1654,38 @@ async fn apply_writes_everything() {
             lang: "en",
             added: "2024-06-07T08:09:10.000Z",
         }),
-        list_row(&ListCells { binder: "Gems", name: "Gamma Card", set: "xyz", num: "3", qty: "2", sid: UUID_C }),
-        list_row(&ListCells { binder: "Stash", name: "Alpha Card", set: "xyz", num: "1", qty: "1", sid: UUID_A }),
-        list_row(&ListCells { binder: "Fresh", name: "Gamma Card", set: "xyz", num: "3", qty: "1", sid: UUID_C }),
+        list_row(&ListCells {
+            binder: "Gems",
+            name: "Gamma Card",
+            set: "xyz",
+            num: "3",
+            qty: "2",
+            sid: UUID_C,
+        }),
+        list_row(&ListCells {
+            binder: "Stash",
+            name: "Alpha Card",
+            set: "xyz",
+            num: "1",
+            qty: "1",
+            sid: UUID_A,
+        }),
+        list_row(&ListCells {
+            binder: "Fresh",
+            name: "Gamma Card",
+            set: "xyz",
+            num: "3",
+            qty: "1",
+            sid: UUID_C,
+        }),
     ]);
 
     let resp = router
         .clone()
-        .oneshot(with_auth(json_post("/api/manabox-sync/apply", &json!({"csv": csv})), "tok-session"))
+        .oneshot(with_auth(
+            json_post("/api/manabox-sync/apply", &json!({"csv": csv})),
+            "tok-session",
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "apply answers 200");
@@ -1038,7 +1696,12 @@ async fn apply_writes_everything() {
     let conn = Connection::open(&fx.path).unwrap();
     assert_apply_collection_rows(
         &conn,
-        &CollectionRowIds { keep, gone, hand, other },
+        &CollectionRowIds {
+            keep,
+            gone,
+            hand,
+            other,
+        },
     );
     assert_apply_lists(&conn, &c);
     assert_apply_run_row(&conn, &body);
@@ -1046,15 +1709,38 @@ async fn apply_writes_everything() {
     // Re-running the same file is a no-op.
     let resp = router
         .clone()
-        .oneshot(with_auth(json_post("/api/manabox-sync/apply", &json!({"csv": csv})), "tok-session"))
+        .oneshot(with_auth(
+            json_post("/api/manabox-sync/apply", &json!({"csv": csv})),
+            "tok-session",
+        ))
         .await
         .unwrap();
     let body2 = body_of(resp).await;
-    assert_eq!(body2["summary"]["add"], json!(0), "second apply adds nothing");
-    assert_eq!(body2["summary"]["remove"], json!(0), "second apply removes nothing");
-    assert_eq!(body2["summary"]["redate"], json!(0), "second apply redates nothing");
-    assert_eq!(body2["summary"]["listsUpdate"], json!(0), "contents now match -> no update");
-    assert_eq!(body2["summary"]["listsCreate"], json!(0), "second apply creates nothing");
+    assert_eq!(
+        body2["summary"]["add"],
+        json!(0),
+        "second apply adds nothing"
+    );
+    assert_eq!(
+        body2["summary"]["remove"],
+        json!(0),
+        "second apply removes nothing"
+    );
+    assert_eq!(
+        body2["summary"]["redate"],
+        json!(0),
+        "second apply redates nothing"
+    );
+    assert_eq!(
+        body2["summary"]["listsUpdate"],
+        json!(0),
+        "contents now match -> no update"
+    );
+    assert_eq!(
+        body2["summary"]["listsCreate"],
+        json!(0),
+        "second apply creates nothing"
+    );
 }
 
 #[tokio::test]
@@ -1078,23 +1764,57 @@ async fn apply_expect_before_and_include_lists() {
     // expectBefore mismatch -> 409 before any write.
     let resp = router
         .clone()
-        .oneshot(with_auth(json_post("/api/manabox-sync/apply", &json!({"csv": csv, "expectBefore": 999_999})), "tok-session"))
+        .oneshot(with_auth(
+            json_post(
+                "/api/manabox-sync/apply",
+                &json!({"csv": csv, "expectBefore": 999_999}),
+            ),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::CONFLICT, "stale expectBefore is 409");
-    assert_eq!(body_of(resp).await["error"], json!("The collection changed since the preview. Preview again."), "409 error body");
+    assert_eq!(
+        resp.status(),
+        StatusCode::CONFLICT,
+        "stale expectBefore is 409"
+    );
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("The collection changed since the preview. Preview again."),
+        "409 error body"
+    );
     {
         let conn = Connection::open(&fx.path).unwrap();
-        assert_eq!(conn.query_row("SELECT COUNT(*) FROM collection", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "409 must not write");
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM collection", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0,
+            "409 must not write"
+        );
     }
     // expectBefore matches (string form uses Number() semantics).
     let resp = router
         .clone()
-        .oneshot(with_auth(json_post("/api/manabox-sync/apply", &json!({"csv": csv, "expectBefore": "0"})), "tok-session"))
+        .oneshot(with_auth(
+            json_post(
+                "/api/manabox-sync/apply",
+                &json!({"csv": csv, "expectBefore": "0"}),
+            ),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK, "matching expectBefore (string form) applies");
-    assert_eq!(body_of(resp).await["summary"]["add"], json!(1), "the apply adds one row");
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "matching expectBefore (string form) applies"
+    );
+    assert_eq!(
+        body_of(resp).await["summary"]["add"],
+        json!(1),
+        "the apply adds one row"
+    );
 
     // includeLists:false skips the list plan entirely.
     let fx2 = seeded_db("apply_nolists.db");
@@ -1110,12 +1830,30 @@ async fn apply_expect_before_and_include_lists() {
         ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK, "includeLists:false still applies");
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "includeLists:false still applies"
+    );
     let body = body_of(resp).await;
-    assert_eq!(body["summary"]["listsCreate"], json!(0), "includeLists:false creates no lists");
-    assert_eq!(body["summary"]["listsUpdate"], json!(0), "includeLists:false updates no lists");
+    assert_eq!(
+        body["summary"]["listsCreate"],
+        json!(0),
+        "includeLists:false creates no lists"
+    );
+    assert_eq!(
+        body["summary"]["listsUpdate"],
+        json!(0),
+        "includeLists:false updates no lists"
+    );
     let conn = Connection::open(&fx2.path).unwrap();
-    assert_eq!(conn.query_row("SELECT COUNT(*) FROM card_lists", [], |r| r.get::<_, i64>(0)).unwrap(), 0, "includeLists:false writes no list rows");
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM card_lists", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0,
+        "includeLists:false writes no list rows"
+    );
 }
 
 #[tokio::test]
@@ -1128,7 +1866,10 @@ async fn runs_and_report_routes() {
         for i in 0..25 {
             conn.execute(
                 "INSERT INTO manabox_sync_runs (user_id, summary, report) VALUES (1, ?, ?)",
-                rusqlite::params![format!("{{\"csvRows\":{i},\"x\":[]}}"), format!("report {i}")],
+                rusqlite::params![
+                    format!("{{\"csvRows\":{i},\"x\":[]}}"),
+                    format!("report {i}")
+                ],
             )
             .unwrap();
         }
@@ -1136,52 +1877,121 @@ async fn runs_and_report_routes() {
     }
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/manabox-sync/runs").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::get("/api/manabox-sync/runs")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
     let body = body_of(resp).await;
     let arr = body.as_array().unwrap();
     assert_eq!(arr.len(), 20, "LIMIT 20");
     assert_eq!(arr[0]["id"], json!(25), "newest first");
-    assert_eq!(arr[0]["summary"], json!({"csvRows": 24, "x": []}), "JSON.parse keeps key order");
-    assert_eq!(arr[0]["created_at"].as_str().unwrap().len(), 19, "SQLite CURRENT_TIMESTAMP passthrough");
-    assert!(!arr.iter().any(|r| r["created_at"].as_str().unwrap() == "mine"), "other user's runs excluded");
+    assert_eq!(
+        arr[0]["summary"],
+        json!({"csvRows": 24, "x": []}),
+        "JSON.parse keeps key order"
+    );
+    assert_eq!(
+        arr[0]["created_at"].as_str().unwrap().len(),
+        19,
+        "SQLite CURRENT_TIMESTAMP passthrough"
+    );
+    assert!(
+        !arr.iter()
+            .any(|r| r["created_at"].as_str().unwrap() == "mine"),
+        "other user's runs excluded"
+    );
 
     // report 200: markdown type + attachment disposition + raw body.
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/manabox-sync/runs/23/report").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::get("/api/manabox-sync/runs/23/report")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "own run report is 200");
-    assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/markdown; charset=utf-8", "report content type");
-    assert_eq!(resp.headers()[header::CONTENT_DISPOSITION], "attachment; filename=\"manabox-sync-23.md\"", "report disposition");
-    assert_eq!(body_text(resp).await, "report 22", "report body is stored verbatim");
+    assert_eq!(
+        resp.headers()[header::CONTENT_TYPE],
+        "text/markdown; charset=utf-8",
+        "report content type"
+    );
+    assert_eq!(
+        resp.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"manabox-sync-23.md\"",
+        "report disposition"
+    );
+    assert_eq!(
+        body_text(resp).await,
+        "report 22",
+        "report body is stored verbatim"
+    );
 
     // Other user's report -> 404 {error:'Not found'}; missing id -> same.
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/manabox-sync/runs/26/report").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::get("/api/manabox-sync/runs/26/report")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "other user's run report is 404");
-    assert_eq!(body_of(resp).await["error"], json!("Not found"), "404 error body");
+    assert_eq!(
+        resp.status(),
+        StatusCode::NOT_FOUND,
+        "other user's run report is 404"
+    );
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("Not found"),
+        "404 error body"
+    );
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/manabox-sync/runs/abc/report").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::get("/api/manabox-sync/runs/abc/report")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "non-numeric run id is 404");
+    assert_eq!(
+        resp.status(),
+        StatusCode::NOT_FOUND,
+        "non-numeric run id is 404"
+    );
     // Member session -> allowed; member sees only ITS OWN runs (user 2's one row).
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/manabox-sync/runs").body(Body::empty()).unwrap(), "tok-member"))
+        .oneshot(with_auth(
+            Request::get("/api/manabox-sync/runs")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-member",
+        ))
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK, "member may list own runs");
     let body = body_of(resp).await;
-    assert_eq!(body.as_array().unwrap().len(), 1, "member sees only its own run");
-    assert_eq!(body[0]["id"], json!(26), "the member's run is the user-2 row");
+    assert_eq!(
+        body.as_array().unwrap().len(),
+        1,
+        "member sees only its own run"
+    );
+    assert_eq!(
+        body[0]["id"],
+        json!(26),
+        "the member's run is the user-2 row"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1204,12 +2014,20 @@ async fn backup_create_list_prune_and_vacuum_determinism() {
     for _ in 0..4 {
         let meta = create_backup(&fx.path, &conn).unwrap();
         assert!(meta.file.starts_with("backup."), "{}", meta.file);
-        assert!(is_backup_file(&meta.file), "backup files carry the .bak extension: {}", meta.file);
+        assert!(
+            is_backup_file(&meta.file),
+            "backup files carry the .bak extension: {}",
+            meta.file
+        );
         // <base>.YYYY-MM-DDTHH-MM-SS-mmm.bak
         let rest = &meta.file["backup.".len()..meta.file.len() - 4];
         assert_eq!(rest.len(), 24, "{rest}");
         assert!(meta.size > 0, "a VACUUM INTO snapshot is non-empty");
-        assert!(meta.created_at.ends_with('Z') && meta.created_at.contains('T'), "created_at is an ISO stamp: {}", meta.created_at);
+        assert!(
+            meta.created_at.ends_with('Z') && meta.created_at.contains('T'),
+            "created_at is an ISO stamp: {}",
+            meta.created_at
+        );
         names.push(meta.file.clone());
         // Different filenames need >1ms spacing; sleep to keep the test race-free.
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -1278,7 +2096,11 @@ async fn backup_timer_body() {
     // The snapshot is a real, queryable copy of the live DB.
     let snap = Connection::open(dir.join(&fired[0].file)).unwrap();
     let n: i64 = snap
-        .query_row("SELECT COUNT(*) FROM card_cache WHERE id = ?1", rusqlite::params![format!("mtg-{UUID_A}")], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM card_cache WHERE id = ?1",
+            rusqlite::params![format!("mtg-{UUID_A}")],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(n, 1, "timer snapshot must contain live rows");
     drop(snap);
@@ -1317,26 +2139,63 @@ async fn backup_routes_body() {
     let bogus = std::path::PathBuf::from("/proc/definitely-not-writable/x.db");
     let conn = Connection::open(&fx.path).unwrap();
     let err = create_backup(&bogus, &conn).unwrap_err();
-    assert!(!err.is_empty(), "an unwritable backup target must report a non-empty error");
+    assert!(
+        !err.is_empty(),
+        "an unwritable backup target must report a non-empty error"
+    );
 }
 
 /// The admin backups auth ladder: anon 401, member 403, api key 403.
 async fn assert_admin_backups_ladder(router: &Router) {
-    let resp = router.clone().oneshot(Request::get("/api/admin/backups").body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "anonymous admin list is 401");
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/admin/backups").body(Body::empty()).unwrap(), "tok-member"))
+        .oneshot(
+            Request::get("/api/admin/backups")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "member admin list is 403");
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "anonymous admin list is 401"
+    );
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/admin/backups").body(Body::empty()).unwrap(), "tok-api"))
+        .oneshot(with_auth(
+            Request::get("/api/admin/backups")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-member",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "api key admin list is 403");
-    assert_eq!(body_of(resp).await["error"], json!("API keys cannot access admin endpoints. Use a login session."), "403 error body");
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "member admin list is 403"
+    );
+    let resp = router
+        .clone()
+        .oneshot(with_auth(
+            Request::get("/api/admin/backups")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-api",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "api key admin list is 403"
+    );
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("API keys cannot access admin endpoints. Use a login session."),
+        "403 error body"
+    );
 }
 
 /// Empty dir listing, POST create -> 201 meta, listed afterwards. Returns
@@ -1345,33 +2204,67 @@ async fn assert_admin_backup_create_and_list(router: &Router, fx: &Fixture) -> S
     // Empty dir -> {dir, backups: []}; dir points at <db dir>/backups.
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/admin/backups").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::get("/api/admin/backups")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
     let body = body_of(resp).await;
-    assert_eq!(body["dir"], json!(backup_dir(&fx.path).to_string_lossy().to_string()), "dir points at <db dir>/backups");
+    assert_eq!(
+        body["dir"],
+        json!(backup_dir(&fx.path).to_string_lossy().to_string()),
+        "dir points at <db dir>/backups"
+    );
     assert_eq!(body["backups"], json!([]), "the fixture dir starts empty");
 
     // POST creates -> 201 meta; listed afterwards; file exists.
     let resp = router
         .clone()
-        .oneshot(with_auth(json_post("/api/admin/backups", &json!({})), "tok-session"))
+        .oneshot(with_auth(
+            json_post("/api/admin/backups", &json!({})),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::CREATED, "POST /api/admin/backups is 201");
+    assert_eq!(
+        resp.status(),
+        StatusCode::CREATED,
+        "POST /api/admin/backups is 201"
+    );
     let meta = body_of(resp).await;
     let file = meta["file"].as_str().unwrap().to_string();
-    assert!(file.starts_with("backup_routes.") && is_backup_file(&file), "created backup is named backup_routes.*.bak, got {file}");
-    assert!(meta["size"].as_u64().unwrap() > 0, "the created backup is non-empty");
-    assert!(backup_dir(&fx.path).join(&file).exists(), "the created backup file exists on disk");
+    assert!(
+        file.starts_with("backup_routes.") && is_backup_file(&file),
+        "created backup is named backup_routes.*.bak, got {file}"
+    );
+    assert!(
+        meta["size"].as_u64().unwrap() > 0,
+        "the created backup is non-empty"
+    );
+    assert!(
+        backup_dir(&fx.path).join(&file).exists(),
+        "the created backup file exists on disk"
+    );
 
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/admin/backups").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::get("/api/admin/backups")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
     let body = body_of(resp).await;
-    assert_eq!(body["backups"][0]["file"], json!(file), "the created backup is listed");
+    assert_eq!(
+        body["backups"][0]["file"],
+        json!(file),
+        "the created backup is listed"
+    );
     file
 }
 
@@ -1380,14 +2273,38 @@ async fn assert_admin_backup_download(router: &Router, fx: &Fixture, file: &str)
     // Download: octet-stream + attachment + byte-identical to the file.
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get(format!("/api/admin/backups/{file}/download")).body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::get(format!("/api/admin/backups/{file}/download"))
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK, "the created backup downloads");
-    assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/octet-stream", "download content type");
-    assert_eq!(resp.headers()[header::CONTENT_DISPOSITION], format!("attachment; filename=\"{file}\""), "download disposition");
-    let got = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
-    assert_eq!(got, std::fs::read(backup_dir(&fx.path).join(file)).unwrap(), "download is byte-identical to the file");
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "the created backup downloads"
+    );
+    assert_eq!(
+        resp.headers()[header::CONTENT_TYPE],
+        "application/octet-stream",
+        "download content type"
+    );
+    assert_eq!(
+        resp.headers()[header::CONTENT_DISPOSITION],
+        format!("attachment; filename=\"{file}\""),
+        "download disposition"
+    );
+    let got = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
+    assert_eq!(
+        got,
+        std::fs::read(backup_dir(&fx.path).join(file)).unwrap(),
+        "download is byte-identical to the file"
+    );
 
     // Non-.bak, traversal-stripped-to-.db and missing names all 404.
     std::fs::write(backup_dir(&fx.path).join("sneaky.db"), b"x").unwrap();
@@ -1398,20 +2315,36 @@ async fn assert_admin_backup_download(router: &Router, fx: &Fixture, file: &str)
     ] {
         let resp = router
             .clone()
-            .oneshot(with_auth(Request::get(&uri).body(Body::empty()).unwrap(), "tok-session"))
+            .oneshot(with_auth(
+                Request::get(&uri).body(Body::empty()).unwrap(),
+                "tok-session",
+            ))
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri}");
-        assert_eq!(body_of(resp).await["error"], json!("Backup not found"), "404 error body for {uri}");
+        assert_eq!(
+            body_of(resp).await["error"],
+            json!("Backup not found"),
+            "404 error body for {uri}"
+        );
     }
     // A traversal name that basename-strips to a real .bak still downloads
     // exactly like Node (path.basename strips the directory first).
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get(format!("/api/admin/backups/..%2F{file}/download")).body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::get(format!("/api/admin/backups/..%2F{file}/download"))
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK, "a basename-stripped traversal name still downloads");
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "a basename-stripped traversal name still downloads"
+    );
 }
 
 /// Review exec-sync M2: list grouping must be linear in rows, and keep
@@ -1427,7 +2360,9 @@ fn parse_export_large_list_is_linear_and_ordered() {
         writeln!(&mut s, "{list},list,Card {i},abc,{i},normal,1,{i:08x}-0000-4000-8000-000000000000,near_mint,en,").unwrap();
     }
     // a repeat of the first card adds to its quantity, in place.
-    s.push_str("Even,list,Card 0,abc,0,normal,2,00000000-0000-4000-8000-000000000000,near_mint,en,\n");
+    s.push_str(
+        "Even,list,Card 0,abc,0,normal,2,00000000-0000-4000-8000-000000000000,near_mint,en,\n",
+    );
     let t = std::time::Instant::now();
     let p = parse_manabox_export(&s).unwrap();
     let el = t.elapsed();
@@ -1436,6 +2371,12 @@ fn parse_export_large_list_is_linear_and_ordered() {
     assert_eq!(p.lists[1].0, "Odd");
     assert_eq!(p.lists[0].1.len(), n / 2);
     assert_eq!(p.lists[0].1[0].1.quantity, 3);
-    assert_eq!(p.lists[1].1[0].0, "mtg-00000001-0000-4000-8000-000000000000");
-    assert!(el < std::time::Duration::from_secs(3), "parse took {el:?} (quadratic?)");
+    assert_eq!(
+        p.lists[1].1[0].0,
+        "mtg-00000001-0000-4000-8000-000000000000"
+    );
+    assert!(
+        el < std::time::Duration::from_secs(3),
+        "parse took {el:?} (quadratic?)"
+    );
 }

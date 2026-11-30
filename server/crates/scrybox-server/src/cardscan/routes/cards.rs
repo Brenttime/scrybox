@@ -15,7 +15,7 @@ use crate::AppState;
 
 use super::{forward_or_500, owns, post_auth, read_post_body, replay};
 use crate::cardscan::body::parse_outer_json;
-use crate::cardscan::hydrate::{Choices, Hydrate, MissPolicy, hydrate, hydrate_ids, prefetch_ids};
+use crate::cardscan::hydrate::{hydrate, hydrate_ids, prefetch_ids, Choices, Hydrate, MissPolicy};
 use crate::cardscan::js::scry_id_ok;
 use crate::cardscan::respond::res_json;
 use crate::cardscan::standalone;
@@ -46,9 +46,16 @@ pub async fn handle_cards(State(st): State<AppState>, req: Request) -> Response 
         );
     };
     let Ok(ids) = client_result_ids(&items) else {
-        return res_json(StatusCode::BAD_REQUEST, &serde_json::json!({"ok":false,"error":"Invalid card id"}));
+        return res_json(
+            StatusCode::BAD_REQUEST,
+            &serde_json::json!({"ok":false,"error":"Invalid card id"}),
+        );
     };
-    let miss = if standalone(&st) { MissPolicy::AnswerLocally } else { MissPolicy::FetchUpstream };
+    let miss = if standalone(&st) {
+        MissPolicy::AnswerLocally
+    } else {
+        MissPolicy::FetchUpstream
+    };
     if miss == MissPolicy::AnswerLocally {
         prefetch_ids(&st, &ids).await;
     }
@@ -78,7 +85,11 @@ fn client_results_arg(body: &Value) -> Option<Vec<Value>> {
 fn client_result_ids(items: &[Value]) -> Result<Vec<String>, ()> {
     let mut ids = Vec::with_capacity(items.len());
     for x in items {
-        let idv = x.as_object().and_then(|o| o.get("scryfallId")).cloned().unwrap_or(Value::Null);
+        let idv = x
+            .as_object()
+            .and_then(|o| o.get("scryfallId"))
+            .cloned()
+            .unwrap_or(Value::Null);
         if x.is_null() || !scry_id_ok(&idv) {
             return Err(());
         }
@@ -89,9 +100,15 @@ fn client_result_ids(items: &[Value]) -> Result<Vec<String>, ()> {
 
 /// The /cards hydrate loop on one blocking-pool leg; Err = the Forward
 /// arm (pool fault, hydrate Forward/Throw, or a join failure).
-async fn cards_hydrate_leg(pool: Arc<DbPool>, items: Vec<Value>, miss: MissPolicy) -> Result<Vec<Value>, ()> {
+async fn cards_hydrate_leg(
+    pool: Arc<DbPool>,
+    items: Vec<Value>,
+    miss: MissPolicy,
+) -> Result<Vec<Value>, ()> {
     tokio::task::spawn_blocking(move || -> Result<Vec<Value>, ()> {
-        let conn = pool.get().map_err(|e| tracing::debug!(error = %e, "cardscan pool checkout failed"))?;
+        let conn = pool
+            .get()
+            .map_err(|e| tracing::debug!(error = %e, "cardscan pool checkout failed"))?;
         let mut results: Vec<Value> = Vec::with_capacity(items.len());
         // Node maps each item through the SAME hydrate() with a synthetic
         // result: {ok:true, scene_number:x.number, title:x.title,
@@ -123,9 +140,18 @@ fn synthetic_card_result(item: &Value) -> Value {
     if let Some(n) = item.get("number") {
         synth.insert("scene_number".into(), n.clone());
     }
-    synth.insert("title".into(), item.get("title").cloned().unwrap_or(Value::Null));
-    synth.insert("card".into(), serde_json::json!({ "id": item.get("scryfallId").cloned().unwrap_or(Value::Null) }));
-    synth.insert("footer_ocr".into(), serde_json::json!({ "resolved_by": item.get("via").cloned().unwrap_or(Value::Null) }));
+    synth.insert(
+        "title".into(),
+        item.get("title").cloned().unwrap_or(Value::Null),
+    );
+    synth.insert(
+        "card".into(),
+        serde_json::json!({ "id": item.get("scryfallId").cloned().unwrap_or(Value::Null) }),
+    );
+    synth.insert(
+        "footer_ocr".into(),
+        serde_json::json!({ "resolved_by": item.get("via").cloned().unwrap_or(Value::Null) }),
+    );
     Value::Object(synth)
 }
 
@@ -153,7 +179,11 @@ pub async fn handle_choices(State(st): State<AppState>, req: Request) -> Respons
         _ => vec![],
     };
     let is_standalone = standalone(&st);
-    if is_standalone && ids.len() >= 2 && ids.len() <= 8 && ids.iter().all(|id| scry_id_ok(&Value::String(id.clone()))) {
+    if is_standalone
+        && ids.len() >= 2
+        && ids.len() <= 8
+        && ids.iter().all(|id| scry_id_ok(&Value::String(id.clone())))
+    {
         prefetch_ids(&st, &ids).await;
     }
     // M5 (REVIEW): checkout + hydrate_choices in ONE blocking-pool leg
@@ -176,15 +206,23 @@ pub async fn handle_choices(State(st): State<AppState>, req: Request) -> Respons
             StatusCode::BAD_REQUEST,
             &serde_json::json!({"ok":false,"error":"Expected 2-8 card ids that exist"}),
         ),
-        Ok(Ok(Choices::NeedsFetch) | Err(())) | Err(()) => forward_or_500(&st, replay(parts, bytes, headers)).await,
+        Ok(Ok(Choices::NeedsFetch) | Err(())) | Err(()) => {
+            forward_or_500(&st, replay(parts, bytes, headers)).await
+        }
     }
 }
 
 /// The /choices hydrate leg on one blocking-pool hop.
-async fn choices_hydrate_leg(pool: Arc<DbPool>, ids: Vec<String>) -> Result<Result<Choices, ()>, ()> {
+async fn choices_hydrate_leg(
+    pool: Arc<DbPool>,
+    ids: Vec<String>,
+) -> Result<Result<Choices, ()>, ()> {
     tokio::task::spawn_blocking(move || -> Result<Choices, ()> {
-        let conn = pool.get().map_err(|e| tracing::debug!(error = %e, "cardscan pool checkout failed"))?;
-        hydrate_ids(&conn, &ids).map_err(|e| tracing::debug!(error = %e, "choices hydrate_choices failed"))
+        let conn = pool
+            .get()
+            .map_err(|e| tracing::debug!(error = %e, "cardscan pool checkout failed"))?;
+        hydrate_ids(&conn, &ids)
+            .map_err(|e| tracing::debug!(error = %e, "choices hydrate_choices failed"))
     })
     .await
     .map_err(|e| tracing::debug!(error = %e, "cardscan hydrate leg join failed"))

@@ -65,7 +65,8 @@ async fn spawn_fake_node() -> SocketAddr {
             axum::Json(json!({"pq": path_and_query})),
         )
     });
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
+    let health =
+        axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let router = Router::new().route("/api/health", health).fallback(echo);
     let listener = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
     let addr = fixture(listener.local_addr());
@@ -99,7 +100,11 @@ fn router_for(db_path: std::path::PathBuf, routes: &[&str], upstream: &str) -> R
         bind: fixture("127.0.0.1:0".parse()),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().copied().map(str::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .copied()
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -108,8 +113,28 @@ fn router_for(db_path: std::path::PathBuf, routes: &[&str], upstream: &str) -> R
 
 fn seed_sets(conn: &Connection) -> Vec<Map<String, Value>> {
     let rows = vec![
-        ("mtg-fdn", "Foundation", "Foundation", 235, 275, "2024-11-15", "fdn", "https://c/fdn.svg", "https://c/fdn.svg"),
-        ("mtg-40k", "40K Universe", "40K", 236, 260, "2025-08-01", "40k", "https://c/40k.svg", "https://c/40k.svg"),
+        (
+            "mtg-fdn",
+            "Foundation",
+            "Foundation",
+            235,
+            275,
+            "2024-11-15",
+            "fdn",
+            "https://c/fdn.svg",
+            "https://c/fdn.svg",
+        ),
+        (
+            "mtg-40k",
+            "40K Universe",
+            "40K",
+            236,
+            260,
+            "2025-08-01",
+            "40k",
+            "https://c/40k.svg",
+            "https://c/40k.svg",
+        ),
     ];
     let mut expected = Vec::new();
     for (id, name, series, pt, total, rel, code, sym, logo) in &rows {
@@ -136,7 +161,10 @@ fn seed_sets(conn: &Connection) -> Vec<Map<String, Value>> {
 }
 
 /// GET /api/sets with the given extra headers; returns (status, headers, body).
-async fn get_sets(router: &Router, headers: &[(&str, &str)]) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+async fn get_sets(
+    router: &Router,
+    headers: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
     let mut builder = Request::get("/api/sets");
     for (name, value) in headers {
         builder = builder.header(*name, *value);
@@ -174,7 +202,12 @@ enum SetsMemo {
 /// `AppState` pointed at the mock Scryfall for the tree fixtures.
 /// `SetsMemo::ForcedEmpty` pre-populates the sets memo with `None` so the
 /// fold skips the cache and reads the mock list.
-fn tree_app_state(db_path: std::path::PathBuf, addr: SocketAddr, node: SocketAddr, memo: SetsMemo) -> AppState {
+fn tree_app_state(
+    db_path: std::path::PathBuf,
+    addr: SocketAddr,
+    node: SocketAddr,
+    memo: SetsMemo,
+) -> AppState {
     let cfg = Config {
         bind: fixture("127.0.0.1:0".parse()),
         node_upstream: format!("http://{node}"),
@@ -184,12 +217,14 @@ fn tree_app_state(db_path: std::path::PathBuf, addr: SocketAddr, node: SocketAdd
         sidecar_url: None,
     };
     let mut st = AppState::new(cfg);
-    st.scry = Arc::new(scrybox_server::scryfall::Scry::new(scrybox_server::scryfall::ScryEnv {
-        local: true,
-        local_url: format!("http://{addr}"),
-        base_url: format!("http://{addr}"),
-        gap_scale: 0.001,
-    }));
+    st.scry = Arc::new(scrybox_server::scryfall::Scry::new(
+        scrybox_server::scryfall::ScryEnv {
+            local: true,
+            local_url: format!("http://{addr}"),
+            base_url: format!("http://{addr}"),
+            gap_scale: 0.001,
+        },
+    ));
     if matches!(memo, SetsMemo::ForcedEmpty) {
         st.scryfall_sets = Arc::new(Mutex::new(None));
     }
@@ -204,7 +239,11 @@ async fn get_tree(router: &Router) -> Vec<Value> {
             .body(axum::body::Body::empty()),
     );
     let res = fixture(router.clone().oneshot(req).await);
-    assert_eq!(res.status(), StatusCode::OK, "?tree=1 must answer 200 for a member");
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "?tree=1 must answer 200 for a member"
+    );
     let body = fixture(axum::body::to_bytes(res.into_body(), usize::MAX).await);
     fixture(serde_json::from_slice(&body))
 }
@@ -215,26 +254,49 @@ async fn sets_flat_list_byte_shape_and_headers() {
     let conn = seeded_db(dir.path(), "sets.db");
     let expected = seed_sets(&conn);
     let node = spawn_fake_node().await;
-    let router = router_for(dir.path().join("sets.db"), &["sets"], &format!("http://{node}"));
+    let router = router_for(
+        dir.path().join("sets.db"),
+        &["sets"],
+        &format!("http://{node}"),
+    );
 
     let expected_body = Value::Array(expected.into_iter().map(Value::Object).collect()).to_string();
 
-    let (status, headers, body) = get_sets(&router, &[("authorization", "Bearer tok-session")]).await;
+    let (status, headers, body) =
+        get_sets(&router, &[("authorization", "Bearer tok-session")]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "application/json; charset=utf-8");
     assert_eq!(headers["cache-control"], "private, max-age=3600");
     let etag = fixture(headers["etag"].to_str()).to_string();
     assert_eq!(etag, body_etag(expected_body.as_bytes()));
-    assert_eq!(&body[..], expected_body.as_bytes(), "flat list must be byte-identical");
+    assert_eq!(
+        &body[..],
+        expected_body.as_bytes(),
+        "flat list must be byte-identical"
+    );
 
     // Conditional GET replays as 304.
-    let (status, _, _) = get_sets(&router, &[("authorization", "Bearer tok-session"), ("if-none-match", etag.as_str())]).await;
+    let (status, _, _) = get_sets(
+        &router,
+        &[
+            ("authorization", "Bearer tok-session"),
+            ("if-none-match", etag.as_str()),
+        ],
+    )
+    .await;
     assert_eq!(status, StatusCode::NOT_MODIFIED);
 
     // gzip when offered and over threshold: build a big list so compression
     // engages (>1KB).
     add_big_sets(&conn);
-    let (status, headers, gz) = get_sets(&router, &[("authorization", "Bearer tok-session"), ("accept-encoding", "gzip")]).await;
+    let (status, headers, gz) = get_sets(
+        &router,
+        &[
+            ("authorization", "Bearer tok-session"),
+            ("accept-encoding", "gzip"),
+        ],
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-encoding"], "gzip");
     // unit-5a stack: COEP mw adds User-Agent, cors adds Origin, compression
@@ -242,7 +304,10 @@ async fn sets_flat_list_byte_shape_and_headers() {
     assert_eq!(headers["vary"], "User-Agent, Origin, Accept-Encoding");
     // Decodes (i.e. is valid gzip) and holds all 42 sets.
     let mut out = Vec::new();
-    fixture(std::io::Read::read_to_end(&mut GzDecoder::new(&gz[..]), &mut out));
+    fixture(std::io::Read::read_to_end(
+        &mut GzDecoder::new(&gz[..]),
+        &mut out,
+    ));
     let parsed: Value = fixture(serde_json::from_slice(&out));
     assert_eq!(given(parsed.as_array()).len(), 42);
 }
@@ -254,7 +319,11 @@ async fn sets_auth_gate_matches_node() {
     seed_sets(&conn);
     let node = spawn_fake_node().await;
     // Not owned by Rust: proxies (control). Owned: the port answers auth.
-    let owned = router_for(dir.path().join("auth.db"), &["sets"], &format!("http://{node}"));
+    let owned = router_for(
+        dir.path().join("auth.db"),
+        &["sets"],
+        &format!("http://{node}"),
+    );
 
     let (status, _, body) = get_sets(&owned, &[]).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
@@ -302,12 +371,20 @@ async fn sets_tree_folds_children() {
         );
     }
     let node = spawn_fake_node().await;
-    let router = app(tree_app_state(dir.path().join("tree.db"), addr, node, SetsMemo::ForcedEmpty));
+    let router = app(tree_app_state(
+        dir.path().join("tree.db"),
+        addr,
+        node,
+        SetsMemo::ForcedEmpty,
+    ));
 
     let parsed = get_tree(&router).await;
     let ids: Vec<&str> = parsed.iter().map(|set| given(set["id"].as_str())).collect();
     assert!(ids.contains(&"mtg-fdn"), "fdn parent row expected");
-    assert!(!ids.contains(&"mtg-PFDN"), "child codes are filtered out of the parent list");
+    assert!(
+        !ids.contains(&"mtg-PFDN"),
+        "child codes are filtered out of the parent list"
+    );
     // dsn keeps its row: its only child is digital (not a child code).
     assert!(ids.contains(&"mtg-dsn"), "digital-child parent kept");
     let fdn = given(parsed.iter().find(|set| set["id"] == "mtg-fdn"));
@@ -319,12 +396,27 @@ async fn sets_tree_folds_children() {
     assert_eq!(dsn["children"], json!([]));
 
     // Scan exclusions drop matching child types (app_settings flags).
-    fixture(conn.execute("UPDATE app_settings SET scan_exclude_tokens = 1 WHERE id = 1", []));
-    let router = app(tree_app_state(dir.path().join("tree.db"), addr, node, SetsMemo::Absent));
+    fixture(conn.execute(
+        "UPDATE app_settings SET scan_exclude_tokens = 1 WHERE id = 1",
+        [],
+    ));
+    let router = app(tree_app_state(
+        dir.path().join("tree.db"),
+        addr,
+        node,
+        SetsMemo::Absent,
+    ));
     let parsed = get_tree(&router).await;
     let fdn = given(parsed.iter().find(|set| set["id"] == "mtg-fdn"));
-    assert_eq!(fdn["children"], json!([]), "excluded token children disappear");
+    assert_eq!(
+        fdn["children"],
+        json!([]),
+        "excluded token children disappear"
+    );
     // …and once the child list no longer contains PFDN, the PFDN row is a
     // parent again (matches routes/sets.js filter order exactly).
-    assert!(parsed.iter().any(|set| set["id"] == "mtg-PFDN"), "PFDN becomes a parent again");
+    assert!(
+        parsed.iter().any(|set| set["id"] == "mtg-PFDN"),
+        "PFDN becomes a parent again"
+    );
 }

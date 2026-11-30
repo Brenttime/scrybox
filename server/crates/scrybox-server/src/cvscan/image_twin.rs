@@ -40,7 +40,11 @@ pub fn decode_rgb(bytes: &[u8]) -> Result<RawRgb, String> {
         .map_err(|e| format!("decode: {e}"))?;
     let rgb = img.to_rgb8();
     let (w, h) = rgb.dimensions();
-    Ok(RawRgb { w: w as usize, h: h as usize, px: rgb.into_raw() })
+    Ok(RawRgb {
+        w: w as usize,
+        h: h as usize,
+        px: rgb.into_raw(),
+    })
 }
 
 type ScryDecode = unsafe extern "C" fn(
@@ -96,7 +100,15 @@ fn mozjpeg_decode(bytes: &[u8]) -> Option<RawRgb> {
     let mut px: *mut u8 = std::ptr::null_mut();
     // scry_jpeg_decode copies in via jpeg_mem_src (no borrow outlives the call).
     // SAFETY: dec has the scry_jpeg_decode ABI; bytes is a live slice of the given length and w/h/px are valid out-pointers for the call.
-    let rc = unsafe { dec(bytes.as_ptr(), bytes.len() as libc::c_long, &raw mut w, &raw mut h, &raw mut px) };
+    let rc = unsafe {
+        dec(
+            bytes.as_ptr(),
+            bytes.len() as libc::c_long,
+            &raw mut w,
+            &raw mut h,
+            &raw mut px,
+        )
+    };
     if rc != 0 || px.is_null() || w <= 0 || h <= 0 {
         return None;
     }
@@ -105,7 +117,11 @@ fn mozjpeg_decode(bytes: &[u8]) -> Option<RawRgb> {
     let owned = unsafe { std::slice::from_raw_parts_mut(px, len) }.to_vec();
     // SAFETY: px was malloc'd by the shim, ownership is ours, and it is not used after this free.
     unsafe { libc::free(px.cast::<libc::c_void>()) };
-    Some(RawRgb { w: w as usize, h: h as usize, px: owned })
+    Some(RawRgb {
+        w: w as usize,
+        h: h as usize,
+        px: owned,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -177,7 +193,10 @@ fn reduce_axis_build(in_size: usize, shrink: f64) -> ReduceAxis {
     // The vips twin needs the exact (1.0 + extra) / 2.0 rounding:
     // f64::midpoint can round differently, and these offsets are
     // bit-parity-critical for the kernel tables.
-    #[expect(clippy::manual_midpoint, reason = "bit-exact vips twin: keep the (1.0 + extra) / 2.0 rounding")]
+    #[expect(
+        clippy::manual_midpoint,
+        reason = "bit-exact vips twin: keep the (1.0 + extra) / 2.0 rounding"
+    )]
     let offset = (1.0 + extra) / 2.0 - 1.0;
     let n = reduce_points(shrink);
     let mut matrixs = vec![0i16; (TRANSFORM_SCALE as usize + 1) * n];
@@ -197,7 +216,12 @@ fn reduce_axis_build(in_size: usize, shrink: f64) -> ReduceAxis {
             matrixs[tx as usize * n + i] = (coeff / sum * INTERP_SCALE) as i16;
         }
     }
-    ReduceAxis { out, offset, n, matrixs }
+    ReduceAxis {
+        out,
+        offset,
+        n,
+        matrixs,
+    }
 }
 
 /// `vips_reduceh` uchar path over the whole image (per output row, per pixel).
@@ -223,7 +247,11 @@ fn reduceh_uchar(src: &RawRgb, ax: &ReduceAxis, shrink: f64) -> RawRgb {
             bigx += shrink;
         }
     }
-    RawRgb { w: ax.out, h: src.h, px: out }
+    RawRgb {
+        w: ax.out,
+        h: src.h,
+        px: out,
+    }
 }
 
 /// `vips_reducev` uchar path.
@@ -249,7 +277,11 @@ fn reducev_uchar(src: &RawRgb, ax: &ReduceAxis, shrink: f64) -> RawRgb {
         }
         bigy += shrink;
     }
-    RawRgb { w: src.w, h: ax.out, px: out }
+    RawRgb {
+        w: src.w,
+        h: ax.out,
+        px: out,
+    }
 }
 
 /// `vips_resize(scale, vscale, kernel='lanczos3')` twin for the downscale
@@ -265,7 +297,7 @@ pub fn resize_lanczos3(src: &RawRgb, ow: usize, oh: usize) -> RawRgb {
     // 0.33.5 calls vips_resize without @gap (default 0.0), so lanczos3 is a
     // single pure reducev-then-reduceh over the FULL shrink factor
     // (reduceh/reducev's internal gap-shrink is gap>=1-only too).
- // 2. residual reducev then reduceh (vips_resize order).
+    // 2. residual reducev then reduceh (vips_resize order).
     if vs < 1.0 {
         let shrink = 1.0 / vs;
         let ax = reduce_axis_build(cur.h, shrink);
@@ -299,12 +331,17 @@ pub fn resize_lanczos3(src: &RawRgb, ow: usize, oh: usize) -> RawRgb {
                     let p01 = f64::from(cur.px[(y0 * cur.w + x1) * 3 + ch]);
                     let p10 = f64::from(cur.px[(y1 * cur.w + x0) * 3 + ch]);
                     let p11 = f64::from(cur.px[(y1 * cur.w + x1) * 3 + ch]);
-                    out[(y * owu + x) * 3 + ch] =
-                        ((p00 * (1.0 - wx) + p01 * wx) * (1.0 - wy) + (p10 * (1.0 - wx) + p11 * wx) * wy) as u8;
+                    out[(y * owu + x) * 3 + ch] = ((p00 * (1.0 - wx) + p01 * wx) * (1.0 - wy)
+                        + (p10 * (1.0 - wx) + p11 * wx) * wy)
+                        as u8;
                 }
             }
         }
-        return RawRgb { w: owu, h: ohu, px: out };
+        return RawRgb {
+            w: owu,
+            h: ohu,
+            px: out,
+        };
     }
     cur
 }
@@ -317,7 +354,11 @@ pub fn resize_fill(src: &RawRgb, ow: usize, oh: usize) -> RawRgb {
 /// sharp.resize({width, withoutEnlargement:true}) — proportional, never up.
 pub fn resize_width(src: &RawRgb, width: usize) -> RawRgb {
     if src.w <= width {
-        return RawRgb { w: src.w, h: src.h, px: src.px.clone() };
+        return RawRgb {
+            w: src.w,
+            h: src.h,
+            px: src.px.clone(),
+        };
     }
     let scale = width as f64 / src.w as f64;
     let oh = (src.h as f64 * scale).round().max(1.0) as usize;
@@ -337,7 +378,12 @@ pub(super) fn encode_jpeg(img: &RawRgb) -> Result<Vec<u8>, String> {
     use image::ImageEncoder;
     let mut cur = std::io::Cursor::new(Vec::new());
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cur, CROP_QUALITY)
-        .write_image(&img.px, img.w as u32, img.h as u32, image::ExtendedColorType::Rgb8)
+        .write_image(
+            &img.px,
+            img.w as u32,
+            img.h as u32,
+            image::ExtendedColorType::Rgb8,
+        )
         .map_err(|e| e.to_string())?;
     Ok(cur.into_inner())
 }
@@ -363,7 +409,7 @@ mod tests {
         assert_eq!(ax.out, 500);
         assert_eq!(ax.n, reduce_points(2.0));
         assert_eq!(ax.n, 2 * 6 + 1); // 2*rint(3*2)+1 = 13 taps at shrink 2
-        // Every table sums to ~4096 in the (truncated) fixed point.
+                                     // Every table sums to ~4096 in the (truncated) fixed point.
         for tx in 0..=TRANSFORM_SCALE {
             let sum: i32 = ax.matrixs[tx as usize * ax.n..(tx as usize + 1) * ax.n]
                 .iter()
@@ -372,6 +418,4 @@ mod tests {
             assert!((sum - 4096).abs() <= ax.n as i32, "tx {tx} sum {sum}");
         }
     }
-
-
 }

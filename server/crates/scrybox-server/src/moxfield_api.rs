@@ -74,7 +74,10 @@ pub struct MoxfieldError {
 
 impl MoxfieldError {
     fn new(message: impl Into<String>, status: u16) -> Self {
-        Self { message: message.into(), status }
+        Self {
+            message: message.into(),
+            status,
+        }
     }
 }
 
@@ -122,7 +125,9 @@ impl MfxApi {
             .ok()
             .filter(|b| !b.is_empty())
             .into_iter()
-            .chain(std::iter::once("/usr/local/bin/curl-impersonate".to_string()))
+            .chain(std::iter::once(
+                "/usr/local/bin/curl-impersonate".to_string(),
+            ))
             .chain(repo_bin_candidate())
             .collect();
         let curl_bin = candidates
@@ -130,7 +135,11 @@ impl MfxApi {
             .find(|p| std::path::Path::new(p).exists())
             .cloned()
             .unwrap_or_else(|| "curl".to_string());
-        Self { base_url, curl_bin, exec_timeout: Duration::from_secs(TIMEOUT_S + 5) }
+        Self {
+            base_url,
+            curl_bin,
+            exec_timeout: Duration::from_secs(TIMEOUT_S + 5),
+        }
     }
 
     #[cfg(test)]
@@ -155,7 +164,10 @@ impl MfxApi {
         let execed = self.exec_curl(&args).await;
         if let Some(err) = execed.exec_err {
             return Err(MoxfieldError::new(
-                format!("Could not reach Moxfield: {}", truncate200(&execed.stderr, &err)),
+                format!(
+                    "Could not reach Moxfield: {}",
+                    truncate200(&execed.stderr, &err)
+                ),
                 0,
             ));
         }
@@ -203,7 +215,11 @@ impl MfxApi {
                 let command_failed = command_failed_msg(&self.curl_bin, args);
                 self.read_child(&mut child, &command_failed).await
             }
-            Err(e) => CurlExec { stdout: String::new(), stderr: String::new(), exec_err: Some(e.to_string()) },
+            Err(e) => CurlExec {
+                stdout: String::new(),
+                stderr: String::new(),
+                exec_err: Some(e.to_string()),
+            },
         }
     }
 
@@ -211,7 +227,11 @@ impl MfxApi {
     /// exit onto the execFile triple: non-zero exit → plain "Command
     /// failed" err, maxBuffer overflow → "maxBuffer exceeded" err,
     /// kill-on-timeout → "Command failed" plus the partial stderr.
-    async fn read_child(&self, child: &mut tokio::process::Child, command_failed: &str) -> CurlExec {
+    async fn read_child(
+        &self,
+        child: &mut tokio::process::Child,
+        command_failed: &str,
+    ) -> CurlExec {
         // exec-sync L2: stderr accumulates in a shared buffer as it is read,
         // so whatever the child wrote before an execFile timeout survives the
         // cancellation of the reader future (Node's execFile hands the
@@ -223,15 +243,31 @@ impl MfxApi {
                 let stderr = String::from_utf8_lossy(&err).to_string();
                 match status {
                     // maxBuffer exceeded → err, stderr empty in Node.
-                    None => CurlExec { stdout: String::new(), stderr: String::new(), exec_err: Some("maxBuffer exceeded".to_string()) },
+                    None => CurlExec {
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        exec_err: Some("maxBuffer exceeded".to_string()),
+                    },
                     Some(st) if !st.success() => {
                         // execFile errors on non-zero exit codes.
-                        CurlExec { stdout: String::new(), stderr, exec_err: Some(command_failed.to_string()) }
+                        CurlExec {
+                            stdout: String::new(),
+                            stderr,
+                            exec_err: Some(command_failed.to_string()),
+                        }
                     }
-                    Some(_) => CurlExec { stdout: String::from_utf8_lossy(&out).to_string(), stderr, exec_err: None },
+                    Some(_) => CurlExec {
+                        stdout: String::from_utf8_lossy(&out).to_string(),
+                        stderr,
+                        exec_err: None,
+                    },
                 }
             }
-            Ok(Err(e)) => CurlExec { stdout: String::new(), stderr: String::new(), exec_err: Some(e.to_string()) },
+            Ok(Err(e)) => CurlExec {
+                stdout: String::new(),
+                stderr: String::new(),
+                exec_err: Some(e.to_string()),
+            },
             Err(_) => {
                 // exec-sync L2: Node's execFile timeout surfaces as a plain
                 // execFile failure — err "Command failed: <bin> <args>" plus
@@ -240,7 +276,11 @@ impl MfxApi {
                 // stderr is read from the shared sink the reader wrote into.
                 kill_quietly(child).await;
                 let err = err_shared.guard().clone();
-                CurlExec { stdout: String::new(), stderr: String::from_utf8_lossy(&err).to_string(), exec_err: Some(command_failed.to_string()) }
+                CurlExec {
+                    stdout: String::new(),
+                    stderr: String::from_utf8_lossy(&err).to_string(),
+                    exec_err: Some(command_failed.to_string()),
+                }
             }
         }
     }
@@ -248,7 +288,11 @@ impl MfxApi {
     /// The full deck: boards.mainboard/sideboard/maybeboard/commanders as maps
     /// of { cardId: { quantity, card } }.
     pub async fn get_deck_details(&self, public_id: &str) -> Result<Value, MoxfieldError> {
-        self.get(&format!("/v3/decks/all/{}", encode_uri_component(public_id)), &[]).await
+        self.get(
+            &format!("/v3/decks/all/{}", encode_uri_component(public_id)),
+            &[],
+        )
+        .await
     }
 
     /// Resolve a username to Moxfield's canonical one (case-insensitive
@@ -297,10 +341,18 @@ impl MfxApi {
         // displayName = match.displayName || match.userName: a truthy
         // non-string displayName passes through (as_str falls back to
         // userName — documented approximation for non-string displayNames).
-        let user_name = matched.get("userName").map(js_to_string).unwrap_or_default();
-        let display_name = pick_js_string(matched.get("displayName")).unwrap_or_else(|| user_name.clone());
+        let user_name = matched
+            .get("userName")
+            .map(js_to_string)
+            .unwrap_or_default();
+        let display_name =
+            pick_js_string(matched.get("displayName")).unwrap_or_else(|| user_name.clone());
         let profile_image_url = pick_js_string(matched.get("profileImageUrl"));
-        Ok(MfxUserInfo { user_name, display_name, profile_image_url })
+        Ok(MfxUserInfo {
+            user_name,
+            display_name,
+            profile_image_url,
+        })
     }
 
     /// Follow /v2/decks/search-sfw pages until totalPages, returning every
@@ -309,7 +361,8 @@ impl MfxApi {
         &self,
         user_name: &str,
     ) -> Result<Vec<Value>, MoxfieldError> {
-        self.get_author_deck_summaries_with_page_size(user_name, 100).await
+        self.get_author_deck_summaries_with_page_size(user_name, 100)
+            .await
     }
 
     pub async fn get_author_deck_summaries_with_page_size(
@@ -393,7 +446,11 @@ async fn drain_pipes(
         let read_out = async {
             let mut buf = Vec::new();
             if let Some(p) = out_pipe.as_mut() {
-                if let Err(err) = p.take(MAX_STDOUT_BYTES as u64 + 1).read_to_end(&mut buf).await {
+                if let Err(err) = p
+                    .take(MAX_STDOUT_BYTES as u64 + 1)
+                    .read_to_end(&mut buf)
+                    .await
+                {
                     // Whatever was read before the error stays in `buf` — Node's
                     // execFile hands the callback the partial buffers too.
                     tracing::debug!("moxfield curl stdout read interrupted: {err}");
@@ -549,7 +606,12 @@ fn next_page(page: i64, total_pages: i64, rows: &[Value]) -> Option<i64> {
 /// …/server/bin/curl-impersonate. Pure over the exe path so it is testable.
 fn repo_bin_from_exe(exe: &std::path::Path) -> Option<String> {
     let server_root = exe.parent()?.parent()?.parent()?;
-    Some(server_root.join("bin/curl-impersonate").to_string_lossy().into_owned())
+    Some(
+        server_root
+            .join("bin/curl-impersonate")
+            .to_string_lossy()
+            .into_owned(),
+    )
 }
 
 fn repo_bin_candidate() -> Option<String> {
@@ -654,7 +716,10 @@ mod exec_sync_low_tests {
         );
         assert_ne!(
             repo_bin_from_exe(exe).unwrap(),
-            format!("{}/../../../bin/curl-impersonate", env!("CARGO_MANIFEST_DIR"))
+            format!(
+                "{}/../../../bin/curl-impersonate",
+                env!("CARGO_MANIFEST_DIR")
+            )
         );
         // Too few components to derive a server root → no candidate at all.
         assert!(repo_bin_from_exe(Path::new("scrybox")).is_none());
@@ -682,11 +747,16 @@ mod exec_sync_low_tests {
         let err = api.get("/v2/x", &[]).await.unwrap_err();
         std::fs::remove_file(&bin).expect("remove temp stub script");
         assert!(
-            err.message.starts_with("Could not reach Moxfield: Command failed: "),
+            err.message
+                .starts_with("Could not reach Moxfield: Command failed: "),
             "{:?}",
             err.message
         );
-        assert!(err.message.contains(&bin.to_string_lossy().to_string()), "{:?}", err.message);
+        assert!(
+            err.message.contains(&bin.to_string_lossy().to_string()),
+            "{:?}",
+            err.message
+        );
     }
 
     // exec-sync L1: i64::MAX quantities saturate instead of wrapping.
@@ -695,7 +765,11 @@ mod exec_sync_low_tests {
     #[test]
     fn l1_board_counts_saturate() {
         let card = serde_json::json!({"scryfall_id": "x"});
-        let e = |board: &'static str, q: i64| BoardEntry { board, card: card.clone(), quantity: q };
+        let e = |board: &'static str, q: i64| BoardEntry {
+            board,
+            card: card.clone(),
+            quantity: q,
+        };
         let c = board_counts(&[
             e("mainboard", i64::MAX),
             e("mainboard", i64::MAX),

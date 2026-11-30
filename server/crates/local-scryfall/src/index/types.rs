@@ -130,7 +130,10 @@ pub struct Orders {
 
 /// Aggregated per-oracle stats (built once at load) for reprint/artist operators.
 #[derive(Clone, Copy, Default)]
-#[expect(clippy::struct_excessive_bools, reason = "POD stats; filled by index/load.rs")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "POD stats; filled by index/load.rs"
+)]
 pub struct OracleStats {
     pub n_prints: u16,
     pub n_sets: u16,

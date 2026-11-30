@@ -29,7 +29,10 @@ use std::time::{Duration, Instant};
 // The three resolver-facing indexes are the engine's public read surface;
 // the history/identity locks stay private and are reached only through the
 // scene entry points (`Engine::ctx`).
-#[expect(clippy::partial_pub_fields, reason = "oracle/printings/rec are read directly by route handlers; history/scan are lock-guarded internals")]
+#[expect(
+    clippy::partial_pub_fields,
+    reason = "oracle/printings/rec are read directly by route handlers; history/scan are lock-guarded internals"
+)]
 pub struct Engine {
     pub oracle: Oracle,
     pub printings: Printings,
@@ -83,11 +86,16 @@ impl<T> Default for HotSlot<T> {
 
 impl<T> HotSlot<T> {
     pub const fn new() -> Self {
-        HotSlot { inner: RwLock::new(None) }
+        HotSlot {
+            inner: RwLock::new(None),
+        }
     }
     /// `None` until a load was attempted; then the live value or its error.
     pub fn get(&self) -> Option<Result<Arc<T>, String>> {
-        let guard = self.inner.read().unwrap_or_else(|e| recover_poisoned("engine slot", e));
+        let guard = self
+            .inner
+            .read()
+            .unwrap_or_else(|e| recover_poisoned("engine slot", e));
         guard.clone()
     }
     pub fn live(&self) -> Option<Arc<T>> {
@@ -95,12 +103,18 @@ impl<T> HotSlot<T> {
     }
     /// Swap in a new value; returns the previous live one.
     pub fn install(&self, v: T) -> Option<Arc<T>> {
-        let mut guard = self.inner.write().unwrap_or_else(|e| recover_poisoned("engine slot", e));
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(|e| recover_poisoned("engine slot", e));
         guard.replace(Ok(Arc::new(v))).and_then(Result::ok)
     }
     /// Drop the live value (idle unload); returns it. An error stays.
     pub fn take_live(&self) -> Option<Arc<T>> {
-        let mut guard = self.inner.write().unwrap_or_else(|e| recover_poisoned("engine slot", e));
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(|e| recover_poisoned("engine slot", e));
         if matches!(guard.as_ref(), Some(Ok(_))) {
             guard.take().and_then(Result::ok)
         } else {
@@ -113,7 +127,10 @@ impl<T> HotSlot<T> {
             return r;
         }
         let r = f().map(Arc::new);
-        let mut guard = self.inner.write().unwrap_or_else(|e| recover_poisoned("engine slot", e));
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(|e| recover_poisoned("engine slot", e));
         if let Some(existing) = guard.as_ref() {
             return existing.clone();
         }
@@ -184,7 +201,11 @@ fn engine_from_disk() -> Result<Engine, String> {
     let rss_print = rss_mb();
     let rec = rec::engine()?;
     // `init_ocr` warm-up: pay graph setup before scan one.
-    if let Err(e) = rec.recognize(&[scan_ocr::pil::Rgb { w: 512, h: 64, px: vec![255; 512 * 64 * 3] }]) {
+    if let Err(e) = rec.recognize(&[scan_ocr::pil::Rgb {
+        w: 512,
+        h: 64,
+        px: vec![255; 512 * 64 * 3],
+    }]) {
         tracing::debug!("cardscan warm-up recogniser error: {e}");
     }
     let rss_rec = rss_mb();
@@ -204,7 +225,11 @@ fn engine_from_disk() -> Result<Engine, String> {
 fn rss_mb() -> i64 {
     std::fs::read_to_string("/proc/self/statm")
         .ok()
-        .and_then(|s| s.split_whitespace().nth(1).and_then(|v| v.parse::<i64>().ok()))
+        .and_then(|s| {
+            s.split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse::<i64>().ok())
+        })
         .map_or(0, |pages| pages * 4096 / (1 << 20))
 }
 
@@ -221,12 +246,17 @@ fn rss_mb() -> i64 {
 static LAST_USE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn touch_use() {
-    LAST_USE_MS.store(crate::util::now_ms_u64(), std::sync::atomic::Ordering::Relaxed);
+    LAST_USE_MS.store(
+        crate::util::now_ms_u64(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 fn idle_ttl_ms() -> u64 {
     match std::env::var("CARDSCAN_IDLE_SECS") {
-        Ok(v) if !v.trim().is_empty() => v.trim().parse::<u64>().unwrap_or(900).saturating_mul(1000),
+        Ok(v) if !v.trim().is_empty() => {
+            v.trim().parse::<u64>().unwrap_or(900).saturating_mul(1000)
+        }
         _ => 900_000,
     }
 }
@@ -257,10 +287,16 @@ pub fn idle_due(now_ms: u64, last_ms: u64, ttl_ms: u64, loaded: EngineLoaded) ->
 /// [`UnloadPolicy::Force`]). Returns true when something was unloaded.
 /// Serialised with loads and nightly installs.
 pub fn unload_if_idle(policy: UnloadPolicy) -> bool {
-    let guard: MutexGuard<'static, ()> = LOAD.lock().unwrap_or_else(|e| recover_poisoned("engine unload", e));
+    let guard: MutexGuard<'static, ()> = LOAD
+        .lock()
+        .unwrap_or_else(|e| recover_poisoned("engine unload", e));
     let now = crate::util::now_ms_u64();
     let last = LAST_USE_MS.load(std::sync::atomic::Ordering::Relaxed);
-    let loaded = if ENGINE.live().is_some() { EngineLoaded::Yes } else { EngineLoaded::No };
+    let loaded = if ENGINE.live().is_some() {
+        EngineLoaded::Yes
+    } else {
+        EngineLoaded::No
+    };
     let forced = matches!(policy, UnloadPolicy::Force);
     let mut dropped = false;
     if forced || idle_due(now, last, idle_ttl_ms(), loaded) {
@@ -268,7 +304,9 @@ pub fn unload_if_idle(policy: UnloadPolicy) -> bool {
         let rec_dropped = rec::unload();
         if dropped || rec_dropped {
             crate::collection::trim_heap();
-            tracing::info!("cardscan in-process: engine unloaded after idle (reloads on next scan)");
+            tracing::info!(
+                "cardscan in-process: engine unloaded after idle (reloads on next scan)"
+            );
         }
         dropped = dropped || rec_dropped;
     }
@@ -282,10 +320,12 @@ fn spawn_janitor() {
         return;
     }
     let tick = Duration::from_millis((idle_ttl_ms() / 15).clamp(1_000, 60_000));
-    let spawned = std::thread::Builder::new().name("cardscan-idle".into()).spawn(move || loop {
-        std::thread::sleep(tick);
-        unload_if_idle(UnloadPolicy::IfIdle);
-    });
+    let spawned = std::thread::Builder::new()
+        .name("cardscan-idle".into())
+        .spawn(move || loop {
+            std::thread::sleep(tick);
+            unload_if_idle(UnloadPolicy::IfIdle);
+        });
     if let Err(e) = spawned {
         tracing::warn!("cardscan idle janitor did not start: {e}");
     }
@@ -313,7 +353,10 @@ pub fn spawn_warm() {
     // One warm-up thread at a time; re-armed when it finishes so a status
     // probe after an idle unload can trigger the reload again.
     static WARMING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if http_mode() || scan_ocr::data_dir().is_none() || WARMING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if http_mode()
+        || scan_ocr::data_dir().is_none()
+        || WARMING.swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
         return;
     }
     std::thread::spawn(|| {
@@ -334,7 +377,9 @@ pub fn boot() {
     if http_mode() {
         return;
     }
-    let Some(dir) = scan_ocr::data_dir() else { return };
+    let Some(dir) = scan_ocr::data_dir() else {
+        return;
+    };
     let warm = std::env::var("SCRYBOX_CARDSCAN_WARM").is_ok_and(|v| v == "1");
     tokio::spawn(async move {
         jobs::ensure_indexes(dir).await;
@@ -348,20 +393,35 @@ pub fn boot() {
 
 impl Engine {
     fn ctx<'a>(&'a self, rec: scene::Recognize<'a>, call: scene::RecCall<'a>) -> scene::Ctx<'a> {
-        scene::Ctx { oracle: &self.oracle, printings: &self.printings, rec, rec_call: call, history: &self.history }
+        scene::Ctx {
+            oracle: &self.oracle,
+            printings: &self.printings,
+            rec,
+            rec_call: call,
+            history: &self.history,
+        }
     }
 }
 
 fn header<'a>(headers: &'a [(String, String)], k: &str) -> Option<&'a str> {
-    headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str())
+    headers
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(k))
+        .map(|(_, v)| v.as_str())
 }
 
 fn busy() -> (u16, Value) {
-    (429, json!({"ok": false, "retry": true, "error": "scanner busy"}))
+    (
+        429,
+        json!({"ok": false, "retry": true, "error": "scanner busy"}),
+    )
 }
 
 fn with_request_ms(mut m: Map<String, Value>, t0: Instant) -> Value {
-    m.insert("request_ms".into(), json!((t0.elapsed().as_secs_f64() * 1000.0) as i64));
+    m.insert(
+        "request_ms".into(),
+        json!((t0.elapsed().as_secs_f64() * 1000.0) as i64),
+    );
     Value::Object(m)
 }
 
@@ -403,7 +463,10 @@ fn health_probe() -> Result<(), Option<(u16, Value)>> {
         }
     }
     match ENGINE.get() {
-        None => Err(Some((503, json!({"ok": false, "ocr_backend": "loading", "physical_printings": 0})))),
+        None => Err(Some((
+            503,
+            json!({"ok": false, "ocr_backend": "loading", "physical_printings": 0}),
+        ))),
         Some(Err(_)) => Err(None),
         Some(Ok(_)) => Ok(()),
     }
@@ -411,15 +474,18 @@ fn health_probe() -> Result<(), Option<(u16, Value)>> {
 
 fn route_get(path: &str, eng: &Engine) -> (u16, Value) {
     match path {
-        "/api/health" => {
-            (200, json!({"ok": true, "ocr_backend": scene::OCR_BACKEND, "physical_printings": eng.printings.len()}))
-        }
+        "/api/health" => (
+            200,
+            json!({"ok": true, "ocr_backend": scene::OCR_BACKEND, "physical_printings": eng.printings.len()}),
+        ),
         _ => (404, json!({"error": "not found"})),
     }
 }
 
 fn route_detect(eng: &Engine, body: &[u8], t0: Instant) -> (u16, Value) {
-    let Ok(_g) = eng.scan.try_lock() else { return busy() };
+    let Ok(_g) = eng.scan.try_lock() else {
+        return busy();
+    };
     let m = if body.is_empty() {
         let mut m = Map::new();
         m.insert("ok".into(), json!(false));
@@ -434,7 +500,13 @@ fn route_detect(eng: &Engine, body: &[u8], t0: Instant) -> (u16, Value) {
     (200, with_request_ms(m, t0))
 }
 
-fn route_scan_frame(eng: &Engine, ctx: &scene::Ctx<'_>, headers: &[(String, String)], body: &[u8], t0: Instant) -> (u16, Value) {
+fn route_scan_frame(
+    eng: &Engine,
+    ctx: &scene::Ctx<'_>,
+    headers: &[(String, String)],
+    body: &[u8],
+    t0: Instant,
+) -> (u16, Value) {
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut guard = loop {
         if let Ok(g) = eng.scan.try_lock() {
@@ -460,14 +532,28 @@ fn route_scan_frame(eng: &Engine, ctx: &scene::Ctx<'_>, headers: &[(String, Stri
     (200, v)
 }
 
-fn route_scan_scene(eng: &Engine, ctx: &scene::Ctx<'_>, headers: &[(String, String)], body: &[u8], t0: Instant) -> (u16, Value) {
+fn route_scan_scene(
+    eng: &Engine,
+    ctx: &scene::Ctx<'_>,
+    headers: &[(String, String)],
+    body: &[u8],
+    t0: Instant,
+) -> (u16, Value) {
     if header(headers, "x-scene-protocol") != Some("3") {
-        return (409, json!({"ok": false, "error": "outdated scanner tab; reload this page"}));
+        return (
+            409,
+            json!({"ok": false, "error": "outdated scanner tab; reload this page"}),
+        );
     }
-    let Ok(_g) = eng.scan.try_lock() else { return busy() };
+    let Ok(_g) = eng.scan.try_lock() else {
+        return busy();
+    };
     let text = String::from_utf8_lossy(body);
-    let payload: Result<Value, String> =
-        if text.is_empty() { Ok(json!({})) } else { serde_json::from_str(&text).map_err(|e| e.to_string()) };
+    let payload: Result<Value, String> = if text.is_empty() {
+        Ok(json!({}))
+    } else {
+        serde_json::from_str(&text).map_err(|e| e.to_string())
+    };
     let m = match payload.and_then(|p| scene::scan_scene_batch(ctx, &p)) {
         Ok(m) => m,
         Err(e) => err_map("invalid scene batch", &e),
@@ -477,7 +563,12 @@ fn route_scan_scene(eng: &Engine, ctx: &scene::Ctx<'_>, headers: &[(String, Stri
 
 /// One sidecar request → (status, JSON). `None` = engine unavailable (the
 /// proxy maps it to its 503 "Scanner service is not running" arm).
-pub fn handle(method: &str, path: &str, headers: &[(String, String)], body: &[u8]) -> Option<(u16, Value)> {
+pub fn handle(
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Option<(u16, Value)> {
     if http_mode() {
         return None;
     }
@@ -515,10 +606,22 @@ mod idle_tests {
     fn idle_unload_decision() {
         let ttl = 900_000;
         let (yes, no) = (EngineLoaded::Yes, EngineLoaded::No);
-        assert!(!idle_due(1_000_000, 500_000, ttl, yes), "used 500 s ago: keep");
-        assert!(idle_due(1_400_000, 500_000, ttl, yes), "idle exactly the TTL: unload");
-        assert!(!idle_due(9_000_000, 0, ttl, no), "nothing loaded: nothing to do");
-        assert!(!idle_due(9_000_000, 0, 0, yes), "CARDSCAN_IDLE_SECS=0 disables");
+        assert!(
+            !idle_due(1_000_000, 500_000, ttl, yes),
+            "used 500 s ago: keep"
+        );
+        assert!(
+            idle_due(1_400_000, 500_000, ttl, yes),
+            "idle exactly the TTL: unload"
+        );
+        assert!(
+            !idle_due(9_000_000, 0, ttl, no),
+            "nothing loaded: nothing to do"
+        );
+        assert!(
+            !idle_due(9_000_000, 0, 0, yes),
+            "CARDSCAN_IDLE_SECS=0 disables"
+        );
         assert!(!idle_due(0, 5, ttl, yes), "clock skew never underflows");
     }
 }

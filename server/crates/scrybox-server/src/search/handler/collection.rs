@@ -51,9 +51,12 @@ pub(super) async fn serve_owned(
         .get_or_try_init(move || async move {
             // Budget-gated compute (iter 25), twin of the collection cache.
             let _permit = init_cache.build_permit().await;
-            let built = tokio::task::spawn_blocking(move || build_owned_body(&build_pool, &build_o))
-                .await
-                .unwrap_or_else(|e| Err(format!("collection-owned build task panicked: {e}")))?;
+            let built =
+                tokio::task::spawn_blocking(move || build_owned_body(&build_pool, &build_o))
+                    .await
+                    .unwrap_or_else(|e| {
+                        Err(format!("collection-owned build task panicked: {e}"))
+                    })?;
             let entry = plain_entry(Bytes::from(built), rev_i, "cache");
             Ok(Ok(Some(init_cache.insert(key, entry))))
         })
@@ -114,9 +117,15 @@ pub(super) async fn serve_collq(
             return standalone_walk_failed(st.clone(), pool, &cq, cond).await;
         }
         collq::NamesOutcome::Proxy => return crate::proxy(State(st.clone()), req).await,
-        collq::NamesOutcome::InvalidQuery => return json_error(StatusCode::BAD_REQUEST, "INVALID_QUERY"),
+        collq::NamesOutcome::InvalidQuery => {
+            return json_error(StatusCode::BAD_REQUEST, "INVALID_QUERY")
+        }
     };
-    let status: &'static str = if resolved_now { "resolved" } else { collq::status_of(&entry) };
+    let status: &'static str = if resolved_now {
+        "resolved"
+    } else {
+        collq::status_of(&entry)
+    };
     // resolveCollectionQuery returns source: LIVE_SOURCE on every
     // sidecar-mode path (lines 1456/1489/1525) — age only drives
     // X-Catalog-Cache, never X-Source. 'local-fallback' belongs to Node.
@@ -135,7 +144,15 @@ pub(super) async fn serve_collq(
         return cond.respond(&e, Some((status, source)));
     }
 
-    let job = CollqJob { st: &st, pool: &pool, cq: &cq, names: entry, key, rev_i, status };
+    let job = CollqJob {
+        st: &st,
+        pool: &pool,
+        cq: &cq,
+        names: entry,
+        key,
+        rev_i,
+        status,
+    };
     match build_collq(job).await {
         CollqBuilt::Entry(e) => cond.respond(&e, Some((status, source))),
         CollqBuilt::Proxy => collq_proxy(st, req).await,
@@ -189,14 +206,23 @@ async fn build_collq(job: CollqJob<'_>) -> CollqBuilt {
     let init_cache = Arc::clone(&cache);
     let build_pool = Arc::clone(job.pool);
     let build_cq = job.cq.clone();
-    let CollqJob { names, key, rev_i, status, .. } = job;
+    let CollqJob {
+        names,
+        key,
+        rev_i,
+        status,
+        ..
+    } = job;
     let res: Result<&Result<Option<Arc<SearchEntry>>, String>, String> = slot
         .get_or_try_init(move || async move {
             // Budget-gated compute (iter 25), twin of the collection cache.
             let _permit = init_cache.build_permit().await;
-            let built = tokio::task::spawn_blocking(move || collq::build(&build_pool, &build_cq, &names))
-                .await
-                .unwrap_or_else(|e| collq::BuildOutcome::Failed(format!("collq build task panicked: {e}")));
+            let built =
+                tokio::task::spawn_blocking(move || collq::build(&build_pool, &build_cq, &names))
+                    .await
+                    .unwrap_or_else(|e| {
+                        collq::BuildOutcome::Failed(format!("collq build task panicked: {e}"))
+                    });
             let built = match built {
                 collq::BuildOutcome::Built(b) => b,
                 collq::BuildOutcome::Proxy => return Ok(Ok(None)),
@@ -242,7 +268,10 @@ pub(super) async fn standalone_walk_failed(
 ) -> Response {
     let Some(ast) = cq.fallback_ast.clone().filter(|_| st.local_scrayfall) else {
         tracing::error!("Scryfall collection query failed: engine unavailable");
-        return json_error(StatusCode::SERVICE_UNAVAILABLE, "Card API is having trouble. Try again in a moment.");
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Card API is having trouble. Try again in a moment.",
+        );
     };
     tracing::error!("sidecar collection walk failed; answering from local SQL");
     let lq = collq::LocalQ {
@@ -261,8 +290,14 @@ pub(super) async fn standalone_walk_failed(
         Err(e) => collq::LocalOutcome::Failed(format!("local build task panicked: {e}")),
     };
     let (cards, total, snapshot) = match outcome {
-        collq::LocalOutcome::Built { cards, total, snapshot } => (cards, total, snapshot),
-        collq::LocalOutcome::Mismatch { .. } => return json_error(StatusCode::CONFLICT, "CATALOG_SNAPSHOT_CHANGED"),
+        collq::LocalOutcome::Built {
+            cards,
+            total,
+            snapshot,
+        } => (cards, total, snapshot),
+        collq::LocalOutcome::Mismatch { .. } => {
+            return json_error(StatusCode::CONFLICT, "CATALOG_SNAPSHOT_CHANGED")
+        }
         collq::LocalOutcome::NotReady | collq::LocalOutcome::Failed(_) => {
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Search failed")
         }
@@ -270,7 +305,13 @@ pub(super) async fn standalone_walk_failed(
     let Ok(raw) = serde_json::to_vec(&cards) else {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Search failed");
     };
-    let catalog = CatalogMeta { total, complete: true, upstream_total: None, status: "local-fallback", snapshot };
+    let catalog = CatalogMeta {
+        total,
+        complete: true,
+        upstream_total: None,
+        status: "local-fallback",
+        snapshot,
+    };
     let entry = Arc::new(SearchEntry {
         x_source: true,
         catalog: Some(catalog),
@@ -295,7 +336,13 @@ pub(super) struct LocalLeg {
 /// transaction every time, so snapshot/pinning semantics are per-request
 /// there.
 pub(super) async fn serve_local(leg: LocalLeg) -> Response {
-    let LocalLeg { st, pool, lq, cond, fallback } = leg;
+    let LocalLeg {
+        st,
+        pool,
+        lq,
+        cond,
+        fallback,
+    } = leg;
     let outcome = {
         let pool = Arc::clone(&pool);
         let lq = Arc::clone(&lq);
@@ -305,9 +352,11 @@ pub(super) async fn serve_local(leg: LocalLeg) -> Response {
         }
     };
     match outcome {
-        collq::LocalOutcome::Built { cards, total, snapshot } => {
-            local_answer(&lq, &cond, &cards, CatalogParts { total, snapshot })
-        }
+        collq::LocalOutcome::Built {
+            cards,
+            total,
+            snapshot,
+        } => local_answer(&lq, &cond, &cards, CatalogParts { total, snapshot }),
         // supportsLocalCollectionQuery passed but isReady failed — Node
         // continues to the walk below resolveCollectionQuery's local branch
         // and pays for the engine. The walk leg carries its own snapshot
@@ -358,7 +407,11 @@ fn local_answer(
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Search failed");
         }
     };
-    let label: &'static str = if lq.outage_fallback { "local-fallback" } else { "local" };
+    let label: &'static str = if lq.outage_fallback {
+        "local-fallback"
+    } else {
+        "local"
+    };
     let catalog = CatalogMeta {
         total: parts.total,
         complete: true,

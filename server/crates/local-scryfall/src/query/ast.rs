@@ -23,9 +23,9 @@ pub enum NumField {
     Toughness,
     Loyalty,
     // parity additions
-    Pt,             // p/t "either" semantics
-    Defense,        // battle defense
-    Colors,         // number of colors (identity:true for id:)
+    Pt,      // p/t "either" semantics
+    Defense, // battle defense
+    Colors,  // number of colors (identity:true for id:)
     PriceUsd,
     PriceUsdFoil,
     PriceTix,
@@ -72,7 +72,11 @@ pub enum Filter {
     /// i.e. plain `t:instant`). `prune_ignored()` implements the drop; the
     /// all-dropped case emits a \u{1}-sentinel warning for api.rs's 400 path.
     Ignored(String),
-    Colors { mask: u8, op: SubOp, identity: bool },
+    Colors {
+        mask: u8,
+        op: SubOp,
+        identity: bool,
+    },
     Type(String),
     Oracle(String),
     Name(String),
@@ -83,15 +87,27 @@ pub enum Filter {
     /// (punctuation-folded) substring over name ∪ `flavor_name` ONLY (oracle
     /// text never). Validated: pow* 85/85 exact, tou* 94 vs 93.
     NameText(String),
-    Cmp { field: NumField, op: Cmp, val: f32 },
-    CmpRange { field: NumField, lo: f32, hi: f32 },
+    Cmp {
+        field: NumField,
+        op: Cmp,
+        val: f32,
+    },
+    CmpRange {
+        field: NumField,
+        lo: f32,
+        hi: f32,
+    },
     /// cn: comparator (wave-4 golden-fit): upstream range ops compare the
     /// numeric part over PURE-digit printings only (suffixed prints like 12a
     /// / 116★ are NULL for </>/<=/>=), while = matches the collector-number
     /// string exactly (cn=12a -> 290 gold, cn=12 -> 12-only). Predicate runs
     /// per-print over GATED printings (oracle-exists after dedup): golden
     /// cn=1 449 / cn>1 33723 / cn>=1 33826 match only with print-gating.
-    CnCmp { op: Cmp, num: u32, full: Option<String> },
+    CnCmp {
+        op: Cmp,
+        num: u32,
+        full: Option<String>,
+    },
     Rarity(u8),
     Set(String),
     Format(usize),
@@ -127,20 +143,40 @@ pub enum Filter {
     Unique(u8), // 0=cards 1=prints 2=art
     NameExact(String),
     /// regex name/oracle/type search (/.../ values): field 0=name 1=oracle 2=type
-    Regex { field: u8, pat: String },
+    Regex {
+        field: u8,
+        pat: String,
+    },
     /// c:m / c:!m / c:c / c:gold / c:rainbow specials
-    ColorSpecial { identity: bool, kind: u8 }, // 0=multicolor 1=colorless 2=rainbow
+    ColorSpecial {
+        identity: bool,
+        kind: u8,
+    }, // 0=multicolor 1=colorless 2=rainbow
     /// multiset mana-cost containment (m:{G}{U}, m>3WU). reqs: (color-mask,count);
     /// gc = required generic (colorless pips); op=strictness.
-    Mana2 { need: Vec<(u8, u8)>, gc: u8, op: Cmp },
+    Mana2 {
+        need: Vec<(u8, u8)>,
+        gc: u8,
+        op: Cmp,
+    },
     /// exact symbol-presence: brace hybrid/phyrexian/snow/X specs ({2/G}, {R/P},
     /// {G/U}, {S}, {X}) — Scryfall matches the literal symbol in the cost.
-    ManaExact { syms: Vec<String>, need_x: bool },
+    ManaExact {
+        syms: Vec<String>,
+        need_x: bool,
+    },
     /// exact coloured multiset cover + explicit generic digit with op
     /// (m:2WW, m:{2}{W}{W}, m>3WU); hybrids may cover either colour.
-    ManaCover { need: Vec<(u8, u8)>, gc: u8, op: Cmp },
+    ManaCover {
+        need: Vec<(u8, u8)>,
+        gc: u8,
+        op: Cmp,
+    },
     /// devotion:<syms|n> — (color-mask, need) per req; total for bare number.
-    Devotion { reqs: Vec<(u8, u8)>, total: Option<u8> },
+    Devotion {
+        reqs: Vec<(u8, u8)>,
+        total: Option<u8>,
+    },
     HasField(u8),
     InVal(String),
     SetType(String),
@@ -158,14 +194,21 @@ pub enum Filter {
     NewKind(u8),
     Released(Cmp, String),
     PriceExists(u8),
-    CrossCmp { a: NumField, op: Cmp, b: NumField },
+    CrossCmp {
+        a: NumField,
+        op: Cmp,
+        b: NumField,
+    },
     FlavorText(String),
     FullOracle(String),
     /// known key, value unsupported by our data: warn + empty result
     Warn0(String),
     /// printing index over a small enum-ish field: 0=border 1=frame 2=stamp
     /// 3=`frame_effects` 4=`promo_type`
-    InField { kind: u8, value: String },
+    InField {
+        kind: u8,
+        value: String,
+    },
 }
 
 /// `HAS_*` indices for `Filter::HasField`
@@ -226,7 +269,10 @@ pub struct SyntaxError(pub String);
 
 /// One surface term of the Scrybox dialect.
 #[derive(Debug, Clone, PartialEq)]
-#[expect(clippy::struct_excessive_bools, reason = "POD flags; matched by query/parse.rs")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "POD flags; matched by query/parse.rs"
+)]
 pub struct Atom {
     /// leading `-`
     pub neg: bool,

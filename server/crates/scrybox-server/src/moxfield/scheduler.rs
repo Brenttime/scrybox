@@ -34,8 +34,14 @@ pub fn clamp_interval(value: Option<&Value>, fallback: i64) -> i64 {
 fn parse_sqlite_utc(value: Option<&str>) -> i64 {
     // SQLite CURRENT_TIMESTAMP is 'YYYY-MM-DD HH:MM:SS' in UTC; Node's
     // Date.parse of the T/Z-normalised form, NaN → 0.
-    let Some(v) = value.filter(|s| !s.is_empty()) else { return 0 };
-    let iso = format!("{}{}", v.replace(' ', "T"), if v.contains('Z') { "" } else { "Z" });
+    let Some(v) = value.filter(|s| !s.is_empty()) else {
+        return 0;
+    };
+    let iso = format!(
+        "{}{}",
+        v.replace(' ', "T"),
+        if v.contains('Z') { "" } else { "Z" }
+    );
     chrono::DateTime::parse_from_rfc3339(&iso)
         .map(|d| d.timestamp_millis())
         .or_else(|_| {
@@ -116,8 +122,16 @@ fn read_intervals(conn: &Connection) -> Intervals {
     .ok()
     .flatten();
     Intervals {
-        decklist_min: clamp_interval(row.as_ref().and_then(|r| r.get("moxfield_decklist_interval_min")), DEFAULT_DECKLIST_MIN),
-        content_min: clamp_interval(row.as_ref().and_then(|r| r.get("moxfield_content_interval_min")), DEFAULT_CONTENT_MIN),
+        decklist_min: clamp_interval(
+            row.as_ref()
+                .and_then(|r| r.get("moxfield_decklist_interval_min")),
+            DEFAULT_DECKLIST_MIN,
+        ),
+        content_min: clamp_interval(
+            row.as_ref()
+                .and_then(|r| r.get("moxfield_content_interval_min")),
+            DEFAULT_CONTENT_MIN,
+        ),
     }
 }
 
@@ -141,15 +155,25 @@ impl Job {
 /// DB is unavailable.
 fn load_tick_inputs(pool: &DbPool) -> Option<(Vec<Row>, Intervals)> {
     let authors = {
-        let conn = pool.get().map_err(|err| tracing::warn!("Moxfield scheduler: no DB connection ({err})")).ok()?;
-        query_rows(&conn, "SELECT id, user_id, moxfield_user FROM moxfield_authors ORDER BY id", &[])
-            .map_err(|err| tracing::warn!("Moxfield scheduler: could not list authors ({err})"))
-            .ok()?
+        let conn = pool
+            .get()
+            .map_err(|err| tracing::warn!("Moxfield scheduler: no DB connection ({err})"))
+            .ok()?;
+        query_rows(
+            &conn,
+            "SELECT id, user_id, moxfield_user FROM moxfield_authors ORDER BY id",
+            &[],
+        )
+        .map_err(|err| tracing::warn!("Moxfield scheduler: could not list authors ({err})"))
+        .ok()?
     };
     if authors.is_empty() {
         return None; // nobody tracks Moxfield — nothing to do
     }
-    let conn = pool.get().map_err(|err| tracing::warn!("Moxfield scheduler: no DB connection ({err})")).ok()?;
+    let conn = pool
+        .get()
+        .map_err(|err| tracing::warn!("Moxfield scheduler: no DB connection ({err})"))
+        .ok()?;
     Some((authors, read_intervals(&conn)))
 }
 
@@ -172,7 +196,13 @@ fn report_count(report: &Row, key: &str) -> i64 {
     report.get(key).and_then(Value::as_i64).unwrap_or(0)
 }
 
-async fn run_job(st: &AppState, job: Job, author_id: i64, uid: Option<i64>, muser: &str) -> Result<(), SyncError> {
+async fn run_job(
+    st: &AppState,
+    job: Job,
+    author_id: i64,
+    uid: Option<i64>,
+    muser: &str,
+) -> Result<(), SyncError> {
     match job {
         Job::Decklist => {
             let report = sync_decklist(st, Some(author_id), uid).await?;
@@ -201,8 +231,12 @@ async fn tick_author(st: &AppState, pool: &DbPool, author: &Row, now: i64, inter
     if sched().in_flight.contains(&author_id) {
         return; // one sync per author at a time
     }
-    let Some(job) = due_job(author_id, now, intervals) else { return };
-    let Some(_in_flight) = try_in_flight(author_id) else { return };
+    let Some(job) = due_job(author_id, now, intervals) else {
+        return;
+    };
+    let Some(_in_flight) = try_in_flight(author_id) else {
+        return;
+    };
     {
         let mut s = sched();
         match job {
@@ -212,10 +246,16 @@ async fn tick_author(st: &AppState, pool: &DbPool, author: &Row, now: i64, inter
     }
     let uid = row_i64(author, "user_id");
     let muser = row_str(author, "moxfield_user").unwrap_or_default();
-    let Err(err) = run_job(st, job, author_id, uid, &muser).await else { return };
+    let Err(err) = run_job(st, job, author_id, uid, &muser).await else {
+        return;
+    };
     // Record it on the author row so the UI can show what went wrong, and
     // back off this tick only — the next due tick retries.
-    tracing::warn!("Moxfield sync ({}) for {muser} failed: {}", job.label(), err.message);
+    tracing::warn!(
+        "Moxfield sync ({}) for {muser} failed: {}",
+        job.label(),
+        err.message
+    );
     if let Ok(conn) = pool.get() {
         let recorded = exec(
             &conn,
@@ -231,7 +271,9 @@ async fn tick_author(st: &AppState, pool: &DbPool, author: &Row, now: i64, inter
 
 pub async fn tick(st: &AppState) {
     let Some(pool) = st.db.as_ref() else { return };
-    let Some((authors, intervals)) = load_tick_inputs(pool) else { return };
+    let Some((authors, intervals)) = load_tick_inputs(pool) else {
+        return;
+    };
     let now = now_ms();
     for author in &authors {
         tick_author(st, pool, author, now, &intervals).await;
@@ -241,7 +283,10 @@ pub async fn tick(st: &AppState) {
 /// Authors due a boot decklist pass, or None (after logging) on DB failure.
 fn load_boot_inputs(pool: &DbPool) -> Option<(Vec<Row>, i64)> {
     let authors = {
-        let conn = pool.get().map_err(|err| tracing::warn!("Moxfield sync boot catch-up failed: {err}")).ok()?;
+        let conn = pool
+            .get()
+            .map_err(|err| tracing::warn!("Moxfield sync boot catch-up failed: {err}"))
+            .ok()?;
         query_rows(
             &conn,
             "SELECT a.id, a.user_id, a.moxfield_user, a.last_decklist_sync_at
@@ -251,7 +296,10 @@ fn load_boot_inputs(pool: &DbPool) -> Option<(Vec<Row>, i64)> {
         .map_err(|err| tracing::warn!("Moxfield sync boot catch-up failed: {err}"))
         .ok()?
     };
-    let conn = pool.get().map_err(|err| tracing::warn!("Moxfield sync boot catch-up failed: {err}")).ok()?;
+    let conn = pool
+        .get()
+        .map_err(|err| tracing::warn!("Moxfield sync boot catch-up failed: {err}"))
+        .ok()?;
     Some((authors, read_intervals(&conn).decklist_min))
 }
 
@@ -264,7 +312,10 @@ fn spawn_boot_decklist(st: &AppState, a: &Row, author_id: i64, in_flight: InFlig
         let _in_flight = in_flight;
         match sync_decklist(&st, Some(author_id), uid).await {
             Ok(_) => tracing::info!("Moxfield sync: boot decklist for {muser} complete"),
-            Err(err) => tracing::warn!("Moxfield sync: boot decklist for {muser} failed: {}", err.message),
+            Err(err) => tracing::warn!(
+                "Moxfield sync: boot decklist for {muser} failed: {}",
+                err.message
+            ),
         }
     });
 }
@@ -275,7 +326,9 @@ fn spawn_boot_decklist(st: &AppState, a: &Row, author_id: i64, in_flight: InFlig
 /// production calls it only through `spawn_scheduler`.
 pub async fn boot_catch_up(st: AppState) {
     let Some(pool) = st.db.clone() else { return };
-    let Some((authors, decklist_min)) = load_boot_inputs(&pool) else { return };
+    let Some((authors, decklist_min)) = load_boot_inputs(&pool) else {
+        return;
+    };
     let now = now_ms();
     for a in authors {
         // A never-synced author (NULL stamp) or one whose last decklist is

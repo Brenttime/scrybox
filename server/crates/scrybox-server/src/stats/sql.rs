@@ -27,7 +27,9 @@ pub(crate) fn row_to_object(row: &Row<'_>) -> rusqlite::Result<Map<String, Value
 /// keys keep their SELECT position; `base_rarity` is brand-new for these
 /// queries and appends at the end (insertion-ordered Map).
 pub(crate) fn apply_proxy_rarity(mut row: Map<String, Value>) -> Map<String, Value> {
-    let Some(_is_proxy_raw) = row.get("is_proxy").cloned() else { return row };
+    let Some(_is_proxy_raw) = row.get("is_proxy").cloned() else {
+        return row;
+    };
     let base = match row.get("base_rarity") {
         Some(v) => v.clone(),
         None => row.get("rarity").cloned().unwrap_or(Value::Null),
@@ -37,7 +39,11 @@ pub(crate) fn apply_proxy_rarity(mut row: Map<String, Value>) -> Map<String, Val
     row.insert("base_rarity".into(), base.clone());
     row.insert(
         "rarity".into(),
-        if is_proxy { Value::String("Proxy".into()) } else { base },
+        if is_proxy {
+            Value::String("Proxy".into())
+        } else {
+            base
+        },
     );
     row
 }
@@ -60,10 +66,16 @@ pub(super) fn shape_price_row(row: Map<String, Value>) -> Map<String, Value> {
     out
 }
 
-pub(super) fn all_rows(conn: &Connection, sql: &str, params: &[SqlValue]) -> Result<Vec<Map<String, Value>>, String> {
+pub(super) fn all_rows(
+    conn: &Connection,
+    sql: &str,
+    params: &[SqlValue],
+) -> Result<Vec<Map<String, Value>>, String> {
     let t = std::time::Instant::now();
     let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
-    let mut rows = stmt.query(rusqlite::params_from_iter(params.iter())).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(params.iter()))
+        .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         out.push(row_to_object(row).map_err(|e| e.to_string())?);
@@ -73,7 +85,12 @@ pub(super) fn all_rows(conn: &Connection, sql: &str, params: &[SqlValue]) -> Res
     // iter 12). Thresholded so hot cache-miss paths can't turn this into a
     // log storm.
     if ms >= 5.0 {
-        tracing::info!(elapsed_ms = ms, rows = out.len(), sql = &sql[..sql.len().min(60)], "slow all_rows");
+        tracing::info!(
+            elapsed_ms = ms,
+            rows = out.len(),
+            sql = &sql[..sql.len().min(60)],
+            "slow all_rows"
+        );
     }
     Ok(out)
 }

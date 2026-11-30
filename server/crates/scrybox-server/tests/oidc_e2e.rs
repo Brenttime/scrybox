@@ -26,9 +26,12 @@ use serde_json::{json, Value};
 use scrybox_server::auth_support::{b64url, b64url_decode, hmac_sha256, sha256};
 
 #[path = "./auth_common.rs"]
-#[expect(dead_code, reason = "shared #[path] helper module; this test binary uses only a subset of its helpers")]
+#[expect(
+    dead_code,
+    reason = "shared #[path] helper module; this test binary uses only a subset of its helpers"
+)]
 mod auth_common;
-use auth_common::{TestRequest, build_router, peer, request};
+use auth_common::{build_router, peer, request, TestRequest};
 
 const SECRET: &str = "e2e-state-secret";
 const CLIENT_ID: &str = "cid";
@@ -49,7 +52,10 @@ struct IdpCfg {
 fn make_jwt(claims: &Value) -> String {
     let header = b64url(br#"{"alg":"RS256","typ":"JWT"}"#);
     let payload = b64url(serde_json::to_string(claims).unwrap().as_bytes());
-    format!("{header}.{payload}.{}", b64url(b"signature-ignored-under-tls-trust"))
+    format!(
+        "{header}.{payload}.{}",
+        b64url(b"signature-ignored-under-tls-trust")
+    )
 }
 
 async fn spawn_idp(cfg: Arc<Mutex<IdpCfg>>) -> (SocketAddr, String) {
@@ -88,10 +94,11 @@ async fn spawn_idp(cfg: Arc<Mutex<IdpCfg>>) -> (SocketAddr, String) {
 // wire form Node's oidc.js sends, then scripts the reply from IdpCfg.
 async fn idp_token(cfg: Arc<Mutex<IdpCfg>>, iss: String, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let raw =
-        String::from_utf8_lossy(&axum::body::to_bytes(body, usize::MAX).await.unwrap()).into_owned();
-    let params: HashMap<String, String> =
-        form_urlencoded::parse(raw.as_bytes()).into_owned().collect();
+    let raw = String::from_utf8_lossy(&axum::body::to_bytes(body, usize::MAX).await.unwrap())
+        .into_owned();
+    let params: HashMap<String, String> = form_urlencoded::parse(raw.as_bytes())
+        .into_owned()
+        .collect();
     let c = cfg.lock().unwrap().clone();
     assert_token_request(&parts.headers, &c, &params);
     if c.token_status != 200 {
@@ -113,7 +120,10 @@ fn assert_token_request(headers: &HeaderMap, c: &IdpCfg, params: &HashMap<String
         .to_string();
     assert_eq!(
         auth,
-        format!("Basic {}", base64_std(format!("{CLIENT_ID}:{CLIENT_SECRET}").as_bytes())),
+        format!(
+            "Basic {}",
+            base64_std(format!("{CLIENT_ID}:{CLIENT_SECRET}").as_bytes())
+        ),
         "token endpoint basic auth"
     );
     assert_eq!(
@@ -151,11 +161,13 @@ fn idp_token_body(c: &IdpCfg, iss: Value) -> Value {
     claims.insert("sub".into(), json!(c.sub));
     claims.insert(
         "exp".into(),
-        json!((std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            + 3600) as f64),
+        json!(
+            (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 3600) as f64
+        ),
     );
     claims.insert("nonce".into(), json!(c.expect_nonce));
     json!({
@@ -178,8 +190,16 @@ fn base64_std(bytes: &[u8]) -> String {
         let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
         out.push(T[(n >> 18) as usize % 64] as char);
         out.push(T[(n >> 12) as usize % 64] as char);
-        out.push(if chunk.len() > 1 { T[(n >> 6) as usize % 64] as char } else { '=' });
-        out.push(if chunk.len() > 2 { T[n as usize % 64] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize % 64] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            T[n as usize % 64] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -192,25 +212,52 @@ fn parse_query(q: &str) -> HashMap<String, String> {
 
 async fn start_flow(
     r: &Router,
-) -> (String /*state*/, String /*cv*/, String /*nonce*/, String /*challenge*/) {
+) -> (
+    String, /*state*/
+    String, /*cv*/
+    String, /*nonce*/
+    String, /*challenge*/
+) {
     let headers = vec![
         ("x-forwarded-proto", "http".to_string()),
         ("x-forwarded-host", "app.example".to_string()),
     ];
-    let (status, hdrs, _) = request(r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/oidc/login", headers: &headers, body: None }).await;
+    let (status, hdrs, _) = request(
+        r,
+        TestRequest {
+            peer: peer(),
+            method: "GET",
+            uri: "/api/auth/oidc/login",
+            headers: &headers,
+            body: None,
+        },
+    )
+    .await;
     assert_eq!(status, StatusCode::FOUND, "login must redirect to the IdP");
     let loc = hdrs["location"].to_str().unwrap().to_string();
     let (base, q) = loc.split_once('?').unwrap();
     assert!(base.ends_with("/authorize"), "{loc}");
     let p = parse_query(q);
-    assert_eq!(p["response_type"], "code", "authorize must use the code response_type");
-    assert_eq!(p["client_id"], CLIENT_ID, "authorize must carry the configured client_id");
+    assert_eq!(
+        p["response_type"], "code",
+        "authorize must use the code response_type"
+    );
+    assert_eq!(
+        p["client_id"], CLIENT_ID,
+        "authorize must carry the configured client_id"
+    );
     assert_eq!(
         p["redirect_uri"], "http://app.example/api/auth/oidc/callback",
         "authorize must pin the callback redirect_uri"
     );
-    assert_eq!(p["scope"], "openid profile email", "authorize must request the standard scopes");
-    assert_eq!(p["code_challenge_method"], "S256", "authorize must use the S256 PKCE method");
+    assert_eq!(
+        p["scope"], "openid profile email",
+        "authorize must request the standard scopes"
+    );
+    assert_eq!(
+        p["code_challenge_method"], "S256",
+        "authorize must use the S256 PKCE method"
+    );
     let state = p["state"].clone();
     let payload = b64url_decode(state.split('.').next().unwrap()).unwrap();
     let payload: Value = serde_json::from_slice(&payload).unwrap();
@@ -240,7 +287,17 @@ async fn start_flow(
 // GET /api/auth/oidc/callback and hand back (status, Location) — every
 // ladder branch ends in a redirect the assertions read.
 async fn callback(r: &Router, path_and_query: &str) -> (StatusCode, String) {
-    let (status, hdrs, _) = request(r, TestRequest { peer: peer(), method: "GET", uri: path_and_query, headers: &[], body: None }).await;
+    let (status, hdrs, _) = request(
+        r,
+        TestRequest {
+            peer: peer(),
+            method: "GET",
+            uri: path_and_query,
+            headers: &[],
+            body: None,
+        },
+    )
+    .await;
     (status, hdrs["location"].to_str().unwrap().to_string())
 }
 
@@ -310,14 +367,28 @@ async fn first_user_bootstraps_admin(cfg: &Arc<Mutex<IdpCfg>>) {
     let (r, pool) = build_router(&["auth"]);
     let state = start_armed(&r, cfg).await;
     cfg.lock().unwrap().sub = "sub-first".into();
-    let (status, loc) =
-        callback(&r, &format!("/api/auth/oidc/callback?code=the-code&state={state}")).await;
-    assert_eq!(status, StatusCode::FOUND, "first-login callback must redirect: {loc}");
+    let (status, loc) = callback(
+        &r,
+        &format!("/api/auth/oidc/callback?code=the-code&state={state}"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FOUND,
+        "first-login callback must redirect: {loc}"
+    );
     let (base, q) = loc.split_once('?').unwrap();
-    assert_eq!(base, "/", "first-login redirect must target the app root: {loc}");
+    assert_eq!(
+        base, "/",
+        "first-login redirect must target the app root: {loc}"
+    );
     let p = parse_query(q);
     let token = p.get("oidc_token").expect(&loc).clone();
-    assert_eq!(token.len(), 64, "oidc_token must be a 64-char session token: {loc}");
+    assert_eq!(
+        token.len(),
+        64,
+        "oidc_token must be a 64-char session token: {loc}"
+    );
     let row: (String, String, String, i64) = pool
         .get()
         .unwrap()
@@ -327,16 +398,54 @@ async fn first_user_bootstraps_admin(cfg: &Arc<Mutex<IdpCfg>>) {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .expect("admin provisioned");
-    assert_eq!(row.0, "admin", "first OIDC user must be named admin, got {:?}", row.0);
-    assert_eq!(row.1, "admin", "first OIDC user must hold the admin role, got {:?}", row.1);
-    assert!(row.2.starts_with("oidc_locked:"), "password hash must be oidc-locked, got {:?}", row.2);
-    assert_eq!(row.2.len(), "oidc_locked:".len() + 32, "oidc_locked hash must carry a 32-char secret, got {:?}", row.2);
-    assert_eq!(row.3, 0, "bootstrap admin must start with share disabled, got {}", row.3);
+    assert_eq!(
+        row.0, "admin",
+        "first OIDC user must be named admin, got {:?}",
+        row.0
+    );
+    assert_eq!(
+        row.1, "admin",
+        "first OIDC user must hold the admin role, got {:?}",
+        row.1
+    );
+    assert!(
+        row.2.starts_with("oidc_locked:"),
+        "password hash must be oidc-locked, got {:?}",
+        row.2
+    );
+    assert_eq!(
+        row.2.len(),
+        "oidc_locked:".len() + 32,
+        "oidc_locked hash must carry a 32-char secret, got {:?}",
+        row.2
+    );
+    assert_eq!(
+        row.3, 0,
+        "bootstrap admin must start with share disabled, got {}",
+        row.3
+    );
     // the issued token authenticates /me
-    let (status, _, body) =
-        request(&r, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/me", headers: &auth_common::bearer(&token), body: None }).await;
-    assert_eq!(status, StatusCode::OK, "issued token must authenticate /me, body {body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["user"]["username"], "admin", "me must report the bootstrap admin, body {body}");
+    let (status, _, body) = request(
+        &r,
+        TestRequest {
+            peer: peer(),
+            method: "GET",
+            uri: "/api/auth/me",
+            headers: &auth_common::bearer(&token),
+            body: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "issued token must authenticate /me, body {body}"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&body).unwrap()["user"]["username"],
+        "admin",
+        "me must report the bootstrap admin, body {body}"
+    );
 }
 
 async fn username_link_disabled_then_enabled(cfg: &Arc<Mutex<IdpCfg>>, r: &Router, pool: &DbPool) {
@@ -347,11 +456,23 @@ async fn username_link_disabled_then_enabled(cfg: &Arc<Mutex<IdpCfg>>, r: &Route
             [],
         )
         .unwrap();
-    let state =
-        start_armed_as(r, cfg, "sub-jane", json!({"preferred_username": "Jane.Doe"})).await;
-    let (status, loc) =
-        callback(r, &format!("/api/auth/oidc/callback?code=the-code&state={state}")).await;
-    assert_eq!(status, StatusCode::FOUND, "disabled-link callback must redirect: {loc}");
+    let state = start_armed_as(
+        r,
+        cfg,
+        "sub-jane",
+        json!({"preferred_username": "Jane.Doe"}),
+    )
+    .await;
+    let (status, loc) = callback(
+        r,
+        &format!("/api/auth/oidc/callback?code=the-code&state={state}"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FOUND,
+        "disabled-link callback must redirect: {loc}"
+    );
     assert!(
         loc.contains("oidc_error=A+Scrybox+account+with+this+username+already+exists"),
         "{loc}"
@@ -360,16 +481,34 @@ async fn username_link_disabled_then_enabled(cfg: &Arc<Mutex<IdpCfg>>, r: &Route
     // enable linking → same flow links the identity instead
     std::env::set_var("OIDC_ALLOW_USERNAME_LINK", "true");
     let state = start_armed(r, cfg).await;
-    let (status, loc) =
-        callback(r, &format!("/api/auth/oidc/callback?code=the-code&state={state}")).await;
-    assert_eq!(status, StatusCode::FOUND, "linked callback must redirect: {loc}");
-    assert!(loc.starts_with("/?oidc_token="), "linked login must land with a token: {loc}");
+    let (status, loc) = callback(
+        r,
+        &format!("/api/auth/oidc/callback?code=the-code&state={state}"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FOUND,
+        "linked callback must redirect: {loc}"
+    );
+    assert!(
+        loc.starts_with("/?oidc_token="),
+        "linked login must land with a token: {loc}"
+    );
     let sub: Option<String> = pool
         .get()
         .unwrap()
-        .query_row("SELECT oidc_sub FROM users WHERE username='jane-doe'", [], |r| r.get(0))
+        .query_row(
+            "SELECT oidc_sub FROM users WHERE username='jane-doe'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(sub.as_deref(), Some("sub-jane"), "linking must attach the IdP sub to jane-doe");
+    assert_eq!(
+        sub.as_deref(),
+        Some("sub-jane"),
+        "linking must attach the IdP sub to jane-doe"
+    );
     std::env::remove_var("OIDC_ALLOW_USERNAME_LINK");
 }
 
@@ -377,20 +516,39 @@ async fn unknown_user_without_provisioning_is_rejected(cfg: &Arc<Mutex<IdpCfg>>,
     // Node's default is ON (oidc.js:19: only 'false'/'0' disable it), so the
     // off case must set the env explicitly.
     std::env::set_var("OIDC_AUTO_PROVISION", "false");
-    let state =
-        start_armed_as(r, cfg, "sub-stranger", json!({"preferred_username": "Stranger"})).await;
-    let (_, loc) =
-        callback(r, &format!("/api/auth/oidc/callback?code=the-code&state={state}")).await;
+    let state = start_armed_as(
+        r,
+        cfg,
+        "sub-stranger",
+        json!({"preferred_username": "Stranger"}),
+    )
+    .await;
+    let (_, loc) = callback(
+        r,
+        &format!("/api/auth/oidc/callback?code=the-code&state={state}"),
+    )
+    .await;
     assert!(loc.contains("No+matching+Scrybox+account+found"), "{loc}");
 }
 
 async fn auto_provision_creates_member(cfg: &Arc<Mutex<IdpCfg>>, r: &Router, pool: &DbPool) {
     std::env::set_var("OIDC_AUTO_PROVISION", "true");
-    let state =
-        start_armed_as(r, cfg, "sub-newguy", json!({"preferred_username": "New.Guy"})).await;
-    let (_, loc) =
-        callback(r, &format!("/api/auth/oidc/callback?code=the-code&state={state}")).await;
-    assert!(loc.starts_with("/?oidc_token="), "provisioned member must land with a token: {loc}");
+    let state = start_armed_as(
+        r,
+        cfg,
+        "sub-newguy",
+        json!({"preferred_username": "New.Guy"}),
+    )
+    .await;
+    let (_, loc) = callback(
+        r,
+        &format!("/api/auth/oidc/callback?code=the-code&state={state}"),
+    )
+    .await;
+    assert!(
+        loc.starts_with("/?oidc_token="),
+        "provisioned member must land with a token: {loc}"
+    );
     let row: (String, String) = pool
         .get()
         .unwrap()
@@ -400,7 +558,11 @@ async fn auto_provision_creates_member(cfg: &Arc<Mutex<IdpCfg>>, r: &Router, poo
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .expect("provisioned");
-    assert_eq!(row, ("new-guy".into(), "member".into()), "auto-provisioned user must be new-guy/member");
+    assert_eq!(
+        row,
+        ("new-guy".into(), "member".into()),
+        "auto-provisioned user must be new-guy/member"
+    );
     std::env::remove_var("OIDC_AUTO_PROVISION");
 }
 
@@ -410,24 +572,36 @@ async fn idp_error_params_are_relayed(r: &Router) {
         "/api/auth/oidc/callback?error=access_denied&error_description=User+said+no",
     )
     .await;
-    assert_eq!(status, StatusCode::FOUND, "IdP-error callback must redirect: {loc}");
-    assert_eq!(loc, "/?oidc_error=User+said+no", "error_description must relay verbatim to ?oidc_error");
+    assert_eq!(
+        status,
+        StatusCode::FOUND,
+        "IdP-error callback must redirect: {loc}"
+    );
+    assert_eq!(
+        loc, "/?oidc_error=User+said+no",
+        "error_description must relay verbatim to ?oidc_error"
+    );
     let (_, loc) = callback(r, "/api/auth/oidc/callback?error=access_denied").await;
-    assert_eq!(loc, "/?oidc_error=access_denied", "error code must relay when no description is given");
+    assert_eq!(
+        loc, "/?oidc_error=access_denied",
+        "error code must relay when no description is given"
+    );
 
     // missing code/state
     let (_, loc) = callback(r, "/api/auth/oidc/callback").await;
     assert_eq!(
-        loc,
-        "/?oidc_error=Missing+authorization+code+or+state+from+identity+provider.",
+        loc, "/?oidc_error=Missing+authorization+code+or+state+from+identity+provider.",
         "missing code/state must relay the Node error message"
     );
 }
 
 async fn tampered_state_is_rejected(r: &Router) {
     let (state, _, _, _) = start_flow(r).await;
-    let (_, loc) =
-        callback(r, &format!("/api/auth/oidc/callback?code=the-code&state={state}XX")).await;
+    let (_, loc) = callback(
+        r,
+        &format!("/api/auth/oidc/callback?code=the-code&state={state}XX"),
+    )
+    .await;
     assert!(loc.contains("Invalid+or+expired+OIDC+state+token"), "{loc}");
 }
 
@@ -439,9 +613,15 @@ async fn nonce_mismatch_is_rejected(cfg: &Arc<Mutex<IdpCfg>>, r: &Router) {
         c.expect_nonce = "different-nonce".into(); // IdP seals the wrong nonce
         c.sub = "sub-x".into();
     }
-    let (_, loc) =
-        callback(r, &format!("/api/auth/oidc/callback?code=the-code&state={state}")).await;
-    assert!(loc.contains("nonce+does+not+match+this+login+attempt"), "{loc}");
+    let (_, loc) = callback(
+        r,
+        &format!("/api/auth/oidc/callback?code=the-code&state={state}"),
+    )
+    .await;
+    assert!(
+        loc.contains("nonce+does+not+match+this+login+attempt"),
+        "{loc}"
+    );
 }
 
 async fn token_endpoint_400_surfaces_exchange_error(cfg: &Arc<Mutex<IdpCfg>>, r: &Router) {
@@ -452,8 +632,11 @@ async fn token_endpoint_400_surfaces_exchange_error(cfg: &Arc<Mutex<IdpCfg>>, r:
     }
     let state = start_armed(r, cfg).await;
     cfg.lock().unwrap().sub = "sub-x".into();
-    let (_, loc) =
-        callback(r, &format!("/api/auth/oidc/callback?code=the-code&state={state}")).await;
+    let (_, loc) = callback(
+        r,
+        &format!("/api/auth/oidc/callback?code=the-code&state={state}"),
+    )
+    .await;
     assert!(loc.contains("OIDC+token+exchange+failed+"), "{loc}");
     // URLSearchParams form-encodes ( ) : { } " (routes/auth.js:59) — only
     // spaces become '+', punctuation becomes %XX.
@@ -469,15 +652,46 @@ async fn rate_limiter_covers_oidc_routes() {
     // assert exactly that on a dedicated router.
     let (rl, _rp) = build_router(&["auth"]);
     for i in 1..=20usize {
-        let (status, hdrs, _) =
-            request(&rl, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/oidc/login", headers: &[], body: None }).await;
+        let (status, hdrs, _) = request(
+            &rl,
+            TestRequest {
+                peer: peer(),
+                method: "GET",
+                uri: "/api/auth/oidc/login",
+                headers: &[],
+                body: None,
+            },
+        )
+        .await;
         assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "hit {i} must pass");
-        assert_eq!(hdrs["ratelimit-limit"], "20", "hit {i} must report the 20/15min bucket size");
-        assert_eq!(hdrs["ratelimit-remaining"], (20 - i).to_string(), "hit {i} must decrement the remaining quota");
+        assert_eq!(
+            hdrs["ratelimit-limit"], "20",
+            "hit {i} must report the 20/15min bucket size"
+        );
+        assert_eq!(
+            hdrs["ratelimit-remaining"],
+            (20 - i).to_string(),
+            "hit {i} must decrement the remaining quota"
+        );
     }
-    let (status, hdrs, body) =
-        request(&rl, TestRequest { peer: peer(), method: "GET", uri: "/api/auth/oidc/login", headers: &[], body: None }).await;
+    let (status, hdrs, body) = request(
+        &rl,
+        TestRequest {
+            peer: peer(),
+            method: "GET",
+            uri: "/api/auth/oidc/login",
+            headers: &[],
+            body: None,
+        },
+    )
+    .await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "body {body}");
-    assert_eq!(hdrs["ratelimit-limit"], "20", "the 429 must still report the bucket size");
-    assert_eq!(body, "{\"error\":\"Too many attempts. Please try again later.\"}", "the 429 body must match the Node limiter message");
+    assert_eq!(
+        hdrs["ratelimit-limit"], "20",
+        "the 429 must still report the bucket size"
+    );
+    assert_eq!(
+        body, "{\"error\":\"Too many attempts. Please try again later.\"}",
+        "the 429 body must match the Node limiter message"
+    );
 }

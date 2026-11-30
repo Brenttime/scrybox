@@ -122,7 +122,11 @@ fn js_parse_float(v: &str) -> Option<f64> {
         pos += 1;
     }
     if t[pos..].starts_with("Infinity") {
-        return Some(if neg { f64::NEG_INFINITY } else { f64::INFINITY });
+        return Some(if neg {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
     }
     let d0 = pos;
     let mut end = pos;
@@ -175,7 +179,6 @@ fn js_parse_float(v: &str) -> Option<f64> {
     literal.parse::<f64>().ok()
 }
 
-
 /// Number(x) for the JS map(Number) step: strings trim+parse, '' → 0,
 /// booleans 1/0, null → 0, arrays of one scalar → its Number, else NaN.
 fn js_number_as_f64(v: &Value) -> Option<f64> {
@@ -203,12 +206,16 @@ fn js_number_as_f64(v: &Value) -> Option<f64> {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // Forward helpers (whole-request replay to Node, pre-write)
 // ---------------------------------------------------------------------------
 
-async fn replay_get(st: AppState, headers: &HeaderMap, path: &str, query: Option<String>) -> Response {
+async fn replay_get(
+    st: AppState,
+    headers: &HeaderMap,
+    path: &str,
+    query: Option<String>,
+) -> Response {
     let uri = match query {
         Some(q) => format!("{path}?{q}"),
         None => path.to_string(),
@@ -219,16 +226,13 @@ async fn replay_get(st: AppState, headers: &HeaderMap, path: &str, query: Option
             rb = rb.header(k, v);
         }
     }
-    let req = rb.body(Body::empty()).unwrap_or_else(|_| Request::new(Body::empty()));
+    let req = rb
+        .body(Body::empty())
+        .unwrap_or_else(|_| Request::new(Body::empty()));
     crate::proxy(State(st), req).await
 }
 
-async fn replay_post(
-    st: AppState,
-    headers: &HeaderMap,
-    path: &str,
-    body: &Value,
-) -> Response {
+async fn replay_post(st: AppState, headers: &HeaderMap, path: &str, body: &Value) -> Response {
     let mut rb = Request::builder().method(Method::POST).uri(path);
     for (k, v) in headers {
         if k != axum::http::header::CONTENT_LENGTH {
@@ -260,7 +264,6 @@ fn rejected_row(index: usize, reason: &str) -> Value {
     Value::Object(m)
 }
 
-
 // ---------------------------------------------------------------------------
 // Standalone (no Node upstream) error-text twins
 // ---------------------------------------------------------------------------
@@ -269,12 +272,33 @@ fn rejected_row(index: usize, reason: &str) -> Value {
 /// PRIMARY result-code name (extended codes are not enabled by node-sqlite3).
 pub(crate) fn node_sqlite_message(e: &rusqlite::Error) -> String {
     const NAMES: [&str; 27] = [
-        "SQLITE_OK", "SQLITE_ERROR", "SQLITE_INTERNAL", "SQLITE_PERM", "SQLITE_ABORT",
-        "SQLITE_BUSY", "SQLITE_LOCKED", "SQLITE_NOMEM", "SQLITE_READONLY", "SQLITE_INTERRUPT",
-        "SQLITE_IOERR", "SQLITE_CORRUPT", "SQLITE_NOTFOUND", "SQLITE_FULL", "SQLITE_CANTOPEN",
-        "SQLITE_PROTOCOL", "SQLITE_EMPTY", "SQLITE_SCHEMA", "SQLITE_TOOBIG", "SQLITE_CONSTRAINT",
-        "SQLITE_MISMATCH", "SQLITE_MISUSE", "SQLITE_NOLFS", "SQLITE_AUTH", "SQLITE_FORMAT",
-        "SQLITE_RANGE", "SQLITE_NOTADB",
+        "SQLITE_OK",
+        "SQLITE_ERROR",
+        "SQLITE_INTERNAL",
+        "SQLITE_PERM",
+        "SQLITE_ABORT",
+        "SQLITE_BUSY",
+        "SQLITE_LOCKED",
+        "SQLITE_NOMEM",
+        "SQLITE_READONLY",
+        "SQLITE_INTERRUPT",
+        "SQLITE_IOERR",
+        "SQLITE_CORRUPT",
+        "SQLITE_NOTFOUND",
+        "SQLITE_FULL",
+        "SQLITE_CANTOPEN",
+        "SQLITE_PROTOCOL",
+        "SQLITE_EMPTY",
+        "SQLITE_SCHEMA",
+        "SQLITE_TOOBIG",
+        "SQLITE_CONSTRAINT",
+        "SQLITE_MISMATCH",
+        "SQLITE_MISUSE",
+        "SQLITE_NOLFS",
+        "SQLITE_AUTH",
+        "SQLITE_FORMAT",
+        "SQLITE_RANGE",
+        "SQLITE_NOTADB",
     ];
     match e {
         rusqlite::Error::SqliteFailure(f, msg) => {
@@ -287,7 +311,9 @@ pub(crate) fn node_sqlite_message(e: &rusqlite::Error) -> String {
                 let msg_ptr = unsafe { rusqlite::ffi::sqlite3_errstr(f.extended_code) };
                 // SAFETY: msg_ptr is the static, NUL-terminated message
                 // documented above; it is never freed.
-                unsafe { std::ffi::CStr::from_ptr(msg_ptr) }.to_string_lossy().into_owned()
+                unsafe { std::ffi::CStr::from_ptr(msg_ptr) }
+                    .to_string_lossy()
+                    .into_owned()
             });
             format!("{name}: {text}")
         }
@@ -327,7 +353,6 @@ pub(crate) fn axios_message(err: &str) -> String {
     err.to_string()
 }
 
-
 /// Node's handler throws OUTSIDE its try (async → unhandled rejection →
 /// launch.js exits the process; the client sees a dropped connection). No
 /// Node bytes exist to copy; standalone answers the generic error-handler
@@ -351,12 +376,9 @@ fn import_failed(message: &str) -> Response {
     crate::precons::json_response(StatusCode::INTERNAL_SERVER_ERROR, &m)
 }
 
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
 
     #[test]
     fn node_sqlite_message_and_bind_twins() {
@@ -365,14 +387,28 @@ mod tests {
         assert_eq!(node_sqlite_message(&e), "SQLITE_ERROR: no such table: nope");
         c.execute_batch("CREATE TABLE t(a NOT NULL)").unwrap();
         let e = c.execute("INSERT INTO t VALUES (NULL)", []).unwrap_err();
-        assert_eq!(node_sqlite_message(&e), "SQLITE_CONSTRAINT: NOT NULL constraint failed: t.a");
-        assert_eq!(node_bind(&serde_json::json!({"a":1})), SqlValue::Text("[object Object]".into()));
-        assert_eq!(node_bind(&serde_json::json!([1, 2])), SqlValue::Text("[object Object]".into()));
+        assert_eq!(
+            node_sqlite_message(&e),
+            "SQLITE_CONSTRAINT: NOT NULL constraint failed: t.a"
+        );
+        assert_eq!(
+            node_bind(&serde_json::json!({"a":1})),
+            SqlValue::Text("[object Object]".into())
+        );
+        assert_eq!(
+            node_bind(&serde_json::json!([1, 2])),
+            SqlValue::Text("[object Object]".into())
+        );
         assert_eq!(node_bind(&serde_json::json!(true)), SqlValue::Integer(1));
-        assert_eq!(node_bind(&serde_json::json!(5_000_000_000i64)), SqlValue::Real(5e9));
-        assert_eq!(axios_message("500: http://x/cards/collection -> 500"), "Request failed with status code 500");
+        assert_eq!(
+            node_bind(&serde_json::json!(5_000_000_000i64)),
+            SqlValue::Real(5e9)
+        );
+        assert_eq!(
+            axios_message("500: http://x/cards/collection -> 500"),
+            "Request failed with status code 500"
+        );
     }
-
 
     #[test]
     fn js_number_edge_forms() {
@@ -380,7 +416,10 @@ mod tests {
         assert_eq!(js_number_as_f64(&Value::String(" 5 ".into())), Some(5.0));
         assert_eq!(js_number_as_f64(&Value::String(String::new())), Some(0.0));
         assert_eq!(js_number_as_f64(&Value::String("a".into())), None);
-        assert_eq!(js_number_as_f64(&Value::Array(vec![Value::from(7)])), Some(7.0));
+        assert_eq!(
+            js_number_as_f64(&Value::Array(vec![Value::from(7)])),
+            Some(7.0)
+        );
         assert_eq!(js_number_as_f64(&Value::Array(vec![])), Some(0.0));
         assert_eq!(js_number_as_f64(&Value::Bool(true)), Some(1.0));
         assert_eq!(js_number_as_f64(&Value::Null), Some(0.0));
@@ -389,7 +428,10 @@ mod tests {
     #[test]
     fn js_int_and_float_edge_forms() {
         assert_eq!(js_parse_int_str(&Value::String("2x".into())), Some(2));
-        assert_eq!(js_parse_int_str(&Value::String(" -12abc".into())), Some(-12));
+        assert_eq!(
+            js_parse_int_str(&Value::String(" -12abc".into())),
+            Some(-12)
+        );
         assert_eq!(js_parse_int_str(&Value::String("x".into())), None);
         assert_eq!(js_parse_float("2.5abc"), Some(2.5));
         assert_eq!(js_parse_float(""), None);

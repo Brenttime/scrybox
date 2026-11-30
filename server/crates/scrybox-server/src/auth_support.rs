@@ -63,10 +63,23 @@ pub fn uuid_v4() -> String {
     v[6] = (v[6] & 0x0f) | 0x40; // version 4
     v[8] = (v[8] & 0x3f) | 0x80; // variant 10x
     let h = hex_lower(&v);
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
-fn hmac_block(digest_block_len: usize, key: &[u8], msg: &[u8], out_len: usize, hash: fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
+fn hmac_block(
+    digest_block_len: usize,
+    key: &[u8],
+    msg: &[u8],
+    out_len: usize,
+    hash: fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
     let mut k = key.to_vec();
     if k.len() > digest_block_len {
         k = hash(&k);
@@ -141,7 +154,10 @@ pub fn timing_safe_equal(a: &[u8], b: &[u8]) -> bool {
 /// [`Pbkdf2ParamError`] mirrors Node's `pbkdf2Sync` throwing (iteration count
 /// NaN, < 1 or > `INT32_MAX`) — callers map it to their 500 arm, as Node's
 /// try/catch does. Never runs PBKDF2 with a garbage count.
-pub fn verify_password_checked(password: &str, stored_hash: &str) -> Result<bool, Pbkdf2ParamError> {
+pub fn verify_password_checked(
+    password: &str,
+    stored_hash: &str,
+) -> Result<bool, Pbkdf2ParamError> {
     if stored_hash.is_empty() {
         return Ok(false);
     }
@@ -175,7 +191,9 @@ use crate::util::js_parse_int_unicode_sat as js_parse_int;
 
 fn verify_with(password: &str, salt: &str, hash: &str, iterations: u32) -> bool {
     // Node's Buffer.from(hash,'hex') — see hex_decode.
-    let Some(stored) = hex_decode(hash) else { return false };
+    let Some(stored) = hex_decode(hash) else {
+        return false;
+    };
     let verify = pbkdf2_sha512(password.as_bytes(), salt.as_bytes(), iterations);
     if stored.len() != verify.len() {
         return false;
@@ -188,7 +206,11 @@ fn verify_with(password: &str, salt: &str, hash: &str, iterations: u32) -> bool 
 pub fn hash_password(password: &str) -> String {
     const PBKDF2_ITERATIONS: u32 = 210_000;
     let salt = random_hex(16);
-    let hash = hex_lower(&pbkdf2_sha512(password.as_bytes(), salt.as_bytes(), PBKDF2_ITERATIONS));
+    let hash = hex_lower(&pbkdf2_sha512(
+        password.as_bytes(),
+        salt.as_bytes(),
+        PBKDF2_ITERATIONS,
+    ));
     format!("{PBKDF2_ITERATIONS}:{salt}:{hash}")
 }
 

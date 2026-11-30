@@ -444,7 +444,11 @@ async fn post_never_replays_304_but_gets_the_same_etag() {
         "conditional revalidation is GET/HEAD-only"
     );
     assert_eq!(h.get(header::ETAG).unwrap().to_str().unwrap(), etag);
-    assert_ne!(body, Vec::<u8>::new(), "POST must never replay the 304 empty body");
+    assert_ne!(
+        body,
+        Vec::<u8>::new(),
+        "POST must never replay the 304 empty body"
+    );
 
     // The GET twin DOES replay 304 with the same tag.
     let (s, _, _) = get(

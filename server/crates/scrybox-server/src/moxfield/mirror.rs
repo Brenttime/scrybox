@@ -10,16 +10,16 @@ use crate::card_cache::{cache_normalized_cards, card_key_sql};
 use crate::card_norm::{normalize_card, scryfall_uuid};
 use crate::collection_writes::{alloc_lock, Tx};
 use crate::mfx_payload::{
-    js_to_string, js_truthy, mfx_format_label, scrybox_card_id, synthesize_moxfield_card, target_size_for_format,
-    BoardEntry,
+    js_to_string, js_truthy, mfx_format_label, scrybox_card_id, synthesize_moxfield_card,
+    target_size_for_format, BoardEntry,
 };
 use crate::scryfall::ScryOpts;
 use crate::AppState;
 
 use super::error::SyncError;
 use super::sql::{
-    count_param, db, delete_mirror, exec, js_or, params_of, query_one, query_rows, row_i64, row_str, row_val,
-    row_val_or_null, Row,
+    count_param, db, delete_mirror, exec, js_or, params_of, query_one, query_rows, row_i64,
+    row_str, row_val, row_val_or_null, Row,
 };
 
 // ---------------------------------------------------------------------------
@@ -30,10 +30,12 @@ use super::sql::{
 /// TEXT id as text: casting to i64 would always fail and mark every card
 /// missing. A query error counts as "not cached", exactly as before.
 fn card_cached(conn: &Connection, id: &str) -> bool {
-    conn.query_row("SELECT id FROM card_cache WHERE id = ?", [id], |r| r.get::<_, Option<String>>(0))
-        .ok()
-        .flatten()
-        .is_some()
+    conn.query_row("SELECT id FROM card_cache WHERE id = ?", [id], |r| {
+        r.get::<_, Option<String>>(0)
+    })
+    .ok()
+    .flatten()
+    .is_some()
 }
 
 /// Uncached card ids (first entry per id, entry order) with their Moxfield
@@ -53,7 +55,10 @@ fn find_uncached(st: &AppState, entries: &[BoardEntry]) -> Result<Vec<(String, V
 
 /// `bulkFetchByIdentifier` in 75-identifier batches. Rows carry only {id},
 /// so a non-uuid id falls to {name:''} exactly like Node.
-async fn fetch_from_scryfall(st: &AppState, missing: &[(String, Value)]) -> Result<Vec<Row>, SyncError> {
+async fn fetch_from_scryfall(
+    st: &AppState,
+    missing: &[(String, Value)],
+) -> Result<Vec<Row>, SyncError> {
     let mut fresh: Vec<Row> = Vec::new();
     for chunk in missing.chunks(75) {
         let identifiers: Vec<Value> = chunk
@@ -67,10 +72,18 @@ async fn fetch_from_scryfall(st: &AppState, missing: &[(String, Value)]) -> Resu
         body.insert("identifiers".into(), Value::Array(identifiers));
         let resp = st
             .scry
-            .post_retried("/cards/collection", Value::Object(body), &ScryOpts::default(), 3)
+            .post_retried(
+                "/cards/collection",
+                Value::Object(body),
+                &ScryOpts::default(),
+                3,
+            )
             .await
             .map_err(|e| SyncError::plain(e.to_string()))?;
-        let cards = resp.as_ref().and_then(|v| v.get("data")).and_then(Value::as_array);
+        let cards = resp
+            .as_ref()
+            .and_then(|v| v.get("data"))
+            .and_then(Value::as_array);
         for raw in cards.into_iter().flatten() {
             if let Some(norm) = normalize_card(raw, None).as_object().cloned() {
                 fresh.push(norm);
@@ -83,7 +96,10 @@ async fn fetch_from_scryfall(st: &AppState, missing: &[(String, Value)]) -> Resu
 /// Cards Scryfall itself has no record of, synthesized from the Moxfield
 /// card block. Same TEXT-id caveat as `card_cached`: a broken check would
 /// clobber the Scryfall row `cache_normalized_cards` just wrote.
-fn synthesize_still_missing(st: &AppState, missing: &[(String, Value)]) -> Result<Vec<Row>, SyncError> {
+fn synthesize_still_missing(
+    st: &AppState,
+    missing: &[(String, Value)],
+) -> Result<Vec<Row>, SyncError> {
     let conn = db(st)?;
     let mut synthesized: Vec<Row> = Vec::new();
     for (id, card) in missing {
@@ -94,7 +110,10 @@ fn synthesize_still_missing(st: &AppState, missing: &[(String, Value)]) -> Resul
     Ok(synthesized)
 }
 
-pub(super) async fn backfill_missing_cards(st: &AppState, entries: &[BoardEntry]) -> Result<(), SyncError> {
+pub(super) async fn backfill_missing_cards(
+    st: &AppState,
+    entries: &[BoardEntry],
+) -> Result<(), SyncError> {
     let missing = find_uncached(st, entries)?;
     if missing.is_empty() {
         return Ok(());
@@ -189,14 +208,23 @@ pub(super) fn replace_maybeboard(
     maybe_entries: &[BoardEntry],
 ) -> Result<(), SyncError> {
     let summed = sum_by_card_id(maybe_entries);
-    exec(conn, "DELETE FROM deck_maybe_cards WHERE deck_id = ?", &params_of(vec![deck_id.into()]))
-        .map_err(SyncError::plain)?;
+    exec(
+        conn,
+        "DELETE FROM deck_maybe_cards WHERE deck_id = ?",
+        &params_of(vec![deck_id.into()]),
+    )
+    .map_err(SyncError::plain)?;
     for (card_id, quantity) in summed {
         exec(
             conn,
             "INSERT INTO deck_maybe_cards (deck_id, card_id, quantity)
        SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM card_cache WHERE id = ?)",
-            &params_of(vec![deck_id.into(), card_id.clone().into(), quantity.into(), card_id.into()]),
+            &params_of(vec![
+                deck_id.into(),
+                card_id.clone().into(),
+                quantity.into(),
+                card_id.into(),
+            ]),
         )
         .map_err(SyncError::plain)?;
     }
@@ -206,12 +234,19 @@ pub(super) fn replace_maybeboard(
 /// Create the local mirror deck for a summary (or details-derived summary) if
 /// one does not already exist. Returns the local deck id. An existing row is
 /// returned UNTOUCHED — renames flow through `upsertTrackingRow`'s UPDATE.
-pub(super) fn ensure_local_deck(conn: &Connection, author: &Row, summary: &Row) -> Result<i64, SyncError> {
+pub(super) fn ensure_local_deck(
+    conn: &Connection,
+    author: &Row,
+    summary: &Row,
+) -> Result<i64, SyncError> {
     let user_id = row_i64(author, "user_id");
     let existing = query_one(
         conn,
         "SELECT id FROM decks WHERE user_id = ? AND moxfield_public_id = ?",
-        &params_of(vec![user_id.into(), js_or(summary.get("publicId"), &Value::Null).clone().into()]),
+        &params_of(vec![
+            user_id.into(),
+            js_or(summary.get("publicId"), &Value::Null).clone().into(),
+        ]),
     )
     .map_err(SyncError::plain)?;
     if let Some(existing) = existing {
@@ -246,7 +281,11 @@ pub(super) fn ensure_local_deck(conn: &Connection, author: &Row, summary: &Row) 
 }
 
 /// Upsert the `moxfield_decks` row for a remote summary and read it back.
-fn upsert_deck_row(conn: &Connection, live_author: &Row, summary: &Value) -> Result<Row, SyncError> {
+fn upsert_deck_row(
+    conn: &Connection,
+    live_author: &Row,
+    summary: &Value,
+) -> Result<Row, SyncError> {
     let public_id = summary.get("publicId").cloned().unwrap_or(Value::Null);
     let null = Value::Null;
     // 10 placeholders, 9 Node params: the 10th (bindarr_deck_id) gets
@@ -291,7 +330,12 @@ fn upsert_deck_row(conn: &Connection, live_author: &Row, summary: &Value) -> Res
 /// Create (or find) the local mirror for an enabled, unlinked tracking row
 /// and link it. The row inside the transaction is authoritative: a
 /// concurrent disable must never be undone by late deck-list work.
-fn link_mirror_if_enabled(conn: &Connection, live_author: &Row, summary: &Value, row: &mut Row) -> Result<(), SyncError> {
+fn link_mirror_if_enabled(
+    conn: &Connection,
+    live_author: &Row,
+    summary: &Value,
+    row: &mut Row,
+) -> Result<(), SyncError> {
     // JS: !row.bindarr_deck_id && row.enabled !== 0 — NULL enabled !== 0.
     if js_truthy(row.get("bindarr_deck_id")) || row.get("enabled") == Some(&Value::from(0)) {
         return Ok(());
@@ -311,7 +355,9 @@ fn link_mirror_if_enabled(conn: &Connection, live_author: &Row, summary: &Value,
     )
     .map_err(SyncError::plain)?;
     if changes != 1 {
-        return Err(SyncError::plain("Moxfield tracking row disappeared while linking its mirror"));
+        return Err(SyncError::plain(
+            "Moxfield tracking row disappeared while linking its mirror",
+        ));
     }
     row.insert("bindarr_deck_id".into(), Value::from(deck_id));
     Ok(())
@@ -321,7 +367,11 @@ fn link_mirror_if_enabled(conn: &Connection, live_author: &Row, summary: &Value,
 /// the local deck to it. Only creates the local mirror when the deck is
 /// enabled — an unchecked deck is tracked (so re-enabling is instant) but
 /// never imported. Returns None when the author vanished mid-sync.
-pub(super) async fn upsert_tracking_row(st: &AppState, author: &Row, summary: &Value) -> Result<Option<Row>, SyncError> {
+pub(super) async fn upsert_tracking_row(
+    st: &AppState,
+    author: &Row,
+    summary: &Value,
+) -> Result<Option<Row>, SyncError> {
     let author_id = row_i64(author, "id");
     let author_user_id = row_i64(author, "user_id");
     let _guard = alloc_lock().lock().await;
@@ -368,7 +418,11 @@ pub(super) async fn upsert_tracking_row(st: &AppState, author: &Row, summary: &V
 /// Retire a tracked deck: drop the local mirror and its tracking row. Cards
 /// stay in `card_cache` (they may be referenced by other decks and by price
 /// history).
-pub(super) async fn retire_deck(st: &AppState, author_id: Option<i64>, public_id: &str) -> Result<bool, SyncError> {
+pub(super) async fn retire_deck(
+    st: &AppState,
+    author_id: Option<i64>,
+    public_id: &str,
+) -> Result<bool, SyncError> {
     let _guard = alloc_lock().lock().await;
     let conn = db(st)?;
     let mut tx = Tx::begin(&conn).map_err(SyncError::tx)?;
@@ -387,7 +441,9 @@ pub(super) async fn retire_deck(st: &AppState, author_id: Option<i64>, public_id
     };
     if js_truthy(row.get("checked_out")) {
         tx.rollback();
-        return Err(SyncError::conflict("Check this deck in before removing its Moxfield mirror"));
+        return Err(SyncError::conflict(
+            "Check this deck in before removing its Moxfield mirror",
+        ));
     }
     if let Some(bind) = row_val(&row, "bindarr_deck_id") {
         delete_mirror(&conn, bind)?;

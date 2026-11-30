@@ -36,7 +36,8 @@ fn seeded_db(dir: &std::path::Path) -> PathBuf {
     // INFALLIBLE: checked-in fixture SQL + fixed INSERTs against a brand-new
     // tempdir DB; a failure here is a fixture bug, named by the expect.
     let conn = Connection::open(&path).expect("open test sqlite db");
-    conn.execute_batch(include_str!("schema_fixture.sql")).expect("apply schema_fixture.sql");
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .expect("apply schema_fixture.sql");
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'u1','x','member','tok-1',1,NULL);
@@ -64,7 +65,13 @@ async fn harness(url: &str, fd: i32) -> Harness {
         let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
         let a = fixture(l.local_addr());
         tokio::spawn(async move {
-            fixture(axum::serve(l, Router::new().fallback(any(|| async { (StatusCode::OK, "node") }))).await);
+            fixture(
+                axum::serve(
+                    l,
+                    Router::new().fallback(any(|| async { (StatusCode::OK, "node") })),
+                )
+                .await,
+            );
         });
         a
     };
@@ -74,7 +81,10 @@ async fn harness(url: &str, fd: i32) -> Harness {
             bind: "127.0.0.1:0".parse().expect("literal bind addr"),
             node_upstream: format!("http://{node}"),
             static_dir: None,
-            rust_routes: ["cardscan"].into_iter().map(String::from).collect::<BTreeSet<_>>(),
+            rust_routes: ["cardscan"]
+                .into_iter()
+                .map(String::from)
+                .collect::<BTreeSet<_>>(),
             db_path: Some(db),
             sidecar_url: None,
         })),
@@ -96,7 +106,9 @@ async fn post(r: &Router, path: &str, ct: &str, body: String) -> (StatusCode, Va
     let resp = r.clone().oneshot(req).await.expect("oneshot post route");
     let st = resp.status();
     // INFALLIBLE: reading an owned in-memory body cannot fail.
-    let b = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("read post body");
+    let b = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("read post body");
     (st, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
@@ -113,7 +125,9 @@ fn bound_unlistening_port() -> (i32, u16) {
     let addr = libc::sockaddr_in {
         sin_family: libc::AF_INET as u16,
         sin_port: 0,
-        sin_addr: libc::in_addr { s_addr: u32::from_be(0x7f00_0001) },
+        sin_addr: libc::in_addr {
+            s_addr: u32::from_be(0x7f00_0001),
+        },
         sin_zero: [0; 8],
     };
     // SAFETY: fd is a live socket from the assert above; addr is a fully
@@ -156,10 +170,25 @@ async fn refused_sidecar_is_503_unavailable() {
     // disabled → the proxy answered the fake node's 200.
     let (fd, port) = bound_unlistening_port();
     let h = harness(&format!("http://127.0.0.1:{port}"), fd).await;
-    let (st, v) = post(&h.router, "/api/cardscan", "application/json", r#"{"cards":[{"a":1}]}"#.to_string()).await;
+    let (st, v) = post(
+        &h.router,
+        "/api/cardscan",
+        "application/json",
+        r#"{"cards":[{"a":1}]}"#.to_string(),
+    )
+    .await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(v, json!({"ok":false,"unavailable":true,"error":"Scanner service is not running"}));
-    let (st, v) = post(&h.router, "/api/cardscan/detect", "image/jpeg", "J".repeat(200)).await;
+    assert_eq!(
+        v,
+        json!({"ok":false,"unavailable":true,"error":"Scanner service is not running"})
+    );
+    let (st, v) = post(
+        &h.router,
+        "/api/cardscan/detect",
+        "image/jpeg",
+        "J".repeat(200),
+    )
+    .await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(v["unavailable"], true);
 }

@@ -12,11 +12,11 @@ use crate::index::Index;
 use crate::prints;
 use axum::routing::{get, get_service, post};
 use axum::Router;
-use tower_http::compression::CompressionLayer;
-use tower_http::services::{ServeDir, ServeFile};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
+use tower_http::compression::CompressionLayer;
+use tower_http::services::{ServeDir, ServeFile};
 
 /// Where the boot looks for its inputs.
 #[derive(Clone, Debug, Default)]
@@ -58,7 +58,10 @@ impl BootOpts {
 fn log_line(args: std::fmt::Arguments<'_>) {
     use std::io::Write;
     // Best-effort: a failed stderr write during boot must not abort startup.
-    std::io::stderr().lock().write_all(format!("{args}\n").as_bytes()).ok();
+    std::io::stderr()
+        .lock()
+        .write_all(format!("{args}\n").as_bytes())
+        .ok();
 }
 
 const DEFAULT_CANDIDATES: [&str; 3] = [
@@ -71,7 +74,10 @@ fn env_file(o: &BootOpts, key: &str) -> Option<PathBuf> {
     if !o.file_envs {
         return None;
     }
-    std::env::var(key).ok().map(PathBuf::from).filter(|p| p.exists())
+    std::env::var(key)
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
 }
 
 /// The default-cards bulk file, or None when nothing is on disk yet.
@@ -111,7 +117,9 @@ pub fn resolve_tags_path(o: &BootOpts, cards_path: &Path) -> PathBuf {
     if o.dev_fallbacks {
         cands.push(PathBuf::from("../oracle-tags.jsonl.gz"));
         cands.push(PathBuf::from("./oracle-tags.jsonl.gz"));
-        cands.push(PathBuf::from("/home/brenttime/projects/local-scryfall/oracle-tags.jsonl.gz"));
+        cands.push(PathBuf::from(
+            "/home/brenttime/projects/local-scryfall/oracle-tags.jsonl.gz",
+        ));
     }
     for c in cands {
         if c.exists() {
@@ -137,7 +145,9 @@ pub fn resolve_lang_map_path(o: &BootOpts, cards_path: &Path) -> PathBuf {
     }
     if o.dev_fallbacks {
         cands.push(PathBuf::from("data/lang_map_full.json.gz"));
-        cands.push(PathBuf::from("/home/brenttime/projects/local-scryfall/lang_map_full.json.gz"));
+        cands.push(PathBuf::from(
+            "/home/brenttime/projects/local-scryfall/lang_map_full.json.gz",
+        ));
     }
     for c in cands {
         if c.exists() {
@@ -165,7 +175,9 @@ pub fn resolve_blocks_path(o: &BootOpts) -> (PathBuf, PathBuf) {
     if o.dev_fallbacks {
         dirs.push(PathBuf::from("data"));
         dirs.push(PathBuf::from("../data"));
-        dirs.push(PathBuf::from("/home/brenttime/projects/local-scryfall/scryfall-api/data"));
+        dirs.push(PathBuf::from(
+            "/home/brenttime/projects/local-scryfall/scryfall-api/data",
+        ));
     }
     for d in dirs {
         let b = d.join("blocks.json");
@@ -174,22 +186,30 @@ pub fn resolve_blocks_path(o: &BootOpts) -> (PathBuf, PathBuf) {
             return (b, m);
         }
     }
-    (PathBuf::from("data/blocks.json"), PathBuf::from("data/sets-meta.json"))
+    (
+        PathBuf::from("data/blocks.json"),
+        PathBuf::from("data/sets-meta.json"),
+    )
 }
 
 fn resolve_side_src(o: &BootOpts) -> Option<PathBuf> {
     // Explicit disable sentinel (SCRYFALL_ALL_CARDS_FILE=none|off|0) so
     // "absent bulk = exact pre-w6a behaviour" can be exercised without
     // deleting the dev fallback file.
-    let env = if o.file_envs { std::env::var("SCRYFALL_ALL_CARDS_FILE").ok() } else { None };
+    let env = if o.file_envs {
+        std::env::var("SCRYFALL_ALL_CARDS_FILE").ok()
+    } else {
+        None
+    };
     if matches!(env.as_deref(), Some("none" | "off" | "0" | "")) {
         return None;
     }
     [
         env.map(PathBuf::from),
         o.data_dir.as_ref().map(|d| d.join("all-cards.jsonl.gz")),
-        o.dev_fallbacks
-            .then(|| PathBuf::from("/home/brenttime/projects/local-scryfall-allprints/all-cards.jsonl.gz")),
+        o.dev_fallbacks.then(|| {
+            PathBuf::from("/home/brenttime/projects/local-scryfall-allprints/all-cards.jsonl.gz")
+        }),
     ]
     .into_iter()
     .flatten()
@@ -208,7 +228,10 @@ pub fn load_index(o: &BootOpts) -> Option<Index> {
     let mut ix = match Index::try_load(&path) {
         Ok(ix) => ix,
         Err(e) => {
-            log_line(format_args!("cannot load cards jsonl.gz at {}: {e}", path.display()));
+            log_line(format_args!(
+                "cannot load cards jsonl.gz at {}: {e}",
+                path.display()
+            ));
             return None;
         }
     };
@@ -240,11 +263,24 @@ pub fn load_index(o: &BootOpts) -> Option<Index> {
     } else {
         "NOT LOADED — otag: will warn + 0 results".to_string()
     };
-    let meta_status = if meta_ok { "loaded" } else { "MISSING — block/icon fields disabled" };
-    let langs_status =
-        if langs_ok { "loaded" } else { "NOT LOADED — lang:/in: fall back to the English-slimmed dump" };
-    let tags_report = SideTableReport { status: tags_status.as_str(), path: &tags_path };
-    let meta_report = SideTableReport { status: meta_status, path: &meta_path };
+    let meta_status = if meta_ok {
+        "loaded"
+    } else {
+        "MISSING — block/icon fields disabled"
+    };
+    let langs_status = if langs_ok {
+        "loaded"
+    } else {
+        "NOT LOADED — lang:/in: fall back to the English-slimmed dump"
+    };
+    let tags_report = SideTableReport {
+        status: tags_status.as_str(),
+        path: &tags_path,
+    };
+    let meta_report = SideTableReport {
+        status: meta_status,
+        path: &meta_path,
+    };
     log_boot_readiness(&ix, t.elapsed().as_millis(), &tags_report, &meta_report);
     log_lang_side_table(&ix, langs_status);
     ix.strings.shrink_to_fit();
@@ -262,14 +298,20 @@ struct SideTableReport<'a> {
 /// Cache-file stem for the side index: the bulk file's name, or the default
 /// bulk name when the path has none.
 fn side_index_stem(src: &Path) -> String {
-    src.file_name()
-        .map_or_else(|| "all-cards.jsonl".into(), |s| s.to_string_lossy().into_owned())
+    src.file_name().map_or_else(
+        || "all-cards.jsonl".into(),
+        |s| s.to_string_lossy().into_owned(),
+    )
 }
 
 fn log_side_index(ix: &Index, side_ms: u128) {
     log_line(format_args!(
         "all_cards side index: {} ({} printings, {} ms)",
-        if ix.side.loaded { "loaded" } else { "ABSENT — price/cn/artist predicates default-cards-only" },
+        if ix.side.loaded {
+            "loaded"
+        } else {
+            "ABSENT — price/cn/artist predicates default-cards-only"
+        },
         ix.side.prints.len(),
         side_ms,
     ));
@@ -325,7 +367,10 @@ pub fn release_free_heap() {
 }
 
 pub fn state(ix: Index) -> SharedState {
-    Arc::new(AppState { ix, started: Instant::now() })
+    Arc::new(AppState {
+        ix,
+        started: Instant::now(),
+    })
 }
 
 /// The sidecar's full route table + static portal, byte-for-byte the router
@@ -352,7 +397,10 @@ pub fn router(state: SharedState, static_dir: &str) -> Router {
         // the Scryfall /sets envelope, browsers get the 301 to the SPA page;
         // /sets/{code} → detail SPA
         .route("/sets", get(api::sets_list_scryfall))
-        .route("/sets/{code}", get_service(ServeFile::new(format!("{static_dir}/set.html"))))
+        .route(
+            "/sets/{code}",
+            get_service(ServeFile::new(format!("{static_dir}/set.html"))),
+        )
         .fallback_service(ServeDir::new(static_dir))
         .layer(CompressionLayer::new().gzip(true).br(true))
         .with_state(state)

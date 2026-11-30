@@ -83,7 +83,9 @@ pub fn child_allowed(s: &Value, ex: Exclusions, exclude_child_codes: &[String]) 
     if ex.promos && set_type == "promo" {
         return false;
     }
-    !exclude_child_codes.iter().any(|c| Some(c.as_str()) == s.get("code").and_then(Value::as_str))
+    !exclude_child_codes
+        .iter()
+        .any(|c| Some(c.as_str()) == s.get("code").and_then(Value::as_str))
 }
 
 /// The knobs `mtgSetFamilyQuery`/`fetchMtgSet` share: the user's scan
@@ -100,12 +102,19 @@ pub struct SetFamilyOpts<'a> {
 ///
 /// `sets` is the already-memoised Scryfall /sets list; `opts.exclusions` the
 /// scan exclusions (Node re-queries `app_settings` per call; same answer).
-pub fn mtg_set_family_query(set: &str, lang: &str, sets: &[Value], opts: &SetFamilyOpts<'_>) -> String {
+pub fn mtg_set_family_query(
+    set: &str,
+    lang: &str,
+    sets: &[Value],
+    opts: &SetFamilyOpts<'_>,
+) -> String {
     let code = norm_set(set);
     let mut codes: Vec<String> = vec![code.clone()];
     for s in sets {
         let parent = s.get("parent_set_code").and_then(Value::as_str);
-        let Some(parent) = parent.filter(|p| !p.is_empty()) else { continue };
+        let Some(parent) = parent.filter(|p| !p.is_empty()) else {
+            continue;
+        };
         if norm_set(parent) != code {
             continue;
         }
@@ -132,7 +141,11 @@ pub fn mtg_set_family_query(set: &str, lang: &str, sets: &[Value], opts: &SetFam
         .scryfall
         .clone()
         .unwrap_or_else(|| "en".into());
-    let lang_term = if scry_lang == "en" { String::new() } else { format!(" lang:{scry_lang}") };
+    let lang_term = if scry_lang == "en" {
+        String::new()
+    } else {
+        format!(" lang:{scry_lang}")
+    };
     format!("({sets_clause}) include:extras unique:prints -is:digital{lang_term}")
 }
 
@@ -140,7 +153,11 @@ pub fn mtg_set_family_query(set: &str, lang: &str, sets: &[Value], opts: &SetFam
 /// swap (the Scry client applies its own base rewrite; passing this path form
 /// through `scry.get` mirrors `scryGet(scryUrl(abs))`).
 fn mtg_search_path(query: &str, lang: &str, extra: &str, langs: &[LangEntry]) -> String {
-    let multilingual = if crate::catalog_read::resolve_lang(langs, lang).scryfall.as_deref() == Some("en") {
+    let multilingual = if crate::catalog_read::resolve_lang(langs, lang)
+        .scryfall
+        .as_deref()
+        == Some("en")
+    {
         String::new()
     } else {
         "&include_multilingual=true".to_string()
@@ -159,7 +176,9 @@ fn encode_uri_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
         let c = *b as char;
-        if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')') {
+        if c.is_ascii_alphanumeric()
+            || matches!(c, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')')
+        {
             out.push(c);
         } else {
             out.push('%');
@@ -180,13 +199,22 @@ pub async fn list_all_sets(scry: &Scry, memo: &ScryfallSetsMemo) -> Vec<String> 
                 && !truthy(s.get("parent_set_code"))
                 && card_count(s.get("card_count")) > 0
         })
-        .map(|s| s.get("code").and_then(Value::as_str).unwrap_or_default().to_string())
+        .map(|s| {
+            s.get("code")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        })
         .collect()
 }
 
 /// cardSets.js `mtgCardImages(c)` — scannable faces of one raw card.
 fn mtg_card_images(c: &Value) -> Vec<String> {
-    if let Some(u) = c.get("image_uris").and_then(|i| i.get("normal")).and_then(Value::as_str) {
+    if let Some(u) = c
+        .get("image_uris")
+        .and_then(|i| i.get("normal"))
+        .and_then(Value::as_str)
+    {
         return vec![u.to_string()];
     }
     c.get("card_faces")
@@ -195,7 +223,10 @@ fn mtg_card_images(c: &Value) -> Vec<String> {
             faces
                 .iter()
                 .filter_map(|f| {
-                    f.get("image_uris").and_then(|i| i.get("normal")).and_then(Value::as_str).map(String::from)
+                    f.get("image_uris")
+                        .and_then(|i| i.get("normal"))
+                        .and_then(Value::as_str)
+                        .map(String::from)
                 })
                 .collect()
         })
@@ -240,7 +271,11 @@ pub async fn fetch_mtg_set_with_ex(
                             .get("printed_name")
                             .and_then(Value::as_str)
                             .filter(|s| !s.is_empty())
-                            .or_else(|| c.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()))
+                            .or_else(|| {
+                                c.get("name")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                            })
                             .unwrap_or("")
                             .to_string(),
                         set: c
@@ -249,7 +284,11 @@ pub async fn fetch_mtg_set_with_ex(
                             .filter(|s| !s.is_empty())
                             .unwrap_or(set)
                             .to_string(),
-                        number: c.get("collector_number").and_then(Value::as_str).unwrap_or("").to_string(),
+                        number: c
+                            .get("collector_number")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
                         img,
                         raw: c.clone(),
                     });
@@ -257,7 +296,11 @@ pub async fn fetch_mtg_set_with_ex(
             }
         }
         let has_more = r.get("has_more").and_then(Value::as_bool).unwrap_or(false);
-        let next = r.get("next_page").and_then(Value::as_str).unwrap_or("").to_string();
+        let next = r
+            .get("next_page")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         if !has_more || next.is_empty() {
             break;
         }
@@ -286,9 +329,18 @@ pub async fn fetch_set_cards(
     memo: &ScryfallSetsMemo,
     req: SetFetchRequest<'_>,
 ) -> Result<(Vec<FetchedCard>, String), CacheErr> {
-    let SetFetchRequest { set, lang_display, langs, exclusions } = req;
+    let SetFetchRequest {
+        set,
+        lang_display,
+        langs,
+        exclusions,
+    } = req;
     let code = to_code(langs, lang_display);
-    let opts = SetFamilyOpts { exclusions, exclude_child_codes: &[], langs };
+    let opts = SetFamilyOpts {
+        exclusions,
+        exclude_child_codes: &[],
+        langs,
+    };
     let cards = fetch_mtg_set_with_ex(scry, memo, set, &code, &opts)
         .await
         .map_err(CacheErr::Failed)?;
@@ -310,7 +362,12 @@ fn cache_fetched_cards(conn: &rusqlite::Connection, cards: &[FetchedCard], code:
     let mut seen: Vec<String> = Vec::new();
     let mut rows: Vec<Map<String, Value>> = Vec::new();
     for c in cards {
-        let Some(id) = c.raw.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        let Some(id) = c
+            .raw
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         if seen.iter().any(|s| s == id) {

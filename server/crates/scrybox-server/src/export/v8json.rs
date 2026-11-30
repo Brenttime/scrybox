@@ -11,7 +11,10 @@ pub(super) fn v8_json_parse_error(src: &str) -> Option<String> {
         p.value()?;
         p.ws();
         if p.i < u.len() {
-            return Err(JErr::At("Unexpected non-whitespace character after JSON", p.i));
+            return Err(JErr::At(
+                "Unexpected non-whitespace character after JSON",
+                p.i,
+            ));
         }
         Ok(())
     })();
@@ -27,9 +30,13 @@ pub(super) fn v8_json_parse_error(src: &str) -> Option<String> {
                 }
                 k += 1;
             }
-            Some(format!("{msg} at position {pos} (line {line} column {})", pos - col_start + 1))
+            Some(format!(
+                "{msg} at position {pos} (line {line} column {})",
+                pos - col_start + 1
+            ))
         }
-        Err(JErr::Token(pos)) if matches!(u.get(pos), Some(c) if *c == 0x2d || (0x30..=0x39).contains(c) || *c == 0x22) => {
+        Err(JErr::Token(pos)) if matches!(u.get(pos), Some(c) if *c == 0x2d || (0x30..=0x39).contains(c) || *c == 0x22) =>
+        {
             // V8 classifies the offending char's token: NUMBER / STRING.
             let what = if u[pos] == 0x22 { "string" } else { "number" };
             let (mut line, mut col_start) = (1usize, 0usize);
@@ -39,7 +46,10 @@ pub(super) fn v8_json_parse_error(src: &str) -> Option<String> {
                     col_start = k + 1;
                 }
             }
-            Some(format!("Unexpected {what} in JSON at position {pos} (line {line} column {})", pos - col_start + 1))
+            Some(format!(
+                "Unexpected {what} in JSON at position {pos} (line {line} column {})",
+                pos - col_start + 1
+            ))
         }
         Err(JErr::Token(pos)) => {
             let s = |a: usize, b: usize| String::from_utf16_lossy(&u[a..b.min(u.len())]);
@@ -91,7 +101,9 @@ impl JsonP<'_> {
     }
     fn value(&mut self) -> Result<(), JErr> {
         self.ws();
-        let Some(c) = self.peek() else { return Err(JErr::Eos) };
+        let Some(c) = self.peek() else {
+            return Err(JErr::Eos);
+        };
         match c {
             0x22 => self.string(),
             0x7b => self.object(),
@@ -113,7 +125,11 @@ impl JsonP<'_> {
         loop {
             if self.peek() != Some(0x22) {
                 return Err(JErr::At(
-                    if first { "Expected property name or '}' in JSON" } else { "Expected double-quoted property name in JSON" },
+                    if first {
+                        "Expected property name or '}' in JSON"
+                    } else {
+                        "Expected double-quoted property name in JSON"
+                    },
                     self.i,
                 ));
             }
@@ -135,7 +151,12 @@ impl JsonP<'_> {
                     self.i += 1;
                     return Ok(());
                 }
-                _ => return Err(JErr::At("Expected ',' or '}' after property value in JSON", self.i)),
+                _ => {
+                    return Err(JErr::At(
+                        "Expected ',' or '}' after property value in JSON",
+                        self.i,
+                    ))
+                }
             }
         }
     }
@@ -156,7 +177,12 @@ impl JsonP<'_> {
                     self.i += 1;
                     return Ok(());
                 }
-                _ => return Err(JErr::At("Expected ',' or ']' after array element in JSON", self.i)),
+                _ => {
+                    return Err(JErr::At(
+                        "Expected ',' or ']' after array element in JSON",
+                        self.i,
+                    ))
+                }
             }
         }
     }
@@ -188,7 +214,10 @@ impl JsonP<'_> {
                 self.i += 1;
             }
             if self.digits() == 0 {
-                return Err(JErr::At("Exponent part is missing a number in JSON", self.i));
+                return Err(JErr::At(
+                    "Exponent part is missing a number in JSON",
+                    self.i,
+                ));
             }
         }
         Ok(())
@@ -221,7 +250,12 @@ impl JsonP<'_> {
                     return Ok(());
                 }
                 0x5c => self.escape()?,
-                c if c < 0x20 => return Err(JErr::At("Bad control character in string literal in JSON", self.i)),
+                c if c < 0x20 => {
+                    return Err(JErr::At(
+                        "Bad control character in string literal in JSON",
+                        self.i,
+                    ))
+                }
                 _ => self.i += 1,
             }
         }
@@ -229,14 +263,18 @@ impl JsonP<'_> {
     /// `\x` after a opened string: known escapes or a 4-hex-digit \\u.
     fn escape(&mut self) -> Result<(), JErr> {
         self.i += 1;
-        let Some(e) = self.peek() else { return Err(JErr::Eos) };
+        let Some(e) = self.peek() else {
+            return Err(JErr::Eos);
+        };
         match e {
             0x22 | 0x5c | 0x2f | 0x62 | 0x66 | 0x6e | 0x72 | 0x74 => self.i += 1,
             0x75 => {
                 self.i += 1;
                 for _ in 0..4 {
                     match self.peek() {
-                        Some(h) if u8::try_from(h).is_ok_and(|b| b.is_ascii_hexdigit()) => self.i += 1,
+                        Some(h) if u8::try_from(h).is_ok_and(|b| b.is_ascii_hexdigit()) => {
+                            self.i += 1
+                        }
                         _ => return Err(JErr::At("Bad Unicode escape in JSON", self.i)),
                     }
                 }
@@ -255,8 +293,10 @@ mod tests {
     /// (`tests/fixtures/v8_json_parse_errors.json`: curated + 400 fuzz rows).
     #[test]
     fn v8_json_parse_error_matches_node22() {
-        let rows: Vec<(String, Option<String>)> =
-            serde_json::from_str(include_str!("../../tests/fixtures/v8_json_parse_errors.json")).unwrap();
+        let rows: Vec<(String, Option<String>)> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/v8_json_parse_errors.json"
+        ))
+        .unwrap();
         let mut bad = Vec::new();
         for (src, want) in &rows {
             let got = v8_json_parse_error(src);
@@ -264,6 +304,12 @@ mod tests {
                 bad.push(format!("{src:?}\n   node: {want:?}\n   rust: {got:?}"));
             }
         }
-        assert!(bad.is_empty(), "{} of {} mismatch:\n{}", bad.len(), rows.len(), bad.join("\n"));
+        assert!(
+            bad.is_empty(),
+            "{} of {} mismatch:\n{}",
+            bad.len(),
+            rows.len(),
+            bad.join("\n")
+        );
     }
 }

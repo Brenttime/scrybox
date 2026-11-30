@@ -12,7 +12,10 @@
 //! pollute the delta.
 // One-line form: the custom linter reads the attribute head line only, so
 // `reason = ".."` must live on the same line as `#![expect(`.
-#![expect(clippy::unwrap_used, reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy)")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy)"
+)]
 
 #[path = "mock_scryfall.rs"]
 mod mock_scryfall;
@@ -40,7 +43,8 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> Connection {
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(include_str!("scry_schema.sql")).unwrap();
     conn
 }
@@ -247,7 +251,11 @@ async fn sweep_peak_rss_stays_in_budget() {
     // Final-state checks: the compact representation must write exactly what
     // the old Value-tree accumulation wrote.
     let priced: i64 = conn
-        .query_row("SELECT COUNT(*) FROM card_cache WHERE price_trend IS NOT NULL", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM card_cache WHERE price_trend IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(priced as usize, N, "card_cache fully priced");
     let ph: i64 = conn
@@ -255,13 +263,24 @@ async fn sweep_peak_rss_stays_in_budget() {
         .unwrap();
     assert_eq!(ph as usize, N, "price_history movement rows");
     let img: Option<String> = conn
-        .query_row("SELECT image_url FROM card_cache WHERE id = 'mtg-card-1'", [], |r| r.get(0))
+        .query_row(
+            "SELECT image_url FROM card_cache WHERE id = 'mtg-card-1'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(img.as_deref(), Some("https://cards.example/1.png"));
     let faces: Option<String> = conn
-        .query_row("SELECT oracle_faces FROM card_cache WHERE id = 'mtg-card-5'", [], |r| r.get(0))
+        .query_row(
+            "SELECT oracle_faces FROM card_cache WHERE id = 'mtg-card-5'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert!(faces.unwrap().contains("The Spark of 5"), "oracle_faces persisted");
+    assert!(
+        faces.unwrap().contains("The Spark of 5"),
+        "oracle_faces persisted"
+    );
 
     // Budget: streaming must keep the sweep's whole working set (parsed
     // responses + pre-bound rows for every card) under 200 MB. The legacy

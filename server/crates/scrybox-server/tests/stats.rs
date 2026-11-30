@@ -13,7 +13,10 @@
 //! re-validates these bodies against the live Node handler every iteration.
 // One-line form: the custom linter reads the attribute head line only, so
 // `reason = ".."` must live on the same line as `#![expect(`.
-#![expect(clippy::unwrap_used, reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS: tests may unwrap)")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS: tests may unwrap)"
+)]
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -48,7 +51,8 @@ fn seeded_stats_db(dir: &std::path::Path, name: &str) -> PathBuf {
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(include_str!("stats_seed.sql")).unwrap();
     conn.execute_batch(
         "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
@@ -65,7 +69,10 @@ async fn spawn_fake_node() -> SocketAddr {
         let (parts, body) = req.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
         (
             StatusCode::OK,
             out,
@@ -77,11 +84,14 @@ async fn spawn_fake_node() -> SocketAddr {
         )
             .into_response()
     });
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
+    let health =
+        axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, r).await.unwrap(); });
+    tokio::spawn(async move {
+        axum::serve(l, r).await.unwrap();
+    });
     addr
 }
 
@@ -90,15 +100,27 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: SocketAddr::from(([127, 0, 0, 1], 0)),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
     app(AppState::new(cfg))
 }
 
-async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut req = Request::builder().method(method).uri(path).body(Body::empty()).unwrap();
+async fn request(
+    r: &Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
     for (k, v) in headers {
         req.headers_mut().insert(
             HeaderName::from_bytes(k.as_bytes()).unwrap(),
@@ -107,7 +129,14 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)])
     }
     let res = r.clone().oneshot(req).await.unwrap();
     let (parts, body) = res.into_parts();
-    (parts.status, parts.headers, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
+    (
+        parts.status,
+        parts.headers,
+        axum::body::to_bytes(body, usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
 }
 
 fn auth() -> Vec<(&'static str, &'static str)> {
@@ -115,7 +144,10 @@ fn auth() -> Vec<(&'static str, &'static str)> {
 }
 
 fn auth_json() -> Vec<(&'static str, &'static str)> {
-    vec![("authorization", "Bearer tok-stats-rich"), ("content-type", "application/json")]
+    vec![
+        ("authorization", "Bearer tok-stats-rich"),
+        ("content-type", "application/json"),
+    ]
 }
 
 /// Request with a body (owner ruling iter 21: revision-bump semantics must be
@@ -141,7 +173,14 @@ async fn request_body(
     }
     let res = r.clone().oneshot(req).await.unwrap();
     let (parts, body) = res.into_parts();
-    (parts.status, parts.headers, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
+    (
+        parts.status,
+        parts.headers,
+        axum::body::to_bytes(body, usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
 }
 
 async fn get_json(r: &Router, path: &str) -> (StatusCode, HeaderMap, Value) {
@@ -175,7 +214,11 @@ async fn get_stats_until(r: &Router, want_cache: &str, within_ms: u64) -> (Heade
 async fn full_body_matches_node_oracle_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_stats_db(dir.path(), "parity.db"), &["stats"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_stats_db(dir.path(), "parity.db"),
+        &["stats"],
+        &format!("http://{upstream}"),
+    );
 
     let (s, h, body) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(s, StatusCode::OK);
@@ -187,7 +230,10 @@ async fn full_body_matches_node_oracle_bytes() {
     assert!(h.get("x-source").is_none(), "/stats sets no X-Source");
     assert_eq!(h.get("x-stats-cache").unwrap().to_str().unwrap(), "miss");
     // The Express default ETag over the exact Node-produced bytes.
-    assert_eq!(h.get(header::ETAG).unwrap().to_str().unwrap(), body_etag(EXPECTED_USER1.trim_end().as_bytes()));
+    assert_eq!(
+        h.get(header::ETAG).unwrap().to_str().unwrap(),
+        body_etag(EXPECTED_USER1.trim_end().as_bytes())
+    );
     assert_eq!(
         String::from_utf8(body).unwrap(),
         EXPECTED_USER1.trim_end(),
@@ -199,7 +245,11 @@ async fn full_body_matches_node_oracle_bytes() {
 async fn nested_key_orders_match_node() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_stats_db(dir.path(), "keys.db"), &["stats"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_stats_db(dir.path(), "keys.db"),
+        &["stats"],
+        &format!("http://{upstream}"),
+    );
     let (s, _, value) = get_json(&r, "/api/stats").await;
     assert_eq!(s, StatusCode::OK);
 
@@ -207,29 +257,82 @@ async fn nested_key_orders_match_node() {
     assert_eq!(
         top,
         vec![
-            "summary", "types", "colorValues", "rarities", "sets", "topValuable", "recentAdditions", "setProgress", "decks"
+            "summary",
+            "types",
+            "colorValues",
+            "rarities",
+            "sets",
+            "topValuable",
+            "recentAdditions",
+            "setProgress",
+            "decks"
         ]
     );
     let summary: Vec<&String> = value["summary"].as_object().unwrap().keys().collect();
     assert_eq!(
         summary,
         vec![
-            "totalCards", "uniqueCards", "totalValue", "estimatedCards", "totalSpent", "roi", "avgCardValue",
-            "duplicateCopies", "mintRate", "vintageRatio", "change7d", "change30d", "change1y", "change5y"
+            "totalCards",
+            "uniqueCards",
+            "totalValue",
+            "estimatedCards",
+            "totalSpent",
+            "roi",
+            "avgCardValue",
+            "duplicateCopies",
+            "mintRate",
+            "vintageRatio",
+            "change7d",
+            "change30d",
+            "change1y",
+            "change5y"
         ]
     );
-    let roi: Vec<&String> = value["summary"]["roi"].as_object().unwrap().keys().collect();
+    let roi: Vec<&String> = value["summary"]["roi"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
     assert_eq!(roi, vec!["abs", "pct"]);
-    let c7: Vec<&String> = value["summary"]["change7d"].as_object().unwrap().keys().collect();
+    let c7: Vec<&String> = value["summary"]["change7d"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
     assert_eq!(c7, vec!["available", "abs", "pct"]);
 
     // applyProxyRarity + price_trend overwrite semantics: existing columns
     // keep their SELECT position, base_rarity appends last.
-    let row: Vec<&String> = value["topValuable"][0].as_object().unwrap().keys().collect();
+    let row: Vec<&String> = value["topValuable"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
     let mut expect_row: Vec<&str> = vec![
-        "entry_id", "quantity", "condition", "printing", "language", "purchase_price", "is_trade", "is_proxy",
-        "card_id", "name", "printed_name", "rarity", "set_name", "set_id", "number", "image_url", "supertype",
-        "subtypes", "types", "cmc", "color_identity", "price_trend", "price_normal", "price_holofoil",
+        "entry_id",
+        "quantity",
+        "condition",
+        "printing",
+        "language",
+        "purchase_price",
+        "is_trade",
+        "is_proxy",
+        "card_id",
+        "name",
+        "printed_name",
+        "rarity",
+        "set_name",
+        "set_id",
+        "number",
+        "image_url",
+        "supertype",
+        "subtypes",
+        "types",
+        "cmc",
+        "color_identity",
+        "price_trend",
+        "price_normal",
+        "price_holofoil",
         "price_estimated",
     ];
     expect_row.push("base_rarity");
@@ -255,15 +358,28 @@ async fn nested_key_orders_match_node() {
 async fn empty_collection_shape_matches_node() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_stats_db(dir.path(), "empty.db"), &["stats"], &format!("http://{upstream}"));
-    let (s, h, body) = request(&r, "GET", "/api/stats", &[("authorization", "Bearer tok-stats-empty")]).await;
+    let r = router_for(
+        seeded_stats_db(dir.path(), "empty.db"),
+        &["stats"],
+        &format!("http://{upstream}"),
+    );
+    let (s, h, body) = request(
+        &r,
+        "GET",
+        "/api/stats",
+        &[("authorization", "Bearer tok-stats-empty")],
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(String::from_utf8(body).unwrap(), EXPECTED_USER2.trim_end());
     assert!(h.get(header::ETAG).is_some());
     // Sanity-pin the zero/empty contract explicitly too (roi null pct etc.).
     let v: Value = serde_json::from_str(EXPECTED_USER2.trim_end()).unwrap();
     assert_eq!(v["summary"]["roi"], json!({"abs": 0, "pct": null}));
-    assert_eq!(v["summary"]["change7d"], json!({"available": false, "abs": null, "pct": null}));
+    assert_eq!(
+        v["summary"]["change7d"],
+        json!({"available": false, "abs": null, "pct": null})
+    );
     assert_eq!(v["decks"], json!({"count": 0, "built": 0, "needCards": 0}));
     assert_eq!(v["types"], json!([]));
     assert_eq!(v["sets"], json!([]));
@@ -273,35 +389,60 @@ async fn empty_collection_shape_matches_node() {
 async fn decks_and_set_progress_math() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_stats_db(dir.path(), "decks.db"), &["stats"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_stats_db(dir.path(), "decks.db"),
+        &["stats"],
+        &format!("http://{upstream}"),
+    );
     let (_, _, value) = get_json(&r, "/api/stats").await;
     // built: checked_out 1; needCards: only the deck missing non-basic copies
     // (basic-lands-only deck exempt, NULL checked_out counts as not built,
     // user 3's deck is scoped out).
-    assert_eq!(value["decks"], json!({"count": 3, "built": 1, "needCards": 1}));
+    assert_eq!(
+        value["decks"],
+        json!({"count": 3, "built": 1, "needCards": 1})
+    );
     let sp = value["setProgress"].as_array().unwrap();
     assert_eq!(sp.len(), 3, "sets with size, top-4");
     assert_eq!(sp[0]["setId"], json!("lea"));
     assert_eq!(sp[0]["percent"], json!(1), "round(3/364*100) = 1");
-    assert_eq!(sp[1]["setId"], json!("2ed"), "percent tie broken by setId ASC");
+    assert_eq!(
+        sp[1]["setId"],
+        json!("2ed"),
+        "percent tie broken by setId ASC"
+    );
     assert_eq!(sp[2]["setId"], json!("m11"));
     // xyz has printed_total 0/total 0 → size NULL → excluded from setProgress
     // but present in the value-sorted sets list.
-    let sets: Vec<&str> = value["sets"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap()).collect();
+    let sets: Vec<&str> = value["sets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
     assert_eq!(sets, vec!["lea", "2ed", "m11", "xyz"]);
     // Change windows flipped by the far-future price point (7.5 → 9.0).
-    assert_eq!(value["summary"]["change7d"], json!({"available": true, "abs": 1.5, "pct": 20}));
-    assert_eq!(value["summary"]["change30d"], json!({"available": true, "abs": 1.5, "pct": 20}));
+    assert_eq!(
+        value["summary"]["change7d"],
+        json!({"available": true, "abs": 1.5, "pct": 20})
+    );
+    assert_eq!(
+        value["summary"]["change30d"],
+        json!({"available": true, "abs": 1.5, "pct": 20})
+    );
     // toFixed(1) half-away-from-zero cases land exactly (58.823529... → 58.8).
     assert_eq!(value["summary"]["mintRate"], json!(58.8));
     assert_eq!(value["summary"]["vintageRatio"], json!(58.8));
     // Integral f64 must serialize without '.0' (Node JSON.stringify does not).
-    let raw = String::from_utf8(
-        request(&r, "GET", "/api/stats", &auth()).await.2,
-    )
-    .unwrap();
-    assert!(raw.contains("\"count\":9"), "integer-valued floats render as integers: {raw}");
-    assert!(!raw.contains("\"value\":32.180000000000"), "shortest round-trip floats");
+    let raw = String::from_utf8(request(&r, "GET", "/api/stats", &auth()).await.2).unwrap();
+    assert!(
+        raw.contains("\"count\":9"),
+        "integer-valued floats render as integers: {raw}"
+    );
+    assert!(
+        !raw.contains("\"value\":32.180000000000"),
+        "shortest round-trip floats"
+    );
 }
 
 // --- cache behaviour (statsCache.js mirror) --------------------------------
@@ -310,7 +451,11 @@ async fn decks_and_set_progress_math() {
 async fn cache_miss_hit_and_304_replay() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_stats_db(dir.path(), "cache.db"), &["stats"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_stats_db(dir.path(), "cache.db"),
+        &["stats"],
+        &format!("http://{upstream}"),
+    );
 
     let (s1, h1, b1) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(s1, StatusCode::OK);
@@ -322,19 +467,46 @@ async fn cache_miss_hit_and_304_replay() {
     assert_eq!(h1[header::ETAG], h2[header::ETAG]);
 
     let etag = h2[header::ETAG].to_str().unwrap().to_string();
-    let (s3, h3, b3) = request(&r, "GET", "/api/stats", &[("authorization", "Bearer tok-stats-rich"), ("if-none-match", etag.as_str())]).await;
+    let (s3, h3, b3) = request(
+        &r,
+        "GET",
+        "/api/stats",
+        &[
+            ("authorization", "Bearer tok-stats-rich"),
+            ("if-none-match", etag.as_str()),
+        ],
+    )
+    .await;
     assert_eq!(s3, StatusCode::NOT_MODIFIED);
     assert!(b3.is_empty(), "304 carries no body");
     assert_eq!(h3[header::ETAG], etag.as_str());
-    assert_eq!(h3["x-stats-cache"], "hit", "Node sets X-Stats-Cache before the freshness check");
+    assert_eq!(
+        h3["x-stats-cache"], "hit",
+        "Node sets X-Stats-Cache before the freshness check"
+    );
 
     // '*' also matches (Node's etag_matches).
-    let (s4, _, _) = request(&r, "GET", "/api/stats", &[("authorization", "Bearer tok-stats-rich"), ("if-none-match", "*")]).await;
+    let (s4, _, _) = request(
+        &r,
+        "GET",
+        "/api/stats",
+        &[
+            ("authorization", "Bearer tok-stats-rich"),
+            ("if-none-match", "*"),
+        ],
+    )
+    .await;
     assert_eq!(s4, StatusCode::NOT_MODIFIED);
 
     // A different user has their own cache slot but the same data for
     // user-independent shapes — user 2's body differs, proving per-user keys.
-    let (s5, h5, _) = request(&r, "GET", "/api/stats", &[("authorization", "Bearer tok-stats-empty")]).await;
+    let (s5, h5, _) = request(
+        &r,
+        "GET",
+        "/api/stats",
+        &[("authorization", "Bearer tok-stats-empty")],
+    )
+    .await;
     assert_eq!(s5, StatusCode::OK);
     assert_eq!(h5["x-stats-cache"], "miss");
 }
@@ -345,10 +517,18 @@ fn revision_triple(db_path: &std::path::Path) -> (i64, i64, i64) {
     let snap = |t: &str| -> i64 {
         Connection::open(db_path)
             .unwrap()
-            .query_row(&format!("SELECT revision FROM {t} WHERE id = 1"), [], |row| row.get(0))
+            .query_row(
+                &format!("SELECT revision FROM {t} WHERE id = 1"),
+                [],
+                |row| row.get(0),
+            )
             .unwrap()
     };
-    (snap("collection_snapshot"), snap("collection_read_revision"), snap("deck_list_revision"))
+    (
+        snap("collection_snapshot"),
+        snap("collection_read_revision"),
+        snap("deck_list_revision"),
+    )
 }
 
 #[tokio::test]
@@ -363,9 +543,16 @@ async fn revision_bumps_invalidate_all_three_counters() {
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit");
 
-    for table in ["collection_read_revision", "deck_list_revision", "stats_aux_revision"] {
+    for table in [
+        "collection_read_revision",
+        "deck_list_revision",
+        "stats_aux_revision",
+    ] {
         let conn = Connection::open(&db_path).unwrap();
-        conn.execute_batch(&format!("UPDATE {table} SET revision = revision + 1 WHERE id = 1;")).unwrap();
+        conn.execute_batch(&format!(
+            "UPDATE {table} SET revision = revision + 1 WHERE id = 1;"
+        ))
+        .unwrap();
         drop(conn);
         // The very next request must not get a fresh store hit on the old
         // key: the header still matches Node (Node had no entry at this
@@ -383,7 +570,11 @@ async fn revision_bumps_invalidate_all_three_counters() {
     // AFTER triggers fire inside the route's write transaction, so the bump
     // lands with the data), and a native write that never commits must not
     // bump at all.
-    let r2 = router_for(db_path.clone(), &["stats", "collection_writes"], &format!("http://{upstream}"));
+    let r2 = router_for(
+        db_path.clone(),
+        &["stats", "collection_writes"],
+        &format!("http://{upstream}"),
+    );
     let counters = || revision_triple(&db_path);
 
     let (_, h, _) = request(&r2, "GET", "/api/stats", &auth()).await;
@@ -393,25 +584,64 @@ async fn revision_bumps_invalidate_all_three_counters() {
     // Native PUT (row 4, c-plains): commit => each collection-driven counter
     // moves exactly one step and the stats cache drops the old key.
     let before = counters();
-    let (s, _, _) = request_body(&r2, "PUT", "/api/collection/4", &auth_json(), Some("{\"notes\":\"bump\"}")).await;
-    assert_eq!(s, StatusCode::OK, "native PUT must be served by Rust (group owned)");
+    let (s, _, _) = request_body(
+        &r2,
+        "PUT",
+        "/api/collection/4",
+        &auth_json(),
+        Some("{\"notes\":\"bump\"}"),
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::OK,
+        "native PUT must be served by Rust (group owned)"
+    );
     let after = counters();
-    assert_eq!(after.0, before.0 + 1, "collection_snapshot trigger bump on commit");
-    assert_eq!(after.1, before.1 + 1, "collection_read_revision trigger bump on commit");
-    assert_eq!(after.2, before.2 + 1, "deck_list_revision trigger bump on commit");
+    assert_eq!(
+        after.0,
+        before.0 + 1,
+        "collection_snapshot trigger bump on commit"
+    );
+    assert_eq!(
+        after.1,
+        before.1 + 1,
+        "collection_read_revision trigger bump on commit"
+    );
+    assert_eq!(
+        after.2,
+        before.2 + 1,
+        "deck_list_revision trigger bump on commit"
+    );
     let (_, h, _) = request(&r2, "GET", "/api/stats", &auth()).await;
-    assert_eq!(h["x-stats-cache"], "miss", "native PUT must invalidate via trigger bump");
+    assert_eq!(
+        h["x-stats-cache"], "miss",
+        "native PUT must invalidate via trigger bump"
+    );
     get_stats_until(&r2, "hit", 2000).await;
 
     // Native bulk condition (row 3) — same contract through the bulk route.
     let before = counters();
     let (s, _, b) = request_body(
-        &r2, "POST", "/api/collection/bulk", &auth_json(),
+        &r2,
+        "POST",
+        "/api/collection/bulk",
+        &auth_json(),
         Some("{\"entry_ids\":[3],\"action\":\"condition\",\"value\":\"Heavily Played\"}"),
-    ).await;
-    assert_eq!(s, StatusCode::OK, "bulk body was {}", String::from_utf8_lossy(&b));
+    )
+    .await;
+    assert_eq!(
+        s,
+        StatusCode::OK,
+        "bulk body was {}",
+        String::from_utf8_lossy(&b)
+    );
     let after = counters();
-    assert_eq!(after.1, before.1 + 1, "bulk condition must bump collection_read_revision");
+    assert_eq!(
+        after.1,
+        before.1 + 1,
+        "bulk condition must bump collection_read_revision"
+    );
     let (_, h, _) = request(&r2, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "miss", "native bulk must invalidate");
     get_stats_until(&r2, "hit", 2000).await;
@@ -421,8 +651,16 @@ async fn revision_bumps_invalidate_all_three_counters() {
     let (s, _, _) = request(&r2, "DELETE", "/api/collection/6", &auth()).await;
     assert_eq!(s, StatusCode::OK);
     let after = counters();
-    assert_eq!(after.0, before.0 + 1, "collection_snapshot trigger bump on DELETE");
-    assert_eq!(after.1, before.1 + 1, "collection_read_revision trigger bump on DELETE");
+    assert_eq!(
+        after.0,
+        before.0 + 1,
+        "collection_snapshot trigger bump on DELETE"
+    );
+    assert_eq!(
+        after.1,
+        before.1 + 1,
+        "collection_read_revision trigger bump on DELETE"
+    );
     let (_, h, _) = request(&r2, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "miss", "native DELETE must invalidate");
     get_stats_until(&r2, "hit", 2000).await;
@@ -430,11 +668,25 @@ async fn revision_bumps_invalidate_all_three_counters() {
     // A native write that never commits must NOT bump (on-commit, not
     // before): the 404 path rolls its transaction back / never enters it.
     let before = counters();
-    let (s, _, _) = request_body(&r2, "PUT", "/api/collection/99999", &auth_json(), Some("{\"notes\":\"x\"}")).await;
+    let (s, _, _) = request_body(
+        &r2,
+        "PUT",
+        "/api/collection/99999",
+        &auth_json(),
+        Some("{\"notes\":\"x\"}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    assert_eq!(counters(), before, "uncommitted native write must not bump any counter");
+    assert_eq!(
+        counters(),
+        before,
+        "uncommitted native write must not bump any counter"
+    );
     let (_, h, _) = request(&r2, "GET", "/api/stats", &auth()).await;
-    assert_eq!(h["x-stats-cache"], "hit", "no bump => the cache key survives");
+    assert_eq!(
+        h["x-stats-cache"], "hit",
+        "no bump => the cache key survives"
+    );
 }
 
 #[tokio::test]
@@ -456,29 +708,54 @@ async fn price_history_write_bumps_aux_trigger_and_freshens_body() {
     // pin it as an exact delta (one trigger execution per statement), not
     // merely "> 0".
     let aux_before: i64 = conn
-        .query_row("SELECT revision FROM stats_aux_revision WHERE id = 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT revision FROM stats_aux_revision WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     conn.execute_batch(
         "INSERT INTO price_history (card_id, price, recorded_at) VALUES ('c-sol', 4.0, '2099-06-01 00:00:00');",
     )
     .unwrap();
     let aux_after: i64 = conn
-        .query_row("SELECT revision FROM stats_aux_revision WHERE id = 1", [], |r| r.get(0))
+        .query_row(
+            "SELECT revision FROM stats_aux_revision WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(aux_after - aux_before, 1, "one committed write bumps stats_aux_revision exactly once");
+    assert_eq!(
+        aux_after - aux_before,
+        1,
+        "one committed write bumps stats_aux_revision exactly once"
+    );
     drop(conn);
 
     let (_, h, served) = get_json(&r, "/api/stats").await;
-    assert_eq!(h["x-stats-cache"], "miss", "trigger-bumped revision invalidates");
+    assert_eq!(
+        h["x-stats-cache"], "miss",
+        "trigger-bumped revision invalidates"
+    );
     // Owner ruling (iter 12): inside the 5 s grace the previous body may be
     // served while the replacement rebuilds in the background — and on this
     // single-threaded path it deterministically is (the miss above is what
     // starts the background build).
-    assert_eq!(served, old, "within the grace the SWR path serves the last computed body");
+    assert_eq!(
+        served, old,
+        "within the grace the SWR path serves the last computed body"
+    );
 
     let (_, fresh) = get_stats_until(&r, "hit", 2000).await;
-    assert_ne!(fresh, old, "body must eventually reflect the new price point");
-    assert_eq!(fresh["summary"]["change7d"]["abs"], json!(4.5), "9.0→12.0 on qty 3");
+    assert_ne!(
+        fresh, old,
+        "body must eventually reflect the new price point"
+    );
+    assert_eq!(
+        fresh["summary"]["change7d"]["abs"],
+        json!(4.5),
+        "9.0→12.0 on qty 3"
+    );
 }
 
 #[tokio::test]
@@ -535,8 +812,15 @@ async fn background_refresher_prebuilds_post_bump_body() {
     // The fresh body must already be in the store: one request, `hit`,
     // already reflecting the new price point.
     let (_, h, fresh) = get_json(&r, "/api/stats").await;
-    assert_eq!(h["x-stats-cache"], "hit", "post-bump body must be pre-built, not request-computed");
-    assert_eq!(fresh["summary"]["change7d"]["abs"], json!(4.5), "9.0→12.0 on qty 3");
+    assert_eq!(
+        h["x-stats-cache"], "hit",
+        "post-bump body must be pre-built, not request-computed"
+    );
+    assert_eq!(
+        fresh["summary"]["change7d"]["abs"],
+        json!(4.5),
+        "9.0→12.0 on qty 3"
+    );
 }
 
 /// Gate D iter-25: the /stats cold compute queues on the shared build
@@ -560,7 +844,11 @@ async fn cold_build_waits_for_the_build_budget() {
     let state = AppState::new(cfg);
     let cache = std::sync::Arc::clone(&state.stats_cache);
     let r = app(state);
-    assert_eq!(cache.build_permits_available(), 2, "stats build budget is 2 (collection parity)");
+    assert_eq!(
+        cache.build_permits_available(),
+        2,
+        "stats build budget is 2 (collection parity)"
+    );
 
     let p1 = cache.build_permit().await;
     let p2 = cache.build_permit().await;
@@ -579,7 +867,10 @@ async fn cold_build_waits_for_the_build_budget() {
         })
     };
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert!(!h.is_finished(), "cold /stats build must queue while the budget is saturated");
+    assert!(
+        !h.is_finished(),
+        "cold /stats build must queue while the budget is saturated"
+    );
     drop((p1, p2));
     let status = tokio::time::timeout(std::time::Duration::from_secs(10), h)
         .await
@@ -603,12 +894,19 @@ async fn proxied_write_bumps_user_generation() {
 
     // Authenticated non-GET /api write, proxied → invalidateOnWrite twin.
     let (s, _, _) = request(&r, "POST", "/api/collection", &auth()).await;
-    assert_eq!(s, StatusCode::OK, "write rides the proxy to the echo upstream");
+    assert_eq!(
+        s,
+        StatusCode::OK,
+        "write rides the proxy to the echo upstream"
+    );
     // The bump is fire-and-forget; give the spawned task a moment.
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
-    assert_eq!(h["x-stats-cache"], "miss", "proxied write must invalidate the user's cache");
+    assert_eq!(
+        h["x-stats-cache"], "miss",
+        "proxied write must invalidate the user's cache"
+    );
     // Bounded staleness (owner ruling, iter 12): the stale body may serve
     // until the background rebuild lands, but it must land inside the bound.
     get_stats_until(&r, "hit", 2000).await;
@@ -619,15 +917,25 @@ async fn proxied_write_bumps_user_generation() {
     // must drop the cache key the same way.
     for (method, path, body) in [
         ("PUT", "/api/collection/3", Some("{\"notes\":\"proxied\"}")),
-        ("POST", "/api/collection/bulk", Some("{\"entry_ids\":[4],\"action\":\"condition\",\"value\":\"Damaged\"}")),
+        (
+            "POST",
+            "/api/collection/bulk",
+            Some("{\"entry_ids\":[4],\"action\":\"condition\",\"value\":\"Damaged\"}"),
+        ),
         ("DELETE", "/api/collection/6", None),
     ] {
         let (s, h, _) = request_body(&r, method, path, &auth_json(), body).await;
         assert_eq!(s, StatusCode::OK, "proxied {method} {path} echoes");
-        assert!(h.get("x-node").is_some(), "{method} {path} must ride the proxy");
+        assert!(
+            h.get("x-node").is_some(),
+            "{method} {path} must ride the proxy"
+        );
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
-        assert_eq!(h["x-stats-cache"], "miss", "proxied {method} {path} must bump");
+        assert_eq!(
+            h["x-stats-cache"], "miss",
+            "proxied {method} {path} must bump"
+        );
         get_stats_until(&r, "hit", 2000).await;
     }
 
@@ -635,7 +943,13 @@ async fn proxied_write_bumps_user_generation() {
     // HEAD and never reaches a user for unauth).
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit");
-    request(&r, "POST", "/api/collection", &[("authorization", "Bearer bogus")]).await;
+    request(
+        &r,
+        "POST",
+        "/api/collection",
+        &[("authorization", "Bearer bogus")],
+    )
+    .await;
     request(&r, "HEAD", "/api/collection", &auth()).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
@@ -648,10 +962,21 @@ async fn proxied_write_bumps_user_generation() {
 async fn gzip_served_when_accepted_and_decompressed_matches() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_stats_db(dir.path(), "gz.db"), &["stats"], &format!("http://{upstream}"));
-    let (s, h, body) =
-        request(&r, "GET", "/api/stats", &[("authorization", "Bearer tok-stats-rich"), ("accept-encoding", "gzip")])
-            .await;
+    let r = router_for(
+        seeded_stats_db(dir.path(), "gz.db"),
+        &["stats"],
+        &format!("http://{upstream}"),
+    );
+    let (s, h, body) = request(
+        &r,
+        "GET",
+        "/api/stats",
+        &[
+            ("authorization", "Bearer tok-stats-rich"),
+            ("accept-encoding", "gzip"),
+        ],
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h[header::CONTENT_ENCODING], "gzip");
     // unit-5a stack: User-Agent (COEP mw) + Origin (cors) precede the
@@ -670,7 +995,11 @@ async fn gzip_served_when_accepted_and_decompressed_matches() {
 async fn kill_switch_off_proxies_everything() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_stats_db(dir.path(), "off.db"), &["collection", "search"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_stats_db(dir.path(), "off.db"),
+        &["collection", "search"],
+        &format!("http://{upstream}"),
+    );
     let (s, h, body) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h["x-node"], "1", "kill switch off → Node");
@@ -683,7 +1012,11 @@ async fn kill_switch_off_proxies_everything() {
 async fn post_and_head_proxies_even_authed() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_stats_db(dir.path(), "post.db"), &["stats"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_stats_db(dir.path(), "post.db"),
+        &["stats"],
+        &format!("http://{upstream}"),
+    );
 
     let (s, h, body) = request(&r, "POST", "/api/stats", &auth()).await;
     assert_eq!(s, StatusCode::OK);
@@ -694,14 +1027,21 @@ async fn post_and_head_proxies_even_authed() {
 
     let (s, h, _) = request(&r, "HEAD", "/api/stats", &auth()).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h["x-node"], "1", "HEAD goes to Node (Express answers it natively)");
+    assert_eq!(
+        h["x-node"], "1",
+        "HEAD goes to Node (Express answers it natively)"
+    );
 }
 
 #[tokio::test]
 async fn trailing_slash_and_subroutes_and_query_paths() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_stats_db(dir.path(), "paths.db"), &["stats"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_stats_db(dir.path(), "paths.db"),
+        &["stats"],
+        &format!("http://{upstream}"),
+    );
 
     // Query string is ignored by Node's route → Rust answers natively.
     let (s, h, body) = request(&r, "GET", "/api/stats?ignored=1&foo=bar", &auth()).await;
@@ -718,7 +1058,12 @@ async fn trailing_slash_and_subroutes_and_query_paths() {
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["pq"], "/api/stats/");
 
-    for p in ["/api/stats/history?period=30d", "/api/stats/networth", "/api/stats/top-mover", "/api/stats/commander-of-the-day"] {
+    for p in [
+        "/api/stats/history?period=30d",
+        "/api/stats/networth",
+        "/api/stats/top-mover",
+        "/api/stats/commander-of-the-day",
+    ] {
         let (s, h, _) = request(&r, "GET", p, &auth()).await;
         assert_eq!(s, StatusCode::OK, "{p}");
         assert_eq!(h["x-node"], "1", "{p} must proxy (not in scope)");
@@ -731,27 +1076,58 @@ async fn trailing_slash_and_subroutes_and_query_paths() {
 async fn auth_failures_match_node_bodies() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_stats_db(dir.path(), "auth.db"), &["stats"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_stats_db(dir.path(), "auth.db"),
+        &["stats"],
+        &format!("http://{upstream}"),
+    );
 
     let (s, h, body) = request(&r, "GET", "/api/stats", &[]).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(h[header::CONTENT_TYPE], "application/json; charset=utf-8");
-    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"error": "Access denied. No token provided."}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"error": "Access denied. No token provided."})
+    );
 
-    let (s, _, body) = request(&r, "GET", "/api/stats", &[("authorization", "Bearer bogus-token")]).await;
+    let (s, _, body) = request(
+        &r,
+        "GET",
+        "/api/stats",
+        &[("authorization", "Bearer bogus-token")],
+    )
+    .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
-    assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"error": "Invalid or expired session token."}));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body).unwrap(),
+        json!({"error": "Invalid or expired session token."})
+    );
 
     // API keys are GET-only: GET works natively...
-    let (s, h, _) = request(&r, "GET", "/api/stats", &[("authorization", "Bearer tok-api-stats")]).await;
+    let (s, h, _) = request(
+        &r,
+        "GET",
+        "/api/stats",
+        &[("authorization", "Bearer tok-api-stats")],
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert!(h.get("x-node").is_none());
     // ...POST with an API key goes to Node, whose middleware returns the
     // 403; in this harness the echo upstream stands in for it (the parity
     // bench checks the live body).
-    let (s, h, v) = request(&r, "POST", "/api/stats", &[("authorization", "Bearer tok-api-stats")]).await;
+    let (s, h, v) = request(
+        &r,
+        "POST",
+        "/api/stats",
+        &[("authorization", "Bearer tok-api-stats")],
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h["x-node"], "1", "API-key POST proxied to Node (403 comes from Node)");
+    assert_eq!(
+        h["x-node"], "1",
+        "API-key POST proxied to Node (403 comes from Node)"
+    );
     let _body_is_json: Value = serde_json::from_slice(&v).unwrap();
 }
 
@@ -788,7 +1164,13 @@ async fn concurrent_misses_coalesce_into_one_computation() {
                 .unwrap();
             let res = r.oneshot(req).await.unwrap();
             let (parts, body) = res.into_parts();
-            (parts.status, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
+            (
+                parts.status,
+                axum::body::to_bytes(body, usize::MAX)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
         }));
     }
     let mut hits = Vec::new();
@@ -797,9 +1179,16 @@ async fn concurrent_misses_coalesce_into_one_computation() {
     }
     for (s, b) in &hits {
         assert_eq!(*s, StatusCode::OK);
-        assert_eq!(b, &hits[0].1, "every waiter in the burst gets the same body");
+        assert_eq!(
+            b, &hits[0].1,
+            "every waiter in the burst gets the same body"
+        );
     }
-    assert_eq!(cache.computes(), 1, "burst of 8 cold requests must compute the body exactly once");
+    assert_eq!(
+        cache.computes(),
+        1,
+        "burst of 8 cold requests must compute the body exactly once"
+    );
 }
 
 // --- REVIEW-writes L1 / concurrency-jobs L2: native writes bump the gen ----
@@ -835,7 +1224,10 @@ fn promote_writer_and_mirror_app_settings(db_path: &std::path::Path) {
 
 /// Poll until the store settles to a hit. A read that wrongly bumps can
 /// never settle — that is the "GET must not bump" assertion in the panic.
-#[expect(clippy::panic, reason = "terminal red-pin of the read-your-writes contract (RUST-STANDARDS tests policy: panicking IS the assertion)")]
+#[expect(
+    clippy::panic,
+    reason = "terminal red-pin of the read-your-writes contract (RUST-STANDARDS tests policy: panicking IS the assertion)"
+)]
 async fn wait_hit(r: &Router, headers: &[(&'static str, &'static str)]) {
     for _ in 0..400 {
         let (_, h, _) = request(r, "GET", "/api/stats", headers).await;
@@ -884,8 +1276,18 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
         Some(r#"{"name":"bump probe"}"#),
     )
     .await;
-    assert_eq!(s, StatusCode::CREATED, "deck create must succeed for the probe");
-    expect_cache_header(&r, &auth(), "miss", "REVIEW-writes L1: native non-GET must invalidate the writer's stats cache").await;
+    assert_eq!(
+        s,
+        StatusCode::CREATED,
+        "deck create must succeed for the probe"
+    );
+    expect_cache_header(
+        &r,
+        &auth(),
+        "miss",
+        "REVIEW-writes L1: native non-GET must invalidate the writer's stats cache",
+    )
+    .await;
 
     // A plain GET must NOT bump: the refill then replays warm.
     wait_hit(&r, &auth()).await;
@@ -901,20 +1303,33 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    expect_cache_header(&r, &auth(), "miss", "settings PUT (no revision change) must still bump via invalidateOnWrite").await;
+    expect_cache_header(
+        &r,
+        &auth(),
+        "miss",
+        "settings PUT (no revision change) must still bump via invalidateOnWrite",
+    )
+    .await;
     wait_hit(&r, &auth()).await;
 
     // Node bumps BEFORE requireAdmin: user 2 (member) gets 403 but is still
     // a write to invalidateOnWrite — their warm cache must drop.
-    let u2: Vec<(&'static str, &'static str)> =
-        vec![("authorization", "Bearer tok-stats-empty")];
-    let u2j: Vec<(&'static str, &'static str)> =
-        vec![("authorization", "Bearer tok-stats-empty"), ("content-type", "application/json")];
+    let u2: Vec<(&'static str, &'static str)> = vec![("authorization", "Bearer tok-stats-empty")];
+    let u2j: Vec<(&'static str, &'static str)> = vec![
+        ("authorization", "Bearer tok-stats-empty"),
+        ("content-type", "application/json"),
+    ];
     expect_cache_header(&r, &u2, "miss", "user 2 cold first read must miss").await;
     expect_cache_header(&r, &u2, "hit", "user 2 second read must hit").await;
     let (s403, _, _) = request_body(&r, "PUT", "/api/settings", &u2j, Some("{}")).await;
     assert_eq!(s403, StatusCode::FORBIDDEN);
-    expect_cache_header(&r, &u2, "miss", "role-gated 403 still bumped in Node (bump runs before requireAdmin)").await;
+    expect_cache_header(
+        &r,
+        &u2,
+        "miss",
+        "role-gated 403 still bumped in Node (bump runs before requireAdmin)",
+    )
+    .await;
 
     // Unauthenticated write: no req.user in Node, so nobody bumps —
     // user 1's freshly warm slot survives untouched.
@@ -928,7 +1343,13 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
     )
     .await;
     assert_eq!(s401, StatusCode::UNAUTHORIZED);
-    expect_cache_header(&r, &auth(), "hit", "unauth write (no req.user) bumps nobody").await;
+    expect_cache_header(
+        &r,
+        &auth(),
+        "hit",
+        "unauth write (no req.user) bumps nobody",
+    )
+    .await;
 }
 
 // --- connection-starvation pins (iter-83, ALL_mixed freeze family) --------
@@ -950,7 +1371,12 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
 fn single_live_pool(db_path: &std::path::Path) -> scrybox_server::db::DbPool {
     scrybox_server::db::DbPool::open_with(
         db_path,
-        scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
+        scrybox_server::db::PoolConfig {
+            max: 1,
+            cache_kb: 1024,
+            mmap_kb: 0,
+            live_max: 1,
+        },
     )
     .unwrap()
 }
@@ -986,7 +1412,7 @@ fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
     // never ran, and every route on that runtime froze (the ALL_mixed
     // 266 s GET /api/search-history hang class). Post-fix the probe and
     // auth gate both go through get_async's blocking-pool hop.
-    use std::sync::{Arc, mpsc};
+    use std::sync::{mpsc, Arc};
 
     let dir = tempfile::tempdir().unwrap();
     let db_path = seeded_stats_db(dir.path(), "park.db");
@@ -997,7 +1423,10 @@ fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
     let db_for_rt = db_path;
 
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async move {
             let mut st = AppState::new(parked_stats_config(db_for_rt));
             st.db = Some(Arc::clone(&pool_for_rt));
@@ -1030,7 +1459,10 @@ fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
                 .unwrap();
             let resp = r.oneshot(req).await.unwrap();
             let status = resp.status().as_u16();
-            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec();
             // The main test thread blocks on recv_timeout with this channel's
             // receiver alive by construction; the send cannot fail before the
             // response lands, so ignore the result without a non-binding
@@ -1050,5 +1482,9 @@ fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
         "expected the seeded stats body, got {}",
         String::from_utf8_lossy(&body[..body.len().min(200)])
     );
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }

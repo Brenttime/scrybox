@@ -85,7 +85,12 @@ fn is_json_ct(headers: &HeaderMap) -> bool {
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| {
-            let main = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            let main = ct
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             main == "application/json"
         })
 }
@@ -94,7 +99,9 @@ async fn read_body(headers: &HeaderMap, body: Body) -> BodyOutcome {
     if !is_json_ct(headers) {
         return BodyOutcome::Parsed(Value::Object(Map::new()));
     }
-    let collected = http_body_util::Limited::new(body, 1024 * 1024).collect().await;
+    let collected = http_body_util::Limited::new(body, 1024 * 1024)
+        .collect()
+        .await;
     let bytes = match collected {
         Ok(c) => c.to_bytes(),
         Err(_) => return BodyOutcome::TooLarge,
@@ -129,7 +136,11 @@ pub fn session_expiry_str(now_ms: u64) -> String {
     let rem = secs.rem_euclid(86_400) as u32;
     // Howard Hinnant's civil_from_days, inlined for this single caller.
     let epoch_days = days + 719_468;
-    let era = if epoch_days >= 0 { epoch_days } else { epoch_days - 146_096 } / 146_097;
+    let era = if epoch_days >= 0 {
+        epoch_days
+    } else {
+        epoch_days - 146_096
+    } / 146_097;
     let day_of_era = (epoch_days - era * 146_097) as u64;
     let year_of_era =
         (day_of_era - day_of_era / 1460 + day_of_era / 36524 - day_of_era / 146_096) / 365;
@@ -137,7 +148,11 @@ pub fn session_expiry_str(now_ms: u64) -> String {
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month_phase = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * month_phase + 2) / 5 + 1;
-    let month = if month_phase < 10 { month_phase + 3 } else { month_phase - 9 };
+    let month = if month_phase < 10 {
+        month_phase + 3
+    } else {
+        month_phase - 9
+    };
     if month <= 2 {
         year += 1;
     }
@@ -148,7 +163,10 @@ pub fn session_expiry_str(now_ms: u64) -> String {
 use crate::util::now_ms_u64 as now_ms;
 
 /// `generateSession`: 32 random bytes hex, 7-day expiry, INSERT.
-async fn generate_session(pool: &std::sync::Arc<DbPool>, user_id: i64) -> Result<String, rusqlite::Error> {
+async fn generate_session(
+    pool: &std::sync::Arc<DbPool>,
+    user_id: i64,
+) -> Result<String, rusqlite::Error> {
     let token = random_hex(32);
     let expires = session_expiry_str(now_ms());
     let conn = pool.get_async().await?;
@@ -206,7 +224,12 @@ const LIMITED: &[(&str, &str)] = &[
 
 /// Rebuild the original request (method, uri, headers, peer extension) for
 /// proxying to Node with an empty body.
-fn rebuild_proxy_request(method: &Method, uri: &Uri, headers: &HeaderMap, peer: SocketAddr) -> axum::http::Request<Body> {
+fn rebuild_proxy_request(
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+) -> axum::http::Request<Body> {
     let mut req = axum::http::Request::builder()
         .method(method.clone())
         .uri(uri.clone())
@@ -229,12 +252,21 @@ fn add_limit_headers(verdict: Option<&crate::ip_limit::Verdict>, res: Response) 
     h.insert("ratelimit-policy", HeaderValue::from_static("20;w=900"));
     h.insert("ratelimit-limit", HeaderValue::from_static("20"));
     // INFALLIBLE: u32/u64 to_string() is ASCII digits, always a valid header value
-    h.insert("ratelimit-remaining", HeaderValue::from_str(&v.remaining.to_string()).expect("numeric header value"));
+    h.insert(
+        "ratelimit-remaining",
+        HeaderValue::from_str(&v.remaining.to_string()).expect("numeric header value"),
+    );
     // INFALLIBLE: u32/u64 to_string() is ASCII digits, always a valid header value
-    h.insert("ratelimit-reset", HeaderValue::from_str(&v.reset_secs.to_string()).expect("numeric header value"));
+    h.insert(
+        "ratelimit-reset",
+        HeaderValue::from_str(&v.reset_secs.to_string()).expect("numeric header value"),
+    );
     if v.blocked {
         // INFALLIBLE: u32/u64 to_string() is ASCII digits, always a valid header value
-        h.insert("retry-after", HeaderValue::from_str(&v.reset_secs.to_string()).expect("numeric header value"));
+        h.insert(
+            "retry-after",
+            HeaderValue::from_str(&v.reset_secs.to_string()).expect("numeric header value"),
+        );
     }
     res
 }
@@ -284,7 +316,11 @@ struct AuthRequest<'a> {
 }
 
 /// Dispatch a pre-validated route to its handler.
-async fn dispatch_route(pool: &std::sync::Arc<DbPool>, route: Route, req: &AuthRequest<'_>) -> Response {
+async fn dispatch_route(
+    pool: &std::sync::Arc<DbPool>,
+    route: Route,
+    req: &AuthRequest<'_>,
+) -> Response {
     match route {
         Route::Config => handle_config(pool).await,
         Route::Me => handle_me(pool, req.headers).await,
@@ -338,7 +374,13 @@ where
             Ok(body) => body,
             Err(never) => match never {},
         };
-        Ok(Self { method, uri, headers, peer, body })
+        Ok(Self {
+            method,
+            uri,
+            headers,
+            peer,
+            body,
+        })
     }
 }
 
@@ -348,7 +390,13 @@ where
 // chain keeps it observable; the known route table is a private `Route`
 // enum (enum over string comparison).
 pub async fn handle(State(st): State<AppState>, incoming: AuthIncoming) -> Response {
-    let AuthIncoming { method, uri, headers, peer, body } = incoming;
+    let AuthIncoming {
+        method,
+        uri,
+        headers,
+        peer,
+        body,
+    } = incoming;
     let full_path = uri.path().to_string();
     let raw_query = uri.query().map(ToString::to_string);
     // Express 4 (strict:false) matches '/login' for '/login/' too.
@@ -377,10 +425,18 @@ pub async fn handle(State(st): State<AppState>, incoming: AuthIncoming) -> Respo
     };
 
     if !known {
-        return proxy(State(st.clone()), rebuild_proxy_request(&method, &uri, &headers, peer)).await;
+        return proxy(
+            State(st.clone()),
+            rebuild_proxy_request(&method, &uri, &headers, peer),
+        )
+        .await;
     }
     let Some(pool) = st.db.clone() else {
-        return proxy(State(st.clone()), rebuild_proxy_request(&method, &uri, &headers, peer)).await;
+        return proxy(
+            State(st.clone()),
+            rebuild_proxy_request(&method, &uri, &headers, peer),
+        )
+        .await;
     };
 
     let verdict = limited.then(|| {
@@ -390,18 +446,29 @@ pub async fn handle(State(st): State<AppState>, incoming: AuthIncoming) -> Respo
     if verdict.as_ref().is_some_and(|v| v.blocked) {
         return add_limit_headers(
             verdict.as_ref(),
-            json_error(StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Please try again later."),
+            json_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many attempts. Please try again later.",
+            ),
         );
     }
 
-    let req = AuthRequest { headers: &headers, body_val: &body_val, raw_query: raw_query.as_deref() };
+    let req = AuthRequest {
+        headers: &headers,
+        body_val: &body_val,
+        raw_query: raw_query.as_deref(),
+    };
     let res = if let Some(route) = Route::parse(method.as_str(), path.as_str()) {
         dispatch_route(&pool, route, &req).await
     } else {
         // KNOWN and Route::parse are maintained together; a drift proxies to
         // Node (its own 404) rather than panicking.
         tracing::error!(%method, %path, "auth routes: KNOWN/dispatch table drift");
-        proxy(State(st.clone()), rebuild_proxy_request(&method, &uri, &headers, peer)).await
+        proxy(
+            State(st.clone()),
+            rebuild_proxy_request(&method, &uri, &headers, peer),
+        )
+        .await
     };
     let res = add_limit_headers(verdict.as_ref(), res);
     apply_conditional_get(&method, &headers, res)
@@ -413,11 +480,17 @@ fn apply_conditional_get(method: &Method, headers: &HeaderMap, res: Response) ->
     if !(method == Method::GET || method == Method::HEAD) || !res.status().is_success() {
         return res;
     }
-    let Some(etag) = res.headers().get(header::ETAG).and_then(|v| v.to_str().ok()).map(ToString::to_string)
+    let Some(etag) = res
+        .headers()
+        .get(header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string)
     else {
         return res;
     };
-    let inm = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok());
+    let inm = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
     if !crate::collection::etag_matches(inm, &etag) {
         return res;
     }
@@ -503,7 +576,10 @@ fn require_credentials(body: &Value) -> Result<(&str, &str), Box<Response>> {
 }
 
 /// True when a user row with this username already exists.
-async fn username_taken(pool: &std::sync::Arc<DbPool>, username: &str) -> Result<bool, rusqlite::Error> {
+async fn username_taken(
+    pool: &std::sync::Arc<DbPool>,
+    username: &str,
+) -> Result<bool, rusqlite::Error> {
     let conn = pool.get_async().await?;
     let mut stmt = conn.prepare_cached("SELECT id FROM users WHERE username = ?1")?;
     Ok(stmt.query_row([username], |_| Ok(())).is_ok())
@@ -556,10 +632,16 @@ async fn handle_register(pool: &std::sync::Arc<DbPool>, body: &Value) -> Respons
     // db.js lowercases before INSERT.
     let clean = u.trim().to_lowercase();
     if clean.encode_utf16().count() < 3 {
-        return json_error(StatusCode::BAD_REQUEST, "Username must be at least 3 characters");
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Username must be at least 3 characters",
+        );
     }
     if password_too_short(p) {
-        return json_error(StatusCode::BAD_REQUEST, "Password must be at least 8 characters");
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Password must be at least 8 characters",
+        );
     }
     match username_taken(pool, &clean).await {
         Ok(true) => return json_error(StatusCode::BAD_REQUEST, "Username is already taken"),
@@ -604,7 +686,10 @@ fn bootstrap_500(ctx: &str, e: &dyn std::fmt::Display) -> Response {
 
 /// Hand the orphan collection rows (written before any account existed) to
 /// the freshly created owner.
-async fn adopt_orphan_collection_rows(pool: &std::sync::Arc<DbPool>, owner_id: i64) -> Result<(), rusqlite::Error> {
+async fn adopt_orphan_collection_rows(
+    pool: &std::sync::Arc<DbPool>,
+    owner_id: i64,
+) -> Result<(), rusqlite::Error> {
     let conn = pool.get_async().await?;
     conn.execute(
         "UPDATE collection SET user_id = ?1 WHERE user_id IS NULL",
@@ -619,7 +704,10 @@ async fn handle_bootstrap(pool: &std::sync::Arc<DbPool>, body: &Value) -> Respon
         return json_error(StatusCode::BAD_REQUEST, "A password is required");
     };
     if password_too_short(p) {
-        return json_error(StatusCode::BAD_REQUEST, "Password must be at least 8 characters");
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Password must be at least 8 characters",
+        );
     }
     match user_count(pool).await {
         Ok(0) => {}
@@ -666,10 +754,21 @@ async fn handle_bootstrap(pool: &std::sync::Arc<DbPool>, body: &Value) -> Respon
 
 /// Login SELECT row: (id, username, role, `password_hash`, `share_token`,
 /// `share_enabled`, `api_key`). username/role may be NULL in a hand-edited DB.
-type LoginRow = (i64, Option<String>, Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>);
+type LoginRow = (
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+);
 
 /// Node looks the user up by the trimmed-lowercased username.
-async fn find_login_row(pool: &std::sync::Arc<DbPool>, username: &str) -> Result<Option<LoginRow>, rusqlite::Error> {
+async fn find_login_row(
+    pool: &std::sync::Arc<DbPool>,
+    username: &str,
+) -> Result<Option<LoginRow>, rusqlite::Error> {
     let conn = pool.get_async().await?;
     let mut stmt = conn.prepare_cached(
         "SELECT id, username, role, password_hash, share_token, share_enabled, api_key FROM users WHERE username = ?1",
@@ -756,11 +855,17 @@ async fn handle_logout(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap) -> Re
         return res;
     }
     let r = pool.get_async().await.and_then(|c| {
-        c.execute("DELETE FROM sessions WHERE token = ?1", rusqlite::params![token])?;
+        c.execute(
+            "DELETE FROM sessions WHERE token = ?1",
+            rusqlite::params![token],
+        )?;
         Ok(())
     });
     match r {
-        Ok(()) => json_response(StatusCode::OK, &json!({ "message": "Logged out successfully" })),
+        Ok(()) => json_response(
+            StatusCode::OK,
+            &json!({ "message": "Logged out successfully" }),
+        ),
         Err(e) => {
             tracing::error!(error = %e, "auth logout");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "Logout failed")
@@ -786,7 +891,10 @@ async fn handle_api_key_post(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap)
         Ok(()) => json_response(StatusCode::OK, &json!({ "api_key": key })),
         Err(e) => {
             tracing::error!(error = %e, "auth api-key post");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to create API key")
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to create API key",
+            )
         }
     }
 }
@@ -798,24 +906,39 @@ async fn handle_api_key_delete(pool: &std::sync::Arc<DbPool>, headers: &HeaderMa
         Err(res) => return res,
     };
     let r = pool.get_async().await.and_then(|c| {
-        c.execute("UPDATE users SET api_key = NULL WHERE id = ?1", rusqlite::params![user.id])?;
+        c.execute(
+            "UPDATE users SET api_key = NULL WHERE id = ?1",
+            rusqlite::params![user.id],
+        )?;
         Ok(())
     });
     match r {
         Ok(()) => json_response(StatusCode::OK, &json!({ "message": "API key revoked" })),
         Err(e) => {
             tracing::error!(error = %e, "auth api-key delete");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to revoke API key")
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to revoke API key",
+            )
         }
     }
 }
 
 /// Settings SELECT row: (username, role, `share_token`, `share_enabled`, `api_key`).
-type SettingsRow = (Option<String>, Option<String>, Option<String>, Option<i64>, Option<String>);
+type SettingsRow = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i64>,
+    Option<String>,
+);
 
 fn settings_500(ctx: &str, e: &dyn std::fmt::Display) -> Response {
     tracing::error!(error = %e, ctx = %ctx, "auth settings");
-    json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update settings")
+    json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Failed to update settings",
+    )
 }
 
 /// One UPDATE on the users table for the given row id.
@@ -836,7 +959,10 @@ where
     Ok(())
 }
 
-async fn find_settings_row(pool: &std::sync::Arc<DbPool>, user_id: i64) -> Result<Option<SettingsRow>, rusqlite::Error> {
+async fn find_settings_row(
+    pool: &std::sync::Arc<DbPool>,
+    user_id: i64,
+) -> Result<Option<SettingsRow>, rusqlite::Error> {
     let conn = pool.get_async().await?;
     let mut stmt = conn.prepare_cached(
         "SELECT username, role, share_token, share_enabled, api_key FROM users WHERE id = ?1",
@@ -854,13 +980,19 @@ async fn find_settings_row(pool: &std::sync::Arc<DbPool>, user_id: i64) -> Resul
     })
 }
 
-async fn current_password_hash(pool: &std::sync::Arc<DbPool>, user_id: i64) -> Result<Option<String>, rusqlite::Error> {
+async fn current_password_hash(
+    pool: &std::sync::Arc<DbPool>,
+    user_id: i64,
+) -> Result<Option<String>, rusqlite::Error> {
     let conn = pool.get_async().await?;
     let mut stmt = conn.prepare_cached("SELECT password_hash FROM users WHERE id = ?1")?;
     let mut rows = stmt.query([user_id])?;
-    Ok(rows
-        .next()?
-        .map(|r| r.get::<_, Option<String>>(0).ok().flatten().unwrap_or_default()))
+    Ok(rows.next()?.map(|r| {
+        r.get::<_, Option<String>>(0)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }))
 }
 
 /// PUT /settings password branch: re-verify the current password, then
@@ -913,7 +1045,12 @@ async fn change_password(
         )));
     }
     // INFALLIBLE: newpw None → too_short → 400 return above, so it is Some here
-    let hash = match hash_password_blocking(newpw.expect("password presence validated above"), "settings").await {
+    let hash = match hash_password_blocking(
+        newpw.expect("password presence validated above"),
+        "settings",
+    )
+    .await
+    {
         Ok(h) => h,
         Err(e) => return Err(Box::new(settings_500("hash", &e))),
     };
@@ -964,7 +1101,11 @@ async fn apply_share_updates(
     Ok(())
 }
 
-async fn handle_settings(pool: &std::sync::Arc<DbPool>, headers: &HeaderMap, body: &Value) -> Response {
+async fn handle_settings(
+    pool: &std::sync::Arc<DbPool>,
+    headers: &HeaderMap,
+    body: &Value,
+) -> Response {
     let token = bearer_token(headers).map(ToString::to_string);
     let user = match crate::auth::authenticate_async(pool, token.as_deref(), false).await {
         Ok(u) => u,
@@ -1045,12 +1186,19 @@ fn query_str(qs: &[(String, String)], key: &str) -> Option<String> {
 
 /// `(id, oidc_sub)` for the first row of a `SELECT id, oidc_sub FROM users
 /// WHERE <col> = ?1` lookup.
-async fn find_id_and_sub(pool: &std::sync::Arc<DbPool>, sql: &str, value: &str) -> Result<Option<(i64, Option<String>)>, rusqlite::Error> {
+async fn find_id_and_sub(
+    pool: &std::sync::Arc<DbPool>,
+    sql: &str,
+    value: &str,
+) -> Result<Option<(i64, Option<String>)>, rusqlite::Error> {
     let conn = pool.get_async().await?;
     let mut stmt = conn.prepare_cached(sql)?;
     let mut rows = stmt.query([value])?;
     Ok(match rows.next()? {
-        Some(r) => Some((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1).ok().flatten())),
+        Some(r) => Some((
+            r.get::<_, i64>(0)?,
+            r.get::<_, Option<String>>(1).ok().flatten(),
+        )),
         None => None,
     })
 }
@@ -1060,7 +1208,10 @@ async fn unique_username(pool: &std::sync::Arc<DbPool>, base: &str) -> Result<St
     let mut final_username = base.to_string();
     let mut suffix = 1u32;
     loop {
-        if !username_taken(pool, &final_username).await.map_err(|e| e.to_string())? {
+        if !username_taken(pool, &final_username)
+            .await
+            .map_err(|e| e.to_string())?
+        {
             break;
         }
         final_username = format!("{base}-{suffix}");
@@ -1071,7 +1222,11 @@ async fn unique_username(pool: &std::sync::Arc<DbPool>, base: &str) -> Result<St
 
 /// Create the OIDC user: first-run owner bootstrap, or auto-provision with a
 /// collision-free username; returns the new id.
-async fn provision_oidc_user(pool: &std::sync::Arc<DbPool>, sub: &str, username: &str) -> Result<i64, String> {
+async fn provision_oidc_user(
+    pool: &std::sync::Arc<DbPool>,
+    sub: &str,
+    username: &str,
+) -> Result<i64, String> {
     let count = user_count(pool).await.map_err(|e| e.to_string())?;
     let locked_hash = format!("oidc_locked:{}", random_hex(16));
     let share_token = random_hex(16);
@@ -1093,24 +1248,38 @@ async fn provision_oidc_user(pool: &std::sync::Arc<DbPool>, sub: &str, username:
     drop(conn);
     if count == 0 {
         // First account inherits the orphan collection rows.
-        adopt_orphan_collection_rows(pool, id).await.map_err(|e| e.to_string())?;
+        adopt_orphan_collection_rows(pool, id)
+            .await
+            .map_err(|e| e.to_string())?;
     }
     Ok(id)
 }
 
 /// Node's callback user resolution: sub match → username link → provisioning.
-async fn resolve_oidc_user(pool: &std::sync::Arc<DbPool>, sub: &str, username: &str) -> Result<i64, String> {
+async fn resolve_oidc_user(
+    pool: &std::sync::Arc<DbPool>,
+    sub: &str,
+    username: &str,
+) -> Result<i64, String> {
     // 1. Match by existing oidc_sub.
-    let by_sub = find_id_and_sub(pool, "SELECT id, oidc_sub FROM users WHERE oidc_sub = ?1", sub)
-        .await
-        .map_err(|e| e.to_string())?;
+    let by_sub = find_id_and_sub(
+        pool,
+        "SELECT id, oidc_sub FROM users WHERE oidc_sub = ?1",
+        sub,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let mut user_id = by_sub.map(|(id, _)| id);
 
     // 2. Username link (operator-trusted IdP usernames only).
     if user_id.is_none() {
-        let existing = find_id_and_sub(pool, "SELECT id, oidc_sub FROM users WHERE username = ?1", username)
-            .await
-            .map_err(|e| e.to_string())?;
+        let existing = find_id_and_sub(
+            pool,
+            "SELECT id, oidc_sub FROM users WHERE username = ?1",
+            username,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         if let Some((id, bound)) = existing {
             if !oidc::is_username_link_enabled() {
                 return Err("A Scrybox account with this username already exists. An administrator must set OIDC_ALLOW_USERNAME_LINK=true to attach single sign-on to it.".into());
@@ -1211,7 +1380,10 @@ fn oidc_frontend_redirect(base: &str, key: &str, value: &str) -> Response {
 fn oidc_idp_error_redirect(qs: &[(String, String)], base: &str) -> Option<Response> {
     let err = query_str(qs, "error")?;
     let desc = query_str(qs, "error_description");
-    tracing::error!("OIDC IdP error: {err} - {}", desc.clone().unwrap_or_default());
+    tracing::error!(
+        "OIDC IdP error: {err} - {}",
+        desc.clone().unwrap_or_default()
+    );
     let msg = desc.filter(|d| !d.is_empty()).unwrap_or(err);
     Some(oidc_frontend_redirect(base, "oidc_error", &msg))
 }
@@ -1234,5 +1406,8 @@ fn trim_trailing_slashes(s: &str) -> String {
 }
 
 // keep the AuthUser import meaningful for rustc's unused checker
-#[expect(unused_imports, reason = "anchor import kept for parity; never referenced")]
+#[expect(
+    unused_imports,
+    reason = "anchor import kept for parity; never referenced"
+)]
 use AuthUser as _AuthUserMarker;

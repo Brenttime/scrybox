@@ -32,7 +32,10 @@ pub(crate) fn res_json(status: StatusCode, v: &Value) -> Response {
 /// `fresh` twin (shared with rules.rs): a request Cache-Control carrying the
 /// standalone `no-cache` directive disables the `ETag` 304.
 pub(super) fn fresh_allows_304(headers: &HeaderMap) -> bool {
-    match headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()) {
+    match headers
+        .get(header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+    {
         Some(cc) => !cc.split(',').any(|d| d.trim() == "no-cache"),
         None => true,
     }
@@ -118,7 +121,8 @@ fn iso_utc(ms: u64) -> String {
     let y = if mth <= 2 { y + 1 } else { y };
     format!(
         "{y:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        mth, d,
+        mth,
+        d,
         rem / 3_600_000,
         (rem / 60_000) % 60,
         (rem / 1000) % 60,
@@ -138,4 +142,3 @@ pub fn cardscan_day() -> String {
 pub(super) fn chrono_iso() -> String {
     iso_utc(now_ms())
 }
-

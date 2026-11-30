@@ -39,21 +39,42 @@ struct Call<'a> {
 impl<'a> Call<'a> {
     /// application/json body.
     fn json(method: &'a str, uri: &'a str, auth: Auth, body: &'a [u8]) -> Self {
-        Self { method, uri, auth, ct: Some("application/json"), body }
+        Self {
+            method,
+            uri,
+            auth,
+            ct: Some("application/json"),
+            body,
+        }
     }
     /// Explicit content type and body.
     fn with_ct(method: &'a str, uri: &'a str, auth: Auth, ct: &'a str, body: &'a [u8]) -> Self {
-        Self { method, uri, auth, ct: Some(ct), body }
+        Self {
+            method,
+            uri,
+            auth,
+            ct: Some(ct),
+            body,
+        }
     }
     /// No content-type header, empty body.
     fn bare(method: &'a str, uri: &'a str, auth: Auth) -> Self {
-        Self { method, uri, auth, ct: None, body: b"" }
+        Self {
+            method,
+            uri,
+            auth,
+            ct: None,
+            body: b"",
+        }
     }
 }
 
 struct H {
     addr: std::net::SocketAddr,
-    client: hyper_util::client::legacy::Client<hyper_util::client::legacy::connect::HttpConnector, Body>,
+    client: hyper_util::client::legacy::Client<
+        hyper_util::client::legacy::connect::HttpConnector,
+        Body,
+    >,
     tok: String,
     _dir: tempfile::TempDir,
 }
@@ -61,8 +82,14 @@ struct H {
 impl H {
     async fn send(&self, req: Request) -> Response {
         let (mut parts, body) = req.into_parts();
-        parts.uri = format!("http://{}{}", self.addr, parts.uri).parse().unwrap();
-        let res = self.client.request(Request::from_parts(parts, body)).await.unwrap();
+        parts.uri = format!("http://{}{}", self.addr, parts.uri)
+            .parse()
+            .unwrap();
+        let res = self
+            .client
+            .request(Request::from_parts(parts, body))
+            .await
+            .unwrap();
         let (p, b) = res.into_parts();
         Response::from_parts(p, Body::new(b))
     }
@@ -79,7 +106,12 @@ impl H {
 }
 
 async fn text(res: Response) -> String {
-    String::from_utf8_lossy(&axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap()).into_owned()
+    String::from_utf8_lossy(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .into_owned()
 }
 
 async fn setup() -> H {
@@ -114,17 +146,28 @@ async fn setup() -> H {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .await
-            .unwrap();
+        axum::serve(
+            l,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
-    let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build_http::<Body>();
-    let mut hh = H { addr, client, tok: String::new(), _dir: dir };
+    let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+        .build_http::<Body>();
+    let mut hh = H {
+        addr,
+        client,
+        tok: String::new(),
+        _dir: dir,
+    };
     let res = hh
         .send(
             Request::post("/api/auth/login")
                 .header("content-type", "application/json")
-                .body(Body::from(format!(r#"{{"username":"admin","password":"{PW}"}}"#)))
+                .body(Body::from(format!(
+                    r#"{{"username":"admin","password":"{PW}"}}"#
+                )))
                 .unwrap(),
         )
         .await;
@@ -147,27 +190,73 @@ async fn assert_404(h: &H, req: Request, method: &str, path: &str) {
     let what = format!("{} {}", req.method(), req.uri());
     let res = h.send(req).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND, "{what}");
-    assert!(text(res).await.contains(&format!("<pre>Cannot {method} {path}</pre>")), "{what}");
+    assert!(
+        text(res)
+            .await
+            .contains(&format!("<pre>Cannot {method} {path}</pre>")),
+        "{what}"
+    );
 }
 
 #[tokio::test]
 async fn cardscan_parse_failures_are_node_global_500() {
     let h = setup().await;
-    for path in ["/api/cardscan/cards", "/api/cardscan/choices", "/api/cardscan/scan", "/api/cardscan"] {
+    for path in [
+        "/api/cardscan/cards",
+        "/api/cardscan/choices",
+        "/api/cardscan/scan",
+        "/api/cardscan",
+    ] {
         assert_ise(&h, h.req(&Call::json("POST", path, Auth::Bearer, b"{bad"))).await;
         // strict mode: a bare scalar is a SyntaxError too
         assert_ise(&h, h.req(&Call::json("POST", path, Auth::Bearer, b"5"))).await;
     }
-    assert_ise(&h, h.req(&Call::with_ct("POST", "/api/cardscan/telemetry", Auth::Bearer, "text/plain", b"{bad"))).await;
+    assert_ise(
+        &h,
+        h.req(&Call::with_ct(
+            "POST",
+            "/api/cardscan/telemetry",
+            Auth::Bearer,
+            "text/plain",
+            b"{bad",
+        )),
+    )
+    .await;
     // detect/frame: the outer bigJson rejects before the route's Missing image.
-    assert_ise(&h, h.req(&Call::json("POST", "/api/cardscan/detect", Auth::Bearer, b"\"x\""))).await;
-    assert_ise(&h, h.req(&Call::json("POST", "/api/cardscan/frame", Auth::Bearer, b"{bad"))).await;
+    assert_ise(
+        &h,
+        h.req(&Call::json(
+            "POST",
+            "/api/cardscan/detect",
+            Auth::Bearer,
+            b"\"x\"",
+        )),
+    )
+    .await;
+    assert_ise(
+        &h,
+        h.req(&Call::json(
+            "POST",
+            "/api/cardscan/frame",
+            Auth::Bearer,
+            b"{bad",
+        )),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn cardscan_frame_short_raw_image_is_missing_image() {
     let h = setup().await;
-    let res = h.send(h.req(&Call::with_ct("POST", "/api/cardscan/frame", Auth::Bearer, "image/jpeg", &[0xff; 10]))).await;
+    let res = h
+        .send(h.req(&Call::with_ct(
+            "POST",
+            "/api/cardscan/frame",
+            Auth::Bearer,
+            "image/jpeg",
+            &[0xff; 10],
+        )))
+        .await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert_eq!(text(res).await, r#"{"ok":false,"error":"Missing image"}"#);
 }
@@ -175,31 +264,81 @@ async fn cardscan_frame_short_raw_image_is_missing_image() {
 #[tokio::test]
 async fn scan_match_bad_json_is_global_500() {
     let h = setup().await;
-    assert_ise(&h, h.req(&Call::json("POST", "/api/scan-match", Auth::Bearer, b"{bad"))).await;
+    assert_ise(
+        &h,
+        h.req(&Call::json(
+            "POST",
+            "/api/scan-match",
+            Auth::Bearer,
+            b"{bad",
+        )),
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn card_art_router_misses_auth_then_404() {
     let h = setup().await;
     // router.use(authenticateToken) runs before the 404.
-    let res = h.send(h.req(&Call::bare("PUT", "/api/card-art/abc", Auth::Anonymous))).await;
+    let res = h
+        .send(h.req(&Call::bare("PUT", "/api/card-art/abc", Auth::Anonymous)))
+        .await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(text(res).await, r#"{"error":"Access denied. No token provided."}"#);
-    assert_404(&h, h.req(&Call::bare("PUT", "/api/card-art/abc", Auth::Bearer)), "PUT", "/api/card-art/abc").await;
+    assert_eq!(
+        text(res).await,
+        r#"{"error":"Access denied. No token provided."}"#
+    );
+    assert_404(
+        &h,
+        h.req(&Call::bare("PUT", "/api/card-art/abc", Auth::Bearer)),
+        "PUT",
+        "/api/card-art/abc",
+    )
+    .await;
     // GET without the .png suffix: no GET /:cardId route.
-    let res = h.send(h.req(&Call::bare("GET", "/api/card-art/abc", Auth::Anonymous))).await;
+    let res = h
+        .send(h.req(&Call::bare("GET", "/api/card-art/abc", Auth::Anonymous)))
+        .await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_404(&h, h.req(&Call::bare("GET", "/api/card-art/abc", Auth::Bearer)), "GET", "/api/card-art/abc").await;
+    assert_404(
+        &h,
+        h.req(&Call::bare("GET", "/api/card-art/abc", Auth::Bearer)),
+        "GET",
+        "/api/card-art/abc",
+    )
+    .await;
     // normalJson runs first.
-    assert_ise(&h, h.req(&Call::json("PUT", "/api/card-art/abc", Auth::Bearer, b"{bad"))).await;
+    assert_ise(
+        &h,
+        h.req(&Call::json(
+            "PUT",
+            "/api/card-art/abc",
+            Auth::Bearer,
+            b"{bad",
+        )),
+    )
+    .await;
     // `/index` is only special for GET: DELETE walks the /:cardId route.
-    let res = h.send(h.req(&Call::bare("DELETE", "/api/card-art/index", Auth::Bearer))).await;
+    let res = h
+        .send(h.req(&Call::bare("DELETE", "/api/card-art/index", Auth::Bearer)))
+        .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    assert_eq!(text(res).await, r#"{"error":"No uploaded art for this card"}"#);
+    assert_eq!(
+        text(res).await,
+        r#"{"error":"No uploaded art for this card"}"#
+    );
     // HEAD rides router.get.
-    let res = h.send(h.req(&Call::bare("HEAD", "/api/card-art/index", Auth::Anonymous))).await;
+    let res = h
+        .send(h.req(&Call::bare("HEAD", "/api/card-art/index", Auth::Anonymous)))
+        .await;
     assert_eq!(res.status(), StatusCode::OK);
-    let res = h.send(h.req(&Call::bare("HEAD", "/api/card-art/nope.png", Auth::Anonymous))).await;
+    let res = h
+        .send(h.req(&Call::bare(
+            "HEAD",
+            "/api/card-art/nope.png",
+            Auth::Anonymous,
+        )))
+        .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
@@ -207,20 +346,105 @@ async fn card_art_router_misses_auth_then_404() {
 async fn admin_catalog_and_model_misses_gate_then_404() {
     let h = setup().await;
     // languages: non-GET → auth + requireAdmin → 404
-    let res = h.send(h.req(&Call::bare("POST", "/api/admin/catalogs/languages", Auth::Anonymous))).await;
+    let res = h
+        .send(h.req(&Call::bare(
+            "POST",
+            "/api/admin/catalogs/languages",
+            Auth::Anonymous,
+        )))
+        .await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_404(&h, h.req(&Call::bare("POST", "/api/admin/catalogs/languages", Auth::Bearer)), "POST", "/api/admin/catalogs/languages").await;
-    assert_404(&h, h.req(&Call::bare("DELETE", "/api/admin/catalogs/stop", Auth::Bearer)), "DELETE", "/api/admin/catalogs/stop").await;
-    assert_404(&h, h.req(&Call::bare("GET", "/api/admin/catalogs/build", Auth::Bearer)), "GET", "/api/admin/catalogs/build").await;
-    assert_404(&h, h.req(&Call::bare("POST", "/api/admin/models", Auth::Bearer)), "POST", "/api/admin/models").await;
+    assert_404(
+        &h,
+        h.req(&Call::bare(
+            "POST",
+            "/api/admin/catalogs/languages",
+            Auth::Bearer,
+        )),
+        "POST",
+        "/api/admin/catalogs/languages",
+    )
+    .await;
+    assert_404(
+        &h,
+        h.req(&Call::bare(
+            "DELETE",
+            "/api/admin/catalogs/stop",
+            Auth::Bearer,
+        )),
+        "DELETE",
+        "/api/admin/catalogs/stop",
+    )
+    .await;
+    assert_404(
+        &h,
+        h.req(&Call::bare(
+            "GET",
+            "/api/admin/catalogs/build",
+            Auth::Bearer,
+        )),
+        "GET",
+        "/api/admin/catalogs/build",
+    )
+    .await;
+    assert_404(
+        &h,
+        h.req(&Call::bare("POST", "/api/admin/models", Auth::Bearer)),
+        "POST",
+        "/api/admin/models",
+    )
+    .await;
     // normalJson SyntaxError → global 500 (pre-auth)
-    assert_ise(&h, h.req(&Call::json("POST", "/api/admin/catalogs/build", Auth::Anonymous, b"{bad"))).await;
-    assert_ise(&h, h.req(&Call::json("POST", "/api/admin/catalogs/stop", Auth::Anonymous, b"{bad"))).await;
-    assert_ise(&h, h.req(&Call::json("POST", "/api/admin/models/download", Auth::Anonymous, b"{bad"))).await;
+    assert_ise(
+        &h,
+        h.req(&Call::json(
+            "POST",
+            "/api/admin/catalogs/build",
+            Auth::Anonymous,
+            b"{bad",
+        )),
+    )
+    .await;
+    assert_ise(
+        &h,
+        h.req(&Call::json(
+            "POST",
+            "/api/admin/catalogs/stop",
+            Auth::Anonymous,
+            b"{bad",
+        )),
+    )
+    .await;
+    assert_ise(
+        &h,
+        h.req(&Call::json(
+            "POST",
+            "/api/admin/models/download",
+            Auth::Anonymous,
+            b"{bad",
+        )),
+    )
+    .await;
     // HEAD rides router.get
-    let res = h.send(h.req(&Call::bare("HEAD", "/api/admin/catalogs/progress", Auth::Bearer))).await;
+    let res = h
+        .send(h.req(&Call::bare(
+            "HEAD",
+            "/api/admin/catalogs/progress",
+            Auth::Bearer,
+        )))
+        .await;
     assert_eq!(res.status(), StatusCode::OK);
     // scan-sets: non-GET → normalJson, gate, 404
-    assert_ise(&h, h.req(&Call::json("PUT", "/api/scan-sets", Auth::Bearer, b"{bad"))).await;
-    assert_404(&h, h.req(&Call::bare("PUT", "/api/scan-sets", Auth::Bearer)), "PUT", "/api/scan-sets").await;
+    assert_ise(
+        &h,
+        h.req(&Call::json("PUT", "/api/scan-sets", Auth::Bearer, b"{bad")),
+    )
+    .await;
+    assert_404(
+        &h,
+        h.req(&Call::bare("PUT", "/api/scan-sets", Auth::Bearer)),
+        "PUT",
+        "/api/scan-sets",
+    )
+    .await;
 }

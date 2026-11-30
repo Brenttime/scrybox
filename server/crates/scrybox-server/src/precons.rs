@@ -110,18 +110,38 @@ const COMMANDER_TYPES: &[&str] = &["Commander Deck", "MTGO Commander Deck", "Oat
 /// `PRECON_TYPES` — verbatim from precons.js (also repeats 'Commander Deck'
 /// in source; deduped).
 const PRECON_TYPES: &[&str] = &[
-    "Commander Deck", "Theme Deck", "Intro Pack", "Planeswalker Deck", "Duel Deck",
-    "Challenger Deck", "Pioneer Challenger Deck", "Event Deck", "Modern Event Deck",
-    "Starter Deck", "Starter Kit", "Spellslinger Starter Kit", "Welcome Deck",
-    "Game Night Deck", "Clash Pack", "Brawl Deck", "Guild Kit", "Archenemy Deck",
-    "Planechase Deck", "Premium Deck", "Enhanced Deck", "Advanced Deck",
-    "Challenge Deck", "Box Set",
+    "Commander Deck",
+    "Theme Deck",
+    "Intro Pack",
+    "Planeswalker Deck",
+    "Duel Deck",
+    "Challenger Deck",
+    "Pioneer Challenger Deck",
+    "Event Deck",
+    "Modern Event Deck",
+    "Starter Deck",
+    "Starter Kit",
+    "Spellslinger Starter Kit",
+    "Welcome Deck",
+    "Game Night Deck",
+    "Clash Pack",
+    "Brawl Deck",
+    "Guild Kit",
+    "Archenemy Deck",
+    "Planechase Deck",
+    "Premium Deck",
+    "Enhanced Deck",
+    "Advanced Deck",
+    "Challenge Deck",
+    "Box Set",
 ];
 
 /// `isPrecon(d)` — Set membership on d.type (exact string; a non-string
 /// type simply never matches).
 pub fn is_precon(d: &Value) -> bool {
-    d.get("type").and_then(|v| v.as_str()).is_some_and(|t| PRECON_TYPES.contains(&t))
+    d.get("type")
+        .and_then(|v| v.as_str())
+        .is_some_and(|t| PRECON_TYPES.contains(&t))
 }
 
 /// defaultShape(type): (format, accentColor, targetSize); category is
@@ -146,7 +166,10 @@ fn index_of(hay: &str, needle: &str) -> i64 {
         return 0;
     }
     match hay.find(needle) {
-        Some(byte) => hay[..byte].chars().map(|c| if u32::from(c) > 0xFFFF { 2 } else { 1 }).sum(),
+        Some(byte) => hay[..byte]
+            .chars()
+            .map(|c| if u32::from(c) > 0xFFFF { 2 } else { 1 })
+            .sum(),
         None => -1,
     }
 }
@@ -264,7 +287,10 @@ pub async fn fetch_json(url: &str) -> Result<Value, (String, Option<u16>)> {
         // AxiosError with the default validateStatus carries BOTH: the
         // message verbatim AND .status = response.status (axios 1.18 probe:
         // `e.status` is the numeric code) — the route's catch forwards it.
-        return Err((format!("Request failed with status code {status}"), Some(status)));
+        return Err((
+            format!("Request failed with status code {status}"),
+            Some(status),
+        ));
     }
     let body = BodyExt::collect(res.into_body())
         .await
@@ -272,7 +298,8 @@ pub async fn fetch_json(url: &str) -> Result<Value, (String, Option<u16>)> {
         .to_bytes();
     // JSON parse failure: axios (json default) would reject with a SyntaxError
     // — no .status → 500. Rare; the message differs but the STATUS matches.
-    serde_json::from_slice::<Value>(&body).map_err(|e| (format!("{url}: invalid JSON response ({e})"), None))
+    serde_json::from_slice::<Value>(&body)
+        .map_err(|e| (format!("{url}: invalid JSON response ({e})"), None))
 }
 
 // ---------------------------------------------------------------------------
@@ -322,17 +349,29 @@ fn read_index(path: &Path) -> Option<Value> {
     let bytes = std::fs::read(path).ok()?;
     let raw: Value = serde_json::from_slice(&bytes).ok()?;
     // `raw && Array.isArray(raw.decks) && raw.decks.length`
-    if raw.get("decks").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty()) {
+    if raw
+        .get("decks")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| !a.is_empty())
+    {
         Some(raw)
     } else {
         None
     }
 }
 
-async fn write_index(path: &Path, payload: &Value, set_names: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+async fn write_index(
+    path: &Path,
+    payload: &Value,
+    set_names: &Map<String, Value>,
+) -> Result<Map<String, Value>, String> {
     // writeIndex: map payload.data to the 6-key shape, setName from the
     // (UPPER-cased code) SetList map, keep only rows with name && fileName.
-    let rows = payload.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let rows = payload
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut decks: Vec<Value> = Vec::new();
     for d in &rows {
         let obj: Map<String, Value> = [
@@ -340,7 +379,10 @@ async fn write_index(path: &Path, payload: &Value, set_names: &Map<String, Value
             ("code", js_str_or_empty(d.get("code"))),
             (
                 "setName",
-                set_names.get(&js_str_or_empty(d.get("code")).to_uppercase()).map(js_string).unwrap_or_default(),
+                set_names
+                    .get(&js_str_or_empty(d.get("code")).to_uppercase())
+                    .map(js_string)
+                    .unwrap_or_default(),
             ),
             ("type", js_str_or_empty(d.get("type"))),
             ("releaseDate", js_str_or_empty(d.get("releaseDate"))),
@@ -373,7 +415,9 @@ async fn write_index(path: &Path, payload: &Value, set_names: &Map<String, Value
     // the two processes also share the tmp path exactly.
     let staged_path = path.with_file_name(format!(
         "{}.tmp",
-        path.file_name().and_then(|s| s.to_str()).unwrap_or("precons.json")
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("precons.json")
     ));
     let bytes = serde_json::to_vec(&Value::Object(doc.clone())).map_err(|e| e.to_string())?;
     if let Some(parent) = path.parent() {
@@ -381,21 +425,32 @@ async fn write_index(path: &Path, payload: &Value, set_names: &Map<String, Value
             tracing::debug!(error = %e, "precons: index parent dir create failed");
         }
     }
-    let mut f = tokio::fs::File::create(&staged_path).await.map_err(|e| e.to_string())?;
+    let mut f = tokio::fs::File::create(&staged_path)
+        .await
+        .map_err(|e| e.to_string())?;
     f.write_all(&bytes).await.map_err(|e| e.to_string())?;
     f.flush().await.map_err(|e| e.to_string())?;
     drop(f);
-    tokio::fs::rename(&staged_path, path).await.map_err(|e| e.to_string())?;
+    tokio::fs::rename(&staged_path, path)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(doc)
 }
 
 /// setNameMap: `payload.data` rows with code && name → { UPPER(code): name }.
 fn set_name_map(payload: Option<&Value>) -> Map<String, Value> {
     let mut map = Map::new();
-    for s in payload.and_then(|p| p.get("data")).and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+    for s in payload
+        .and_then(|p| p.get("data"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
         // let-else binding: same `code && name` truth table, no re-unwrap
         // a few lines away (errors-maint L1).
-        let (Some(code), Some(name)) = (s.get("code"), s.get("name")) else { continue };
+        let (Some(code), Some(name)) = (s.get("code"), s.get("name")) else {
+            continue;
+        };
         if truthy(code) && truthy(name) {
             map.insert(js_string(code).to_uppercase(), name.clone());
         }
@@ -404,7 +459,11 @@ fn set_name_map(payload: Option<&Value>) -> Map<String, Value> {
 }
 
 fn cached_fields(cached: &Value) -> (Vec<Value>, Value) {
-    let decks = cached.get("decks").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let decks = cached
+        .get("decks")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mtgjson_date = cached.get("mtgjsonDate").cloned().unwrap_or(Value::Null);
     (decks, mtgjson_date)
 }
@@ -425,7 +484,11 @@ pub async fn get_precon_index(base: &str, index_path: &Path) -> Result<IndexOutc
                 .and_then(|v| v.as_array())
                 .is_some_and(|a| a.iter().any(|d| d.get("setName").is_some_and(truthy)));
             if has_set_names {
-                match c.get("fetchedAt").and_then(|v| v.as_str()).and_then(date_parse) {
+                match c
+                    .get("fetchedAt")
+                    .and_then(|v| v.as_str())
+                    .and_then(date_parse)
+                {
                     Some(ms) => now_ms() - ms >= INDEX_MAX_AGE_MS,
                     None => false,
                 }
@@ -440,7 +503,11 @@ pub async fn get_precon_index(base: &str, index_path: &Path) -> Result<IndexOutc
         // removes the .as_ref().unwrap() edge (errors-maint L1).
         if let Some(c) = cached.as_ref() {
             let (decks, mtgjson_date) = cached_fields(c);
-            return Ok(IndexOutcome { decks, source: "cache", mtgjson_date });
+            return Ok(IndexOutcome {
+                decks,
+                source: "cache",
+                mtgjson_date,
+            });
         }
         // Unreachable: fall through to the fetch path.
     }
@@ -455,7 +522,11 @@ pub async fn get_precon_index(base: &str, index_path: &Path) -> Result<IndexOutc
     let outcome = match deck_list {
         Ok(payload) => match write_index(index_path, &payload, &set_names).await {
             Ok(doc) => Ok(IndexOutcome {
-                decks: doc.get("decks").and_then(|v| v.as_array()).cloned().unwrap_or_default(),
+                decks: doc
+                    .get("decks")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default(),
                 source: "fresh",
                 mtgjson_date: doc.get("mtgjsonDate").cloned().unwrap_or(Value::Null),
             }),
@@ -467,10 +538,17 @@ pub async fn get_precon_index(base: &str, index_path: &Path) -> Result<IndexOutc
         // catch { if (cached) return {...cached, source:'stale'} }
         Some(c) => {
             let (decks, mtgjson_date) = cached_fields(c);
-            Ok(IndexOutcome { decks, source: "stale", mtgjson_date })
+            Ok(IndexOutcome {
+                decks,
+                source: "stale",
+                mtgjson_date,
+            })
         }
         // No mirror and no network: nothing to search.
-        None => Err(PreconError { status: 502, message: format!("Precon index unavailable ({message})") }),
+        None => Err(PreconError {
+            status: 502,
+            message: format!("Precon index unavailable ({message})"),
+        }),
     })
 }
 
@@ -482,7 +560,9 @@ pub async fn get_precon_index(base: &str, index_path: &Path) -> Result<IndexOutc
 /// EVERY run of foreign characters (does not basename-split, does not
 /// reject: 'etc/passwd.json' sanitises to 'etcpasswdjson').
 pub fn clean_file_name(s: &str) -> String {
-    s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect()
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect()
 }
 
 /// getPreconCardList: clean the name, fetch `${DECKS_URL}${safe}.json`
@@ -491,21 +571,37 @@ pub fn clean_file_name(s: &str) -> String {
 pub async fn get_precon_card_list(base: &str, file_name: &str) -> Result<Value, PreconError> {
     let safe = clean_file_name(file_name);
     if safe.is_empty() {
-        return Err(PreconError { status: 400, message: "Invalid precon file name".into() });
+        return Err(PreconError {
+            status: 400,
+            message: "Invalid precon file name".into(),
+        });
     }
     // AxiosError rejection: .status = the upstream HTTP status when there IS
     // a response (the route's `err.status ? err.status : 500` forwards it);
     // network/timeout rejections have none → 500 with the axios message.
     let payload = fetch_json(&format!("{base}/decks/{safe}.json"))
         .await
-        .map_err(|(message, status)| PreconError { status: status.unwrap_or(500), message })?;
+        .map_err(|(message, status)| PreconError {
+            status: status.unwrap_or(500),
+            message,
+        })?;
     let deck_data = match payload.get("data").filter(|v| !v.is_null()) {
         Some(d) if d.get("mainBoard").and_then(|v| v.as_array()).is_some() => d.clone(),
-        _ => return Err(PreconError { status: 502, message: "Malformed MTGJSON deck file".into() }),
+        _ => {
+            return Err(PreconError {
+                status: 502,
+                message: "Malformed MTGJSON deck file".into(),
+            })
+        }
     };
     let mut cards: Vec<Value> = Vec::new();
     for (key, section) in [("mainBoard", "mainboard"), ("commander", "commander")] {
-        for c in deck_data.get(key).and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+        for c in deck_data
+            .get(key)
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+        {
             let count = match c.get("count") {
                 Some(v) if v.as_f64().is_some_and(f64::is_finite) => v.clone(),
                 _ => Value::from(1),
@@ -517,8 +613,14 @@ pub async fn get_precon_card_list(base: &str, file_name: &str) -> Result<Value, 
                 .map(js_string)
                 .unwrap_or_default();
             let mut row = Map::new();
-            row.insert("setCode".into(), Value::String(js_str_or_empty(c.get("setCode"))));
-            row.insert("number".into(), Value::String(js_str_or_empty(c.get("number"))));
+            row.insert(
+                "setCode".into(),
+                Value::String(js_str_or_empty(c.get("setCode"))),
+            );
+            row.insert(
+                "number".into(),
+                Value::String(js_str_or_empty(c.get("number"))),
+            );
             row.insert("count".into(), count);
             row.insert("scryfallId".into(), Value::String(scryfall_id));
             row.insert("section".into(), Value::String(section.to_string()));
@@ -576,7 +678,10 @@ pub(crate) struct BulkOut {
 /// scryfallApi.bulkFetchByIdentifier twin, DEFAULT config (sidecar-eligible
 /// via the shared Scry client — NOT the upstream-pinned sweep job): 75-row
 /// batches, byKey Map (last set wins), scryPostRetried's 4 attempts.
-pub(crate) async fn bulk_fetch_by_identifier(st: &AppState, rows: &[Map<String, Value>]) -> Result<BulkOut, String> {
+pub(crate) async fn bulk_fetch_by_identifier(
+    st: &AppState,
+    rows: &[Map<String, Value>],
+) -> Result<BulkOut, String> {
     bulk_fetch_by_identifier_opts(st, rows, &ScryOpts::default()).await
 }
 
@@ -584,14 +689,18 @@ pub(crate) async fn bulk_fetch_by_identifier(st: &AppState, rows: &[Map<String, 
 /// uniq rows, plus the byKey lookup table (key -> row index, last set wins
 /// via `by_key_push`). Mirrors the Node twin's per-row ladder: uuid id,
 /// then set|number, then name.
-fn build_collection_identifiers(chunk: &[Map<String, Value>]) -> (Vec<Value>, Vec<(String, usize)>) {
+fn build_collection_identifiers(
+    chunk: &[Map<String, Value>],
+) -> (Vec<Value>, Vec<(String, usize)>) {
     let mut identifiers: Vec<Value> = Vec::with_capacity(chunk.len());
     let mut by_key: Vec<(String, usize)> = Vec::with_capacity(chunk.len());
     for (i, row) in chunk.iter().enumerate() {
         if let Some(uuid) = scryfall_uuid(
             // `scryfallUuid(row.id || row.card_id)` — JS || falls through
             // any FALSY id (missing, null, ''), not just missing.
-            row.get("id").filter(|v| truthy(v)).or_else(|| row.get("card_id").filter(|v| truthy(v))),
+            row.get("id")
+                .filter(|v| truthy(v))
+                .or_else(|| row.get("card_id").filter(|v| truthy(v))),
         ) {
             by_key_push(&mut by_key, format!("id:{}", uuid.to_lowercase()), i);
             identifiers.push(serde_json::json!({ "id": uuid }));
@@ -605,7 +714,11 @@ fn build_collection_identifiers(chunk: &[Map<String, Value>]) -> (Vec<Value>, Ve
             let set_id = js_string(set_v).to_lowercase();
             let num = js_string(num_v);
             if !set_id.is_empty() && !num.is_empty() {
-                by_key_push(&mut by_key, format!("sn:{}|{}", set_id, num.to_lowercase()), i);
+                by_key_push(
+                    &mut by_key,
+                    format!("sn:{}|{}", set_id, num.to_lowercase()),
+                    i,
+                );
                 let mut idm = Map::new();
                 idm.insert("set".into(), Value::String(set_id));
                 idm.insert("collector_number".into(), Value::String(num));
@@ -622,25 +735,38 @@ fn build_collection_identifiers(chunk: &[Map<String, Value>]) -> (Vec<Value>, Ve
 
 /// byKey match ladder for one response card: id, then set|number, then
 /// name (first hit wins), yielding the chunk-relative row index.
-fn find_row_index(by_key: &[(String, usize)], raw: &Value, normm: &Map<String, Value>) -> Option<usize> {
+fn find_row_index(
+    by_key: &[(String, usize)],
+    raw: &Value,
+    normm: &Map<String, Value>,
+) -> Option<usize> {
     by_key
         .iter()
         .find(|(k, _)| {
-            *k == format!("id:{}", js_string(&raw.get("id").cloned().unwrap_or(Value::Null)).to_lowercase())
+            *k == format!(
+                "id:{}",
+                js_string(&raw.get("id").cloned().unwrap_or(Value::Null)).to_lowercase()
+            )
         })
         .or_else(|| {
             by_key.iter().find(|(k, _)| {
                 *k == format!(
                     "sn:{}|{}",
                     js_str_or_empty(normm.get("set_id")).to_lowercase(),
-                    js_string(&normm.get("number").cloned().unwrap_or(Value::String(String::new()))).to_lowercase()
+                    js_string(
+                        &normm
+                            .get("number")
+                            .cloned()
+                            .unwrap_or(Value::String(String::new()))
+                    )
+                    .to_lowercase()
                 )
             })
         })
         .or_else(|| {
-            by_key
-                .iter()
-                .find(|(k, _)| *k == format!("n:{}", js_str_or_empty(normm.get("name")).to_lowercase()))
+            by_key.iter().find(|(k, _)| {
+                *k == format!("n:{}", js_str_or_empty(normm.get("name")).to_lowercase())
+            })
         })
         .map(|(_, i)| *i)
 }
@@ -653,7 +779,11 @@ pub(crate) async fn bulk_fetch_by_identifier_opts(
     rows: &[Map<String, Value>],
     opts: &ScryOpts,
 ) -> Result<BulkOut, String> {
-    let mut out = BulkOut { cards: Vec::new(), pairs: Vec::new(), not_found: 0 };
+    let mut out = BulkOut {
+        cards: Vec::new(),
+        pairs: Vec::new(),
+        not_found: 0,
+    };
     for (ci, chunk) in rows.chunks(75).enumerate() {
         let chunk_start = ci * 75;
         let (identifiers, by_key) = build_collection_identifiers(chunk);
@@ -671,7 +801,13 @@ pub(crate) async fn bulk_fetch_by_identifier_opts(
             .and_then(|v| v.get("not_found"))
             .and_then(|v| v.as_array())
             .map_or(0, |a| a.len() as i64);
-        for raw in resp.as_ref().and_then(|v| v.get("data")).and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+        for raw in resp
+            .as_ref()
+            .and_then(|v| v.get("data"))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+        {
             let norm = normalize_card(&raw, None);
             out.cards.push(norm.clone());
             let normm = norm.as_object().cloned().unwrap_or_default();
@@ -746,16 +882,23 @@ pub(crate) async fn read_json_body(req: Request, limit: usize) -> (Value, Option
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.to_ascii_lowercase().replace(' ', "").contains("application/json"));
+        .is_some_and(|v| {
+            v.to_ascii_lowercase()
+                .replace(' ', "")
+                .contains("application/json")
+        });
     if !is_json {
         return (Value::Object(Map::new()), None);
     }
     let (b, too_big) = read_capped(req.into_body(), limit).await;
     if too_big {
-        return (Value::Null, Some(json_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Upload too large. Try exporting/importing in smaller batches.",
-        )));
+        return (
+            Value::Null,
+            Some(json_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Upload too large. Try exporting/importing in smaller batches.",
+            )),
+        );
     }
     if b.is_empty() {
         return (Value::Object(Map::new()), None);
@@ -772,7 +915,9 @@ pub async fn route_precons(State(st): State<AppState>, req: Request) -> Response
     if !st.owns("precons") || req.method() != Method::GET {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let headers: HeaderMap = req.headers().clone();
     let token = bearer_token(&headers).map(str::to_string);
     if let Err(res) = authenticate_async(&pool, token.as_deref(), true).await {
@@ -786,7 +931,12 @@ pub async fn route_precons(State(st): State<AppState>, req: Request) -> Response
     let path = st.precons_index_path.clone();
     match get_precon_index(&base, &path).await {
         Ok(index) => {
-            let filtered: Vec<Value> = index.decks.iter().filter(|d| is_precon(d)).cloned().collect();
+            let filtered: Vec<Value> = index
+                .decks
+                .iter()
+                .filter(|d| is_precon(d))
+                .cloned()
+                .collect();
             let results: Vec<Value> = rank_precons(&filtered, &q)
                 .into_iter()
                 .take(50)
@@ -802,12 +952,17 @@ pub async fn route_precons(State(st): State<AppState>, req: Request) -> Response
             out.insert("stale".into(), Value::Bool(index.source == "stale"));
             out.insert(
                 "mtgjsonDate".into(),
-                if truthy(&index.mtgjson_date) { index.mtgjson_date } else { Value::String(String::new()) },
+                if truthy(&index.mtgjson_date) {
+                    index.mtgjson_date
+                } else {
+                    Value::String(String::new())
+                },
             );
             json_response(StatusCode::OK, &out)
         }
         Err(e) => {
-            let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let status =
+                StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             json_error(status, &format!("Precon search failed: {}", e.message))
         }
     }
@@ -824,7 +979,10 @@ enum IncludeCommander {
 
 /// The import route's row shape built from the MTGJSON card list: mainboard
 /// rows, plus commander rows when `include_commander` is Yes.
-fn import_rows_from_list(list: &Value, include_commander: IncludeCommander) -> Vec<Map<String, Value>> {
+fn import_rows_from_list(
+    list: &Value,
+    include_commander: IncludeCommander,
+) -> Vec<Map<String, Value>> {
     list.get("cards")
         .and_then(|v| v.as_array())
         .cloned()
@@ -832,14 +990,31 @@ fn import_rows_from_list(list: &Value, include_commander: IncludeCommander) -> V
         .into_iter()
         .filter(|c| {
             let section = c.get("section").and_then(|v| v.as_str()).unwrap_or("");
-            (include_commander == IncludeCommander::Yes && section == "commander") || section == "mainboard"
+            (include_commander == IncludeCommander::Yes && section == "commander")
+                || section == "mainboard"
         })
         .map(|c| {
             let mut r = Map::new();
-            r.insert("set_id".into(), c.get("setCode").cloned().unwrap_or(Value::String(String::new())));
-            r.insert("number".into(), c.get("number").cloned().unwrap_or(Value::String(String::new())));
-            r.insert("quantity".into(), c.get("count").cloned().unwrap_or(Value::from(1)));
-            r.insert("commander".into(), Value::Bool(c.get("section").and_then(|v| v.as_str()) == Some("commander")));
+            r.insert(
+                "set_id".into(),
+                c.get("setCode")
+                    .cloned()
+                    .unwrap_or(Value::String(String::new())),
+            );
+            r.insert(
+                "number".into(),
+                c.get("number")
+                    .cloned()
+                    .unwrap_or(Value::String(String::new())),
+            );
+            r.insert(
+                "quantity".into(),
+                c.get("count").cloned().unwrap_or(Value::from(1)),
+            );
+            r.insert(
+                "commander".into(),
+                Value::Bool(c.get("section").and_then(|v| v.as_str()) == Some("commander")),
+            );
             r
         })
         .collect()
@@ -888,11 +1063,17 @@ async fn resolve_bulk_import(
 ) -> Result<BulkOut, Box<Response>> {
     let bulk = match bulk_fetch_by_identifier(st, uniq).await {
         Ok(b) => b,
-        Err(e) => return Err(Box::new(bulk_fetch_failure(st, headers, body_req, &e).await)),
+        Err(e) => {
+            return Err(Box::new(
+                bulk_fetch_failure(st, headers, body_req, &e).await,
+            ))
+        }
     };
     if !st.cfg.node_upstream.is_empty() && has_unmatched_printing(&bulk, uniq) {
         tracing::debug!("precons import: unresolvable printing, forwarding to Node");
-        return Err(Box::new(forward_import(st.clone(), headers, body_req).await));
+        return Err(Box::new(
+            forward_import(st.clone(), headers, body_req).await,
+        ));
     }
     Ok(bulk)
 }
@@ -900,7 +1081,12 @@ async fn resolve_bulk_import(
 /// The route answer for a failed `bulkFetchByIdentifier`: Node-free mode
 /// answers the route catch's own 500 (the axios error has no `.status`, so
 /// `err.notFound || 0`), hybrid mode replays the whole request to Node.
-async fn bulk_fetch_failure(st: &AppState, headers: &HeaderMap, body_req: &Value, e: &str) -> Response {
+async fn bulk_fetch_failure(
+    st: &AppState,
+    headers: &HeaderMap,
+    body_req: &Value,
+    e: &str,
+) -> Response {
     if st.cfg.node_upstream.is_empty() {
         tracing::warn!("precons import: scryfall bulk fetch failed ({e})");
         return import_failed(StatusCode::INTERNAL_SERVER_ERROR, e, Value::from(0));
@@ -927,7 +1113,10 @@ fn fresh_card_rows(cards: &[Value]) -> Vec<Map<String, Value>> {
         .iter()
         .filter_map(|c| c.as_object().cloned())
         .filter(|c| {
-            c.get("id").map(js_string).unwrap_or_default().starts_with("mtg-")
+            c.get("id")
+                .map(js_string)
+                .unwrap_or_default()
+                .starts_with("mtg-")
                 && seen.insert(c.get("id").map(js_string).unwrap_or_default())
         })
         .collect()
@@ -976,7 +1165,11 @@ struct PreconDeckMeta {
 
 /// Body-over-shape precedence for every decks column, matching the Node
 /// route's `body.x || list.y` ladders verbatim.
-fn deck_meta_from(body_obj: &Map<String, Value>, list: &Value, list_type: &Value) -> PreconDeckMeta {
+fn deck_meta_from(
+    body_obj: &Map<String, Value>,
+    list: &Value,
+    list_type: &Value,
+) -> PreconDeckMeta {
     let list_name = list.get("name").cloned().unwrap_or(Value::Null);
     let list_code = list.get("code").cloned().unwrap_or(Value::Null);
     let (shape_format, shape_accent, shape_size) = default_shape(
@@ -991,12 +1184,20 @@ fn deck_meta_from(body_obj: &Map<String, Value>, list: &Value, list_type: &Value
         "Preconstructed Deck".into()
     };
     let description = if truthy(&list_code) {
-        format!("Preconstructed: {} ({})", js_string(&list_name), js_string(&list_code))
+        format!(
+            "Preconstructed: {} ({})",
+            js_string(&list_name),
+            js_string(&list_code)
+        )
     } else {
         format!("Preconstructed: {}", js_string(&list_name))
     };
     let format_v = body_obj.get("format").cloned().unwrap_or(Value::Null);
-    let format = if truthy(&format_v) { js_string(&format_v) } else { shape_format.to_string() };
+    let format = if truthy(&format_v) {
+        js_string(&format_v)
+    } else {
+        shape_format.to_string()
+    };
     // `category || shape.category` — shape.category is null, but a TRUTHY
     // body category flows through (the route passes it verbatim).
     let category_v = body_obj.get("category").cloned().unwrap_or(Value::Null);
@@ -1006,7 +1207,11 @@ fn deck_meta_from(body_obj: &Map<String, Value>, list: &Value, list_type: &Value
         None
     };
     let accent_v = body_obj.get("accentColor").cloned().unwrap_or(Value::Null);
-    let accent = if truthy(&accent_v) { js_string(&accent_v) } else { shape_accent.to_string() };
+    let accent = if truthy(&accent_v) {
+        js_string(&accent_v)
+    } else {
+        shape_accent.to_string()
+    };
     // Number(targetSize): an absent key is UNDEFINED (NaN → shape default),
     // an explicit null is Number(null) === 0 — a finite override.
     let target_size = match body_obj.get("targetSize") {
@@ -1016,14 +1221,25 @@ fn deck_meta_from(body_obj: &Map<String, Value>, list: &Value, list_type: &Value
         },
         None => shape_size as f64,
     };
-    PreconDeckMeta { name, description, format, category, accent, target_size }
+    PreconDeckMeta {
+        name,
+        description,
+        format,
+        category,
+        accent,
+        target_size,
+    }
 }
 
 /// INSERT INTO decks — db.run autocommits, no transaction in Node.
 /// JS-number binds mirror node-sqlite3: integer-valued numbers store as
 /// INTEGER, only true fractions become REAL (a Rust-authored 100.0 vs
 /// Node's 100 would diverge on read-back through GET /api/decks).
-fn insert_precon_deck(conn: &rusqlite::Connection, meta: &PreconDeckMeta, user_id: i64) -> rusqlite::Result<i64> {
+fn insert_precon_deck(
+    conn: &rusqlite::Connection,
+    meta: &PreconDeckMeta,
+    user_id: i64,
+) -> rusqlite::Result<i64> {
     let ts_bind = int_or_f64(meta.target_size);
     conn.execute(
         "INSERT INTO decks (name, description, format, category, accent_color, target_size, user_id, source)
@@ -1047,7 +1263,12 @@ fn insert_precon_deck_cards(
              ON CONFLICT(deck_id, card_id) DO UPDATE SET
                quantity = quantity + EXCLUDED.quantity,
                is_commander = MAX(is_commander, EXCLUDED.is_commander)",
-            rusqlite::params![deck_id, card_id, &*qty_bind, i32::from(u8::from(*commander))],
+            rusqlite::params![
+                deck_id,
+                card_id,
+                &*qty_bind,
+                i32::from(u8::from(*commander))
+            ],
         )?;
     }
     Ok(())
@@ -1068,7 +1289,13 @@ struct ImportCommit<'a> {
 /// build the 201 body — all in Node's `importPreconCardsIntoDeck` order
 /// (autocommit, no transaction).
 fn commit_imported_deck(conn: &rusqlite::Connection, plan: &ImportCommit<'_>) -> Response {
-    let ImportCommit { fresh, meta, by_name, user_id, not_found } = *plan;
+    let ImportCommit {
+        fresh,
+        meta,
+        by_name,
+        user_id,
+        not_found,
+    } = *plan;
     match stage_imported_deck(conn, fresh, meta, by_name, user_id) {
         Ok(deck_id) => imported_deck_response(deck_id, by_name, not_found),
         Err(failure) => *failure,
@@ -1087,23 +1314,40 @@ fn stage_imported_deck(
     user_id: i64,
 ) -> Result<i64, Box<Response>> {
     if !fresh.is_empty() {
-        cache_normalized_cards(conn, fresh).map_err(|e| Box::new(import_write_500("cacheCards", &e)))?;
+        cache_normalized_cards(conn, fresh)
+            .map_err(|e| Box::new(import_write_500("cacheCards", &e)))?;
     }
-    let deck_id = insert_precon_deck(conn, meta, user_id).map_err(|e| Box::new(import_write_500("deck insert", &e)))?;
-    insert_precon_deck_cards(conn, deck_id, by_name).map_err(|e| Box::new(import_write_500("deck_cards insert", &e)))?;
+    let deck_id = insert_precon_deck(conn, meta, user_id)
+        .map_err(|e| Box::new(import_write_500("deck insert", &e)))?;
+    insert_precon_deck_cards(conn, deck_id, by_name)
+        .map_err(|e| Box::new(import_write_500("deck_cards insert", &e)))?;
     Ok(deck_id)
 }
 
 /// Logged 500 for a failed import write stage (`err.notFound || 0` → 0).
 fn import_write_500(stage: &str, e: &dyn std::error::Error) -> Response {
     tracing::error!("precons import: {stage} failed: {e}");
-    import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0))
+    import_failed(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &e.to_string(),
+        Value::from(0),
+    )
 }
 
 /// The 201 `{message, id, cards, notFound}` body, Node's key order.
-fn imported_deck_response(deck_id: i64, by_name: &[(String, String, f64, bool)], not_found: f64) -> Response {
+fn imported_deck_response(
+    deck_id: i64,
+    by_name: &[(String, String, f64, bool)],
+    not_found: f64,
+) -> Response {
     let mut out = Map::new();
-    out.insert("message".into(), Value::String(format!("Precon imported: {} card types in the deck", by_name.len())));
+    out.insert(
+        "message".into(),
+        Value::String(format!(
+            "Precon imported: {} card types in the deck",
+            by_name.len()
+        )),
+    );
     out.insert("id".into(), Value::from(deck_id));
     out.insert("cards".into(), Value::from(by_name.len()));
     out.insert("notFound".into(), num_out(not_found));
@@ -1115,7 +1359,10 @@ fn imported_deck_response(deck_id: i64, by_name: &[(String, String, f64, bool)],
 fn file_name_from_body(body_obj: &Map<String, Value>) -> Result<String, Box<Response>> {
     match body_obj.get("fileName") {
         Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),
-        _ => Err(Box::new(json_error(StatusCode::BAD_REQUEST, "fileName is required"))),
+        _ => Err(Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "fileName is required",
+        ))),
     }
 }
 
@@ -1123,12 +1370,10 @@ fn file_name_from_body(body_obj: &Map<String, Value>) -> Result<String, Box<Resp
 /// everything else is the 500, both as the `import_failed` shape. Error
 /// boxed for clippy `result_large_err`.
 async fn card_list_or_failed(base: &str, file_name: &str) -> Result<Value, Box<Response>> {
-    get_precon_card_list(base, file_name)
-        .await
-        .map_err(|e| {
-            let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            Box::new(import_failed(status, &e.message, Value::from(0)))
-        })
+    get_precon_card_list(base, file_name).await.map_err(|e| {
+        let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        Box::new(import_failed(status, &e.message, Value::from(0)))
+    })
 }
 
 /// `includeCommander = true` destructuring default fires only on
@@ -1147,7 +1392,9 @@ pub async fn route_import(State(st): State<AppState>, req: Request) -> Response 
     if !st.owns("precons") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let headers: HeaderMap = req.headers().clone();
     // normalJson is mounted above authenticateToken (server.js), so
     // malformed/oversized bodies answer BEFORE the auth gate.
@@ -1193,7 +1440,11 @@ pub async fn route_import(State(st): State<AppState>, req: Request) -> Response 
         Ok(c) => c,
         Err(e) => {
             tracing::error!(error = %e, "precons: cannot open write connection");
-            return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0));
+            return import_failed(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &e.to_string(),
+                Value::from(0),
+            );
         }
     };
     let list_type = list.get("type").cloned().unwrap_or(Value::Null);
@@ -1210,9 +1461,19 @@ pub async fn route_import(State(st): State<AppState>, req: Request) -> Response 
 
 fn import_failed(status: StatusCode, message: &str, not_found: Value) -> Response {
     let mut m = Map::new();
-    m.insert("error".into(), Value::String(format!("Precon import failed: {message}")));
+    m.insert(
+        "error".into(),
+        Value::String(format!("Precon import failed: {message}")),
+    );
     // `err.notFound || 0` — non-truthy (0/undefined/NaN) answers 0.
-    m.insert("notFound".into(), if truthy(&not_found) { not_found } else { Value::from(0) });
+    m.insert(
+        "notFound".into(),
+        if truthy(&not_found) {
+            not_found
+        } else {
+            Value::from(0)
+        },
+    );
     json_response(status, &m)
 }
 
@@ -1272,7 +1533,9 @@ fn int_or_f64(v: f64) -> Box<dyn rusqlite::ToSql> {
 /// headers (minus content-length, which the body re-derives) and JSON body.
 /// Node replays auth against the shared DB and completes the import itself.
 async fn forward_import(st: AppState, headers: &HeaderMap, body: &Value) -> Response {
-    let mut rb = Request::builder().method(Method::POST).uri("/api/precons/import");
+    let mut rb = Request::builder()
+        .method(Method::POST)
+        .uri("/api/precons/import");
     for (k, v) in headers {
         if k != header::CONTENT_LENGTH {
             rb = rb.header(k, v);

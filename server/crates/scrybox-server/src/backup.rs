@@ -37,7 +37,10 @@ pub fn backup_dir(db_path: &Path) -> PathBuf {
 /// `KEEP_LAST = parseInt(process.env.BACKUP_KEEP_LAST, 10) || 10`.
 pub fn keep_last() -> i64 {
     js_parse_int(
-        std::env::var("BACKUP_KEEP_LAST").ok().map(serde_json::Value::String).as_ref(),
+        std::env::var("BACKUP_KEEP_LAST")
+            .ok()
+            .map(serde_json::Value::String)
+            .as_ref(),
     )
     .filter(|v| *v != 0)
     .unwrap_or(10)
@@ -52,8 +55,10 @@ pub struct BackupMeta {
 
 fn js_iso(ms: i64) -> String {
     // new Date(ms).toISOString()
-    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
-        .map_or_else(|| "1970-01-01T00:00:00.000Z".to_string(), |d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms).map_or_else(
+        || "1970-01-01T00:00:00.000Z".to_string(),
+        |d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+    )
 }
 
 fn now_ms() -> i64 {
@@ -91,8 +96,14 @@ pub fn list_backups(dir: &Path) -> Vec<BackupMeta> {
 
 /// Intentional discard of a `remove_file` result: an already-absent file is
 /// the normal outcome and other errors are unactionable (house `let _ =` rule).
-#[expect(clippy::let_underscore_must_use, reason = "docs/RUST-STANDARDS.md sanctions `let _ =` for intentional Result discards")]
-#[expect(let_underscore_drop, reason = "the io::Result carries a String in Err; the discard is deliberate")]
+#[expect(
+    clippy::let_underscore_must_use,
+    reason = "docs/RUST-STANDARDS.md sanctions `let _ =` for intentional Result discards"
+)]
+#[expect(
+    let_underscore_drop,
+    reason = "the io::Result carries a String in Err; the discard is deliberate"
+)]
 fn remove_quiet(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
@@ -115,7 +126,10 @@ pub fn create_backup(db_path: &Path, conn: &rusqlite::Connection) -> Result<Back
     // `*.bak` that list_backups would count toward KEEP_LAST.
     let staging = dir.join(format!("{base}.{stamp}.bak.tmp"));
     remove_quiet(&staging);
-    if let Err(e) = conn.execute("VACUUM INTO ?", rusqlite::params![staging.to_string_lossy().to_string()]) {
+    if let Err(e) = conn.execute(
+        "VACUUM INTO ?",
+        rusqlite::params![staging.to_string_lossy().to_string()],
+    ) {
         remove_quiet(&staging);
         return Err(e.to_string());
     }
@@ -131,7 +145,10 @@ pub fn create_backup(db_path: &Path, conn: &rusqlite::Connection) -> Result<Back
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| ((d.as_nanos() + 500_000) / 1_000_000) as i64);
     Ok(BackupMeta {
-        file: dest.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+        file: dest
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default(),
         size: st.len(),
         created_at: js_iso(ms),
     })
@@ -178,7 +195,10 @@ fn log_auto_backup_disabled() {
 }
 
 fn log_auto_backup_enabled(hours: f64) {
-    tracing::info!("Auto-backup enabled: every {hours}h, keeping newest {}.", keep_last());
+    tracing::info!(
+        "Auto-backup enabled: every {hours}h, keeping newest {}.",
+        keep_last()
+    );
 }
 
 fn log_auto_backup_missing_db() {
@@ -313,7 +333,10 @@ fn posted_json_gate(headers: &axum::http::HeaderMap, bytes: &[u8]) -> Option<Res
             StatusCode::PAYLOAD_TOO_LARGE,
             "Upload too large. Try exporting/importing in smaller batches.",
         )),
-        BodyOutcome::Invalid => Some(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")),
+        BodyOutcome::Invalid => Some(json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal server error",
+        )),
         BodyOutcome::Parsed(_) => None,
     }
 }
@@ -323,7 +346,10 @@ fn backup_meta_json(meta: &BackupMeta) -> serde_json::Value {
     let mut m = serde_json::Map::new();
     m.insert("file".into(), serde_json::Value::String(meta.file.clone()));
     m.insert("size".into(), serde_json::Value::from(meta.size));
-    m.insert("created_at".into(), serde_json::Value::String(meta.created_at.clone()));
+    m.insert(
+        "created_at".into(),
+        serde_json::Value::String(meta.created_at.clone()),
+    );
     serde_json::Value::Object(m)
 }
 
@@ -331,7 +357,10 @@ fn backup_meta_json(meta: &BackupMeta) -> serde_json::Value {
 fn backups_index_response(dir: &Path) -> Response {
     let backups: Vec<serde_json::Value> = list_backups(dir).iter().map(backup_meta_json).collect();
     let mut body = serde_json::Map::new();
-    body.insert("dir".into(), serde_json::Value::String(dir.to_string_lossy().to_string()));
+    body.insert(
+        "dir".into(),
+        serde_json::Value::String(dir.to_string_lossy().to_string()),
+    );
     body.insert("backups".into(), serde_json::Value::Array(backups));
     json_response(StatusCode::OK, &serde_json::Value::Object(body))
 }
@@ -359,7 +388,11 @@ pub async fn handle_backups_collection(State(st): State<AppState>, req: Request)
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
     };
     let token = bearer_token(&headers).map(str::to_string);
-    let kind = if method == Method::GET { BackupMethod::List } else { BackupMethod::Create };
+    let kind = if method == Method::GET {
+        BackupMethod::List
+    } else {
+        BackupMethod::Create
+    };
     let user = match authenticate(db, token.as_deref(), matches!(kind, BackupMethod::List)) {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -423,13 +456,26 @@ fn create_backup_response(
 
 fn backup_failed(message: &str) -> Response {
     let mut m = serde_json::Map::new();
-    m.insert("error".into(), serde_json::Value::String("Backup failed".to_string()));
-    m.insert("message".into(), serde_json::Value::String(message.to_string()));
-    json_response(StatusCode::INTERNAL_SERVER_ERROR, &serde_json::Value::Object(m))
+    m.insert(
+        "error".into(),
+        serde_json::Value::String("Backup failed".to_string()),
+    );
+    m.insert(
+        "message".into(),
+        serde_json::Value::String(message.to_string()),
+    );
+    json_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &serde_json::Value::Object(m),
+    )
 }
 
 /// GET /api/admin/backups/:file/download
-pub async fn handle_backup_download(State(st): State<AppState>, AxPath(file): AxPath<String>, req: Request) -> Response {
+pub async fn handle_backup_download(
+    State(st): State<AppState>,
+    AxPath(file): AxPath<String>,
+    req: Request,
+) -> Response {
     if req.method() != Method::GET || !owns_backup(&st) {
         return crate::proxy(State(st), req).await;
     }
@@ -455,7 +501,10 @@ pub async fn handle_backup_download(State(st): State<AppState>, AxPath(file): Ax
         .unwrap_or_default();
     // path.basename('.')/'/'-style inputs yield None/empty; also handle
     // trailing-slash names Node's basename would strip to ''.
-    #[expect(clippy::case_sensitive_file_extension_comparisons, reason = "string-suffix match mirrors Node's endsWith('.bak') exactly, including a file literally named '.bak'")]
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "string-suffix match mirrors Node's endsWith('.bak') exactly, including a file literally named '.bak'"
+    )]
     if !name.ends_with(".bak") {
         return json_response(StatusCode::NOT_FOUND, &err_body("Backup not found"));
     }
@@ -471,7 +520,10 @@ pub async fn handle_backup_download(State(st): State<AppState>, AxPath(file): Ax
     let cd = format!("attachment; filename=\"{name}\"");
     let mut resp = (
         StatusCode::OK,
-        [(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"))],
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        )],
         axum::body::Body::from(bytes),
     )
         .into_response();
@@ -486,8 +538,14 @@ mod float_env_tests {
     use super::js_parse_float_env as f;
 
     /// Best-effort recursive removal for test scratch dirs (may not exist).
-    #[expect(clippy::let_underscore_must_use, reason = "docs/RUST-STANDARDS.md sanctions `let _ =` for intentional Result discards")]
-    #[expect(let_underscore_drop, reason = "the io::Result carries a String in Err; the discard is deliberate")]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "docs/RUST-STANDARDS.md sanctions `let _ =` for intentional Result discards"
+    )]
+    #[expect(
+        let_underscore_drop,
+        reason = "the io::Result carries a String in Err; the discard is deliberate"
+    )]
     fn remove_dir_quiet(path: &std::path::Path) {
         let _ = std::fs::remove_dir_all(path);
     }
@@ -520,14 +578,24 @@ mod float_env_tests {
         th.join().unwrap();
         let dir = super::backup_dir(&db);
         let names: Vec<String> = std::fs::read_dir(&dir)
-            .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.file_name().to_string_lossy().to_string())
+                    .collect()
+            })
             .unwrap_or_default();
         remove_dir_quiet(&root);
         assert!(r.is_err(), "VACUUM INTO must have been interrupted");
-        assert!(names.is_empty(), "no partial backup files may remain: {names:?}");
+        assert!(
+            names.is_empty(),
+            "no partial backup files may remain: {names:?}"
+        );
     }
 
-    #[expect(clippy::cognitive_complexity, reason = "assert-only parseFloat parity table: every assert! expands to a branch; the checks themselves must stay literal")]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "assert-only parseFloat parity table: every assert! expands to a branch; the checks themselves must stay literal"
+    )]
     #[test]
     fn parse_float_env_matches_parsfloat() {
         assert_eq!(f("  12.5abc"), 12.5);

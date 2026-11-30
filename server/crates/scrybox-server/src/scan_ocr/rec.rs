@@ -51,7 +51,9 @@ pub fn engine() -> Result<Arc<RecEngine>, String> {
 type EngineCache<'a> = std::sync::MutexGuard<'a, Option<Result<Arc<RecEngine>, String>>>;
 
 fn lock_engine() -> Result<EngineCache<'static>, String> {
-    ENGINE.lock().map_err(|e| format!("rec engine lock poisoned: {e}"))
+    ENGINE
+        .lock()
+        .map_err(|e| format!("rec engine lock poisoned: {e}"))
 }
 
 /// Cold path: hold `LOAD` (NOT `ENGINE`) across `load()` so exactly one
@@ -63,7 +65,9 @@ fn load_cached() -> Result<Arc<RecEngine>, String> {
     // map_errs every ort call; `Arc::new`/`format!` don't panic), so
     // poisoning can only mean a foreign bug — we surface it as an error
     // instead of reaching inside the poison (SB017).
-    let _load_guard = LOAD.lock().map_err(|e| format!("rec engine load lock poisoned: {e}"))?;
+    let _load_guard = LOAD
+        .lock()
+        .map_err(|e| format!("rec engine load lock poisoned: {e}"))?;
     if let Some(cached) = lock_engine()?.clone() {
         // Another thread finished its load while we waited for LOAD.
         return cached;
@@ -101,7 +105,8 @@ pub fn py_splitlines(s: &str) -> Vec<String> {
                 }
                 out.push(std::mem::take(&mut cur));
             }
-            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}'
+            | '\u{2029}' => {
                 out.push(std::mem::take(&mut cur));
             }
             _ => cur.push(c),
@@ -119,9 +124,13 @@ pub fn model_character(path: &std::path::Path) -> Result<String, String> {
     let env = crate::cvscan::ort_env()?;
     let mut b = ort::session::Session::builder(env).map_err(|e| e.to_string())?;
     b = b.with_intra_threads(1).map_err(|e| e.to_string())?;
-    let s = b.commit_from_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let s = b
+        .commit_from_file(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let meta = s.metadata().map_err(|e| e.to_string())?;
-    let raw = meta.custom("character").ok_or("rec model has no character metadata")?;
+    let raw = meta
+        .custom("character")
+        .ok_or("rec model has no character metadata")?;
     Ok(raw)
 }
 
@@ -156,17 +165,28 @@ fn load() -> Result<RecEngine, String> {
     let mut b = ort::session::Session::builder(env).map_err(|e| e.to_string())?;
     b = b.with_intra_threads(threads).map_err(|e| e.to_string())?;
     b = b.with_inter_threads(1).map_err(|e| e.to_string())?;
-    b = b.with_execution_providers(&eps).map_err(|e| e.to_string())?;
-    let s = b.commit_from_file(dir.join(REC_MODEL_FILE)).map_err(|e| e.to_string())?;
+    b = b
+        .with_execution_providers(&eps)
+        .map_err(|e| e.to_string())?;
+    let s = b
+        .commit_from_file(dir.join(REC_MODEL_FILE))
+        .map_err(|e| e.to_string())?;
     let meta = s.metadata().map_err(|e| e.to_string())?;
-    let raw = meta.custom("character").ok_or("rec model has no character metadata")?;
+    let raw = meta
+        .custom("character")
+        .ok_or("rec model has no character metadata")?;
     let mut chars = py_splitlines(&raw);
     chars.push(" ".into());
     chars.insert(0, "blank".into());
     let input = s.inputs()[0].name().to_string();
     let output = s.outputs()[0].name().to_string();
     drop(meta);
-    Ok(RecEngine { session: Mutex::new(s), chars, output, input })
+    Ok(RecEngine {
+        session: Mutex::new(s),
+        chars,
+        output,
+        input,
+    })
 }
 
 /// numpy `pairwise_sum` (float64) as used by `np.mean`.
@@ -249,7 +269,11 @@ impl RecEngine {
         }
         let ratios: Vec<f64> = imgs.iter().map(|im| im.w as f64 / im.h as f64).collect();
         let mut idx: Vec<usize> = (0..count).collect();
-        idx.sort_by(|&a, &b| ratios[a].partial_cmp(&ratios[b]).unwrap_or(std::cmp::Ordering::Equal));
+        idx.sort_by(|&a, &b| {
+            ratios[a]
+                .partial_cmp(&ratios[b])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let mut beg = 0;
         while beg < count {
             let end = (beg + BATCH).min(count);
@@ -264,7 +288,11 @@ impl RecEngine {
 
     /// One padded, aspect-sorted batch through the ORT session, decoded via CTC.
     /// `members` holds the original image indices in this batch, in bucket order.
-    fn recognize_batch(&self, imgs: &[Rgb], members: &[usize]) -> Result<Vec<(String, f64)>, String> {
+    fn recognize_batch(
+        &self,
+        imgs: &[Rgb],
+        members: &[usize],
+    ) -> Result<Vec<(String, f64)>, String> {
         let mut max_wh = IMG_W as f64 / IMG_H as f64;
         for &img_at in members {
             let height = imgs[img_at].h as f64;
@@ -276,18 +304,29 @@ impl RecEngine {
         let bn = members.len();
         let mut slab = vec![0f32; bn * per];
         for (slot, &img_at) in members.iter().enumerate() {
-            resize_norm(&imgs[img_at], max_wh, &mut slab[slot * per..(slot + 1) * per]);
+            resize_norm(
+                &imgs[img_at],
+                max_wh,
+                &mut slab[slot * per..(slot + 1) * per],
+            );
         }
-        let tensor =
-            ort::value::Value::from_array((vec![bn, 3, IMG_H, img_w], slab)).map_err(|e| e.to_string())?;
+        let tensor = ort::value::Value::from_array((vec![bn, 3, IMG_H, img_w], slab))
+            .map_err(|e| e.to_string())?;
         let (shape, probs) = {
             let mut session = self.session.lock().map_err(|e| e.to_string())?;
             let outs = session
                 .run(ort::inputs! { self.input.as_str() => tensor })
                 .map_err(|e| e.to_string())?;
-            let (logit_shape, logit_values) =
-                outs[self.output.as_str()].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
-            (logit_shape.iter().map(|&dim| dim as usize).collect::<Vec<_>>(), logit_values.to_vec())
+            let (logit_shape, logit_values) = outs[self.output.as_str()]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| e.to_string())?;
+            (
+                logit_shape
+                    .iter()
+                    .map(|&dim| dim as usize)
+                    .collect::<Vec<_>>(),
+                logit_values.to_vec(),
+            )
         };
         // Logits are [batch, T, classes]; any other shape (or zero
         // classes) is a broken-model error, not an indexing panic.

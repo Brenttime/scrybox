@@ -68,7 +68,13 @@ fn chrono_free_parse_iso(s: &str) -> Option<f64> {
         return None;
     };
     let bytes = body.as_bytes();
-    if bytes.len() < 19 || bytes[4] != b'-' || bytes[7] != b'-' || bytes[10] != b'T' || bytes[13] != b':' || bytes[16] != b':' {
+    if bytes.len() < 19
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
         return None;
     }
     let num = |a: usize, b: usize| body[a..b].parse::<i64>().ok();
@@ -83,7 +89,10 @@ fn chrono_free_parse_iso(s: &str) -> Option<f64> {
         if bytes[19] != b'.' {
             return None;
         }
-        let digits: String = body[20..].chars().take_while(char::is_ascii_digit).collect();
+        let digits: String = body[20..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
         if digits.is_empty() || digits.len() + 20 != body.len() {
             return None;
         }
@@ -95,7 +104,8 @@ fn chrono_free_parse_iso(s: &str) -> Option<f64> {
             _ => {
                 // new Date keeps sub-ms digits in the ms field as a fraction;
                 // this route's data never has them.
-                milli += digits[3..].parse::<f64>().ok()? as i64 / 10f64.powi((digits.len() - 3) as i32 - 1).max(1.0) as i64;
+                milli += digits[3..].parse::<f64>().ok()? as i64
+                    / 10f64.powi((digits.len() - 3) as i32 - 1).max(1.0) as i64;
             }
         }
     }
@@ -107,23 +117,38 @@ fn chrono_free_parse_iso(s: &str) -> Option<f64> {
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    Some(days as f64 * 86_400_000.0 + (h * 3_600_000 + mi * 60_000 + se * 1000 + milli - offset_ms) as f64)
+    Some(
+        days as f64 * 86_400_000.0
+            + (h * 3_600_000 + mi * 60_000 + se * 1000 + milli - offset_ms) as f64,
+    )
 }
 
 #[cfg(test)]
 mod time_tests {
     use super::*;
 
-        #[test]
+    #[test]
     fn parse_sqlite_utc_formats() {
         // Z-suffixed ISO (the toISOString shape).
-        assert_eq!(parse_sqlite_utc("2026-01-01T00:00:00.000Z"), Some(1_767_225_600_000.0));
+        assert_eq!(
+            parse_sqlite_utc("2026-01-01T00:00:00.000Z"),
+            Some(1_767_225_600_000.0)
+        );
         // SQLite space-separated naive → treated as UTC (parseSqliteUtc
         // appends 'Z' itself, so container TZ is irrelevant).
-        assert_eq!(parse_sqlite_utc("2026-01-01 00:00:00"), Some(1_767_225_600_000.0));
+        assert_eq!(
+            parse_sqlite_utc("2026-01-01 00:00:00"),
+            Some(1_767_225_600_000.0)
+        );
         // Fractional seconds + offset suffix.
-        assert_eq!(parse_sqlite_utc("2026-01-01T01:00:00.000+01:00"), Some(1_767_225_600_000.0));
-        assert_eq!(parse_sqlite_utc("2026-01-01T00:00:00.500Z"), Some(1_767_225_600_500.0));
+        assert_eq!(
+            parse_sqlite_utc("2026-01-01T01:00:00.000+01:00"),
+            Some(1_767_225_600_000.0)
+        );
+        assert_eq!(
+            parse_sqlite_utc("2026-01-01T00:00:00.500Z"),
+            Some(1_767_225_600_500.0)
+        );
         // Falsy → invalid date (new Date(NaN)).
         assert_eq!(parse_sqlite_utc(""), None);
         // Garbage → invalid date.

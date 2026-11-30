@@ -87,10 +87,19 @@ const JSON_CT: &str = "application/json; charset=utf-8";
 
 /// JS `\s` (what /\s/ and String#split(/\s+/) agree on).
 fn is_js_ws(c: char) -> bool {
-    matches!(c,
-        ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | '\u{2028}' | '\u{2029}'
-        | '\u{a0}' | '\u{1680}'
-        | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    matches!(
+        c,
+        ' ' | '\t'
+            | '\n'
+            | '\u{0b}'
+            | '\u{0c}'
+            | '\r'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}'
+    )
 }
 
 /// UTF-16 code-unit length (JS `String#length`).
@@ -111,8 +120,14 @@ fn js_str(v: &Value) -> String {
 
 /// JS truthiness for numbers: only NaN, 0 and -0 are falsy (`-0.0 == 0.0`
 /// in Rust mirrors JS `-0` falsiness, and infinities stay truthy).
-#[expect(clippy::float_cmp, reason = "exact compare with 0.0 is the point: mirrors JS `x || 0` falsiness for ±0/NaN; no arithmetic is involved")]
-#[expect(clippy::eq_op, reason = "`f == f` is the NaN check itself; both operands are intentionally the same value")]
+#[expect(
+    clippy::float_cmp,
+    reason = "exact compare with 0.0 is the point: mirrors JS `x || 0` falsiness for ±0/NaN; no arithmetic is involved"
+)]
+#[expect(
+    clippy::eq_op,
+    reason = "`f == f` is the NaN check itself; both operands are intentionally the same value"
+)]
 fn js_number_truthy(f: f64) -> bool {
     f == f && f != 0.0
 }
@@ -173,7 +188,11 @@ async fn scry_page(
     page: i64,
     order: Option<&str>,
 ) -> Result<(Vec<Value>, bool, Option<f64>), WinErr> {
-    let mut uri = format!("{base}/cards/search?q={}&page={}", encode_uri_component(q), page);
+    let mut uri = format!(
+        "{base}/cards/search?q={}&page={}",
+        encode_uri_component(q),
+        page
+    );
     if let Some(o) = order {
         uri.push_str("&order=");
         uri.push_str(o);
@@ -188,8 +207,15 @@ async fn scry_page(
 
 /// Upstream leg: scryGetRetried through the paced client; a non-object 200
 /// body leaves `resp.data.data` undefined → empty page.
-async fn scry_page_upstream(st: &AppState, uri: &str) -> Result<(Vec<Value>, bool, Option<f64>), WinErr> {
-    match st.scry.get_retried(uri, &crate::scryfall::ScryOpts::default(), 4).await {
+async fn scry_page_upstream(
+    st: &AppState,
+    uri: &str,
+) -> Result<(Vec<Value>, bool, Option<f64>), WinErr> {
+    match st
+        .scry
+        .get_retried(uri, &crate::scryfall::ScryOpts::default(), 4)
+        .await
+    {
         Ok(Some(json @ Value::Object(_))) => Ok(page_from_json(&json)),
         Ok(_) => Ok((Vec::new(), false, None)),
         Err(e) => match e.status {
@@ -203,20 +229,25 @@ async fn scry_page_upstream(st: &AppState, uri: &str) -> Result<(Vec<Value>, boo
 /// total passes `!= null` and later %s into NaN; unreachable from
 /// scryfall-local, treated as no update.
 fn page_from_json(json: &Value) -> (Vec<Value>, bool, Option<f64>) {
-    let page_cards = json.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let page_cards = json
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let has_more = json.get("has_more").is_some_and(|v| js_truthy(Some(v)));
     let total = json.get("total_cards").and_then(Value::as_f64);
     (page_cards, has_more, total)
 }
 
 /// Sidecar leg: bounded GET loop with the scryGetRetried 429 retries.
-async fn scry_page_sidecar(st: &AppState, uri: &str) -> Result<(Vec<Value>, bool, Option<f64>), WinErr> {
-    let uri = uri
-        .parse::<hyper::Uri>()
-        .map_err(|e| {
-            tracing::debug!(error = %e, "cards_meta: sidecar page uri rejected");
-            WinErr::Transport
-        })?;
+async fn scry_page_sidecar(
+    st: &AppState,
+    uri: &str,
+) -> Result<(Vec<Value>, bool, Option<f64>), WinErr> {
+    let uri = uri.parse::<hyper::Uri>().map_err(|e| {
+        tracing::debug!(error = %e, "cards_meta: sidecar page uri rejected");
+        WinErr::Transport
+    })?;
     let mut last: i32 = -1; // -1 = transport, else the last HTTP status
     for attempt in 0..4u8 {
         let req = hyper::Request::get(uri.clone())
@@ -227,7 +258,9 @@ async fn scry_page_sidecar(st: &AppState, uri: &str) -> Result<(Vec<Value>, bool
                 tracing::debug!(error = %e, "cards_meta: sidecar page request build failed");
                 WinErr::Transport
             })?;
-        let Ok(Ok(res)) = tokio::time::timeout(PAGE_TIMEOUT, crate::lsf::send(&st.client, req)).await else {
+        let Ok(Ok(res)) =
+            tokio::time::timeout(PAGE_TIMEOUT, crate::lsf::send(&st.client, req)).await
+        else {
             // Transport/timeout: Node does NOT retry these, but a
             // bounded extra attempt cannot change the observable 502.
             last = -1;
@@ -315,8 +348,14 @@ enum Cond {
 
 fn get_cond(headers: &HeaderMap) -> Cond {
     Cond::Get {
-        inm: headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string),
-        ae: headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(str::to_string),
+        inm: headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+        ae: headers
+            .get(header::ACCEPT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
     }
 }
 
@@ -335,7 +374,9 @@ fn ok_json_response(body: Body, etag: &str, encoding: Encoding) -> Response {
         .header(header::CONTENT_TYPE, JSON_CT)
         .header(header::ETAG, etag);
     if matches!(encoding, Encoding::Gzip) {
-        builder = builder.header(header::CONTENT_ENCODING, "gzip").header(header::VARY, "Accept-Encoding");
+        builder = builder
+            .header(header::CONTENT_ENCODING, "gzip")
+            .header(header::VARY, "Accept-Encoding");
     }
     // INFALLIBLE: constant status + visible-ASCII header values (ETag/static strings); Response::builder cannot fail
     builder.body(body).expect("valid response parts")
@@ -413,9 +454,20 @@ fn sqlv_json(v: rusqlite::types::Value) -> Value {
 /// `want` drives Node's GET-only API-key rule (middleware/auth.js:24-26:
 /// `req.method !== 'GET'` + API key → 403 'API keys are read-only') —
 /// REVIEW-auth.md H2.
-fn gate_core(st: &AppState, headers: &HeaderMap, want: &Method) -> Result<(Arc<DbPool>, Cond, i64), Box<Response>> {
-    let pool = st.db.clone().ok_or_else(|| Box::new(Response::new(Body::empty())))?;
-    let cond = if *want == Method::GET { get_cond(headers) } else { Cond::Post };
+fn gate_core(
+    st: &AppState,
+    headers: &HeaderMap,
+    want: &Method,
+) -> Result<(Arc<DbPool>, Cond, i64), Box<Response>> {
+    let pool = st
+        .db
+        .clone()
+        .ok_or_else(|| Box::new(Response::new(Body::empty())))?;
+    let cond = if *want == Method::GET {
+        get_cond(headers)
+    } else {
+        Cond::Post
+    };
     let token = bearer_token(headers).map(str::to_string);
     let user = authenticate(&pool, token.as_deref(), *want == Method::GET)?;
     Ok((pool, cond, user.id))
@@ -435,7 +487,12 @@ fn local_base(st: &AppState) -> Option<String> {
 }
 
 /// Whole-request GET replay to Node (headers captured before consuming).
-async fn replay_get(st: &AppState, headers: &HeaderMap, path: &str, query: Option<String>) -> Response {
+async fn replay_get(
+    st: &AppState,
+    headers: &HeaderMap,
+    path: &str,
+    query: Option<String>,
+) -> Response {
     let pq = match query {
         Some(q) => format!("{path}?{q}"),
         None => path.to_string(),
@@ -446,7 +503,9 @@ async fn replay_get(st: &AppState, headers: &HeaderMap, path: &str, query: Optio
             rb = rb.header(k, v);
         }
     }
-    let req = rb.body(Body::empty()).unwrap_or_else(|_| Request::new(Body::empty()));
+    let req = rb
+        .body(Body::empty())
+        .unwrap_or_else(|_| Request::new(Body::empty()));
     crate::proxy(State(st.clone()), req).await
 }
 
@@ -458,7 +517,9 @@ async fn replay_post_raw(st: &AppState, headers: &HeaderMap, path: &str, body: &
             rb = rb.header(k, v);
         }
     }
-    let req = rb.body(Body::from(body.to_vec())).unwrap_or_else(|_| Request::new(Body::empty()));
+    let req = rb
+        .body(Body::from(body.to_vec()))
+        .unwrap_or_else(|_| Request::new(Body::empty()));
     crate::proxy(State(st.clone()), req).await
 }
 

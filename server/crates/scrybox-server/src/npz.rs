@@ -105,7 +105,12 @@ fn read_zip_entries(buf: &[u8]) -> Result<Vec<Entry>, String> {
         let comment_len = u16(buf, off + 32) as usize;
         let local_off = u32le(buf, off + 42) as usize;
         let name = String::from_utf8_lossy(&buf[off + 46..off + 46 + name_len]).into_owned();
-        out.push(Entry { name, method, comp_size, local_off });
+        out.push(Entry {
+            name,
+            method,
+            comp_size,
+            local_off,
+        });
         off += 46 + name_len + extra_len + comment_len;
     }
     Ok(out)
@@ -155,7 +160,8 @@ fn read_eocd(file: &mut fs::File) -> Result<(u64, u64, u64), String> {
     let end = file.metadata().map_err(|e| e.to_string())?.len();
     let win = min(end, 66_000);
     let win_start = end - win;
-    file.seek(SeekFrom::Start(win_start)).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(win_start))
+        .map_err(|e| e.to_string())?;
     let mut tail = Vec::with_capacity(win as usize);
     file.read_to_end(&mut tail).map_err(|e| e.to_string())?;
     let mut p = None;
@@ -168,11 +174,19 @@ fn read_eocd(file: &mut fs::File) -> Result<(u64, u64, u64), String> {
         }
     }
     let p = p.ok_or("npz EOCD")?;
-    if &tail[p + 16..p + 20] == b"PK\x06\x07" || u32::from_le_bytes([tail[p + 16], tail[p + 17], tail[p + 18], tail[p + 19]]) == 0xFFFF_FFFF {
+    if &tail[p + 16..p + 20] == b"PK\x06\x07"
+        || u32::from_le_bytes([tail[p + 16], tail[p + 17], tail[p + 18], tail[p + 19]])
+            == 0xFFFF_FFFF
+    {
         return Err("npz zip64 EOCD locator unsupported".into());
     }
     let count = u64::from(u16::from_le_bytes([tail[p + 10], tail[p + 11]]));
-    let cd_off = u64::from(u32::from_le_bytes([tail[p + 16], tail[p + 17], tail[p + 18], tail[p + 19]]));
+    let cd_off = u64::from(u32::from_le_bytes([
+        tail[p + 16],
+        tail[p + 17],
+        tail[p + 18],
+        tail[p + 19],
+    ]));
     Ok((cd_off, win_start + p as u64, count))
 }
 
@@ -180,9 +194,12 @@ fn read_cd(file: &mut fs::File) -> Result<Vec<CdEntry>, String> {
     let (cd_off, eocd_pos, count) = read_eocd(file)?;
     // The central directory sits exactly between cd_off and the EOCD.
     let cd_start = cd_off;
-    file.seek(SeekFrom::Start(cd_start)).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(cd_start))
+        .map_err(|e| e.to_string())?;
     let mut cd = Vec::with_capacity((eocd_pos - cd_start) as usize);
-    file.take(eocd_pos - cd_start).read_to_end(&mut cd).map_err(|e| e.to_string())?;
+    file.take(eocd_pos - cd_start)
+        .read_to_end(&mut cd)
+        .map_err(|e| e.to_string())?;
     let mut entries = Vec::new();
     let mut i = 0usize;
     let rd16 = |b: &[u8], o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
@@ -198,7 +215,12 @@ fn read_cd(file: &mut fs::File) -> Result<Vec<CdEntry>, String> {
         let comment_len = rd16(&cd, i + 32) as usize;
         let ho = u64::from(rd32(&cd, i + 42));
         let name = String::from_utf8_lossy(&cd[i + 46..i + 46 + name_len]).to_string();
-        entries.push(CdEntry { name, compress, header_offset: ho, csize });
+        entries.push(CdEntry {
+            name,
+            compress,
+            header_offset: ho,
+            csize,
+        });
         i += 46 + name_len + extra_len + comment_len;
     }
     Ok(entries)
@@ -209,7 +231,8 @@ fn read_cd(file: &mut fs::File) -> Result<Vec<CdEntry>, String> {
 /// the compressed length).
 fn member_raw(file: &mut fs::File, e: &CdEntry) -> Result<Vec<u8>, String> {
     let mut lh = [0u8; 30];
-    file.seek(SeekFrom::Start(e.header_offset)).map_err(|err| err.to_string())?;
+    file.seek(SeekFrom::Start(e.header_offset))
+        .map_err(|err| err.to_string())?;
     file.read_exact(&mut lh).map_err(|err| err.to_string())?;
     if &lh[0..4] != b"PK\x03\x04" {
         return Err(format!("zip local header {}", e.name));
@@ -217,8 +240,12 @@ fn member_raw(file: &mut fs::File, e: &CdEntry) -> Result<Vec<u8>, String> {
     let name_len = u64::from(u16::from_le_bytes([lh[26], lh[27]]));
     let extra_len = u64::from(u16::from_le_bytes([lh[28], lh[29]]));
     let data_off = e.header_offset + 30 + name_len + extra_len;
-    file.seek(SeekFrom::Start(data_off)).map_err(|err| err.to_string())?;
-    let br = BoundedRead { f: file.try_clone().map_err(|err| err.to_string())?, remaining: e.csize };
+    file.seek(SeekFrom::Start(data_off))
+        .map_err(|err| err.to_string())?;
+    let br = BoundedRead {
+        f: file.try_clone().map_err(|err| err.to_string())?,
+        remaining: e.csize,
+    };
     match e.compress {
         0 => {
             let mut r = br;
@@ -237,7 +264,10 @@ fn member_raw(file: &mut fs::File, e: &CdEntry) -> Result<Vec<u8>, String> {
 /// loading every member (incl. the ~7 MB `oracle_ids` array nobody reads) plus
 /// the whole-file buffer was the iter-42 `VmHWM` hotspot. Same on-disk format
 /// and per-member error strings as `load_npz`.
-pub fn load_npz_members(file: &str, wanted: &[&str]) -> Result<HashMap<String, Result<Npy, String>>, String> {
+pub fn load_npz_members(
+    file: &str,
+    wanted: &[&str],
+) -> Result<HashMap<String, Result<Npy, String>>, String> {
     let mut f = fs::File::open(file).map_err(|e| format!("read {file}: {e}"))?;
     let entries = read_cd(&mut f)?;
     let mut members: HashMap<String, Result<Npy, String>> = HashMap::new();
@@ -276,7 +306,8 @@ fn entry_data(buf: &[u8], e: &Entry) -> Result<Vec<u8>, String> {
     }
     let mut dec = DeflateDecoder::new(raw);
     let mut out = Vec::with_capacity(e.comp_size * 4);
-    dec.read_to_end(&mut out).map_err(|e| format!("inflate: {e}"))?;
+    dec.read_to_end(&mut out)
+        .map_err(|e| format!("inflate: {e}"))?;
     Ok(out)
 }
 
@@ -386,8 +417,8 @@ fn parse_npy_header(b: &[u8]) -> Result<(String, bool, Vec<usize>, usize), Strin
     }
     let header = String::from_utf8_lossy(&b[hstart..hstart + hlen]).into_owned();
     let descr = regex_capture(&header, r"'descr':\s*'([^']+)'").ok_or("no descr")?;
-    let fortran = regex_capture(&header, r"'fortran_order':\s*(True|False)")
-        .is_some_and(|s| s == "True");
+    let fortran =
+        regex_capture(&header, r"'fortran_order':\s*(True|False)").is_some_and(|s| s == "True");
     let shape_str = regex_capture(&header, r"'shape':\s*\(([^)]*)\)").unwrap_or_default();
     let shape: Vec<usize> = split_digits(&shape_str);
     Ok((descr, fortran, shape, hstart + hlen))
@@ -427,12 +458,19 @@ fn parse_npy(b: &[u8]) -> Result<Npy, String> {
     let body = &b[data_start..];
     let n: usize = shape.iter().product();
     let payload = parse_npy_data(&descr, body, n)?;
-    Ok(Npy { shape, descr, fortran, data: payload })
+    Ok(Npy {
+        shape,
+        descr,
+        fortran,
+        data: payload,
+    })
 }
 
 fn regex_capture(hay: &str, pat: &str) -> Option<String> {
     let re = regex::Regex::new(pat).ok()?;
-    re.captures(hay).and_then(|c| c.get(1)).map(|m| m.as_str().to_string())
+    re.captures(hay)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
 }
 
 fn split_digits(s: &str) -> Vec<usize> {
@@ -483,10 +521,8 @@ mod tests {
         for (name, raw_bytes, method) in entries {
             let off = out.len() as u32;
             let comp = if *method == 8 {
-                let mut e = flate2::write::DeflateEncoder::new(
-                    Vec::new(),
-                    flate2::Compression::default(),
-                );
+                let mut e =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
                 e.write_all(raw_bytes).unwrap();
                 e.finish().unwrap()
             } else {
@@ -572,7 +608,13 @@ mod tests {
         let emb = npy(
             "<f4",
             "(2, 2)",
-            &[1.5f32.to_le_bytes(), (-2.25f32).to_le_bytes(), 0.0f32.to_le_bytes(), 7.0f32.to_le_bytes()].concat(),
+            &[
+                1.5f32.to_le_bytes(),
+                (-2.25f32).to_le_bytes(),
+                0.0f32.to_le_bytes(),
+                7.0f32.to_le_bytes(),
+            ]
+            .concat(),
         );
         // <U4 x2: "ab\0\0" and "c\0\0\0" in UTF-32LE, wrapped as a real .npy.
         let mut ids_raw = Vec::new();
@@ -593,14 +635,21 @@ mod tests {
         let got = load_npz_members(&file, &["embeddings", "card_ids"]).unwrap();
         assert!(!got.contains_key("broken"));
         match &got["embeddings"] {
-            Ok(Npy { data: NpyData::F32(v), shape, .. }) => {
+            Ok(Npy {
+                data: NpyData::F32(v),
+                shape,
+                ..
+            }) => {
                 assert_eq!(v, &vec![1.5, -2.25, 0.0, 7.0]);
                 assert_eq!(shape, &vec![2, 2]);
             }
             other => panic!("bad embeddings: {other:?}"),
         }
         match &got["card_ids"] {
-            Ok(Npy { data: NpyData::Str(v), .. }) => assert_eq!(v, &vec!["ab".to_string(), "c".to_string()]),
+            Ok(Npy {
+                data: NpyData::Str(v),
+                ..
+            }) => assert_eq!(v, &vec!["ab".to_string(), "c".to_string()]),
             other => panic!("bad ids: {other:?}"),
         }
         // load_npz (the whole-map twin) agrees on the requested members.
@@ -781,7 +830,10 @@ mod tests {
     fn regex_header_fields() {
         let h = "{'descr': '<f4', 'fortran_order': False, 'shape': (3, 2), }";
         assert_eq!(regex_capture(h, r"'descr':\s*'([^']+)'").unwrap(), "<f4");
-        assert_eq!(regex_capture(h, r"'fortran_order':\s*(True|False)").unwrap(), "False");
+        assert_eq!(
+            regex_capture(h, r"'fortran_order':\s*(True|False)").unwrap(),
+            "False"
+        );
         assert_eq!(regex_capture(h, r"'shape':\s*\(([^)]*)\)").unwrap(), "3, 2");
     }
 

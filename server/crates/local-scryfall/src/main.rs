@@ -13,7 +13,10 @@ use std::process::ExitCode;
 fn log_line(args: std::fmt::Arguments<'_>) {
     use std::io::Write;
     // Best-effort: a failed stderr write during boot must not abort startup.
-    std::io::stderr().lock().write_all(format!("{args}\n").as_bytes()).ok();
+    std::io::stderr()
+        .lock()
+        .write_all(format!("{args}\n").as_bytes())
+        .ok();
 }
 
 #[tokio::main(worker_threads = 4)]
@@ -57,8 +60,9 @@ async fn run() -> Result<(), String> {
         let port = std::env::var("PORT").unwrap_or_else(|_| "8420".into());
         format!("0.0.0.0:{port}")
     });
-    let listener =
-        tokio::net::TcpListener::bind(&addr).await.map_err(|e| format!("cannot bind {addr}: {e}"))?;
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .map_err(|e| format!("cannot bind {addr}: {e}"))?;
     log_line(format_args!("listening on http://{addr}"));
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
@@ -70,7 +74,9 @@ async fn shutdown_signal() {
     if let Err(e) = tokio::signal::ctrl_c().await {
         // Registration failure only means no graceful-shutdown trigger;
         // serving continues until the process is killed outright.
-        log_line(format_args!("signal handler unavailable: {e}; serving until killed"));
+        log_line(format_args!(
+            "signal handler unavailable: {e}; serving until killed"
+        ));
     }
     log_line(format_args!("shutting down"));
 }

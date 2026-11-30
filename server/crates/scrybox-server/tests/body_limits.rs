@@ -98,7 +98,8 @@ fn seeded_db(dir: &std::path::Path) -> std::path::PathBuf {
          INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token)
            VALUES (1, 'admin', 'x', 'admin', 'share-admin');
@@ -121,9 +122,7 @@ struct StreamRequest {
     frame_len: usize,
 }
 
-async fn send_stream(
-    req: StreamRequest,
-) -> (StatusCode, Vec<u8>, usize, Option<String>) {
+async fn send_stream(req: StreamRequest) -> (StatusCode, Vec<u8>, usize, Option<String>) {
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: "http://127.0.0.1:1".to_string(), // dead: a proxy leg would 502
@@ -139,7 +138,10 @@ async fn send_stream(
     let mut req = Request::builder()
         .method(req.method)
         .uri(req.path)
-        .header(header::CONTENT_TYPE, HeaderValue::from_str(req.content_type).unwrap())
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_str(req.content_type).unwrap(),
+        )
         .body(body)
         .unwrap();
     // search::handle extracts ConnectInfo (rate-limiter sibling wiring);
@@ -155,7 +157,11 @@ async fn send_stream(
         parts.status,
         bytes,
         consumed.load(Ordering::SeqCst),
-        parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_string),
+        parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
     )
 }
 
@@ -180,14 +186,23 @@ async fn cardlist_get_json_oversize_413_before_auth_bounded_read() {
         frame_len: MB,
     })
     .await;
-    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "body: {}/{} B", String::from_utf8_lossy(&body), body.len());
+    assert_eq!(
+        s,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "body: {}/{} B",
+        String::from_utf8_lossy(&body),
+        body.len()
+    );
     assert!(
         consumed <= SLACK,
         "read_parts buffered {consumed} bytes — the body-parser ceiling is 1 MiB (hostile stream was {} B)", HOSTILE * MB
     );
     // Node's server.js:638-639 error-middleware 413 body.
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["error"], "Upload too large. Try exporting/importing in smaller batches.");
+    assert_eq!(
+        v["error"],
+        "Upload too large. Try exporting/importing in smaller batches."
+    );
 }
 
 #[tokio::test]
@@ -204,10 +219,21 @@ async fn bulk_post_json_oversize_413_before_auth_bounded_read() {
         frame_len: MB,
     })
     .await;
-    assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE, "body: {}", String::from_utf8_lossy(&body));
-    assert!(consumed <= SLACK, "buffered {consumed} bytes past the 1 MiB normalJson ceiling");
+    assert_eq!(
+        s,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "body: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert!(
+        consumed <= SLACK,
+        "buffered {consumed} bytes past the 1 MiB normalJson ceiling"
+    );
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["error"], "Upload too large. Try exporting/importing in smaller batches.");
+    assert_eq!(
+        v["error"],
+        "Upload too large. Try exporting/importing in smaller batches."
+    );
 }
 
 /// Boundary parity with body-parser (`> limit` → 413, `== limit` passes the
@@ -228,8 +254,17 @@ async fn bulk_post_json_at_limit_not_413() {
         frame_len: MB,
     })
     .await;
-    assert_ne!(s, StatusCode::PAYLOAD_TOO_LARGE, "1 MiB == limit must pass the parser ({})", String::from_utf8_lossy(&body));
-    assert_eq!(s, StatusCode::UNAUTHORIZED, "at-limit body must reach the auth arm");
+    assert_ne!(
+        s,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "1 MiB == limit must pass the parser ({})",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(
+        s,
+        StatusCode::UNAUTHORIZED,
+        "at-limit body must reach the auth arm"
+    );
     assert!(consumed <= SLACK);
 }
 
@@ -251,8 +286,15 @@ async fn bulk_post_nonjson_oversize_is_not_413() {
         frame_len: MB,
     })
     .await;
-    assert_ne!(s, StatusCode::PAYLOAD_TOO_LARGE, "parser-skipped content-type must never 413");
-    assert!(consumed <= SLACK, "stream must still be abandoned at the cap ({consumed} B read)");
+    assert_ne!(
+        s,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "parser-skipped content-type must never 413"
+    );
+    assert!(
+        consumed <= SLACK,
+        "stream must still be abandoned at the cap ({consumed} B read)"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +319,11 @@ async fn search_post_unauth_oversize_401_not_413_bounded_read() {
         frame_len: MB,
     })
     .await;
-    assert_eq!(s, StatusCode::UNAUTHORIZED, "bigJson paths authenticate before parsing");
+    assert_eq!(
+        s,
+        StatusCode::UNAUTHORIZED,
+        "bigJson paths authenticate before parsing"
+    );
     assert!(
         consumed <= 16 * MB,
         "search buffered {consumed} bytes — bigJson ceiling is 15 MiB"

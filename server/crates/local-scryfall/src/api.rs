@@ -27,7 +27,10 @@ fn json_response(body: String, status: StatusCode) -> Response {
     (
         status,
         [
-            (header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8")),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json; charset=utf-8"),
+            ),
             (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
         ],
         body,
@@ -36,7 +39,14 @@ fn json_response(body: String, status: StatusCode) -> Response {
 }
 
 fn err(status: StatusCode, msg: &str) -> Response {
-    json_response(format!("{{\"status_code\":{},\"details\":{}}}", status.as_u16(), json_str(msg)), status)
+    json_response(
+        format!(
+            "{{\"status_code\":{},\"details\":{}}}",
+            status.as_u16(),
+            json_str(msg)
+        ),
+        status,
+    )
 }
 
 /// Append preformatted text to a String buffer.
@@ -67,10 +77,44 @@ pub(crate) fn json_str(s: &str) -> String {
 }
 
 const SUGGEST_TOKENS: &[&str] = &[
-    "c:", "c>", "c<", "c=", "c!", "ci:", "t:", "o:", "n:", "m:", "a:", "cmc=", "cmc>=", "cmc<=",
-    "pow=", "tou=", "loy=", "r:", "s:", "f:", "k:", "is:", "is:legendary", "is:spell",
-    "is:permanent", "is:creature", "is:basic", "is:snow", "is:vanilla", "is:multicolored",
-    "is:token", "is:dfc", "layout:", "keyword:", "not ", "or ", "(", ")",
+    "c:",
+    "c>",
+    "c<",
+    "c=",
+    "c!",
+    "ci:",
+    "t:",
+    "o:",
+    "n:",
+    "m:",
+    "a:",
+    "cmc=",
+    "cmc>=",
+    "cmc<=",
+    "pow=",
+    "tou=",
+    "loy=",
+    "r:",
+    "s:",
+    "f:",
+    "k:",
+    "is:",
+    "is:legendary",
+    "is:spell",
+    "is:permanent",
+    "is:creature",
+    "is:basic",
+    "is:snow",
+    "is:vanilla",
+    "is:multicolored",
+    "is:token",
+    "is:dfc",
+    "layout:",
+    "keyword:",
+    "not ",
+    "or ",
+    "(",
+    ")",
 ];
 
 /// Walk the AST for a unique: filter (last one wins, like Scryfall).
@@ -140,7 +184,10 @@ fn form_decode(raw: &str) -> String {
         match bytes[pos] {
             b'+' => out.push(b' '),
             b'%' if pos + 2 < bytes.len() => {
-                match ((bytes[pos + 1] as char).to_digit(16), (bytes[pos + 2] as char).to_digit(16)) {
+                match (
+                    (bytes[pos + 1] as char).to_digit(16),
+                    (bytes[pos + 2] as char).to_digit(16),
+                ) {
                     (Some(hi), Some(lo)) => {
                         out.push((hi * 16 + lo) as u8);
                         pos += 2;
@@ -207,9 +254,18 @@ fn parse_search_paging(p: &HashMap<String, String>) -> SearchPaging<'_> {
         .get("offset")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or((page as usize - 1) * per);
-    let order = p.get("order").or(p.get("sort")).map_or("name", String::as_str);
+    let order = p
+        .get("order")
+        .or(p.get("sort"))
+        .map_or("name", String::as_str);
     let desc = p.get("dir").is_some_and(|d| d == "desc");
-    SearchPaging { per, page, offset, order, desc }
+    SearchPaging {
+        per,
+        page,
+        offset,
+        order,
+        desc,
+    }
 }
 
 /// Wave-4 reject parity: filters/parse arms that mirror upstream's hard
@@ -279,7 +335,12 @@ impl DedupMode {
 /// extras targeting (t:scheme, is:token, …) and set-targeted queries —
 /// upstream auto-shows those — and for otag: queries (their bitmap is
 /// gated by the otag calibration already guarding the guardrails).
-fn apply_pool_gate(ix: &Index, nodes: &[crate::query::Node], mode: DedupMode, bm: &mut RoaringBitmap) {
+fn apply_pool_gate(
+    ix: &Index,
+    nodes: &[crate::query::Node],
+    mode: DedupMode,
+    bm: &mut RoaringBitmap,
+) {
     if mode == DedupMode::Oracle
         && !crate::eval::uses_otag(nodes)
         && !crate::eval::wants_extras(nodes)
@@ -395,16 +456,40 @@ fn search_page_links(
     let has_more = ((req.paging.offset + ids.len()) as u64) < total;
     let (self_link, next_link) = if req.params.contains_key("offset") {
         (
-            page_link(req.headers, req.params, req.param_keys, "offset", req.paging.offset),
+            page_link(
+                req.headers,
+                req.params,
+                req.param_keys,
+                "offset",
+                req.paging.offset,
+            ),
             has_more.then(|| {
-                page_link(req.headers, req.params, req.param_keys, "offset", req.paging.offset + ids.len())
+                page_link(
+                    req.headers,
+                    req.params,
+                    req.param_keys,
+                    "offset",
+                    req.paging.offset + ids.len(),
+                )
             }),
         )
     } else {
         (
-            page_link(req.headers, req.params, req.param_keys, "page", req.paging.page as usize),
+            page_link(
+                req.headers,
+                req.params,
+                req.param_keys,
+                "page",
+                req.paging.page as usize,
+            ),
             has_more.then(|| {
-                page_link(req.headers, req.params, req.param_keys, "page", req.paging.page as usize + 1)
+                page_link(
+                    req.headers,
+                    req.params,
+                    req.param_keys,
+                    "page",
+                    req.paging.page as usize + 1,
+                )
             }),
         )
     };
@@ -412,13 +497,30 @@ fn search_page_links(
 }
 
 /// Count the page, pick its ids, build the links and join the card JSON.
-fn build_search_page(ix: &Index, req: &SearchRequest<'_>, mode: DedupMode, bm: &RoaringBitmap) -> SearchPage {
+fn build_search_page(
+    ix: &Index,
+    req: &SearchRequest<'_>,
+    mode: DedupMode,
+    bm: &RoaringBitmap,
+) -> SearchPage {
     let total = result_total(ix, bm, mode);
-    let ids = select_page_ids(ix, order_vectors(ix, req.paging.order), bm, mode, &req.paging);
+    let ids = select_page_ids(
+        ix,
+        order_vectors(ix, req.paging.order),
+        bm,
+        mode,
+        &req.paging,
+    );
     // Scryfall puts its pagination cursor in `next_page`; callers that loop on
     // it (cardSets.js fetchMtgSet) stop after one page without it.
     let (self_link, next_link, has_more) = search_page_links(req, &ids, total);
-    SearchPage { joined: join_card_json(ix, &ids), total, has_more, self_link, next_link }
+    SearchPage {
+        joined: join_card_json(ix, &ids),
+        total,
+        has_more,
+        self_link,
+        next_link,
+    }
 }
 
 /// The full /cards/search JSON envelope.
@@ -449,7 +551,10 @@ fn search_body(
     )
 }
 
-#[expect(clippy::implicit_hasher, reason = "axum's Query extractor requires a concrete HashMap in the handler signature")]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "axum's Query extractor requires a concrete HashMap in the handler signature"
+)]
 pub async fn search(
     State(st): State<SharedState>,
     headers: HeaderMap,
@@ -557,8 +662,10 @@ fn fuzzy_hit(ix: &Index, q: &str, i: u32) -> Option<(u8, u32)> {
 fn fuzzy_suggestions(ix: &Index, q: &str, limit: usize, items: &mut Vec<String>) {
     let cand = ix.fuzzy_name_cards(q);
     let ids: Vec<u32> = cand.iter().collect();
-    let mut hits: Vec<(u8, u32)> =
-        ids.into_par_iter().filter_map(|i| fuzzy_hit(ix, q, i)).collect();
+    let mut hits: Vec<(u8, u32)> = ids
+        .into_par_iter()
+        .filter_map(|i| fuzzy_hit(ix, q, i))
+        .collect();
     hits.sort_unstable(); // distance first, then id
     let mut seen: HashSet<u32> = HashSet::new();
     for (_, i) in hits {
@@ -590,12 +697,20 @@ fn token_completions(q: &str) -> Vec<&'static str> {
     }
 }
 
-#[expect(clippy::implicit_hasher, reason = "axum's Query extractor requires a concrete HashMap in the handler signature")]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "axum's Query extractor requires a concrete HashMap in the handler signature"
+)]
 pub async fn suggest(
     State(st): State<SharedState>,
     Query(p): Query<HashMap<String, String>>,
 ) -> Response {
-    let q = p.get("q").cloned().unwrap_or_default().trim().to_lowercase();
+    let q = p
+        .get("q")
+        .cloned()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
     let limit: usize = p
         .get("limit")
         .and_then(|s| s.parse().ok())
@@ -603,8 +718,11 @@ pub async fn suggest(
         .clamp(1, 50);
     let ix = &st.ix;
 
-    let mut items: Vec<String> =
-        if q.is_empty() { Vec::new() } else { prefix_suggestions(ix, &q, limit) };
+    let mut items: Vec<String> = if q.is_empty() {
+        Vec::new()
+    } else {
+        prefix_suggestions(ix, &q, limit)
+    };
 
     if !q.is_empty() && items.len() < limit.min(4) && q.len() >= 3 {
         fuzzy_suggestions(ix, &q, limit, &mut items);
@@ -663,7 +781,10 @@ fn lookup_card(ix: &Index, id: &str) -> Option<usize> {
 /// request). The backend leans on this for price refresh and limited-mode
 /// matching, so the local sidecar answers it or those features break under
 /// `LOCAL_SCRYFALL_ENABLED`. Same shape: `{object:"list", data:[…], not_found:[…]}`.
-pub async fn collection(State(st): State<SharedState>, Json(body): Json<serde_json::Value>) -> Response {
+pub async fn collection(
+    State(st): State<SharedState>,
+    Json(body): Json<serde_json::Value>,
+) -> Response {
     let ix = &st.ix;
     let identifiers: Vec<serde_json::Value> = body
         .get("identifiers")
@@ -671,7 +792,10 @@ pub async fn collection(State(st): State<SharedState>, Json(body): Json<serde_js
         .cloned()
         .unwrap_or_default();
     if identifiers.len() > 75 {
-        return err(StatusCode::BAD_REQUEST, "identifiers cannot contain more than 75 elements");
+        return err(
+            StatusCode::BAD_REQUEST,
+            "identifiers cannot contain more than 75 elements",
+        );
     }
     let mut found: Vec<String> = Vec::with_capacity(identifiers.len());
     let mut not_found: Vec<String> = Vec::new();
@@ -714,7 +838,10 @@ pub async fn collection(State(st): State<SharedState>, Json(body): Json<serde_js
 /// `card_count`,`sample_image`) and adds `block`/`parent_set`/`icon_svg_uri`/
 /// `printed_size`/`digital`/`foil_only`/`nonfoil_only` from the vendored Scryfall
 /// set metadata (additive only).
-#[expect(clippy::implicit_hasher, reason = "axum's Query extractor requires a concrete HashMap in the handler signature")]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "axum's Query extractor requires a concrete HashMap in the handler signature"
+)]
 pub async fn sets(
     State(st): State<SharedState>,
     Query(p): Query<HashMap<String, String>>,
@@ -727,7 +854,10 @@ pub async fn sets(
 /// sends `Accept: application/json` and gets the Scryfall /sets envelope
 /// (object:"list", data[] with per-record object:"set"); a browser
 /// navigating to /sets keeps getting the 301 to the sets SPA.
-#[expect(clippy::implicit_hasher, reason = "axum's Query extractor requires a concrete HashMap in the handler signature")]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "axum's Query extractor requires a concrete HashMap in the handler signature"
+)]
 pub async fn sets_list_scryfall(
     State(st): State<SharedState>,
     headers: HeaderMap,
@@ -756,20 +886,31 @@ enum SetsEnvelope {
     Portal,
 }
 
-fn sets_response(st: &SharedState, p: &HashMap<String, String>, envelope: SetsEnvelope) -> Response {
+fn sets_response(
+    st: &SharedState,
+    p: &HashMap<String, String>,
+    envelope: SetsEnvelope,
+) -> Response {
     let t0 = Instant::now();
     let ix = &st.ix;
     let types = parse_set_type_filter(p);
     let q = p.get("q").map(|s| s.to_lowercase()).unwrap_or_default();
     let order = p.get("order").map_or("date", String::as_str);
 
-    let mut rows: Vec<&crate::index::SetEntry> =
-        ix.sets.iter().filter(|e| set_row_matches(ix, e, &types, &q)).collect();
+    let mut rows: Vec<&crate::index::SetEntry> = ix
+        .sets
+        .iter()
+        .filter(|e| set_row_matches(ix, e, &types, &q))
+        .collect();
 
     // Same records under both envelopes; only the wrapper differs (additive
     // fields are harmless to the portal, which reads `.sets`).
     sort_set_rows(ix, &mut rows, order);
-    let rows_json = rows.iter().map(|e| set_record_json(ix, e)).collect::<Vec<_>>().join(",");
+    let rows_json = rows
+        .iter()
+        .map(|e| set_record_json(ix, e))
+        .collect::<Vec<_>>()
+        .join(",");
     let took_ms = t0.elapsed().as_micros() as f64 / 1000.0;
     let body = match envelope {
         // Scryfall's /sets is single-page: has_more is always false.
@@ -789,7 +930,10 @@ fn sets_response(st: &SharedState, p: &HashMap<String, String>, envelope: SetsEn
 fn parse_set_type_filter(p: &HashMap<String, String>) -> Vec<String> {
     p.get("type")
         .map(|s| {
-            s.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect()
+            s.split(',')
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect()
         })
         .unwrap_or_default()
 }
@@ -883,7 +1027,10 @@ fn set_record_json(ix: &Index, e: &crate::index::SetEntry) -> String {
         out.push_str("null");
     } else {
         let d = e.released.to_string();
-        push_fmt(&mut out, format_args!("\"{}-{}-{}\"", &d[0..4], &d[4..6], &d[6..8]));
+        push_fmt(
+            &mut out,
+            format_args!("\"{}-{}-{}\"", &d[0..4], &d[4..6], &d[6..8]),
+        );
     }
     out.push_str(",\"card_count\":");
     push_fmt(&mut out, format_args!("{}", e.card_count));
@@ -906,7 +1053,13 @@ fn set_record_json(ix: &Index, e: &crate::index::SetEntry) -> String {
     } else {
         push_fmt(&mut out, format_args!("{}", e.printed_size));
     }
-    push_fmt(&mut out, format_args!(",\"digital\":{},\"foil_only\":{},\"nonfoil_only\":{}", e.digital, e.foil_only, e.nonfoil_only));
+    push_fmt(
+        &mut out,
+        format_args!(
+            ",\"digital\":{},\"foil_only\":{},\"nonfoil_only\":{}",
+            e.digital, e.foil_only, e.nonfoil_only
+        ),
+    );
     out.push('}');
     out
 }

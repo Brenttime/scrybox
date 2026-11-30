@@ -50,10 +50,10 @@ use crate::cardscan::parse_outer_json;
 use crate::catalog_read::{to_name, LangEntry};
 use crate::collection_writes::node_exact;
 use crate::cvscan;
-use crate::sets::{scan_exclusions, Exclusions, ScryfallSetsMemo};
-use crate::scryfall::Scry;
-use crate::AppState;
 use crate::poison::LockExt;
+use crate::scryfall::Scry;
+use crate::sets::{scan_exclusions, Exclusions, ScryfallSetsMemo};
+use crate::AppState;
 
 /// catalog.js `UA` — the app version read from package.json at require time
 /// in the Node original. Now pinned against frontend/package.json (and this
@@ -85,7 +85,14 @@ impl Job {
         let mut m = Map::new();
         m.insert("game".into(), self.game.clone().into());
         m.insert("lang".into(), self.lang.clone().into());
-        m.insert("sets".into(), self.sets.iter().map(|s| Value::String(s.clone())).collect::<Vec<_>>().into());
+        m.insert(
+            "sets".into(),
+            self.sets
+                .iter()
+                .map(|s| Value::String(s.clone()))
+                .collect::<Vec<_>>()
+                .into(),
+        );
         m.insert("phase".into(), self.phase.clone().into());
         m.insert("done".into(), (self.done as u64).into());
         m.insert("total".into(), (self.total as u64).into());
@@ -120,7 +127,9 @@ impl Drop for JobGuard {
 }
 
 /// Spawn a job future with the M1 guard held for its whole lifetime.
-fn spawn_guarded<F: std::future::Future<Output = ()> + Send + 'static>(fut: F) -> tokio::task::JoinHandle<()> {
+fn spawn_guarded<F: std::future::Future<Output = ()> + Send + 'static>(
+    fut: F,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let _guard = JobGuard;
         fut.await;
@@ -169,10 +178,16 @@ pub fn reset_for_test() {
 // ---------------------------------------------------------------------------
 
 fn meta_path(dir: &Path, game: &str, lang: &str) -> PathBuf {
-    dir.join(format!("milo-{game}{}-local.json", cvscan::suffix_lang(lang)))
+    dir.join(format!(
+        "milo-{game}{}-local.json",
+        cvscan::suffix_lang(lang)
+    ))
 }
 fn bin_path(dir: &Path, game: &str, lang: &str) -> PathBuf {
-    dir.join(format!("milo-{game}{}-local.bin", cvscan::suffix_lang(lang)))
+    dir.join(format!(
+        "milo-{game}{}-local.bin",
+        cvscan::suffix_lang(lang)
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -187,7 +202,9 @@ pub fn new_set_count(conn: &rusqlite::Connection, game: &str, lang: &str) -> Opt
     }
     let mut gaps: std::collections::HashSet<String> = std::collections::HashSet::new();
     {
-        let mut st = conn.prepare("SELECT set_id FROM set_data_gaps WHERE language = ?").ok()?;
+        let mut st = conn
+            .prepare("SELECT set_id FROM set_data_gaps WHERE language = ?")
+            .ok()?;
         let rows = st.query_map([lang], |r| r.get::<_, String>(0)).ok()?;
         for s in rows.flatten() {
             gaps.insert(s.to_lowercase());
@@ -198,7 +215,9 @@ pub fn new_set_count(conn: &rusqlite::Connection, game: &str, lang: &str) -> Opt
         let mut st = conn
             .prepare("SELECT DISTINCT LOWER(set_id) FROM card_cache WHERE language = ?")
             .ok()?;
-        let rows = st.query_map([lang], |r| r.get::<_, Option<String>>(0)).ok()?;
+        let rows = st
+            .query_map([lang], |r| r.get::<_, Option<String>>(0))
+            .ok()?;
         for row in rows {
             if let Ok(Some(s)) = row {
                 cached.insert(s);
@@ -206,7 +225,9 @@ pub fn new_set_count(conn: &rusqlite::Connection, game: &str, lang: &str) -> Opt
         }
     }
     let mut n = 0usize;
-    let mut st = conn.prepare("SELECT id FROM sets WHERE COALESCE(total, 0) > 0").ok()?;
+    let mut st = conn
+        .prepare("SELECT id FROM sets WHERE COALESCE(total, 0) > 0")
+        .ok()?;
     let rows = st.query_map([], |r| r.get::<_, String>(0)).ok()?;
     for row in rows {
         let Ok(id) = row else { continue };
@@ -244,13 +265,23 @@ fn lang_entry(
     let mut built = Value::Null;
     if let Some(model) = model {
         if meta_path(model, game, lang).exists() {
-            let raw = std::fs::read_to_string(meta_path(model, game, lang)).map_err(|e| e.to_string())?;
+            let raw =
+                std::fs::read_to_string(meta_path(model, game, lang)).map_err(|e| e.to_string())?;
             let meta: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            let rows = meta.get("ids").and_then(Value::as_array).ok_or("meta.ids")?.len();
-            let bytes = std::fs::metadata(bin_path(model, game, lang)).map_err(|e| e.to_string())?.len();
+            let rows = meta
+                .get("ids")
+                .and_then(Value::as_array)
+                .ok_or("meta.ids")?
+                .len();
+            let bytes = std::fs::metadata(bin_path(model, game, lang))
+                .map_err(|e| e.to_string())?
+                .len();
             let mut b = Map::new();
             b.insert("rows".into(), (rows as u64).into());
-            b.insert("builtAt".into(), meta.get("builtAt").cloned().unwrap_or(Value::Null));
+            b.insert(
+                "builtAt".into(),
+                meta.get("builtAt").cloned().unwrap_or(Value::Null),
+            );
             b.insert("bytes".into(), bytes.into());
             built = Value::Object(b);
         }
@@ -263,12 +294,19 @@ fn lang_entry(
         _ => new_set_count(conn, game, lang).map_or(Value::Null, |n| Value::from(n as u64)),
     };
     e.insert("newSets".into(), new_sets);
-    e.insert("published".into(), (built.is_null() && cvscan::is_built(game, lang)).into());
+    e.insert(
+        "published".into(),
+        (built.is_null() && cvscan::is_built(game, lang)).into(),
+    );
     Ok(e)
 }
 
 /// catalog.js `list()`.
-pub fn list(conn: &rusqlite::Connection, model: Option<&Path>, game: &str) -> Result<Value, String> {
+pub fn list(
+    conn: &rusqlite::Connection,
+    model: Option<&Path>,
+    game: &str,
+) -> Result<Value, String> {
     let mut out: Vec<Value> = Vec::new();
     let langs = {
         let mut st = conn
@@ -276,13 +314,21 @@ pub fn list(conn: &rusqlite::Connection, model: Option<&Path>, game: &str) -> Re
             .map_err(|e| e.to_string())?;
         let rows = st
             .query_map([], |r| {
-                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<i64>>(2)?))
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
             })
             .map_err(|e| e.to_string())?;
         let mut v = Vec::new();
         for row in rows {
             let (lang, cached, with_art) = row.map_err(|e| e.to_string())?;
-            v.push((lang.unwrap_or_else(|| "English".into()), cached as u64, with_art.map(|w| w as u64)));
+            v.push((
+                lang.unwrap_or_else(|| "English".into()),
+                cached as u64,
+                with_art.map(|w| w as u64),
+            ));
         }
         v
     };
@@ -301,7 +347,9 @@ pub fn list(conn: &rusqlite::Connection, model: Option<&Path>, game: &str) -> Re
         out.push(Value::Object(e));
     }
     let claimed_t: i64 = conn
-        .query_row("SELECT SUM(total) t FROM sets", [], |r| r.get::<_, Option<i64>>(0))
+        .query_row("SELECT SUM(total) t FROM sets", [], |r| {
+            r.get::<_, Option<i64>>(0)
+        })
         .map_err(|e| e.to_string())?
         .unwrap_or(0);
     for (lang, cached, with_art) in langs {
@@ -335,14 +383,20 @@ pub struct Prev {
 
 /// catalog.js `keptFromPrev(prev, freshIds)` — prev entries untouched by
 /// this build, in prev.vecs (meta.ids) order.
-pub fn kept_from_prev(prev: &Prev, fresh_ids: &[String]) -> Vec<(String, Vec<f32>, Option<String>)> {
+pub fn kept_from_prev(
+    prev: &Prev,
+    fresh_ids: &[String],
+) -> Vec<(String, Vec<f32>, Option<String>)> {
     let mut out = Vec::new();
     for (id, v) in &prev.vecs {
         if fresh_ids.iter().any(|f| f == id) {
             continue;
         }
         if let Some(arr) = v.as_array() {
-            let vec: Vec<f32> = arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect();
+            let vec: Vec<f32> = arr
+                .iter()
+                .filter_map(|x| x.as_f64().map(|f| f as f32))
+                .collect();
             let src = prev.srcs.get(id).and_then(Value::as_str).map(String::from);
             out.push((id.clone(), vec, src));
         }
@@ -353,10 +407,18 @@ pub fn kept_from_prev(prev: &Prev, fresh_ids: &[String]) -> Vec<(String, Vec<f32
 fn load_prev(model: &Path, game: &str, lang: &str) -> Option<Prev> {
     let raw = std::fs::read_to_string(meta_path(model, game, lang)).ok()?;
     let meta: Value = serde_json::from_str(&raw).ok()?;
-    let ids: Vec<String> =
-        meta.get("ids")?.as_array()?.iter().map(|v| v.as_str().unwrap_or_default().to_string()).collect();
+    let ids: Vec<String> = meta
+        .get("ids")?
+        .as_array()?
+        .iter()
+        .map(|v| v.as_str().unwrap_or_default().to_string())
+        .collect();
     let dim = meta.get("dim")?.as_u64()? as usize;
-    let srcs = meta.get("srcs").and_then(Value::as_object).cloned().unwrap_or_default();
+    let srcs = meta
+        .get("srcs")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
     let bin = std::fs::read(bin_path(model, game, lang)).ok()?;
     let mut vecs = Map::new();
     for (i, id) in ids.iter().enumerate() {
@@ -418,7 +480,13 @@ pub struct JobCore {
 
 /// catalog.js `start(game, lang, opts)` — Ok(pre-spawn state snapshot) or
 /// Err(message) for the route's 409.
-pub fn start(core: JobCore, langs: &[LangEntry], game_v: Option<&Value>, lang_v: Option<&Value>, opts: StartOpts) -> Result<Value, String> {
+pub fn start(
+    core: JobCore,
+    langs: &[LangEntry],
+    game_v: Option<&Value>,
+    lang_v: Option<&Value>,
+    opts: StartOpts,
+) -> Result<Value, String> {
     // Node checks `current` first, then the game — order is observable.
     let mut cur = CURRENT.guard();
     if cur.is_some() {
@@ -436,12 +504,21 @@ pub fn start(core: JobCore, langs: &[LangEntry], game_v: Option<&Value>, lang_v:
     }
     let lang = {
         let n = to_name(langs, lang_v.and_then(Value::as_str));
-        if n.is_empty() { "English".to_string() } else { n }
+        if n.is_empty() {
+            "English".to_string()
+        } else {
+            n
+        }
     };
     let job = Job {
         game: game.to_string(),
         lang,
-        sets: opts.sets.iter().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect(),
+        sets: opts
+            .sets
+            .iter()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect(),
         phase: "starting".into(),
         done: 0,
         total: 0,
@@ -473,7 +550,10 @@ struct RunJobArgs {
 
 /// server.js `autoUpdateCatalogs` twin — runs at the weekly sets-refresh tick
 /// (`scry_jobs::weekly_loop`); one behind-catalog kick per tick.
-#[expect(clippy::needless_pass_by_value, reason = "pub signature is the scry_jobs caller's contract (other lane's file); the Arc handles are cloned per kick, not consumed. FOLLOW-UP: change to &Arc<Scry> and &ScryfallSetsMemo when the scry_jobs lane lands and update that caller.")]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "pub signature is the scry_jobs caller's contract (other lane's file); the Arc handles are cloned per kick, not consumed. FOLLOW-UP: change to &Arc<Scry> and &ScryfallSetsMemo when the scry_jobs lane lands and update that caller."
+)]
 pub fn auto_update_tick(db: &Path, scry: std::sync::Arc<Scry>, memo: ScryfallSetsMemo) {
     if std::env::var("CATALOG_AUTO_UPDATE").ok().as_deref() == Some("0") {
         return;
@@ -541,7 +621,11 @@ fn kick_auto_build(core: JobCore, langs: &[LangEntry], game: &str, lang: &str) {
         langs,
         Some(&game_v),
         Some(&lang_v),
-        StartOpts { skip_cache: false, keep_going: false, sets: vec![] },
+        StartOpts {
+            skip_cache: false,
+            keep_going: false,
+            sets: vec![],
+        },
     );
     if let Err(e) = outcome {
         tracing::debug!("catalog: auto-update start skipped: {e}");
@@ -560,21 +644,40 @@ struct JobCtx {
 
 async fn run_job(args: RunJobArgs) {
     let RunJobArgs {
-        core: JobCore { db, model, scry, memo },
+        core:
+            JobCore {
+                db,
+                model,
+                scry,
+                memo,
+            },
         langs,
-        opts: StartOpts {
-            skip_cache,
-            keep_going,
-            sets: _,
-        },
+        opts:
+            StartOpts {
+                skip_cache,
+                keep_going,
+                sets: _,
+            },
     } = args;
     let result: Result<String, String> = async {
         let model = model.ok_or("no CV_MODEL_DIR")?;
         let job = CURRENT.guard().clone().ok_or("job vanished")?;
-        let ctx = JobCtx { game: job.game, lang: job.lang, sets: job.sets, model, scry, memo, langs };
+        let ctx = JobCtx {
+            game: job.game,
+            lang: job.lang,
+            sets: job.sets,
+            model,
+            scry,
+            memo,
+            langs,
+        };
 
         let cached = if skip_cache {
-            CacheSummary { cards: 0, gaps: None, failed: 0 }
+            CacheSummary {
+                cards: 0,
+                gaps: None,
+                failed: 0,
+            }
         } else {
             cache_phase(&db, &ctx).await
         };
@@ -602,7 +705,11 @@ async fn run_job(args: RunJobArgs) {
 
     match result {
         Ok(msg) => with_current(|j| {
-            j.phase = if j.cancelled { "cancelled".into() } else { "done".into() };
+            j.phase = if j.cancelled {
+                "cancelled".into()
+            } else {
+                "done".into()
+            };
             j.message = msg;
         }),
         Err(e) => {
@@ -625,7 +732,10 @@ struct CacheSummary {
     gaps: Option<usize>,
     // Node's cachePhase stats carry `failed` (provider failures logged, not
     // surfaced in the job snapshot) — parity mirror.
-    #[expect(dead_code, reason = "Node parity mirror: cachePhase's failed count is not surfaced in the snapshot")]
+    #[expect(
+        dead_code,
+        reason = "Node parity mirror: cachePhase's failed count is not surfaced in the snapshot"
+    )]
     failed: usize,
 }
 
@@ -651,7 +761,12 @@ enum SetOutcome {
 /// the rows (and clear any recorded gap) or record the gap — the per-set
 /// try/catch of catalog.js `cachePhase`.
 async fn cache_one_set(db: &Path, ctx: &JobCtx, set: &str, ex: Exclusions) -> SetOutcome {
-    let req = crate::card_sets::SetFetchRequest { set, lang_display: &ctx.lang, langs: &ctx.langs, exclusions: ex };
+    let req = crate::card_sets::SetFetchRequest {
+        set,
+        lang_display: &ctx.lang,
+        langs: &ctx.langs,
+        exclusions: ex,
+    };
     match crate::card_sets::fetch_set_cards(&ctx.scry, &ctx.memo, req).await {
         Ok((fetched, code)) => {
             if let Some(conn) = open_build_conn(db) {
@@ -666,7 +781,12 @@ async fn cache_one_set(db: &Path, ctx: &JobCtx, set: &str, ex: Exclusions) -> Se
             SetOutcome::Cached(fetched.len())
         }
         Err(CacheErr::Absent(msg)) => {
-            record_cache_gap(db, &ctx.lang, set, &msg.chars().take(200).collect::<String>());
+            record_cache_gap(
+                db,
+                &ctx.lang,
+                set,
+                &msg.chars().take(200).collect::<String>(),
+            );
             SetOutcome::Absent
         }
         Err(CacheErr::Failed(_)) => SetOutcome::Failed,
@@ -675,7 +795,9 @@ async fn cache_one_set(db: &Path, ctx: &JobCtx, set: &str, ex: Exclusions) -> Se
 
 /// catalog.js `cachePhase` absent branch: note the set as gapped.
 fn record_cache_gap(db: &Path, lang: &str, set: &str, reason: &str) {
-    let Some(conn) = open_build_conn(db) else { return };
+    let Some(conn) = open_build_conn(db) else {
+        return;
+    };
     if let Err(e) = conn.execute(
         "INSERT OR REPLACE INTO set_data_gaps (language, set_id, reason) VALUES (?1, ?2, ?3)",
         rusqlite::params![lang, set.to_lowercase(), reason],
@@ -703,11 +825,20 @@ async fn cache_phase(db: &Path, ctx: &JobCtx) -> CacheSummary {
     let mut failed = 0usize;
     let ex: Exclusions = match rusqlite::Connection::open(db) {
         Ok(c) => scan_exclusions(&c),
-        Err(_) => Exclusions { tokens: false, art_cards: false, jumpstart: false, promos: false },
+        Err(_) => Exclusions {
+            tokens: false,
+            art_cards: false,
+            jumpstart: false,
+            promos: false,
+        },
     };
     for set in &sets {
         if cancelled() {
-            return CacheSummary { cards, gaps: Some(gaps), failed };
+            return CacheSummary {
+                cards,
+                gaps: Some(gaps),
+                failed,
+            };
         }
         with_current(|j| j.message.clone_from(set));
         match cache_one_set(db, ctx, set, ex).await {
@@ -717,7 +848,11 @@ async fn cache_phase(db: &Path, ctx: &JobCtx) -> CacheSummary {
         }
         with_current(|j| j.done += 1);
     }
-    CacheSummary { cards, gaps: Some(gaps), failed }
+    CacheSummary {
+        cards,
+        gaps: Some(gaps),
+        failed,
+    }
 }
 
 struct EmbedSummary {
@@ -726,7 +861,10 @@ struct EmbedSummary {
     failed: usize,
     // Node's embedPhase tracks a `wrote` flag the Rust path logs instead of
     // returning — parity mirror.
-    #[expect(dead_code, reason = "Node parity mirror: embedPhase's wrote flag is logged, not returned")]
+    #[expect(
+        dead_code,
+        reason = "Node parity mirror: embedPhase's wrote flag is logged, not returned"
+    )]
     wrote: bool,
     rows: Option<usize>,
 }
@@ -784,14 +922,21 @@ impl EmbedRun {
             reused: self.reused,
             failed: self.failed,
             wrote: matches!(wrote, Wrote::Yes),
-            rows: if self.vecs.is_empty() { None } else { Some(self.ids.len()) },
+            rows: if self.vecs.is_empty() {
+                None
+            } else {
+                Some(self.ids.len())
+            },
         }
     }
 }
 
 /// Private two-variant flag for [`EmbedRun::summary_of`] (enum over bool).
 #[derive(Debug, Clone, Copy)]
-enum Wrote { Yes, No }
+enum Wrote {
+    Yes,
+    No,
+}
 
 /// The `card_cache` image rows for this pass (scoped = only the requested
 /// sets, derived from `ctx.sets`), opened fresh so no Connection is ever
@@ -822,7 +967,10 @@ fn load_image_rows(db: &Path, ctx: &JobCtx) -> Result<Vec<ImgRow>, String> {
         .collect();
     let mapped = stmt
         .query_map(refs.as_slice(), |r| {
-            Ok(ImgRow { id: r.get::<_, String>(0)?, image_url: r.get::<_, String>(1)? })
+            Ok(ImgRow {
+                id: r.get::<_, String>(0)?,
+                image_url: r.get::<_, String>(1)?,
+            })
         })
         .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
@@ -859,7 +1007,11 @@ async fn drain_embed_queue(
                 });
                 if let Some(arr) = hit {
                     run.ids.push(row.id.clone());
-                    run.vecs.push(arr.iter().filter_map(|x| x.as_f64().map(|f| f as f32)).collect());
+                    run.vecs.push(
+                        arr.iter()
+                            .filter_map(|x| x.as_f64().map(|f| f as f32))
+                            .collect(),
+                    );
                     run.srcs.insert(row.id.clone(), Value::String(embed_url));
                     run.reused += 1;
                     with_current(|j| {
@@ -934,7 +1086,14 @@ fn write_catalog_files(model: &Path, game: &str, lang: &str, run: &EmbedRun) -> 
     }
     let mut meta = Map::new();
     meta.insert("dim".into(), (dim as u64).into());
-    meta.insert("ids".into(), run.ids.iter().map(|s| Value::String(s.clone())).collect::<Vec<_>>().into());
+    meta.insert(
+        "ids".into(),
+        run.ids
+            .iter()
+            .map(|s| Value::String(s.clone()))
+            .collect::<Vec<_>>()
+            .into(),
+    );
     meta.insert("srcs".into(), Value::Object(run.srcs.clone()));
     meta.insert("game".into(), game.into());
     meta.insert("lang".into(), lang.into());
@@ -943,7 +1102,8 @@ fn write_catalog_files(model: &Path, game: &str, lang: &str, run: &EmbedRun) -> 
     let bin_p = bin_path(model, game, lang);
     let meta_p = meta_path(model, game, lang);
     std::fs::write(format!("{}.tmp", bin_p.display()), &bin).map_err(|e| e.to_string())?;
-    let meta_bytes = serde_json::to_vec(&Value::Object(meta)).map_err(|e| format!("meta json: {e}"))?;
+    let meta_bytes =
+        serde_json::to_vec(&Value::Object(meta)).map_err(|e| format!("meta json: {e}"))?;
     std::fs::write(format!("{}.tmp", meta_p.display()), &meta_bytes).map_err(|e| e.to_string())?;
     std::fs::rename(format!("{}.tmp", bin_p.display()), &bin_p).map_err(|e| e.to_string())?;
     std::fs::rename(format!("{}.tmp", meta_p.display()), &meta_p).map_err(|e| e.to_string())?;
@@ -1010,9 +1170,11 @@ fn image_client() -> Result<&'static ImgClient, String> {
             .https_or_http()
             .enable_http1()
             .build();
-        Ok(hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-            .pool_idle_timeout(std::time::Duration::from_secs(30))
-            .build(https))
+        Ok(
+            hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+                .pool_idle_timeout(std::time::Duration::from_secs(30))
+                .build(https),
+        )
     })
     .as_ref()
     .map_err(Clone::clone)
@@ -1034,7 +1196,11 @@ async fn fetch_image(url: String) -> Result<Vec<u8>, String> {
             let res = client.request(req).await.map_err(|e| e.to_string())?;
             let status = res.status();
             if status.is_redirection() {
-                if let Some(loc) = res.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()) {
+                if let Some(loc) = res
+                    .headers()
+                    .get(header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                {
                     url = join_uri(&url, loc);
                     continue;
                 }
@@ -1042,7 +1208,12 @@ async fn fetch_image(url: String) -> Result<Vec<u8>, String> {
             if !status.is_success() {
                 return Err(format!("HTTP {status}"));
             }
-            let bytes = res.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes();
+            let bytes = res
+                .into_body()
+                .collect()
+                .await
+                .map_err(|e| e.to_string())?
+                .to_bytes();
             return Ok(bytes.to_vec());
         }
         Err("too many redirects".to_string())
@@ -1058,7 +1229,9 @@ pub(crate) fn join_uri(base: &str, loc: &str) -> String {
     if loc.starts_with("http://") || loc.starts_with("https://") {
         return loc.to_string();
     }
-    let Some(rest) = base.find("://") else { return loc.to_string() };
+    let Some(rest) = base.find("://") else {
+        return loc.to_string();
+    };
     let scheme = &base[..rest + 3];
     let after = &base[rest + 3..];
     let auth = after.find('/').map_or(after, |i| &after[..i]);
@@ -1094,7 +1267,10 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
 /// cap answers the parser's 413 for JSON (REVIEW-auth.md H1), non-JSON skips
 /// the parser (empty body, cleared content-length), and a stream error past
 /// the cap forwards body-less for Node's own verdict.
-#[expect(clippy::result_large_err, reason = "route-edge error type: the Response is what the caller returns anyway")]
+#[expect(
+    clippy::result_large_err,
+    reason = "route-edge error type: the Response is what the caller returns anyway"
+)]
 async fn parse_body_like_node(st: &AppState, req: Request) -> Result<(Value, Request), Response> {
     let (mut parts, body) = req.into_parts();
     let cl_over_cap = parts
@@ -1114,7 +1290,10 @@ async fn parse_body_like_node(st: &AppState, req: Request) -> Result<(Value, Req
         }
         // Node-zero: a chunked stream past the cap is body-parser's
         // 413 for JSON; non-JSON skips the parser (empty body).
-        Err(_) if st.cfg.node_upstream.is_empty() && crate::collection_writes::is_json_ct(&parts.headers) => {
+        Err(_)
+            if st.cfg.node_upstream.is_empty()
+                && crate::collection_writes::is_json_ct(&parts.headers) =>
+        {
             return Err(crate::collection_writes::too_large());
         }
         Err(_) if st.cfg.node_upstream.is_empty() => {
@@ -1123,14 +1302,22 @@ async fn parse_body_like_node(st: &AppState, req: Request) -> Result<(Value, Req
         }
         Err(_) => {
             parts.headers.remove(header::CONTENT_LENGTH);
-            return Err(crate::proxy(State(st.clone()), Request::from_parts(parts, Body::empty())).await);
+            return Err(
+                crate::proxy(State(st.clone()), Request::from_parts(parts, Body::empty())).await,
+            );
         }
     };
     match parse_outer_json(&parts.headers, &bytes) {
         Ok(v) => Ok((v, Request::from_parts(parts, Body::from(bytes.to_vec())))),
         // Node-zero: normalJson SyntaxError → global handler 500.
-        Err(()) if st.cfg.node_upstream.is_empty() => Err(crate::collection_writes::internal_error()),
-        Err(()) => Err(crate::proxy(State(st.clone()), Request::from_parts(parts, Body::from(bytes.to_vec()))).await),
+        Err(()) if st.cfg.node_upstream.is_empty() => {
+            Err(crate::collection_writes::internal_error())
+        }
+        Err(()) => Err(crate::proxy(
+            State(st.clone()),
+            Request::from_parts(parts, Body::from(bytes.to_vec())),
+        )
+        .await),
     }
 }
 
@@ -1138,7 +1325,10 @@ async fn parse_body_like_node(st: &AppState, req: Request) -> Result<(Value, Req
 /// `authenticate` response for the caller's `node_exact` (the `requireAdmin`
 /// 403s stay in the caller so the invalidate-on-write keeps its Node
 /// position between the two middlewares).
-#[expect(clippy::result_large_err, reason = "route-edge error type: the Response is what the caller returns anyway")]
+#[expect(
+    clippy::result_large_err,
+    reason = "route-edge error type: the Response is what the caller returns anyway"
+)]
 fn authenticate_admin(st: &AppState, req: &Request) -> Result<crate::auth::AuthUser, Response> {
     let Some(pool) = st.db.clone() else {
         // Route guard above required st.db.is_some(); unreachable.
@@ -1173,7 +1363,12 @@ fn catalogs_list_response(st: &AppState) -> Response {
 /// POST /api/admin/catalogs/build — the route's whole body, taking `st` and
 /// `req` by value so the langs-missing forward can hand the untouched
 /// request to the proxy like the Node chain does.
-async fn catalogs_build_response(st: AppState, langs: Option<Vec<LangEntry>>, body_val: Value, req: Request) -> Response {
+async fn catalogs_build_response(
+    st: AppState,
+    langs: Option<Vec<LangEntry>>,
+    body_val: Value,
+    req: Request,
+) -> Response {
     let Some(langs) = langs else {
         // Node-zero: no languages table (SCRYBOX_SHARED_DIR unset —
         // Node's require() would have failed); nothing to forward to.
@@ -1188,7 +1383,11 @@ async fn catalogs_build_response(st: AppState, langs: Option<Vec<LangEntry>>, bo
         .and_then(Value::as_array)
         .map(|a| a.iter().map(|v| js_to_string(Some(v))).collect())
         .unwrap_or_default();
-    let opts = StartOpts { skip_cache: truthy(body_val.get("skipCache")), keep_going: false, sets };
+    let opts = StartOpts {
+        skip_cache: truthy(body_val.get("skipCache")),
+        keep_going: false,
+        sets,
+    };
     let Some(db) = st.cfg.db_path.clone() else {
         return crate::collection_writes::internal_error();
     };
@@ -1198,7 +1397,13 @@ async fn catalogs_build_response(st: AppState, langs: Option<Vec<LangEntry>>, bo
         scry: std::sync::Arc::clone(&st.scry),
         memo: std::sync::Arc::clone(&st.scryfall_sets),
     };
-    match start(core, &langs, body_val.get("game"), body_val.get("lang"), opts) {
+    match start(
+        core,
+        &langs,
+        body_val.get("game"),
+        body_val.get("lang"),
+        opts,
+    ) {
         Ok(progress) => {
             let mut m = Map::new();
             m.insert("progress".into(), progress);
@@ -1231,7 +1436,9 @@ fn stop_response() -> Response {
 
 /// GET /api/admin/catalogs + /progress + POST /build + POST /stop.
 pub async fn handle_catalogs(State(st): State<AppState>, mut req: Request) -> Response {
-    if !(st.db.is_some() && (st.cfg.rust_routes.contains("*") || st.cfg.rust_routes.contains("catalog_build"))) {
+    if !(st.db.is_some()
+        && (st.cfg.rust_routes.contains("*") || st.cfg.rust_routes.contains("catalog_build")))
+    {
         return crate::proxy(State(st), req).await;
     }
     let path = req.uri().path().to_string();
@@ -1271,7 +1478,10 @@ pub async fn handle_catalogs(State(st): State<AppState>, mut req: Request) -> Re
         );
     }
     if user.role.as_deref() != Some("admin") {
-        return json_error(StatusCode::FORBIDDEN, "Access denied. Administrator privileges required.");
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "Access denied. Administrator privileges required.",
+        );
     }
 
     let langs = crate::catalog_read::load_languages(&st);
@@ -1286,7 +1496,9 @@ pub async fn handle_catalogs(State(st): State<AppState>, mut req: Request) -> Re
     match (method, path.as_str()) {
         (Method::GET, "/api/admin/catalogs") => catalogs_list_response(&st),
         (Method::GET, "/api/admin/catalogs/progress") => progress_response(),
-        (Method::POST, "/api/admin/catalogs/build") => catalogs_build_response(st, langs, body_val, req).await,
+        (Method::POST, "/api/admin/catalogs/build") => {
+            catalogs_build_response(st, langs, body_val, req).await
+        }
         (Method::POST, "/api/admin/catalogs/stop") => stop_response(),
         _ => {
             // Any other method/path on this prefix: Node's router owns the 404.
@@ -1304,7 +1516,8 @@ pub async fn handle_catalogs(State(st): State<AppState>, mut req: Request) -> Re
 fn open_conn(st: &AppState) -> Result<rusqlite::Connection, String> {
     let p = st.cfg.db_path.as_ref().ok_or("no db")?;
     let conn = rusqlite::Connection::open(p).map_err(|e| e.to_string())?;
-    conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))
+        .map_err(|e| e.to_string())?;
     Ok(conn)
 }
 
@@ -1325,7 +1538,9 @@ mod tests {
     /// Every test that touches the job globals holds this lock.
     static JOB_GLOBALS: Mutex<()> = Mutex::new(());
     fn lock_job_globals() -> std::sync::MutexGuard<'static, ()> {
-        JOB_GLOBALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        JOB_GLOBALS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[tokio::test]
@@ -1335,7 +1550,9 @@ mod tests {
     )]
     async fn m1_panicking_job_clears_current() {
         let _globals = lock_job_globals();
-        *CURRENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Job {
+        *CURRENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Job {
             game: "mtg".into(),
             lang: "English".into(),
             sets: vec![],
@@ -1403,7 +1620,10 @@ mod tests {
 
     #[test]
     fn join_uri_resolves_like_fetch() {
-        assert_eq!(join_uri("https://hf.co/a/b", "https://cdn.x/c"), "https://cdn.x/c");
+        assert_eq!(
+            join_uri("https://hf.co/a/b", "https://cdn.x/c"),
+            "https://cdn.x/c"
+        );
         assert_eq!(join_uri("https://hf.co/a/b", "/c/d"), "https://hf.co/c/d");
         assert_eq!(join_uri("https://hf.co/a/b", "e"), "https://hf.co/a/e");
     }
@@ -1465,7 +1685,18 @@ mod tests {
             .keys()
             .map(String::as_str)
             .collect();
-        assert_eq!(keys, ["game", "lang", "built", "cached", "withArt", "newSets", "published"]);
+        assert_eq!(
+            keys,
+            [
+                "game",
+                "lang",
+                "built",
+                "cached",
+                "withArt",
+                "newSets",
+                "published"
+            ]
+        );
         assert_eq!(rows[0]["lang"], "English");
         assert!(rows[0].get("claimed").is_none());
         assert_eq!(rows[1]["lang"], "Japanese");
@@ -1476,7 +1707,8 @@ mod tests {
             [],
         )
         .unwrap();
-        conn.execute("INSERT INTO sets (id, total) VALUES ('xyz', 3)", []).unwrap();
+        conn.execute("INSERT INTO sets (id, total) VALUES ('xyz', 3)", [])
+            .unwrap();
         let v = list(&conn, None, "mtg").unwrap();
         let rows = v.as_array().unwrap();
         let en = &rows[0];

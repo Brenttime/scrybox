@@ -13,9 +13,13 @@ use crate::mfx_payload::js_parse_int;
 // ---------------------------------------------------------------------------
 
 fn printing_map() -> HashMap<&'static str, &'static str> {
-    [("normal", "Normal"), ("foil", "Holofoil"), ("etched", "Holofoil")]
-        .into_iter()
-        .collect()
+    [
+        ("normal", "Normal"),
+        ("foil", "Holofoil"),
+        ("etched", "Holofoil"),
+    ]
+    .into_iter()
+    .collect()
 }
 
 fn condition_map() -> HashMap<&'static str, &'static str> {
@@ -75,7 +79,12 @@ pub fn parse_csv(text: &str) -> Vec<HashMap<String, String>> {
     let t = parse_csv_table(text);
     t.rows
         .iter()
-        .map(|r| t.cols.iter().map(|(h, &i)| (h.clone(), r.get(i).cloned().unwrap_or_default())).collect())
+        .map(|r| {
+            t.cols
+                .iter()
+                .map(|(h, &i)| (h.clone(), r.get(i).cloned().unwrap_or_default()))
+                .collect()
+        })
         .collect()
 }
 
@@ -91,7 +100,9 @@ impl CsvTable {
         self.cols.contains_key(k)
     }
     fn cell(&self, r: usize, k: &str) -> Option<String> {
-        self.cols.get(k).map(|&i| self.rows[r].get(i).cloned().unwrap_or_default())
+        self.cols
+            .get(k)
+            .map(|&i| self.rows[r].get(i).cloned().unwrap_or_default())
     }
 }
 
@@ -141,7 +152,10 @@ fn parse_csv_table(text: &str) -> CsvTable {
         rows.push(row);
     }
     if rows.is_empty() {
-        return CsvTable { cols: HashMap::new(), rows: Vec::new() };
+        return CsvTable {
+            cols: HashMap::new(),
+            rows: Vec::new(),
+        };
     }
     let mut cols = HashMap::new();
     for (i, h) in rows[0].iter().enumerate() {
@@ -240,7 +254,11 @@ fn js_parse_float(v: Option<&str>) -> f64 {
         pos += 1;
     }
     if text[pos..].starts_with("Infinity") {
-        return if neg { f64::NEG_INFINITY } else { f64::INFINITY };
+        return if neg {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
     }
     let int_start = pos;
     let mut end = pos;
@@ -300,13 +318,24 @@ fn map_export_attrs(
     condition: &HashMap<&'static str, &'static str>,
     language: &HashMap<&'static str, &'static str>,
 ) -> Result<(&'static str, &'static str, &'static str), MappingMiss> {
-    let foil_hit = cell("Foil").as_ref().and_then(|v| printing.get(v.as_str())).copied();
-    let cond_hit = cell("Condition").as_ref().and_then(|v| condition.get(v.as_str())).copied();
-    let lang_hit = cell("Language").as_ref().and_then(|v| language.get(v.as_str())).copied();
+    let foil_hit = cell("Foil")
+        .as_ref()
+        .and_then(|v| printing.get(v.as_str()))
+        .copied();
+    let cond_hit = cell("Condition")
+        .as_ref()
+        .and_then(|v| condition.get(v.as_str()))
+        .copied();
+    let lang_hit = cell("Language")
+        .as_ref()
+        .and_then(|v| language.get(v.as_str()))
+        .copied();
     match (foil_hit, cond_hit, lang_hit) {
         (Some(p), Some(c), Some(l)) => Ok((p, c, l)),
         (None, _, _) => Err(MappingMiss::Foil(cell("Foil").unwrap_or_default())),
-        (Some(_), None, _) => Err(MappingMiss::Condition(cell("Condition").unwrap_or_default())),
+        (Some(_), None, _) => Err(MappingMiss::Condition(
+            cell("Condition").unwrap_or_default(),
+        )),
         _ => Err(MappingMiss::Language(cell("Language").unwrap_or_default())),
     }
 }
@@ -380,7 +409,14 @@ fn merge_list_row(
         entries[ei].1.quantity += qty;
     } else {
         fold.entry_idx[li].insert(card_id.clone(), entries.len());
-        entries.push((card_id.clone(), ListEntry { card_id, quantity: qty, expect }));
+        entries.push((
+            card_id.clone(),
+            ListEntry {
+                card_id,
+                quantity: qty,
+                expect,
+            },
+        ));
     }
 }
 
@@ -401,7 +437,12 @@ fn mapped_attrs_or_reject(
                 MappingMiss::Condition(v) => ("condition", v),
                 MappingMiss::Language(v) => ("language", v),
             };
-            errors.push(rejected_row(cell, line, &format!("unknown {which} \"{val}\""), Some(qty)));
+            errors.push(rejected_row(
+                cell,
+                line,
+                &format!("unknown {which} \"{val}\""),
+                Some(qty),
+            ));
             None
         }
     }
@@ -437,7 +478,10 @@ fn fold_owned_row(
     else {
         return;
     };
-    let key = format!("{}|{printing_val}|{condition_val}|{language_val}", head.card_id);
+    let key = format!(
+        "{}|{printing_val}|{condition_val}|{language_val}",
+        head.card_id
+    );
     let added = to_sql_date(cell("Added").as_deref());
     let price = js_parse_float(cell("Purchase price").as_deref());
     let row = upsert_owned(
@@ -489,14 +533,21 @@ pub fn parse_manabox_export(text: &str) -> Result<Parsed, String> {
     let printing = printing_map();
     let condition = condition_map();
     let language = language_map();
-    let maps = AttrMaps { printing: &printing, condition: &condition, language: &language };
+    let maps = AttrMaps {
+        printing: &printing,
+        condition: &condition,
+        language: &language,
+    };
     let mut fold = OwnedFold::default();
     let mut list_fold = ListFold::default();
     let mut errors: Vec<Rejected> = Vec::new();
     for row_idx in 0..table.rows.len() {
         let line = row_idx as i64 + 2;
         let cell = |k: &str| table.cell(row_idx, k);
-        let sid = cell("Scryfall ID").unwrap_or_default().trim().to_lowercase();
+        let sid = cell("Scryfall ID")
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
         let qty = js_parse_int(Some(&Value::String(cell("Quantity").unwrap_or_default())));
         if !sid_ok(&sid) {
             errors.push(rejected_row(&cell, line, "missing Scryfall ID", qty));
@@ -508,7 +559,9 @@ pub fn parse_manabox_export(text: &str) -> Result<Parsed, String> {
         }
         // errors-maint L1: bind through the same guard instead of unwrapping
         // a checked Option (identical control flow, no panic edge).
-        let Some(qty) = qty.filter(|q| *q > 0) else { continue };
+        let Some(qty) = qty.filter(|q| *q > 0) else {
+            continue;
+        };
         let expect = Expectation {
             set: cell("Set code").unwrap_or_default().to_lowercase(),
             number: cell("Collector number").unwrap_or_default(),
@@ -519,11 +572,21 @@ pub fn parse_manabox_export(text: &str) -> Result<Parsed, String> {
             merge_list_row(&mut list_fold, cell("Binder Name"), card_id, qty, expect);
             continue;
         }
-        let head = RowHead { line, qty, card_id, expect };
+        let head = RowHead {
+            line,
+            qty,
+            card_id,
+            expect,
+        };
         fold_owned_row(&mut fold, &mut errors, &maps, &head, &cell);
     }
     sort_owned_dates(&mut fold.rows);
-    Ok(Parsed { rows: table.rows.len(), owned: fold.rows, lists: list_fold.lists, errors })
+    Ok(Parsed {
+        rows: table.rows.len(),
+        owned: fold.rows,
+        lists: list_fold.lists,
+        errors,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -559,7 +622,11 @@ pub fn identity_mismatch(expect: &Expectation, card: Option<&CardRow>) -> Option
         _ => String::new(),
     };
     if !expect.set.is_empty() && set != expect.set {
-        return Some(format!("set {} vs {}", expect.set.to_uppercase(), set.to_uppercase()));
+        return Some(format!(
+            "set {} vs {}",
+            expect.set.to_uppercase(),
+            set.to_uppercase()
+        ));
     }
     if !expect.number.is_empty() {
         let cn = card.number.clone().unwrap_or_else(|| "null".to_string());

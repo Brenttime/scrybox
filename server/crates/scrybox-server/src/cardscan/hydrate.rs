@@ -15,7 +15,10 @@ use super::js::{scry_id_ok, truthy};
 /// card row is absent (Node's `getCardById` would resolve it through the
 /// Scryfall lane); the /cards arm passes false — there Node's own code
 /// reaches no fetch and the 'not in the card database yet' row is exact.
-fn get_card_by_id(conn: &Connection, card_id: &str) -> Result<Option<Map<String, Value>>, rusqlite::Error> {
+fn get_card_by_id(
+    conn: &Connection,
+    card_id: &str,
+) -> Result<Option<Map<String, Value>>, rusqlite::Error> {
     let row = crate::collection_writes::get_row_map(
         conn,
         "SELECT * FROM card_cache WHERE id = ?1",
@@ -62,7 +65,11 @@ pub(super) enum MissPolicy {
     AnswerLocally,
 }
 
-pub(super) fn hydrate(conn: &Connection, result: &Value, miss: MissPolicy) -> Result<Hydrate, rusqlite::Error> {
+pub(super) fn hydrate(
+    conn: &Connection,
+    result: &Value,
+    miss: MissPolicy,
+) -> Result<Hydrate, rusqlite::Error> {
     if result.is_null() {
         // Node: result.scene_number on null throws TypeError → route catch
         // → upstreamError (502). Non-object non-null values are harmless:
@@ -106,7 +113,9 @@ pub(super) fn hydrate(conn: &Connection, result: &Value, miss: MissPolicy) -> Re
             return Ok(Hydrate::Forward);
         }
         ok_out = false;
-        error = Some(Value::String("printing not in the card database yet".into()));
+        error = Some(Value::String(
+            "printing not in the card database yet".into(),
+        ));
     }
     // footer twins → choices
     let mut cards: Option<Vec<Value>> = None;
@@ -123,12 +132,22 @@ pub(super) fn hydrate(conn: &Connection, result: &Value, miss: MissPolicy) -> Re
                 // the request. Choices::Null already failed the id
                 // validation, so only NeedsFetch (a validated list) can
                 // forward — the exact gate the old explicit check enforced.
-                Choices::NeedsFetch if miss == MissPolicy::FetchUpstream => return Ok(Hydrate::Forward),
+                Choices::NeedsFetch if miss == MissPolicy::FetchUpstream => {
+                    return Ok(Hydrate::Forward)
+                }
                 Choices::Null | Choices::NeedsFetch => {}
             }
         }
     }
-    Ok(Hydrate::Done(finish_hydrate(OutFields { number, ok: ok_out, error, title, via, card: None, choices: cards })))
+    Ok(Hydrate::Done(finish_hydrate(OutFields {
+        number,
+        ok: ok_out,
+        error,
+        title,
+        via,
+        card: None,
+        choices: cards,
+    })))
 }
 
 /// JS `result.title || result.identified?.name` — truthy chain, undefined
@@ -251,10 +270,18 @@ pub(super) fn fetch_ids_of(result: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let ok = truthy(result.get("ok"));
     if ok {
-        if let Some(v) = result.get("card").and_then(|c| c.get("id")).filter(|v| truthy(Some(v))) {
+        if let Some(v) = result
+            .get("card")
+            .and_then(|c| c.get("id"))
+            .filter(|v| truthy(Some(v)))
+        {
             out.push(js_to_string(v));
         }
-    } else if let Some(choices) = result.get("footer_ocr").and_then(|f| f.get("choices")).and_then(Value::as_array) {
+    } else if let Some(choices) = result
+        .get("footer_ocr")
+        .and_then(|f| f.get("choices"))
+        .and_then(Value::as_array)
+    {
         if choices.len() > 1 {
             for c in choices {
                 let v = match c.get("id") {
@@ -277,4 +304,3 @@ pub(crate) async fn prefetch_ids(st: &AppState, ids: &[String]) {
         let _fetched = crate::cvscan::fetch_card_by_id(&st.scry, pool, &format!("mtg-{id}")).await;
     }
 }
-

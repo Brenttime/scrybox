@@ -70,7 +70,8 @@ async fn harness() -> H {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("t.db");
     let conn = Connection::open(&db).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS card_lists (
             id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, name TEXT NOT NULL,
@@ -100,18 +101,33 @@ async fn harness() -> H {
         sidecar_url: None,
     };
     let mut st = AppState::new(cfg);
-    st.scry = Arc::new(scrybox_server::scryfall::Scry::new(scrybox_server::scryfall::ScryEnv {
-        local: false,
-        local_url: base.clone(),
-        base_url: base,
-        gap_scale: 0.0,
-    }));
-    H { router: app(st), db, hits, _dir: dir }
+    st.scry = Arc::new(scrybox_server::scryfall::Scry::new(
+        scrybox_server::scryfall::ScryEnv {
+            local: false,
+            local_url: base.clone(),
+            base_url: base,
+            gap_scale: 0.0,
+        },
+    ));
+    H {
+        router: app(st),
+        db,
+        hits,
+        _dir: dir,
+    }
 }
 
 impl H {
-    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, HeaderMap, String) {
-        let mut b = Request::builder().method(method).uri(path).header("authorization", "Bearer sess-1");
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", "Bearer sess-1");
         if body.is_some() {
             b = b.header("content-type", "application/json");
         }
@@ -120,7 +136,9 @@ impl H {
         let res = self.router.clone().oneshot(req).await.unwrap();
         let s = res.status();
         let h = res.headers().clone();
-        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
         (s, h, String::from_utf8_lossy(&bytes).into_owned())
     }
     fn conn(&self) -> Connection {
@@ -128,13 +146,19 @@ impl H {
     }
     fn cached(&self, id: &str) -> bool {
         self.conn()
-            .query_row("SELECT COUNT(*) FROM card_cache WHERE id = ?1", [id], |r| r.get::<_, i64>(0))
+            .query_row("SELECT COUNT(*) FROM card_cache WHERE id = ?1", [id], |r| {
+                r.get::<_, i64>(0)
+            })
             .unwrap()
             > 0
     }
     fn list_qty(&self, list: i64, card: &str) -> Option<i64> {
         self.conn()
-            .query_row("SELECT quantity FROM list_cards WHERE list_id = ?1 AND card_id = ?2", rusqlite::params![list, card], |r| r.get(0))
+            .query_row(
+                "SELECT quantity FROM list_cards WHERE list_id = ?1 AND card_id = ?2",
+                rusqlite::params![list, card],
+                |r| r.get(0),
+            )
             .ok()
     }
 }
@@ -146,15 +170,36 @@ fn mtg(id: &str) -> String {
 #[tokio::test]
 async fn list_add_card_miss_fetches_natively() {
     let h = harness().await;
-    let (s, _, b) = h.call("POST", "/api/lists/201/cards", Some(json!({"card_id": mtg(GOOD), "quantity": 3}))).await;
-    assert_eq!((s, b.as_str()), (StatusCode::OK, r#"{"message":"Card added to list"}"#));
+    let (s, _, b) = h
+        .call(
+            "POST",
+            "/api/lists/201/cards",
+            Some(json!({"card_id": mtg(GOOD), "quantity": 3})),
+        )
+        .await;
+    assert_eq!(
+        (s, b.as_str()),
+        (StatusCode::OK, r#"{"message":"Card added to list"}"#)
+    );
     assert!(h.cached(&mtg(GOOD)), "cacheCards ran");
     assert_eq!(h.list_qty(201, &mtg(GOOD)), Some(3));
     assert_eq!(h.hits.lock().unwrap().as_slice(), [GOOD.to_string()]);
 
-    let (s, _, b) = h.call("POST", "/api/lists/201/cards", Some(json!({"card_id": mtg(BAD)}))).await;
+    let (s, _, b) = h
+        .call(
+            "POST",
+            "/api/lists/201/cards",
+            Some(json!({"card_id": mtg(BAD)})),
+        )
+        .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    assert_eq!(b, format!(r#"{{"error":"Card {} not found on any card provider."}}"#, mtg(BAD)));
+    assert_eq!(
+        b,
+        format!(
+            r#"{{"error":"Card {} not found on any card provider."}}"#,
+            mtg(BAD)
+        )
+    );
     assert_eq!(h.list_qty(201, &mtg(BAD)), None);
 }
 
@@ -174,7 +219,13 @@ async fn list_bulk_add_miss_fetches_and_reports_failed() {
     assert_eq!(h.list_qty(201, "z-alpha"), Some(2));
 
     // Every entry fails -> Node's 500 with the counts body.
-    let (s, _, b) = h.call("POST", "/api/lists/201/cards/bulk", Some(json!({"cards": [{"card_id": mtg(BAD)}]}))).await;
+    let (s, _, b) = h
+        .call(
+            "POST",
+            "/api/lists/201/cards/bulk",
+            Some(json!({"cards": [{"card_id": mtg(BAD)}]})),
+        )
+        .await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(b, format!(r#"{{"added":0,"failed":["{}"]}}"#, mtg(BAD)));
 }
@@ -183,35 +234,92 @@ async fn list_bulk_add_miss_fetches_and_reports_failed() {
 async fn list_change_printing_miss_fetches_natively() {
     let h = harness().await;
     // Unknown target: fetch null -> 404.
-    let (s, _, b) = h.call("PUT", "/api/lists/201/cards/z-alpha/printing", Some(json!({"card_id": mtg(BAD)}))).await;
+    let (s, _, b) = h
+        .call(
+            "PUT",
+            "/api/lists/201/cards/z-alpha/printing",
+            Some(json!({"card_id": mtg(BAD)})),
+        )
+        .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    assert_eq!(b, format!(r#"{{"error":"Card {} not found on any card provider."}}"#, mtg(BAD)));
+    assert_eq!(
+        b,
+        format!(
+            r#"{{"error":"Card {} not found on any card provider."}}"#,
+            mtg(BAD)
+        )
+    );
     // Fetched but a different card -> same-card 400 (Node continues past the fetch).
-    let (s, _, b) = h.call("PUT", "/api/lists/201/cards/z-alpha/printing", Some(json!({"card_id": mtg(GOOD)}))).await;
-    assert_eq!((s, b.as_str()), (StatusCode::BAD_REQUEST, r#"{"error":"Pick a printing of the same card"}"#));
+    let (s, _, b) = h
+        .call(
+            "PUT",
+            "/api/lists/201/cards/z-alpha/printing",
+            Some(json!({"card_id": mtg(GOOD)})),
+        )
+        .await;
+    assert_eq!(
+        (s, b.as_str()),
+        (
+            StatusCode::BAD_REQUEST,
+            r#"{"error":"Pick a printing of the same card"}"#
+        )
+    );
     assert!(h.cached(&mtg(GOOD)));
 }
 
 #[tokio::test]
 async fn deck_add_card_miss_fetches_natively() {
     let h = harness().await;
-    let (s, _, b) = h.call("POST", "/api/decks/301/cards", Some(json!({"card_id": mtg(BAD)}))).await;
+    let (s, _, b) = h
+        .call(
+            "POST",
+            "/api/decks/301/cards",
+            Some(json!({"card_id": mtg(BAD)})),
+        )
+        .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    assert_eq!(b, format!(r#"{{"error":"Card {} not found on any card provider."}}"#, mtg(BAD)));
+    assert_eq!(
+        b,
+        format!(
+            r#"{{"error":"Card {} not found on any card provider."}}"#,
+            mtg(BAD)
+        )
+    );
 
     // Miss -> fetch -> same outcome as the already-cached path (control on deck 302).
-    let (s1, _, b1) = h.call("POST", "/api/decks/301/cards", Some(json!({"card_id": mtg(GOOD), "quantity": 1}))).await;
+    let (s1, _, b1) = h
+        .call(
+            "POST",
+            "/api/decks/301/cards",
+            Some(json!({"card_id": mtg(GOOD), "quantity": 1})),
+        )
+        .await;
     assert_ne!(s1, StatusCode::BAD_GATEWAY, "{b1}");
     assert!(h.cached(&mtg(GOOD)));
-    let (s2, _, b2) = h.call("POST", "/api/decks/302/cards", Some(json!({"card_id": mtg(GOOD), "quantity": 1}))).await;
+    let (s2, _, b2) = h
+        .call(
+            "POST",
+            "/api/decks/302/cards",
+            Some(json!({"card_id": mtg(GOOD), "quantity": 1})),
+        )
+        .await;
     assert_eq!((s1, b1), (s2, b2));
-    assert_eq!(h.hits.lock().unwrap().len(), 2, "BAD + GOOD fetched once each");
+    assert_eq!(
+        h.hits.lock().unwrap().len(),
+        2,
+        "BAD + GOOD fetched once each"
+    );
 }
 
 #[tokio::test]
 async fn head_on_get_routes_is_served() {
     let h = harness().await;
-    for p in ["/api/decks", "/api/decks/301", "/api/decks/301/locations", "/api/lists"] {
+    for p in [
+        "/api/decks",
+        "/api/decks/301",
+        "/api/decks/301/locations",
+        "/api/lists",
+    ] {
         let (gs, gh, _) = h.call("GET", p, None).await;
         let (s, hd, _) = h.call("HEAD", p, None).await;
         assert_eq!(s, gs, "HEAD {p}");
@@ -224,7 +332,10 @@ async fn lists_order_non_put_hits_id_route() {
     let h = harness().await;
     // Express: GET /api/lists/order -> router.get('/:id') with id "order".
     let (s, _, b) = h.call("GET", "/api/lists/order", None).await;
-    assert_eq!((s, b.as_str()), (StatusCode::NOT_FOUND, r#"{"error":"List not found"}"#));
+    assert_eq!(
+        (s, b.as_str()),
+        (StatusCode::NOT_FOUND, r#"{"error":"List not found"}"#)
+    );
     let (gs, gb) = {
         let (s, _, b) = h.call("DELETE", "/api/lists/999999", None).await;
         (s, b)

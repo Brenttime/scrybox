@@ -132,7 +132,10 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
         Ok(Err((status, msg))) => return json_error(status, msg),
         Err(e) => {
             tracing::error!(error = %e, "shared task panicked");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to retrieve shared collection");
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to retrieve shared collection",
+            );
         }
     };
     let tag = body_etag(&raw);
@@ -148,9 +151,15 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
             }
         }
     }
-    let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok());
+    let ae = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
     let use_gzip = wants_encoding(ae, "gzip", raw.len());
-    let bytes = if use_gzip { gzip_bytes(&raw) } else { axum::body::Bytes::from(raw) };
+    let bytes = if use_gzip {
+        gzip_bytes(&raw)
+    } else {
+        axum::body::Bytes::from(raw)
+    };
     let mut resp = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
@@ -183,7 +192,11 @@ impl ListType {
 
 /// The whole res.json body for a request; Err carries the response
 /// (404/500) to return.
-fn build_body(pool: &DbPool, token: &str, list_type: ListType) -> Result<Vec<u8>, (StatusCode, &'static str)> {
+fn build_body(
+    pool: &DbPool,
+    token: &str,
+    list_type: ListType,
+) -> Result<Vec<u8>, (StatusCode, &'static str)> {
     let conn = pool.get().map_err(|e| {
         tracing::error!(error = %e, "shared: pool");
         server_error_body()
@@ -212,24 +225,36 @@ fn build_body(pool: &DbPool, token: &str, list_type: ListType) -> Result<Vec<u8>
 /// Owner lookup. Multiple users could share a token value (no UNIQUE
 /// constraint); both servers take the first row in rowid order. Disabled
 /// sharing (`share_enabled = 0`) answers the same 404 as a missing token.
-fn lookup_owner(conn: &rusqlite::Connection, token: &str) -> Result<(i64, Value), (StatusCode, &'static str)> {
+fn lookup_owner(
+    conn: &rusqlite::Connection,
+    token: &str,
+) -> Result<(i64, Value), (StatusCode, &'static str)> {
     let owner: Option<(i64, Value, Option<i64>)> = conn
         .prepare_cached("SELECT id, username, share_enabled FROM users WHERE share_token = ?")
         .map_err(|e| {
             tracing::error!(error = %e, "shared: owner prepare");
             server_error_body()
         })?
-        .query_row([token], |r| Ok((r.get(0)?, crate::collection::sqlite_value(r, 1)?, r.get(2)?)))
+        .query_row([token], |r| {
+            Ok((r.get(0)?, crate::collection::sqlite_value(r, 1)?, r.get(2)?))
+        })
         .ok();
     match owner {
-        None | Some((_, _, Some(0))) => Err((StatusCode::NOT_FOUND, "This card collection is private or does not exist.")),
+        None | Some((_, _, Some(0))) => Err((
+            StatusCode::NOT_FOUND,
+            "This card collection is private or does not exist.",
+        )),
         Some((owner_id, owner_name, _share_enabled)) => Ok((owner_id, owner_name)),
     }
 }
 
 /// The collection rows for the view (trade clause per `ListType`), shaped by
 /// the shared `row_to_object` fold.
-fn query_collection_rows(conn: &rusqlite::Connection, owner_id: i64, list_type: ListType) -> Result<Vec<Map<String, Value>>, (StatusCode, &'static str)> {
+fn query_collection_rows(
+    conn: &rusqlite::Connection,
+    owner_id: i64,
+    list_type: ListType,
+) -> Result<Vec<Map<String, Value>>, (StatusCode, &'static str)> {
     let sql = match list_type {
         ListType::Trade => COLLECTION_TRADE_SQL,
         ListType::Collection => COLLECTION_SQL,
@@ -238,12 +263,10 @@ fn query_collection_rows(conn: &rusqlite::Connection, owner_id: i64, list_type: 
         tracing::error!(error = %e, "shared: prepare");
         server_error_body()
     })?;
-    let mut rows = stmt
-        .query_map([owner_id], row_to_object)
-        .map_err(|e| {
-            tracing::error!(error = %e, "shared: query");
-            server_error_body()
-        })?;
+    let mut rows = stmt.query_map([owner_id], row_to_object).map_err(|e| {
+        tracing::error!(error = %e, "shared: query");
+        server_error_body()
+    })?;
     let raw_rows: Vec<Map<String, Value>> = (&mut rows)
         .map(|r| {
             r.map_err(|e| {
@@ -333,10 +356,20 @@ fn bump_acc<'a, A>(
 }
 
 /// One row's contribution to the stats counters (JS: `const qty = row.quantity || 1`).
-fn accumulate_row(row: &Map<String, Value>, acc: &mut StatsAcc) -> Result<(), (StatusCode, &'static str)> {
+fn accumulate_row(
+    row: &Map<String, Value>,
+    acc: &mut StatsAcc,
+) -> Result<(), (StatusCode, &'static str)> {
     let qty_v = row.get("quantity").unwrap_or(&Value::Null);
-    let qty = if truthy(qty_v) { qty_v.as_f64().unwrap_or(1.0) } else { 1.0 };
-    let price = row.get("price_trend").and_then(Value::as_f64).unwrap_or(0.0);
+    let qty = if truthy(qty_v) {
+        qty_v.as_f64().unwrap_or(1.0)
+    } else {
+        1.0
+    };
+    let price = row
+        .get("price_trend")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
     let price_or0 = if truthy(&json_num(price)) { price } else { 0.0 };
 
     acc.total_cards += qty;
@@ -388,9 +421,15 @@ fn format_shared_row(row: &Map<String, Value>) -> Result<Map<String, Value>, Str
         row.get("price_holofoil").unwrap_or(&Value::Null),
     );
     let mut out = crate::stats::apply_proxy_rarity(row.clone());
-    out.insert("subtypes".into(), parse_array_col_shared(row.get("subtypes"))?);
+    out.insert(
+        "subtypes".into(),
+        parse_array_col_shared(row.get("subtypes"))?,
+    );
     out.insert("types".into(), parse_array_col_shared(row.get("types"))?);
-    out.insert("color_identity".into(), parse_array_col_shared(row.get("color_identity"))?);
+    out.insert(
+        "color_identity".into(),
+        parse_array_col_shared(row.get("color_identity"))?,
+    );
     out.insert("price_trend".into(), price);
     Ok(out)
 }
@@ -402,7 +441,9 @@ fn parse_array_col_shared(v: Option<&Value>) -> Result<Value, String> {
     match v {
         None | Some(Value::Null) => Ok(Value::Array(Vec::new())),
         Some(Value::String(s)) if s.is_empty() => Ok(Value::Array(Vec::new())),
-        Some(Value::String(s)) => serde_json::from_str(s).map_err(|e| format!("bad array column: {e}")),
+        Some(Value::String(s)) => {
+            serde_json::from_str(s).map_err(|e| format!("bad array column: {e}"))
+        }
         Some(other) => Ok(other.clone()),
     }
 }
@@ -411,7 +452,13 @@ fn parse_array_col_shared(v: Option<&Value>) -> Result<Value, String> {
 fn js_obj_key(v: &Value) -> String {
     match v {
         Value::Null => "null".to_string(),
-        Value::Bool(b) => if *b { "true".into() } else { "false".into() },
+        Value::Bool(b) => {
+            if *b {
+                "true".into()
+            } else {
+                "false".into()
+            }
+        }
         Value::Number(n) => n.to_string(),
         Value::String(s) => s.clone(),
         Value::Array(a) => a.iter().map(js_obj_key).collect::<Vec<_>>().join(","),
@@ -490,7 +537,10 @@ fn server_error_body() -> (StatusCode, &'static str) {
 /// (`CACHE_CONTROL_NO_CACHE_REGEXP`: case-sensitive comma-delimited
 /// directive match; no-store/max-age=0 do NOT match).
 fn fresh_allows_304(headers: &axum::http::HeaderMap) -> bool {
-    match headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()) {
+    match headers
+        .get(header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+    {
         Some(cc) => !cc.split(',').any(|d| d.trim() == "no-cache"),
         None => true,
     }
@@ -539,7 +589,10 @@ mod tests {
         assert_eq!(keys[keys.len() - 2], "base_rarity");
         assert_eq!(keys[keys.len() - 1], "color_identity");
         // subtypes/types kept their row position (before price_trend).
-        assert!(keys.iter().position(|k| *k == "subtypes").unwrap() < keys.iter().position(|k| *k == "price_trend").unwrap());
+        assert!(
+            keys.iter().position(|k| *k == "subtypes").unwrap()
+                < keys.iter().position(|k| *k == "price_trend").unwrap()
+        );
         assert_eq!(f["color_identity"], json!([]));
     }
 
@@ -579,7 +632,11 @@ mod tests {
 
     #[test]
     fn bad_array_column_is_error_like_js_parse_throw() {
-        let r = row(&[("types", json!("oops")), ("subtypes", json!("[]")), ("is_proxy", json!(0))]);
+        let r = row(&[
+            ("types", json!("oops")),
+            ("subtypes", json!("[]")),
+            ("is_proxy", json!(0)),
+        ]);
         assert!(format_shared_row(&r).is_err());
     }
 
@@ -595,9 +652,9 @@ mod tests {
         assert!(!trade("list=trade&list=trade")); // qs array !== 'trade'
         assert!(!trade("list=trade&list=foo")); // array, even 2nd non-trade
         assert!(trade("list=trad%65")); // percent-decoded
-        // qs does NOT throw on malformed % (container qs 6.15.3:
-        // qs.parse('a=%ZZ') -> {a: '%ZZ'}); the raw value simply fails
-        // the 'trade' equality.
+                                        // qs does NOT throw on malformed % (container qs 6.15.3:
+                                        // qs.parse('a=%ZZ') -> {a: '%ZZ'}); the raw value simply fails
+                                        // the 'trade' equality.
         assert!(!trade("list=%ZZ"));
         assert!(!trade("other=%ZZ"));
         assert!(trade("list=trade&other=%ZZ")); // other pair keeps raw %ZZ

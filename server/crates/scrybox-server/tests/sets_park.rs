@@ -12,7 +12,10 @@
 
 // One-line form: the custom linter reads the attribute head line only, so
 // `reason = ".."` must live on the same line as `#![expect(`.
-#![expect(clippy::panic, reason = "integration test crate: fixture_with panics with the harness' own red-pin wording (RUST-STANDARDS tests policy)")]
+#![expect(
+    clippy::panic,
+    reason = "integration test crate: fixture_with panics with the harness' own red-pin wording (RUST-STANDARDS tests policy)"
+)]
 use std::sync::mpsc;
 use std::sync::Arc;
 
@@ -80,7 +83,8 @@ enum TreeFold {
 /// Fresh-timestamp (inside the 6h TTL) `scryfall_sets` memo with one
 /// expansion, one promo child, and one token child under `fdn`.
 fn stamp_tree_memo(st: &mut AppState) {
-    let now = fixture(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)).as_millis() as i64;
+    let now = fixture(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
+        .as_millis() as i64;
     let list = vec![
         json!({"code": "fdn", "name": "Foundation", "set_type": "expansion"}),
         json!({"code": "fdnp", "name": "Foundation Promos", "set_type": "promo",
@@ -107,7 +111,15 @@ struct PinnedRun {
 /// `live_max=1` pool, hold the only live slot from a runtime task, fire the
 /// request, and deliver (status, body) over `tx`.
 async fn run_pinned_request(run: PinnedRun) {
-    let PinnedRun { db_path, pool, uri, token, tree, release_rx, tx } = run;
+    let PinnedRun {
+        db_path,
+        pool,
+        uri,
+        token,
+        tree,
+        release_rx,
+        tx,
+    } = run;
     let cfg = Config {
         bind: fixture("127.0.0.1:0".parse()),
         node_upstream: String::new(),
@@ -139,9 +151,12 @@ async fn run_pinned_request(run: PinnedRun) {
     }
     fixture(held_rx.await);
 
-    let mut request_builder = axum::http::Request::builder().method("GET").uri(uri.as_str());
+    let mut request_builder = axum::http::Request::builder()
+        .method("GET")
+        .uri(uri.as_str());
     if let Some(session_token) = token {
-        request_builder = request_builder.header("authorization", format!("Bearer {session_token}"));
+        request_builder =
+            request_builder.header("authorization", format!("Bearer {session_token}"));
     }
     let req = fixture(request_builder.body(axum::body::Body::empty()));
     let resp = fixture(router.oneshot(req).await);
@@ -156,15 +171,28 @@ async fn run_pinned_request(run: PinnedRun) {
 /// registrations). STANDALONE (empty `node_upstream`). Pre-stamped
 /// `scryfall_sets` memo keeps `?tree=1` hermetic (no network, no mock).
 /// Returns (status, body, pool).
-fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected: u16) -> (u16, Vec<u8>, Arc<scrybox_server::db::DbPool>) {
-    let dir = std::env::temp_dir().join(format!("scrybox-setspark-{}", scrybox_server::auth_support::uuid_v4()));
+fn parked_probe(
+    uri: &str,
+    token: Option<&'static str>,
+    tree: TreeFold,
+    expected: u16,
+) -> (u16, Vec<u8>, Arc<scrybox_server::db::DbPool>) {
+    let dir = std::env::temp_dir().join(format!(
+        "scrybox-setspark-{}",
+        scrybox_server::auth_support::uuid_v4()
+    ));
     fixture(std::fs::create_dir_all(&dir));
     let db_path = seed(&dir);
 
     let pool = Arc::new(fixture_with(
         scrybox_server::db::DbPool::open_with(
             &db_path,
-            scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
+            scrybox_server::db::PoolConfig {
+                max: 1,
+                cache_kb: 1024,
+                mmap_kb: 0,
+                live_max: 1,
+            },
         ),
         "pool with live cap opens",
     ));
@@ -176,7 +204,11 @@ fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected
     let uri_owned = uri.to_string();
 
     std::thread::spawn(move || {
-        let rt = fixture(tokio::runtime::Builder::new_current_thread().enable_all().build());
+        let rt = fixture(
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build(),
+        );
         rt.block_on(run_pinned_request(PinnedRun {
             db_path: db_for_rt,
             pool: pool_for_rt,
@@ -200,7 +232,10 @@ fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected
          (synchronous authenticate/pool.get() inline on the worker)"
     );
     let (status, bytes) = fixture_with(received, &park_failure);
-    assert_eq!(status, expected, "GET {uri} answered {status}, expected {expected}");
+    assert_eq!(
+        status, expected,
+        "GET {uri} answered {status}, expected {expected}"
+    );
     (status, bytes, pool)
 }
 
@@ -218,7 +253,11 @@ fn flat_list_never_parks_a_runtime_worker() {
     assert_eq!(arr.len(), 1, "seeded set list expected, got {value}");
     assert_eq!(arr[0]["id"], json!("mtg-fdn"));
     assert_eq!(arr[0]["set_code"], json!("fdn"));
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -226,14 +265,26 @@ fn tree_fold_never_parks_a_runtime_worker() {
     // The tree arm adds the scan_exclusions read: the spawn_blocking hop
     // must have read app_settings (tokens excluded) — only the promo child
     // survives under fdn.
-    let (_status, bytes, pool) = parked_probe("/api/sets?tree=1", Some("sess-1"), TreeFold::On, 200);
+    let (_status, bytes, pool) =
+        parked_probe("/api/sets?tree=1", Some("sess-1"), TreeFold::On, 200);
     let value = parse(&bytes);
     let arr = given(value.as_array());
     assert_eq!(arr.len(), 1);
     let children = given(arr[0]["children"].as_array());
-    let codes: Vec<&str> = children.iter().map(|child| given(child["code"].as_str())).collect();
-    assert_eq!(codes, vec!["fdnp"], "token child must be excluded via the hopped app_settings read");
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    let codes: Vec<&str> = children
+        .iter()
+        .map(|child| given(child["code"].as_str()))
+        .collect();
+    assert_eq!(
+        codes,
+        vec!["fdnp"],
+        "token child must be excluded via the hopped app_settings read"
+    );
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -247,5 +298,9 @@ fn auth_reject_never_parks_a_runtime_worker() {
         parse(&bytes),
         json!({"error": "Invalid or expired session token."})
     );
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }

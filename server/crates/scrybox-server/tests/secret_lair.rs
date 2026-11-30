@@ -76,7 +76,10 @@ async fn spawn_fake_node() -> SocketAddr {
         let (parts, body) = req.into_parts();
         let body = fixture(axum::body::to_bytes(body, usize::MAX).await);
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
         (
             StatusCode::OK,
             out,
@@ -198,16 +201,14 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     let conn = fixture(Connection::open(&path));
     fixture(conn.execute_batch(include_str!("schema_fixture.sql")));
-    fixture(
-        conn.execute_batch(
-            "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
+    fixture(conn.execute_batch(
+        "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'adm','x','admin','tok-a',0,NULL),
                   (2,'mem','x','member','tok-m',0,NULL);
          INSERT INTO sessions (token, user_id, expires_at) VALUES
            ('sess-admin', 1, '2099-01-01 00:00:00'),
            ('sess-member', 2, '2099-01-01 00:00:00');",
-        ),
-    );
+    ));
     path
 }
 
@@ -246,7 +247,11 @@ async fn fixture_mode(routes: &[&str], node_upstream: NodeUpstream) -> Fix {
             NodeUpstream::Absent => String::new(),
         },
         static_dir: None,
-        rust_routes: routes.iter().copied().map(str::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .copied()
+            .map(str::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db.clone()),
         sidecar_url: None,
     };
@@ -255,10 +260,23 @@ async fn fixture_mode(routes: &[&str], node_upstream: NodeUpstream) -> Fix {
     st.mtgjson_base = format!("http://{mtg_addr}/api/v5");
     let index_path = sandbox.path().join("precons.json");
     st.precons_index_path.clone_from(&index_path);
-    Fix { router: app(st), mtg, scry, index_path, db_path: db, _tmp: sandbox }
+    Fix {
+        router: app(st),
+        mtg,
+        scry,
+        index_path,
+        db_path: db,
+        _tmp: sandbox,
+    }
 }
 
-async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+async fn request(
+    r: &Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut rb = Request::builder().method(method).uri(path);
     for &(k, v) in headers {
         rb = rb.header(k, v);
@@ -281,8 +299,10 @@ fn keys(v: &Value) -> Vec<String> {
 
 const ADMIN: [(&str, &str); 1] = [("authorization", "Bearer sess-admin")];
 const MEMBER: [(&str, &str); 1] = [("authorization", "Bearer sess-member")];
-const MEMBER_JSON: [(&str, &str); 2] =
-    [("authorization", "Bearer sess-member"), ("content-type", "application/json")];
+const MEMBER_JSON: [(&str, &str); 2] = [
+    ("authorization", "Bearer sess-member"),
+    ("content-type", "application/json"),
+];
 
 /// Warm the shared mirror through the (owned) search route, using the SL deck
 /// list; returns the fixture ready for preview/add work.
@@ -333,10 +353,21 @@ async fn auth_gate_401_on_every_shape() {
     let f = lair_fixture(&["secret_lair"]).await;
     let (s, _, _) = request(&f.router, "GET", "/api/secret-lair?q=x", &[], None).await;
     assert_eq!(s, 401);
-    let (s, _, _) = request(&f.router, "GET", "/api/secret-lair/preview?fileName=a", &[], None).await;
+    let (s, _, _) = request(
+        &f.router,
+        "GET",
+        "/api/secret-lair/preview?fileName=a",
+        &[],
+        None,
+    )
+    .await;
     assert_eq!(s, 401);
     let (s, _, _) = request(
-        &f.router, "POST", "/api/secret-lair/add", &[], Some(r#"{"fileName":"a"}"#),
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &[],
+        Some(r#"{"fileName":"a"}"#),
     )
     .await;
     assert_eq!(s, 401);
@@ -353,9 +384,15 @@ async fn search_filter_fold_and_shape() {
     *shared(&f.mtg.set_list) = json!({"data": []});
     let (s, h, b) = request(&f.router, "GET", "/api/secret-lair", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert_eq!(given(h.get(header::CONTENT_TYPE)), "application/json; charset=utf-8");
+    assert_eq!(
+        given(h.get(header::CONTENT_TYPE)),
+        "application/json; charset=utf-8"
+    );
     let body = json_body(&b);
-    assert_eq!(keys(&body), vec!["results", "total", "stale", "mtgjsonDate"]);
+    assert_eq!(
+        keys(&body),
+        vec!["results", "total", "stale", "mtgjsonDate"]
+    );
     assert_eq!(body["stale"], false);
     // nameKey fold: 4 SL rows → TWO slots. "Test Drop" + its Foil Edition
     // twin share nameKey "test drop" (baseName strips the tail; the twin's
@@ -372,7 +409,17 @@ async fn search_filter_fold_and_shape() {
     // Merged-row shape (Node's literal key order; NOT the index row's keys).
     assert_eq!(
         keys(&arr[0]),
-        vec!["key", "name", "fileName", "code", "setName", "releaseDate", "hasFoil", "foilOnly", "foil"]
+        vec![
+            "key",
+            "name",
+            "fileName",
+            "code",
+            "setName",
+            "releaseDate",
+            "hasFoil",
+            "foilOnly",
+            "foil"
+        ]
     );
     // Dup slot: no foil twin → foil is JSON null (key PRESENT, Node pushes it).
     assert_eq!(arr[0]["foil"], Value::Null);
@@ -396,12 +443,25 @@ async fn search_ranking_strip_and_limit_clamp() {
     // q="test drop": the merged Test Drop slot scores 0 (_at 0). Dup Drop
     // dropped: name/hay/subsequence all miss "test drop" (setName is '' —
     // the SetList fixture is empty — and merged rows carry no `type` key).
-    let (s, _, b) = request(&f.router, "GET", "/api/secret-lair?q=test%20drop", &ADMIN, None).await;
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/secret-lair?q=test%20drop",
+        &ADMIN,
+        None,
+    )
+    .await;
     assert_eq!(s, 200);
     let body = json_body(&b);
-    let names: Vec<&str> =
-        given(body["results"].as_array()).iter().map(|d| given(d["name"].as_str())).collect();
-    assert_eq!(names, vec!["Test Drop"], "foil twin folded into the base slot, not a row");
+    let names: Vec<&str> = given(body["results"].as_array())
+        .iter()
+        .map(|d| given(d["name"].as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        vec!["Test Drop"],
+        "foil twin folded into the base slot, not a row"
+    );
     assert_eq!(body["total"], 2, "total counts merged slots, not matches");
     // _score/_at stripped.
     assert!(body["results"][0].get("_score").is_none());
@@ -409,7 +469,17 @@ async fn search_ranking_strip_and_limit_clamp() {
     // The nine merged-row keys survive the fold verbatim.
     assert_eq!(
         keys(&body["results"][0]),
-        vec!["key", "name", "fileName", "code", "setName", "releaseDate", "hasFoil", "foilOnly", "foil"]
+        vec![
+            "key",
+            "name",
+            "fileName",
+            "code",
+            "setName",
+            "releaseDate",
+            "hasFoil",
+            "foilOnly",
+            "foil"
+        ]
     );
     // Non-SL type never appears (Not SL is a Commander Deck).
     let (s, _, b) = request(&f.router, "GET", "/api/secret-lair?q=not", &ADMIN, None).await;
@@ -426,7 +496,14 @@ async fn search_ranking_strip_and_limit_clamp() {
 
 /// Result-row count of a search query against the warm-up-free fixture.
 async fn count(f: &Fix, q: &str) -> usize {
-    let (_, _, b) = request(&f.router, "GET", &format!("/api/secret-lair?{q}"), &ADMIN, None).await;
+    let (_, _, b) = request(
+        &f.router,
+        "GET",
+        &format!("/api/secret-lair?{q}"),
+        &ADMIN,
+        None,
+    )
+    .await;
     given(json_body(&b)["results"].as_array()).len()
 }
 
@@ -435,13 +512,25 @@ async fn search_limit_clamps() {
     let f = lair_fixture(&["secret_lair"]).await;
     *shared(&f.mtg.deck_list) = sl_deck_list();
     *shared(&f.mtg.set_list) = json!({"data": []});
-    assert_eq!(count(&f, "q=").await, 2, "empty needle matches all merged slots; default 25");
+    assert_eq!(
+        count(&f, "q=").await,
+        2,
+        "empty needle matches all merged slots; default 25"
+    );
     assert_eq!(count(&f, "q=&limit=2").await, 2);
     assert_eq!(count(&f, "q=&limit=0").await, 2, "0 is falsy → 25");
-    assert_eq!(count(&f, "q=&limit=-3").await, 1, "Math.max(-3,1)=1 → slice(0,1)");
+    assert_eq!(
+        count(&f, "q=&limit=-3").await,
+        1,
+        "Math.max(-3,1)=1 → slice(0,1)"
+    );
     assert_eq!(count(&f, "q=&limit=abc").await, 2, "NaN → 25");
     assert_eq!(count(&f, "q=&limit=2.7").await, 2, "slice truncates");
-    assert_eq!(count(&f, "q=&limit=1e2").await, 2, "100 clamps fine, only 2 exist");
+    assert_eq!(
+        count(&f, "q=&limit=1e2").await,
+        2,
+        "100 clamps fine, only 2 exist"
+    );
 }
 
 #[tokio::test]
@@ -482,8 +571,14 @@ async fn preview_requires_file_name() {
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
     for q in ["", "fileName=", "fileName=%20"] {
-        let (s, _, b) =
-            request(&f.router, "GET", &format!("/api/secret-lair/preview?{q}"), &MEMBER, None).await;
+        let (s, _, b) = request(
+            &f.router,
+            "GET",
+            &format!("/api/secret-lair/preview?{q}"),
+            &MEMBER,
+            None,
+        )
+        .await;
         assert_eq!(s, 400, "query {q:?}");
         assert_eq!(json_body(&b)["error"], "fileName is required");
     }
@@ -508,17 +603,31 @@ async fn preview_shape_records_and_owned() {
         ));
     }
     let (s, h, b) = request(
-        &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
+        &f.router,
+        "GET",
+        "/api/secret-lair/preview?fileName=test_drop_SL1.json",
+        &MEMBER,
+        None,
     )
     .await;
     assert_eq!(s, 200);
-    assert_eq!(given(h.get(header::CONTENT_TYPE)), "application/json; charset=utf-8");
+    assert_eq!(
+        given(h.get(header::CONTENT_TYPE)),
+        "application/json; charset=utf-8"
+    );
     let body = json_body(&b);
     assert_eq!(
         keys(&body),
         vec![
-            "name", "code", "type", "cards", "unresolved", "totalListed",
-            "resolvedCount", "fileName", "resolvedFoil"
+            "name",
+            "code",
+            "type",
+            "cards",
+            "unresolved",
+            "totalListed",
+            "resolvedCount",
+            "fileName",
+            "resolvedFoil"
         ]
     );
     assert_eq!(body["name"], "Test Drop");
@@ -532,7 +641,16 @@ async fn preview_shape_records_and_owned() {
     let cards = given(body["cards"].as_array());
     assert_eq!(
         keys(&cards[0]),
-        vec!["card_id", "name", "image_url", "set_code", "number", "count", "isFoil", "owned"]
+        vec![
+            "card_id",
+            "name",
+            "image_url",
+            "set_code",
+            "number",
+            "count",
+            "isFoil",
+            "owned"
+        ]
     );
     // The getPreconCardList-blindness pin: name comes from SCRYFALL (the
     // list row has none), isFoil is data-driven FALSE, count floors 'x'→1,
@@ -543,14 +661,22 @@ async fn preview_shape_records_and_owned() {
     assert_eq!(cards[0]["number"], "1");
     assert_eq!(cards[0]["count"], 4);
     assert_eq!(cards[0]["isFoil"], false);
-    assert_eq!(cards[0]["owned"], 3, "case-insensitive key fold, own user only, SUM(quantity)");
+    assert_eq!(
+        cards[0]["owned"], 3,
+        "case-insensitive key fold, own user only, SUM(quantity)"
+    );
     assert_eq!(cards[1]["count"], 1, "Number('x') → NaN → 1");
-    assert_eq!(cards[1]["owned"], 0, "SUM(quantity)=0 is falsy → Number(qty)||0 → 0");
+    assert_eq!(
+        cards[1]["owned"], 0,
+        "SUM(quantity)=0 is falsy → Number(qty)||0 → 0"
+    );
     // The resolved printings were cached BEFORE answering.
     let conn = fixture(Connection::open(&f.db_path));
-    let cached: i64 = fixture(
-        conn.query_row("SELECT COUNT(*) FROM card_cache WHERE id IN ('mtg-aaa','mtg-ccc')", [], |r| r.get(0)),
-    );
+    let cached: i64 = fixture(conn.query_row(
+        "SELECT COUNT(*) FROM card_cache WHERE id IN ('mtg-aaa','mtg-ccc')",
+        [],
+        |r| r.get(0),
+    ));
     assert_eq!(cached, 2);
 }
 
@@ -576,7 +702,11 @@ async fn preview_dedupe_unresolved_and_count_floors() {
         "not_found": [{"ids": ["ddd"]}]
     })];
     let (s, _, b) = request(
-        &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
+        &f.router,
+        "GET",
+        "/api/secret-lair/preview?fileName=test_drop_SL1.json",
+        &MEMBER,
+        None,
     )
     .await;
     assert_eq!(s, 200);
@@ -588,7 +718,10 @@ async fn preview_dedupe_unresolved_and_count_floors() {
     assert_eq!(body["unresolved"], 1, "notFound.length");
     let cards = given(body["cards"].as_array());
     assert_eq!(cards.len(), 2);
-    assert_eq!(cards[0]["count"], 2, "by_key Map last-set-wins: response card binds to the LAST row with sn:10e|1");
+    assert_eq!(
+        cards[0]["count"], 2,
+        "by_key Map last-set-wins: response card binds to the LAST row with sn:10e|1"
+    );
     assert_eq!(cards[1]["count"], 1, "count 0 → floor branch → 1");
 }
 
@@ -631,7 +764,11 @@ async fn preview_foil_twin_resolution_and_passthrough() {
     // foil=true (string) is the other accepted truthy form; unknown fileName
     // passes through untouched (the card-list fetch answers honestly).
     let (s, _, b) = request(
-        &f.router, "GET", "/api/secret-lair/preview?fileName=nope_ABC.json&foil=true", &MEMBER, None,
+        &f.router,
+        "GET",
+        "/api/secret-lair/preview?fileName=nope_ABC.json&foil=true",
+        &MEMBER,
+        None,
     )
     .await;
     assert_eq!(s, 200);
@@ -640,7 +777,11 @@ async fn preview_foil_twin_resolution_and_passthrough() {
     assert_eq!(body["resolvedFoil"], false);
     // foil=0 / foil=yes are strict-=== false: no twin lookup at all.
     let (s, _, b) = request(
-        &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json&foil=yes", &MEMBER, None,
+        &f.router,
+        "GET",
+        "/api/secret-lair/preview?fileName=test_drop_SL1.json&foil=yes",
+        &MEMBER,
+        None,
     )
     .await;
     assert_eq!(s, 200);
@@ -653,13 +794,20 @@ async fn preview_foil_twin_missing_422() {
     warm(&f).await;
     // "Dup Drop" has no FoilEdition twin.
     let (s, _, b) = request(
-        &f.router, "GET", "/api/secret-lair/preview?fileName=dup_drop_DP1.json&foil=1", &MEMBER, None,
+        &f.router,
+        "GET",
+        "/api/secret-lair/preview?fileName=dup_drop_DP1.json&foil=1",
+        &MEMBER,
+        None,
     )
     .await;
     assert_eq!(s, 422);
     let body = json_body(&b);
     assert_eq!(keys(&body), vec!["error"]);
-    assert_eq!(body["error"], "This Secret Lair drop has no foil edition available.");
+    assert_eq!(
+        body["error"],
+        "This Secret Lair drop has no foil edition available."
+    );
 }
 
 #[tokio::test]
@@ -669,7 +817,11 @@ async fn preview_upstream_failures() {
     // Deck 500: axios rejection carries the status → 500 with the message.
     *shared(&f.mtg.deck_status) = 500;
     let (s, _, b) = request(
-        &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
+        &f.router,
+        "GET",
+        "/api/secret-lair/preview?fileName=test_drop_SL1.json",
+        &MEMBER,
+        None,
     )
     .await;
     assert_eq!(s, 500);
@@ -681,18 +833,32 @@ async fn preview_upstream_failures() {
     *shared(&f.mtg.deck_status) = 200;
     *shared(&f.mtg.deck) = json!({"data": {"name": "x"}});
     let (s, _, b) = request(
-        &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
+        &f.router,
+        "GET",
+        "/api/secret-lair/preview?fileName=test_drop_SL1.json",
+        &MEMBER,
+        None,
     )
     .await;
     assert_eq!(s, 502);
-    assert_eq!(json_body(&b)["error"], "Secret Lair preview failed: Malformed MTGJSON deck file");
+    assert_eq!(
+        json_body(&b)["error"],
+        "Secret Lair preview failed: Malformed MTGJSON deck file"
+    );
     // A fileName that cleans to nothing → 400 Invalid precon file name.
     let (s, _, b) = request(
-        &f.router, "GET", "/api/secret-lair/preview?fileName=...%20...", &MEMBER, None,
+        &f.router,
+        "GET",
+        "/api/secret-lair/preview?fileName=...%20...",
+        &MEMBER,
+        None,
     )
     .await;
     assert_eq!(s, 400);
-    assert_eq!(json_body(&b)["error"], "Secret Lair preview failed: Invalid precon file name");
+    assert_eq!(
+        json_body(&b)["error"],
+        "Secret Lair preview failed: Invalid precon file name"
+    );
 }
 
 #[tokio::test]
@@ -702,14 +868,23 @@ async fn preview_scryfall_client_error_forwards() {
     *shared(&f.mtg.deck) = deck_body(&ok_cards());
     shared(&f.scry.statuses).insert("POST /cards/collection".to_string(), vec![500]);
     let (s, h, b) = request(
-        &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
+        &f.router,
+        "GET",
+        "/api/secret-lair/preview?fileName=test_drop_SL1.json",
+        &MEMBER,
+        None,
     )
     .await;
     assert_eq!(s, 200);
-    assert_eq!(given(h.get("x-node")), "1", "Scryfall failure must replay the whole request to Node");
+    assert_eq!(
+        given(h.get("x-node")),
+        "1",
+        "Scryfall failure must replay the whole request to Node"
+    );
     let body = json_body(&b);
     assert_eq!(body["method"], "GET");
-    assert!(given(body["pq"].as_str()).starts_with("/api/secret-lair/preview?fileName=test_drop_SL1.json"));
+    assert!(given(body["pq"].as_str())
+        .starts_with("/api/secret-lair/preview?fileName=test_drop_SL1.json"));
 }
 
 // ---------------------------------------------------------------------------
@@ -720,17 +895,33 @@ async fn preview_scryfall_client_error_forwards() {
 async fn add_requires_file_name_and_bad_body() {
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
-    for body in ["{}", r#"{"fileName":""}"#, r#"{"fileName":"   "}"#, r#"{"fileName":0}"#] {
-        let (s, _, b) =
-            request(&f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON, Some(body)).await;
+    for body in [
+        "{}",
+        r#"{"fileName":""}"#,
+        r#"{"fileName":"   "}"#,
+        r#"{"fileName":0}"#,
+    ] {
+        let (s, _, b) = request(
+            &f.router,
+            "POST",
+            "/api/secret-lair/add",
+            &MEMBER_JSON,
+            Some(body),
+        )
+        .await;
         assert_eq!(s, 400, "body {body}");
         assert_eq!(json_body(&b)["error"], "fileName is required");
     }
     // Malformed JSON answers the generic 500 BEFORE auth even matters
     // (normalJson sits above authenticateToken).
     let (s, _, _) = request(
-        &f.router, "POST", "/api/secret-lair/add",
-        &[("authorization", "Bearer sess-member"), ("content-type", "application/json")],
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &[
+            ("authorization", "Bearer sess-member"),
+            ("content-type", "application/json"),
+        ],
         Some("{oops"),
     )
     .await;
@@ -743,7 +934,10 @@ async fn add_early_422_nothing_resolved() {
     warm(&f).await;
     *shared(&f.mtg.deck) = deck_body(&[]);
     let (s, _, b) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json"}"#),
     )
     .await;
@@ -753,7 +947,16 @@ async fn add_early_422_nothing_resolved() {
     // spread does not move existing keys.
     assert_eq!(
         keys(&body),
-        vec!["added", "failed", "message", "name", "totalCards", "unresolved", "fileName", "resolvedFoil"]
+        vec![
+            "added",
+            "failed",
+            "message",
+            "name",
+            "totalCards",
+            "unresolved",
+            "fileName",
+            "resolvedFoil"
+        ]
     );
     assert_eq!(body["added"], 0);
     assert_eq!(given(body["failed"].as_array()).len(), 0);
@@ -768,7 +971,10 @@ async fn add_happy_db_writes_and_shape() {
     *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json","copies":"2x","condition":"Near Mint"}"#),
     )
     .await;
@@ -777,8 +983,15 @@ async fn add_happy_db_writes_and_shape() {
     assert_eq!(
         keys(&body),
         vec![
-            "added", "failed", "name", "totalCards", "resolvedCount", "unresolved",
-            "fileName", "resolvedFoil", "message"
+            "added",
+            "failed",
+            "name",
+            "totalCards",
+            "resolvedCount",
+            "unresolved",
+            "fileName",
+            "resolvedFoil",
+            "message"
         ]
     );
     assert_eq!(body["added"], 2);
@@ -792,15 +1005,22 @@ async fn add_happy_db_writes_and_shape() {
     // copies "2x": Number('2x') is NaN → || 1 → mult 1. The parseInt trap,
     // pinned the Node way: '2x' doubles NOTHING (parseInt would say 2).
     let conn = fixture(Connection::open(&f.db_path));
-    let mut stmt = fixture(
-        conn.prepare(
-            "SELECT card_id, quantity, printing, language, condition, purchase_price
+    let mut stmt = fixture(conn.prepare(
+        "SELECT card_id, quantity, printing, language, condition, purchase_price
                FROM collection WHERE user_id=2 ORDER BY card_id",
-        ),
-    );
+    ));
     let rows: Vec<(String, i64, String, String, String, f64)> = fixture(
-        fixture(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))))
-            .collect::<rusqlite::Result<_>>(),
+        fixture(stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        }))
+        .collect::<rusqlite::Result<_>>(),
     );
     assert_eq!(
         rows,
@@ -820,17 +1040,26 @@ async fn add_foil_flag_is_strict_and_twin_422() {
     script_ok_scry(&f);
     // body.foil === '1' (string) is NOT one of the three strict forms.
     let (s, _, b) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json","foil":"1"}"#),
     )
     .await;
     assert_eq!(s, 200);
     let body = json_body(&b);
-    assert_eq!(body["fileName"], "test_drop_SL1.json", "string '1' must NOT trigger the twin swap");
+    assert_eq!(
+        body["fileName"], "test_drop_SL1.json",
+        "string '1' must NOT trigger the twin swap"
+    );
     assert_eq!(body["resolvedFoil"], false);
     // foil: 1 (number) DOES.
     let (s, _, b) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json","foil":1}"#),
     )
     .await;
@@ -840,12 +1069,18 @@ async fn add_foil_flag_is_strict_and_twin_422() {
     assert_eq!(body["resolvedFoil"], true);
     // No twin → the route-level 422, verbatim {error} (no add-failed prefix).
     let (s, _, b) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"dup_drop_DP1.json","foil":true}"#),
     )
     .await;
     assert_eq!(s, 422);
-    assert_eq!(json_body(&b)["error"], "This Secret Lair drop has no foil edition available.");
+    assert_eq!(
+        json_body(&b)["error"],
+        "This Secret Lair drop has no foil edition available."
+    );
 }
 
 #[tokio::test]
@@ -855,7 +1090,10 @@ async fn add_scard_client_error_forwards() {
     *shared(&f.mtg.deck) = deck_body(&ok_cards());
     shared(&f.scry.statuses).insert("POST /cards/collection".to_string(), vec![500]);
     let (status, headers, raw_body) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json"}"#),
     )
     .await;
@@ -867,7 +1105,11 @@ async fn add_scard_client_error_forwards() {
     assert!(given(body["body"].as_str()).contains("test_drop_SL1.json"));
     // Nothing was written locally — Node owns the whole thing.
     let conn = fixture(Connection::open(&f.db_path));
-    let n: i64 = fixture(conn.query_row("SELECT COUNT(*) FROM collection WHERE user_id=2", [], |r| r.get(0)));
+    let n: i64 = fixture(conn.query_row(
+        "SELECT COUNT(*) FROM collection WHERE user_id=2",
+        [],
+        |r| r.get(0),
+    ));
     assert_eq!(n, 0);
 }
 
@@ -887,7 +1129,10 @@ async fn add_per_card_failure_shape_from_db() {
     *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json"}"#),
     )
     .await;
@@ -904,13 +1149,16 @@ async fn add_per_card_failure_shape_from_db() {
 
 fn added_rows(f: &Fix) -> Vec<(String, i64, String, String, String)> {
     let conn = fixture(Connection::open(&f.db_path));
-    let mut stmt = fixture(
-        conn.prepare(
-            "SELECT card_id, quantity, printing, language, condition
+    let mut stmt = fixture(conn.prepare(
+        "SELECT card_id, quantity, printing, language, condition
                FROM collection WHERE user_id=2 ORDER BY card_id",
-        ),
-    );
-    fixture(fixture(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))).collect::<rusqlite::Result<_>>())
+    ));
+    fixture(
+        fixture(stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        }))
+        .collect::<rusqlite::Result<_>>(),
+    )
 }
 
 #[tokio::test]
@@ -924,7 +1172,10 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, _) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json","copies":"1.5"}"#),
     )
     .await;
@@ -932,8 +1183,20 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     assert_eq!(
         added_rows(&f),
         vec![
-            ("mtg-aaa".to_string(), 6, "Normal".into(), "English".into(), "Near Mint".into()),
-            ("mtg-ccc".to_string(), 2, "Normal".into(), "English".into(), "Near Mint".into()),
+            (
+                "mtg-aaa".to_string(),
+                6,
+                "Normal".into(),
+                "English".into(),
+                "Near Mint".into()
+            ),
+            (
+                "mtg-ccc".to_string(),
+                2,
+                "Normal".into(),
+                "English".into(),
+                "Near Mint".into()
+            ),
         ]
     );
     // copies '999' → Math.min(999, 500) clamp → 4*500 / 1*500.
@@ -942,7 +1205,10 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     *shared(&f2.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f2);
     let (s, _, _) = request(
-        &f2.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f2.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json","copies":999}"#),
     )
     .await;
@@ -950,8 +1216,20 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     assert_eq!(
         added_rows(&f2),
         vec![
-            ("mtg-aaa".to_string(), 2000, "Normal".into(), "English".into(), "Near Mint".into()),
-            ("mtg-ccc".to_string(), 500, "Normal".into(), "English".into(), "Near Mint".into()),
+            (
+                "mtg-aaa".to_string(),
+                2000,
+                "Normal".into(),
+                "English".into(),
+                "Near Mint".into()
+            ),
+            (
+                "mtg-ccc".to_string(),
+                500,
+                "Normal".into(),
+                "English".into(),
+                "Near Mint".into()
+            ),
         ]
     );
     // copies 0 → falsy → 1; copies -5 → Math.max(1, min(-5,500)) = 1.
@@ -961,8 +1239,13 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
         *shared(&f3.mtg.deck) = deck_body(&ok_cards());
         script_ok_scry(&f3);
         let (s, _, _) = request(
-            &f3.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
-            Some(&format!(r#"{{"fileName":"test_drop_SL1.json","copies":{raw}}}"#)),
+            &f3.router,
+            "POST",
+            "/api/secret-lair/add",
+            &MEMBER_JSON,
+            Some(&format!(
+                r#"{{"fileName":"test_drop_SL1.json","copies":{raw}}}"#
+            )),
         )
         .await;
         assert_eq!(s, 200, "copies {raw}");
@@ -981,13 +1264,19 @@ async fn add_printing_mode_and_condition_whitelists() {
     *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, _) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json","printingMode":"Foil"}"#),
     )
     .await;
     assert_eq!(s, 200);
     let rows = added_rows(&f);
-    assert!(rows.iter().all(|r| r.2 == "Holofoil"), "mode foil forces Holofoil: {rows:?}");
+    assert!(
+        rows.iter().all(|r| r.2 == "Holofoil"),
+        "mode foil forces Holofoil: {rows:?}"
+    );
     // An off-list mode ('Foil ' with the trailing space → String().
     // toLowerCase() is NOT whitelisted) falls back to auto → isFoil-blind
     // rows are Normal. And an off-list condition is REWRITTEN to 'Near Mint'
@@ -997,27 +1286,42 @@ async fn add_printing_mode_and_condition_whitelists() {
     *shared(&f2.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f2);
     let (s, _, _) = request(
-        &f2.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f2.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json","printingMode":"Foil ","condition":"Mint"}"#),
     )
     .await;
     assert_eq!(s, 200);
     let rows = added_rows(&f2);
-    assert!(rows.iter().all(|r| r.2 == "Normal"), "off-list mode → auto: {rows:?}");
-    assert!(rows.iter().all(|r| r.4 == "Near Mint"), "off-list grade rewritten: {rows:?}");
+    assert!(
+        rows.iter().all(|r| r.2 == "Normal"),
+        "off-list mode → auto: {rows:?}"
+    );
+    assert!(
+        rows.iter().all(|r| r.4 == "Near Mint"),
+        "off-list grade rewritten: {rows:?}"
+    );
     // A VALID grade rides through untouched.
     let f3 = lair_fixture(&["secret_lair"]).await;
     warm(&f3).await;
     *shared(&f3.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f3);
     let (s, _, _) = request(
-        &f3.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f3.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json","condition":"Damaged"}"#),
     )
     .await;
     assert_eq!(s, 200);
     let rows = added_rows(&f3);
-    assert!(rows.iter().all(|r| r.4 == "Damaged"), "whitelisted grade kept: {rows:?}");
+    assert!(
+        rows.iter().all(|r| r.4 == "Damaged"),
+        "whitelisted grade kept: {rows:?}"
+    );
 }
 
 #[tokio::test]
@@ -1038,10 +1342,12 @@ async fn search_name_key_run_collapse() {
     assert_eq!(body["total"], 2, "run-collapsed keys fold the Animar pair");
     let arr = given(body["results"].as_array());
     assert_eq!(arr[0]["key"], "animar soul");
-    assert_eq!(arr[0]["fileName"], "a1.json", "first-wins within the collapsed run");
+    assert_eq!(
+        arr[0]["fileName"], "a1.json",
+        "first-wins within the collapsed run"
+    );
     assert_eq!(arr[1]["key"], "the 90s binder experience");
 }
-
 
 // ---------------------------------------------------------------------------
 // Node-free: Scryfall client errors answer the route catch natively.
@@ -1054,7 +1360,11 @@ async fn standalone_preview_scryfall_error_is_route_catch() {
     *shared(&f.mtg.deck) = deck_body(&ok_cards());
     shared(&f.scry.statuses).insert("POST /cards/collection".to_string(), vec![500]);
     let (s, _h, b) = request(
-        &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
+        &f.router,
+        "GET",
+        "/api/secret-lair/preview?fileName=test_drop_SL1.json",
+        &MEMBER,
+        None,
     )
     .await;
     assert_eq!(s, 500);
@@ -1071,7 +1381,10 @@ async fn standalone_add_scryfall_error_is_route_catch() {
     *shared(&f.mtg.deck) = deck_body(&ok_cards());
     shared(&f.scry.statuses).insert("POST /cards/collection".to_string(), vec![500]);
     let (s, _h, b) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json"}"#),
     )
     .await;
@@ -1096,7 +1409,10 @@ async fn standalone_add_localized_miss_hydrates_natively() {
     *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
-        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+        &f.router,
+        "POST",
+        "/api/secret-lair/add",
+        &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json","language":"Japanese"}"#),
     )
     .await;
@@ -1105,7 +1421,14 @@ async fn standalone_add_localized_miss_hydrates_natively() {
     assert_eq!(body["added"], 2, "{body}");
     assert_eq!(body["failed"], json!([]));
     let rows = added_rows(&f);
-    assert_eq!(rows.iter().map(|r| (r.0.as_str(), r.3.as_str())).collect::<Vec<_>>(),
-        vec![("mtg-aaa", "Japanese"), ("mtg-ccc", "Japanese")]);
-    assert!(!f.scry.hits_for("GET /cards/10e/1/ja").is_empty(), "printing-in-language lookup ran");
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.0.as_str(), r.3.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("mtg-aaa", "Japanese"), ("mtg-ccc", "Japanese")]
+    );
+    assert!(
+        !f.scry.hits_for("GET /cards/10e/1/ja").is_empty(),
+        "printing-in-language lookup ran"
+    );
 }

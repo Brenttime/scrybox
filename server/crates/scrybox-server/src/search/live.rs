@@ -12,12 +12,12 @@ use axum::{
 use serde_json::{Map, Value};
 
 use crate::poison::LockExt;
+use crate::util::{js_parse_int, json_error, now_ms};
 use crate::{
     collection::{body_etag, etag_matches, gzip_bytes, truthy, wants_encoding},
     db::DbPool,
     sidecar, AppState,
 };
-use crate::util::{js_parse_int, json_error, now_ms};
 
 use super::handler::handle;
 use super::lang::{lang_codes, to_name};
@@ -79,9 +79,15 @@ pub(super) const LIVE_UNAVAILABLE: &str = "\u{0}node0:UPSTREAM_UNAVAILABLE";
 /// The route catch's answer for a live-merge sentinel (None = not one).
 pub(super) fn live_sentinel_response(e: &str) -> Option<Response> {
     if e == LIVE_RATE_LIMIT {
-        Some(json_error(StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded"))
+        Some(json_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Rate limit exceeded",
+        ))
     } else if e == LIVE_UNAVAILABLE {
-        Some(json_error(StatusCode::SERVICE_UNAVAILABLE, "Card API is having trouble. Try again in a moment."))
+        Some(json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Card API is having trouble. Try again in a moment.",
+        ))
     } else {
         None
     }
@@ -121,15 +127,26 @@ fn search_url(sq: &ScopedQuery<'_>, page: i64) -> String {
         "/cards/search?q={}&page={}{}",
         sidecar::encode_uri_component(sq.q),
         page,
-        if sq.multilingual { "&include_multilingual=true" } else { "" }
+        if sq.multilingual {
+            "&include_multilingual=true"
+        } else {
+            ""
+        }
     )
 }
 
 /// The page fields of a Scryfall search answer (`Ok(None)` reads as empty).
 fn raw_page_of(v: Option<&Value>) -> RawPage {
     RawPage {
-        data: v.and_then(|v| v.get("data")).and_then(Value::as_array).cloned().unwrap_or_default(),
-        total: v.and_then(|v| v.get("total_cards")).filter(|v| !v.is_null()).and_then(Value::as_u64),
+        data: v
+            .and_then(|v| v.get("data"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+        total: v
+            .and_then(|v| v.get("total_cards"))
+            .filter(|v| !v.is_null())
+            .and_then(Value::as_u64),
         has_more: v.and_then(|v| v.get("has_more")).is_some_and(truthy),
     }
 }
@@ -139,10 +156,19 @@ fn raw_page_of(v: Option<&Value>) -> RawPage {
 /// relative to `SCRYFALL_BASE_URL` and lets scryUrl swap to the sidecar; the
 /// Scry client's `resolve` performs the same swap for a relative path.
 pub(super) async fn scry_page_live(st: &AppState, sq: &ScopedQuery<'_>, page: i64) -> PageFetch {
-    let key = format!("{}\u{0}{}\u{0}{page}\u{0}{}", sq.q, sq.lang_key, sq.order.unwrap_or(""));
+    let key = format!(
+        "{}\u{0}{}\u{0}{page}\u{0}{}",
+        sq.q,
+        sq.lang_key,
+        sq.order.unwrap_or("")
+    );
     if let Some((exp, p)) = raw_pages().guard().get(&key) {
         if *exp > now_ms() {
-            return PageFetch::Page(RawPage { data: p.data.clone(), total: p.total, has_more: p.has_more });
+            return PageFetch::Page(RawPage {
+                data: p.data.clone(),
+                total: p.total,
+                has_more: p.has_more,
+            });
         }
     }
     let mut url = search_url(sq, page);
@@ -150,13 +176,24 @@ pub(super) async fn scry_page_live(st: &AppState, sq: &ScopedQuery<'_>, page: i6
         url.push_str("&order=");
         url.push_str(o);
     }
-    match st.scry.get_retried(&url, &crate::scryfall::ScryOpts::default(), 4).await {
+    match st
+        .scry
+        .get_retried(&url, &crate::scryfall::ScryOpts::default(), 4)
+        .await
+    {
         Ok(v) => {
             let value = raw_page_of(v.as_ref());
             let mut c = raw_pages().guard();
             c.insert(
                 key,
-                (now_ms() + RAW_PAGE_TTL_MS, RawPage { data: value.data.clone(), total: value.total, has_more: value.has_more }),
+                (
+                    now_ms() + RAW_PAGE_TTL_MS,
+                    RawPage {
+                        data: value.data.clone(),
+                        total: value.total,
+                        has_more: value.has_more,
+                    },
+                ),
             );
             if c.len() > 400 {
                 let now = now_ms();
@@ -187,7 +224,12 @@ pub(super) async fn fetch_window(
     limit: i64,
 ) -> Result<(Vec<Value>, Option<u64>), LiveErr> {
     let (scoped, multilingual) = lang_search(wq.q, wq.code);
-    let sq = ScopedQuery { q: &scoped, multilingual, lang_key: wq.lang_key, order: wq.order };
+    let sq = ScopedQuery {
+        q: &scoped,
+        multilingual,
+        lang_key: wq.lang_key,
+        order: wq.order,
+    };
     let mut page = offset.div_euclid(SCRY_PAGE_SIZE) + 1;
     let mut skip = offset.rem_euclid(SCRY_PAGE_SIZE) as usize;
     let mut out: Vec<Value> = Vec::new();
@@ -241,7 +283,9 @@ pub fn standalone_raw_q_plan(user_id: i64, raw_query: Option<&str>) -> Option<Ra
     let pairs: Vec<(String, String)> = raw_query
         .map(|q| form_urlencoded::parse(q.as_bytes()).into_owned().collect())
         .unwrap_or_default();
-    for k in ["name", "number", "set", "q", "scope", "lang", "prints", "image", "page", "limit"] {
+    for k in [
+        "name", "number", "set", "q", "scope", "lang", "prints", "image", "page", "limit",
+    ] {
         if pairs.iter().filter(|(kk, _)| kk == k).count() > 1 {
             return None;
         }
@@ -260,7 +304,14 @@ pub fn standalone_raw_q_plan(user_id: i64, raw_query: Option<&str>) -> Option<Ra
     }
     let page = parse_page(first);
     let limit = parse_limit(first, 250);
-    Some(RawQ { user_id, q, internet: scope == "internet", lang: first("lang"), page, limit })
+    Some(RawQ {
+        user_id,
+        q,
+        internet: scope == "internet",
+        lang: first("lang"),
+        page,
+        limit,
+    })
 }
 
 /// Whether `card_cache` holds any row in `lang_name` (pool or query
@@ -272,7 +323,12 @@ async fn cache_has_language(pool: &Arc<DbPool>, lang_name: String) -> bool {
             .get()
             .ok()
             .and_then(|c| {
-                c.query_row("SELECT COUNT(*) AS n FROM card_cache WHERE language = ?", [lang_name], |r| r.get::<_, i64>(0)).ok()
+                c.query_row(
+                    "SELECT COUNT(*) AS n FROM card_cache WHERE language = ?",
+                    [lang_name],
+                    |r| r.get::<_, i64>(0),
+                )
+                .ok()
             })
             .unwrap_or(0)
             > 0
@@ -296,12 +352,20 @@ async fn fetch_raw_window(
     let mut total: Option<u64> = None;
     while (raw.len() as i64) < limit {
         let url = search_url(sq, page);
-        match st.scry.get_retried(&url, &crate::scryfall::ScryOpts::default(), 4).await {
+        match st
+            .scry
+            .get_retried(&url, &crate::scryfall::ScryOpts::default(), 4)
+            .await
+        {
             Ok(Some(v)) => {
                 if let Some(t) = v.get("total_cards").and_then(Value::as_u64) {
                     total = Some(t);
                 }
-                let page_cards = v.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+                let page_cards = v
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 raw.extend(page_cards.into_iter().skip(skip));
                 skip = 0;
                 if !v.get("has_more").is_some_and(truthy) {
@@ -310,7 +374,9 @@ async fn fetch_raw_window(
                 page += 1;
             }
             Ok(None) => return Ok((Vec::new(), None)),
-            Err(e) if e.status == Some(404) || e.status == Some(422) => return Ok((Vec::new(), None)),
+            Err(e) if e.status == Some(404) || e.status == Some(422) => {
+                return Ok((Vec::new(), None))
+            }
             Err(e) => return Err(e),
         }
     }
@@ -339,11 +405,18 @@ async fn raw_failure_response(
         return json_error(StatusCode::TOO_MANY_REQUESTS, "Rate limit exceeded");
     }
     tracing::error!("Scryfall raw query failed: {}", e.message);
-    json_error(StatusCode::SERVICE_UNAVAILABLE, "Card API is having trouble. Try again in a moment.")
+    json_error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Card API is having trouble. Try again in a moment.",
+    )
 }
 
 /// cacheCards (non-empty only) then attachOwnedQty, off the runtime.
-async fn cache_and_attach(pool: &Arc<DbPool>, maps: Vec<Map<String, Value>>, user_id: i64) -> Result<Vec<Value>, String> {
+async fn cache_and_attach(
+    pool: &Arc<DbPool>,
+    maps: Vec<Map<String, Value>>,
+    user_id: i64,
+) -> Result<Vec<Value>, String> {
     let pool2 = Arc::clone(pool);
     tokio::task::spawn_blocking(move || -> Result<Vec<Value>, String> {
         let conn = pool2.get().map_err(|e| e.to_string())?;
@@ -363,18 +436,31 @@ async fn cache_and_attach(pool: &Arc<DbPool>, maps: Vec<Map<String, Value>>, use
 
 /// The raw-`q` 200 answer: the card array plus X-Total-Count / X-Source.
 fn raw_cards_response(cards: Vec<Value>, total: Option<u64>, source: &'static str) -> Response {
-    let mut res = axum::response::IntoResponse::into_response((StatusCode::OK, axum::Json(Value::Array(cards))));
+    let mut res = axum::response::IntoResponse::into_response((
+        StatusCode::OK,
+        axum::Json(Value::Array(cards)),
+    ));
     let h = res.headers_mut();
     if let Some(t) = total {
         // INFALLIBLE: i64::to_string() is ASCII digits (optional leading '-'), always a legal header value
-        h.insert("x-total-count", HeaderValue::from_str(&t.to_string()).expect("ascii integer header value"));
+        h.insert(
+            "x-total-count",
+            HeaderValue::from_str(&t.to_string()).expect("ascii integer header value"),
+        );
     }
     h.insert("x-source", HeaderValue::from_static(source));
-    h.insert("access-control-expose-headers", HeaderValue::from_static("X-Total-Count, X-Source"));
+    h.insert(
+        "access-control-expose-headers",
+        HeaderValue::from_static("X-Total-Count, X-Source"),
+    );
     res
 }
 
-pub(super) async fn serve_raw_q_standalone(st: &AppState, pool: &Arc<DbPool>, rq: RawQ) -> Response {
+pub(super) async fn serve_raw_q_standalone(
+    st: &AppState,
+    pool: &Arc<DbPool>,
+    rq: RawQ,
+) -> Response {
     let lang_name = to_name(rq.lang.as_deref());
     // Upstream mode: a query the parser rejects is INVALID_QUERY without a
     // request (local-scryfall's parser via scryq decides).
@@ -387,24 +473,40 @@ pub(super) async fn serve_raw_q_standalone(st: &AppState, pool: &Arc<DbPool>, rq
     // analyze(q).mode === 'local' (inside the ported leaf subset): the
     // card_cache answer — first in upstream mode for database scope when
     // the language has cached rows, and the fallback when the engine fails.
-    let local_leaves: Option<crate::scryq::Node> = parsed.as_ref().filter(|a| a.local).map(|a| a.ast.clone());
+    let local_leaves: Option<crate::scryq::Node> =
+        parsed.as_ref().filter(|a| a.local).map(|a| a.ast.clone());
     if let Some(leaves) = &local_leaves {
-        if !st.local_scrayfall && !rq.internet && cache_has_language(pool, lang_name.clone()).await {
+        if !st.local_scrayfall && !rq.internet && cache_has_language(pool, lang_name.clone()).await
+        {
             return raw_answer_locally(st, pool, &rq, leaves, &lang_name).await;
         }
     }
     let (_code, scry_code) = lang_codes(rq.lang.as_deref());
     // `parsed ? toScryfall(parsed.ast) : cleanRaw`, parenthesised off-English.
-    let upstream = parsed.as_ref().map_or_else(|| rq.q.clone(), |a| crate::scryq::to_scryfall(&a.ast));
-    let upstream = if scry_code == "en" { upstream } else { format!("({upstream})") };
+    let upstream = parsed
+        .as_ref()
+        .map_or_else(|| rq.q.clone(), |a| crate::scryq::to_scryfall(&a.ast));
+    let upstream = if scry_code == "en" {
+        upstream
+    } else {
+        format!("({upstream})")
+    };
     let (scoped, multilingual) = lang_search(&upstream, &scry_code);
-    let sq = ScopedQuery { q: &scoped, multilingual, lang_key: "", order: None };
+    let sq = ScopedQuery {
+        q: &scoped,
+        multilingual,
+        lang_key: "",
+        order: None,
+    };
     let offset = (rq.page - 1).saturating_mul(rq.limit);
     let (raw, total) = match fetch_raw_window(st, &sq, offset, rq.limit).await {
         Ok(v) => v,
         Err(e) => return raw_failure_response(st, pool, &rq, local_leaves.as_ref(), &e).await,
     };
-    let maps: Vec<Map<String, Value>> = raw.iter().map(|r| sidecar::normalize_card(r, &lang_name)).collect();
+    let maps: Vec<Map<String, Value>> = raw
+        .iter()
+        .map(|r| sidecar::normalize_card(r, &lang_name))
+        .collect();
     let mut cards = match cache_and_attach(pool, maps, rq.user_id).await {
         Ok(c) => c,
         Err(e) => {
@@ -415,27 +517,48 @@ pub(super) async fn serve_raw_q_standalone(st: &AppState, pool: &Arc<DbPool>, rq
     if rq.internet {
         merge_search_prices(st, pool, &mut cards).await;
     }
-    let source = if st.local_scrayfall { "sidecar" } else { "scryfall" };
+    let source = if st.local_scrayfall {
+        "sidecar"
+    } else {
+        "scryfall"
+    };
     raw_cards_response(cards, total, source)
 }
 
 /// compileRawQuery's output: page SQL + params, COUNT SQL + params.
-type CompiledRaw = (String, Vec<rusqlite::types::Value>, String, Vec<rusqlite::types::Value>);
+type CompiledRaw = (
+    String,
+    Vec<rusqlite::types::Value>,
+    String,
+    Vec<rusqlite::types::Value>,
+);
 
 /// The local raw-`q` answer: parsed cards (with `owned_qty`), the stale raw
 /// rows for the background refresh, and the COUNT total.
 type LocalAnswer = (Vec<Value>, Vec<Value>, Option<u64>);
 
 /// Runs the compiled raw query on a pooled connection (blocking).
-fn build_local_answer(pool: &DbPool, compiled: &CompiledRaw, user_id: i64) -> Result<LocalAnswer, String> {
+fn build_local_answer(
+    pool: &DbPool,
+    compiled: &CompiledRaw,
+    user_id: i64,
+) -> Result<LocalAnswer, String> {
     let (sql, params, count_sql, count_params) = compiled;
     let conn = pool.get().map_err(|e| e.to_string())?;
     let rows = crate::decks_reads::rows_map(&conn, sql, params).map_err(|e| e.to_string())?;
     let n: Option<i64> = conn
-        .query_row(count_sql, rusqlite::params_from_iter(count_params.iter()), |r| r.get::<_, Option<i64>>(0))
+        .query_row(
+            count_sql,
+            rusqlite::params_from_iter(count_params.iter()),
+            |r| r.get::<_, Option<i64>>(0),
+        )
         .map_err(|e| e.to_string())?;
     let now = now_ms();
-    let stale: Vec<Value> = rows.iter().filter(|r| is_stale_row(now, r)).map(|r| Value::Object(r.clone())).collect();
+    let stale: Vec<Value> = rows
+        .iter()
+        .filter(|r| is_stale_row(now, r))
+        .map(|r| Value::Object(r.clone()))
+        .collect();
     let mut cards: Vec<Value> = Vec::with_capacity(rows.len());
     for r in &rows {
         // The parse error detail is deliberately not surfaced: the caller
@@ -460,13 +583,14 @@ pub(super) async fn raw_answer_locally(
     lang_name: &str,
 ) -> Response {
     let offset = (rq.page - 1).saturating_mul(rq.limit);
-    let compiled: CompiledRaw = match crate::scryq::compile_raw_query(ast, lang_name, rq.limit, offset) {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::error!("raw q compile failed: {e}");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Search failed");
-        }
-    };
+    let compiled: CompiledRaw =
+        match crate::scryq::compile_raw_query(ast, lang_name, rq.limit, offset) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!("raw q compile failed: {e}");
+                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Search failed");
+            }
+        };
     let pool2 = Arc::clone(pool);
     let user_id = rq.user_id;
     let built = tokio::task::spawn_blocking(move || build_local_answer(&pool2, &compiled, user_id))
@@ -572,7 +696,11 @@ struct StandaloneArgs {
 
 impl StandaloneArgs {
     fn image_probe(&self) -> Option<ImageProbe<'_>> {
-        self.image.as_deref().map(|image| ImageProbe { image, crop: self.crop, lang_name: &self.lang_name })
+        self.image.as_deref().map(|image| ImageProbe {
+            image,
+            crop: self.crop,
+            lang_name: &self.lang_name,
+        })
     }
 }
 
@@ -581,7 +709,14 @@ fn scry_set_filter(set_list: &[String]) -> String {
     if set_list.len() == 1 {
         format!("set:{}", set_list[0])
     } else {
-        format!("({})", set_list.iter().map(|s| format!("set:{s}")).collect::<Vec<_>>().join(" or "))
+        format!(
+            "({})",
+            set_list
+                .iter()
+                .map(|s| format!("set:{s}"))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        )
     }
 }
 
@@ -612,15 +747,27 @@ async fn all_prints_leg(
     };
     let code = lang_codes(args.lang.as_deref()).1;
     let offset = (args.page - 1).saturating_mul(args.limit);
-    let wq = WindowQuery { q: &pq, lang_key: args.lang.as_deref().unwrap_or(""), code: &code, order: None };
+    let wq = WindowQuery {
+        q: &pq,
+        lang_key: args.lang.as_deref().unwrap_or(""),
+        code: &code,
+        order: None,
+    };
     let (raw, total) = fetch_window(st, &wq, offset, args.limit).await.ok()?;
     if raw.is_empty() {
         return None;
     }
-    let maps: Vec<Map<String, Value>> = raw.iter().map(|r| sidecar::normalize_card(r, &args.lang_name)).collect();
+    let maps: Vec<Map<String, Value>> = raw
+        .iter()
+        .map(|r| sidecar::normalize_card(r, &args.lang_name))
+        .collect();
     let finish = FinishLive {
         total,
-        source: Some(if st.local_scrayfall { "sidecar" } else { "scryfall" }),
+        source: Some(if st.local_scrayfall {
+            "sidecar"
+        } else {
+            "scryfall"
+        }),
         user_id,
         internet: args.scope.as_deref() == Some("internet"),
         image: args.image_probe(),
@@ -639,9 +786,16 @@ struct HeaderSkip {
 fn internal_get(headers: &HeaderMap, canonical: &str, skip: &HeaderSkip) -> Request {
     let mut rb = axum::http::Request::builder()
         .method(Method::GET)
-        .uri(if canonical.is_empty() { "/api/search".to_string() } else { format!("/api/search?{canonical}") });
+        .uri(if canonical.is_empty() {
+            "/api/search".to_string()
+        } else {
+            format!("/api/search?{canonical}")
+        });
     for (k, v) in headers {
-        if k == header::CONTENT_LENGTH || k == header::CONTENT_TYPE || k == header::TRANSFER_ENCODING {
+        if k == header::CONTENT_LENGTH
+            || k == header::CONTENT_TYPE
+            || k == header::TRANSFER_ENCODING
+        {
             continue;
         }
         if skip.if_none_match && k == header::IF_NONE_MATCH {
@@ -652,14 +806,19 @@ fn internal_get(headers: &HeaderMap, canonical: &str, skip: &HeaderSkip) -> Requ
         }
         rb = rb.header(k, v);
     }
-    let mut req = rb.body(Body::empty()).unwrap_or_else(|_| Request::new(Body::empty()));
+    let mut req = rb
+        .body(Body::empty())
+        .unwrap_or_else(|_| Request::new(Body::empty()));
     req.extensions_mut().insert(InternalSearch);
     req
 }
 
 /// A header value as an owned string (non-UTF-8 reads as absent).
 fn header_string(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
-    headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
 }
 
 /// Node-free twin of the searchCards legs hybrid mode leaves to Node:
@@ -689,7 +848,16 @@ pub(super) struct StandaloneReq<'a> {
 }
 
 pub(super) async fn standalone_search(req: StandaloneReq<'_>) -> Response {
-    let StandaloneReq { st, pool, user_id, verb, raw_query, body, headers, cc } = req;
+    let StandaloneReq {
+        st,
+        pool,
+        user_id,
+        verb,
+        raw_query,
+        body,
+        headers,
+        cc,
+    } = req;
     let is_post = verb == SearchVerb::Post;
     let m = merged_query(raw_query, body);
     let q = str_of(&m, "q").unwrap_or_default();
@@ -699,7 +867,10 @@ pub(super) async fn standalone_search(req: StandaloneReq<'_>) -> Response {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Search failed");
     }
     let prints_is_1 = str_of(&m, "prints").as_deref() == Some("1");
-    let lang: Option<String> = m.get("lang").filter(|v| truthy(v)).map(crate::precons::js_string);
+    let lang: Option<String> = m
+        .get("lang")
+        .filter(|v| truthy(v))
+        .map(crate::precons::js_string);
     let canonical = canonical_query(&m, lang.as_deref());
     let args = StandaloneArgs {
         clean_name: str_of(&m, "name").unwrap_or_default().trim().to_string(),
@@ -708,22 +879,36 @@ pub(super) async fn standalone_search(req: StandaloneReq<'_>) -> Response {
         crop: crate::cvscan::CropMode::from(m.get("cropped").is_some_and(truthy)),
         lang_name: to_name(lang.as_deref()),
         page: parse_page(|k| m.get(k).map(crate::precons::js_string)),
-        limit: parse_limit(|k| m.get(k).map(crate::precons::js_string), if coll_q { 2000 } else { 250 }),
+        limit: parse_limit(
+            |k| m.get(k).map(crate::precons::js_string),
+            if coll_q { 2000 } else { 250 },
+        ),
         q,
         scope,
         lang,
     };
     let reply = ReplyHeaders {
-        inm: if is_post { None } else { header_string(headers, header::IF_NONE_MATCH) },
+        inm: if is_post {
+            None
+        } else {
+            header_string(headers, header::IF_NONE_MATCH)
+        },
         ae: header_string(headers, header::ACCEPT_ENCODING),
     };
-    if prints_is_1 && args.q.trim().is_empty() && !args.clean_name.is_empty() && args.scope.as_deref() != Some("collection") {
+    if prints_is_1
+        && args.q.trim().is_empty()
+        && !args.clean_name.is_empty()
+        && args.scope.as_deref() != Some("collection")
+    {
         if let Some(res) = all_prints_leg(st, pool, user_id, &args, &reply).await {
             return res;
         }
     }
     // Re-dispatch the canonical GET through the native planner.
-    let skip = HeaderSkip { if_none_match: is_post || args.image.is_some(), accept_encoding: args.image.is_some() };
+    let skip = HeaderSkip {
+        if_none_match: is_post || args.image.is_some(),
+        accept_encoding: args.image.is_some(),
+    };
     let res = handle_boxed(st.clone(), cc, internal_get(headers, &canonical, &skip)).await;
     match args.image_probe() {
         Some(probe) => rank_response(res, &probe, &reply).await,
@@ -766,7 +951,11 @@ async fn cache_cards(pool: &Arc<DbPool>, maps: Vec<Map<String, Value>>) -> Resul
 }
 
 /// attachOwnedQty for `user_id`, off the runtime.
-async fn attach_owned(pool: &Arc<DbPool>, mut cards: Vec<Value>, user_id: i64) -> Result<Vec<Value>, String> {
+async fn attach_owned(
+    pool: &Arc<DbPool>,
+    mut cards: Vec<Value>,
+    user_id: i64,
+) -> Result<Vec<Value>, String> {
     let pool3 = Arc::clone(pool);
     tokio::task::spawn_blocking(move || -> Result<Vec<Value>, String> {
         let conn = pool3.get().map_err(|e| e.to_string())?;
@@ -786,13 +975,17 @@ async fn ranked_owned_cards(
     finish: &FinishLive<'_>,
 ) -> Result<Vec<Value>, String> {
     if !maps.is_empty() {
-        cache_cards(pool, maps.clone()).await.map_err(|e| format!("search cacheCards failed: {e}"))?;
+        cache_cards(pool, maps.clone())
+            .await
+            .map_err(|e| format!("search cacheCards failed: {e}"))?;
     }
     let mut cards: Vec<Value> = maps.into_iter().map(Value::Object).collect();
     if let Some(probe) = &finish.image {
         cards = score_image(cards, probe).await;
     }
-    attach_owned(pool, cards, finish.user_id).await.map_err(|e| format!("search attachOwnedQty failed: {e}"))
+    attach_owned(pool, cards, finish.user_id)
+        .await
+        .map_err(|e| format!("search attachOwnedQty failed: {e}"))
 }
 
 /// A finished card list as Node's route emits it after runSearch:
@@ -831,7 +1024,10 @@ pub(super) fn express_json(built: LiveCards, reply: &ReplyHeaders) -> Response {
     if let Some(src) = source {
         extra.retain(|(k, _)| *k != "access-control-expose-headers");
         extra.push(("x-source", src.to_string()));
-        extra.push(("access-control-expose-headers", "X-Total-Count, X-Source".into()));
+        extra.push((
+            "access-control-expose-headers",
+            "X-Total-Count, X-Source".into(),
+        ));
     }
     emit_json(StatusCode::OK, body, &extra, reply)
 }
@@ -851,10 +1047,17 @@ pub(super) fn emit_json(
     }
     if status == StatusCode::OK && etag_matches(reply.inm.as_deref(), &tag) {
         // INFALLIBLE: headers above are inserted from validated values only, so the builder chain is in Ok state
-        return b.status(StatusCode::NOT_MODIFIED).header(header::ETAG, tag).body(Body::empty()).expect("response builder in Ok state");
+        return b
+            .status(StatusCode::NOT_MODIFIED)
+            .header(header::ETAG, tag)
+            .body(Body::empty())
+            .expect("response builder in Ok state");
     }
     b = b
-        .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"))
+        .header(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        )
         .header(header::ETAG, tag);
     if wants_encoding(reply.ae.as_deref(), "gzip", body.len()) {
         let gz = gzip_bytes(&body);
@@ -866,7 +1069,8 @@ pub(super) fn emit_json(
             .expect("response builder in Ok state");
     }
     // INFALLIBLE: headers above are inserted from validated/static values only, so the builder chain is in Ok state
-    b.body(Body::from(body)).expect("response builder in Ok state")
+    b.body(Body::from(body))
+        .expect("response builder in Ok state")
 }
 
 /// `image.replace(/^data:image\/\w+;base64,/, '')` → Buffer → scoreCards.
@@ -886,7 +1090,10 @@ pub(super) async fn score_image(cards: Vec<Value>, probe: &ImageProbe<'_>) -> Ve
 
 pub(super) fn strip_data_url(image: &str) -> &str {
     if let Some(rest) = image.strip_prefix("data:image/") {
-        let word = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+        let word = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .count();
         if word > 0 {
             if let Some(tail) = rest[word..].strip_prefix(";base64,") {
                 return tail;
@@ -899,7 +1106,11 @@ pub(super) fn strip_data_url(image: &str) -> &str {
 /// Image ranking over an already-built native search answer: re-order the
 /// 200 JSON array (`owned_qty` stays last — Node attaches it after ranking)
 /// and re-emit with a fresh `ETag` / gzip / conditional answer.
-pub(super) async fn rank_response(res: Response, probe: &ImageProbe<'_>, reply: &ReplyHeaders) -> Response {
+pub(super) async fn rank_response(
+    res: Response,
+    probe: &ImageProbe<'_>,
+    reply: &ReplyHeaders,
+) -> Response {
     if res.status() != StatusCode::OK || res.headers().contains_key(header::CONTENT_ENCODING) {
         return res;
     }
@@ -914,7 +1125,15 @@ pub(super) async fn rank_response(res: Response, probe: &ImageProbe<'_>, reply: 
     let ranked = score_image(cards, probe).await;
     let body = serde_json::to_vec(&Value::Array(ranked)).unwrap_or_else(|_| b"[]".to_vec());
     let mut extra: Vec<(&'static str, String)> = Vec::new();
-    for k in ["x-total-count", "x-source", "x-catalog-complete", "x-catalog-upstream-total", "x-catalog-cache", "x-catalog-snapshot", "access-control-expose-headers"] {
+    for k in [
+        "x-total-count",
+        "x-source",
+        "x-catalog-complete",
+        "x-catalog-upstream-total",
+        "x-catalog-cache",
+        "x-catalog-snapshot",
+        "access-control-expose-headers",
+    ] {
         if let Some(v) = parts.headers.get(k).and_then(|v| v.to_str().ok()) {
             extra.push((k, v.to_string()));
         }
@@ -947,17 +1166,27 @@ pub(super) async fn try_query_live(
     if q.is_empty() {
         return Ok(Vec::new());
     }
-    let wq = WindowQuery { q, lang_key: leg.lang_key, code: leg.code, order: leg.order };
+    let wq = WindowQuery {
+        q,
+        lang_key: leg.lang_key,
+        code: leg.code,
+        order: leg.order,
+    };
     let (raw, total) = fetch_window(st, &wq, off, leg.limit).await?;
     if leg.broad_q == Some(q) && total.is_some() {
         *meta = total;
     }
-    Ok(raw.iter().map(|r| sidecar::normalize_card(r, leg.lang_name)).collect())
+    Ok(raw
+        .iter()
+        .map(|r| sidecar::normalize_card(r, leg.lang_name))
+        .collect())
 }
 
 /// id of a normalized card, as the JS dedup/sort sees it (`c.id`).
 pub(super) fn card_id_of(c: &Map<String, Value>) -> String {
-    c.get("id").map(crate::precons::js_string).unwrap_or_default()
+    c.get("id")
+        .map(crate::precons::js_string)
+        .unwrap_or_default()
 }
 
 pub struct LiveOutcome {
@@ -981,8 +1210,12 @@ struct MergeQueries {
 }
 
 fn merge_queries(p: &SearchQuery) -> MergeQueries {
-    let set_list: Vec<String> =
-        p.set.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let set_list: Vec<String> = p
+        .set
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
     let scry_set = scry_set_filter(&set_list);
     // `cleanNumber.replace(/^0+/, '') || cleanNumber`
     let stripped = {
@@ -1000,7 +1233,11 @@ fn merge_queries(p: &SearchQuery) -> MergeQueries {
     } else {
         None
     };
-    let set_constraint = if set_list.is_empty() { String::new() } else { format!(" {scry_set}") };
+    let set_constraint = if set_list.is_empty() {
+        String::new()
+    } else {
+        format!(" {scry_set}")
+    };
     let broad: Option<String> = if !p.name.is_empty() {
         Some(format!("{}{set_constraint}{LIVE_PRINTS}", p.name))
     } else if !set_list.is_empty() {
@@ -1017,9 +1254,18 @@ fn merge_queries(p: &SearchQuery) -> MergeQueries {
     };
     // A set browse pages by collector number; a name search keeps Scryfall's
     // relevance order so the typed card stays on page 1.
-    let order: Option<&'static str> =
-        if p.name.is_empty() && !set_list.is_empty() { Some("set") } else { None };
-    MergeQueries { specific, broad, fallback, order, stripped }
+    let order: Option<&'static str> = if p.name.is_empty() && !set_list.is_empty() {
+        Some("set")
+    } else {
+        None
+    };
+    MergeQueries {
+        specific,
+        broad,
+        fallback,
+        order,
+        stripped,
+    }
 }
 
 /// Stable sort (V8's sort is stable; Rust's `sort_by` is too): exact
@@ -1027,7 +1273,12 @@ fn merge_queries(p: &SearchQuery) -> MergeQueries {
 fn sort_exact_first(cards: &mut [Value], exact: &[Map<String, Value>]) {
     let exact_ids: std::collections::HashSet<String> = exact.iter().map(card_id_of).collect();
     cards.sort_by(|a, b| {
-        let rank = |c: &Value| u8::from(!c.as_object().is_some_and(|m| exact_ids.contains(&card_id_of(m))));
+        let rank = |c: &Value| {
+            u8::from(
+                !c.as_object()
+                    .is_some_and(|m| exact_ids.contains(&card_id_of(m))),
+            )
+        };
         let num = |c: &Value| {
             c.as_object()
                 .and_then(|m| m.get("number"))
@@ -1103,19 +1354,36 @@ pub(super) async fn live_merge(
     // exact set).
     let seen: std::collections::HashSet<String> = exact.iter().map(card_id_of).collect();
     let mut merged: Vec<Map<String, Value>> = exact.clone();
-    merged.extend(broad_cards.into_iter().filter(|c| !seen.contains(&card_id_of(c))));
+    merged.extend(
+        broad_cards
+            .into_iter()
+            .filter(|c| !seen.contains(&card_id_of(c))),
+    );
     if merged.is_empty() {
         // Node returns `localResults.map(parseCardRow)` — [] for both scopes
         // that can reach this leg (database answered nothing from the cache,
         // internet never queried it). An empty result IS the answer.
-        return Ok(LiveOutcome { cards: Vec::new(), total: *meta, source: "cache", cache: false });
+        return Ok(LiveOutcome {
+            cards: Vec::new(),
+            total: *meta,
+            source: "cache",
+            cache: false,
+        });
     }
-    let mut cards: Vec<Value> =
-        merged.into_iter().take(p.limit as usize).map(Value::Object).collect();
+    let mut cards: Vec<Value> = merged
+        .into_iter()
+        .take(p.limit as usize)
+        .map(Value::Object)
+        .collect();
     if !p.name.is_empty() || !mq.stripped.is_empty() {
         sort_exact_first(&mut cards, &exact);
     }
-    Ok(LiveOutcome { cards, total: *meta, source: "scryfall", cache: true })
+    Ok(LiveOutcome {
+        cards,
+        total: *meta,
+        source: "scryfall",
+        cache: true,
+    })
 }
 
 /// The merge catch's scope=internet fallback: `await queryLocal()` rows in
@@ -1125,8 +1393,9 @@ pub(super) fn query_local_rows(pool: &DbPool, p: &SearchQuery) -> Result<Vec<Val
     let conn = pool.get().map_err(|e| e.to_string())?;
     let (sql, params) = local_cache_query(p, None);
     let mut stmt = conn.prepare_cached(&sql).map_err(|e| e.to_string())?;
-    let mut rows =
-        stmt.query(rusqlite::params_from_iter(params.iter())).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query(rusqlite::params_from_iter(params.iter()))
+        .map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         out.push(Value::Object(row_to_object(row)?));

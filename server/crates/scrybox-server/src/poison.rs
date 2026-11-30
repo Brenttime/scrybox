@@ -38,14 +38,20 @@ pub trait LockExt {
 }
 
 impl<T> LockExt for Mutex<T> {
-    type Guard<'a> = MutexGuard<'a, T> where T: 'a;
+    type Guard<'a>
+        = MutexGuard<'a, T>
+    where
+        T: 'a;
     fn guard(&self) -> MutexGuard<'_, T> {
         self.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl<T> LockExt for RwLock<T> {
-    type Guard<'a> = RwLockReadGuard<'a, T> where T: 'a;
+    type Guard<'a>
+        = RwLockReadGuard<'a, T>
+    where
+        T: 'a;
     fn guard(&self) -> RwLockReadGuard<'_, T> {
         self.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -88,7 +94,10 @@ mod tests {
         }
         PANICS_BEFORE_LOCK.store(1, Ordering::SeqCst);
         let h = std::thread::spawn(poison_mutex_via_panic);
-        assert!(h.join().is_err(), "precondition: the poisoning thread must panic");
+        assert!(
+            h.join().is_err(),
+            "precondition: the poisoning thread must panic"
+        );
 
         // Pre-fix (`.lock().unwrap()`) this line panicked with "mutex is poisoned".
         let mut g = MUTEX.guard();

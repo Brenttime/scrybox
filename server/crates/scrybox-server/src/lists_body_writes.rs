@@ -22,10 +22,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::body::Body;
+use axum::extract::Request;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::extract::Request;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
@@ -111,13 +111,20 @@ pub(crate) fn standalone(st: &AppState) -> bool {
 /// `/cards/<rawId>` + cacheCards). true = a card came back (Node continues
 /// past `if (!apiCard)`), false = null (every failure is swallowed).
 pub(crate) async fn standalone_fetch(st: &AppState, card_id: &str) -> bool {
-    let Some(pool) = st.db.as_ref() else { return false };
-    crate::cvscan::fetch_card_by_id(&st.scry, pool, card_id).await.is_some()
+    let Some(pool) = st.db.as_ref() else {
+        return false;
+    };
+    crate::cvscan::fetch_card_by_id(&st.scry, pool, card_id)
+        .await
+        .is_some()
 }
 
 /// `res.status(404).json({ error: "Card ${card_id} not found on any card provider." })`.
 pub(crate) fn not_on_provider(card_id: &str) -> Response {
-    json_error(StatusCode::NOT_FOUND, &format!("Card {card_id} not found on any card provider."))
+    json_error(
+        StatusCode::NOT_FOUND,
+        &format!("Card {card_id} not found on any card provider."),
+    )
 }
 
 enum AddOne {
@@ -136,11 +143,17 @@ enum Hydration {
     Fetched,
 }
 
-pub async fn handle_add_card(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_add_card(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("lists_writes") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
@@ -161,7 +174,9 @@ pub async fn handle_add_card(Path(id): Path<String>, State(st): State<AppState>,
     crate::stats::on_native_write(&st, user.id);
     match add_one(&pool, &id, user.id, &body, Hydration::NotFetched).await {
         AddOne::Response(res) => res,
-        AddOne::Forward if !standalone(&st) => crate::proxy(State(st), rebuild(parts, &bytes)).await,
+        AddOne::Forward if !standalone(&st) => {
+            crate::proxy(State(st), rebuild(parts, &bytes)).await
+        }
         // Node-free: run getCardById's fetch leg here (scryGet + cacheCards);
         // null -> the route's 404, else continue past the cache gate.
         AddOne::Forward => {
@@ -201,7 +216,11 @@ fn set_fold(
              ORDER BY (lc.card_id = ?3) DESC, lc.card_id
              LIMIT 1"
         ),
-        &[card_probe.clone(), SqlValue::Text(id.to_string()), card_probe.clone()],
+        &[
+            card_probe.clone(),
+            SqlValue::Text(id.to_string()),
+            card_probe.clone(),
+        ],
     )?;
     let effective = equivalent
         .as_ref()
@@ -257,7 +276,11 @@ fn inc_fold(
              WHERE lc.list_id = ?2 AND {ek} = {tk}
              ORDER BY (lc.card_id = ?3) DESC, lc.card_id LIMIT 1"
         ),
-        &[card_probe.clone(), SqlValue::Text(id.to_string()), card_probe.clone()],
+        &[
+            card_probe.clone(),
+            SqlValue::Text(id.to_string()),
+            card_probe.clone(),
+        ],
     )?;
     match equivalent.as_ref().and_then(|r| r.get("card_id").cloned()) {
         Some(equivalent_id) => {
@@ -269,14 +292,24 @@ fn inc_fold(
         None => {
             conn.execute(
                 "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (?1, ?2, ?3)",
-                rusqlite::params![SqlValue::Text(id.to_string()), card_probe.clone(), SqlValue::Integer(qty)],
+                rusqlite::params![
+                    SqlValue::Text(id.to_string()),
+                    card_probe.clone(),
+                    SqlValue::Integer(qty)
+                ],
             )?;
         }
     }
     Ok(())
 }
 
-async fn add_one(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value, hydration: Hydration) -> AddOne {
+async fn add_one(
+    pool: &Arc<DbPool>,
+    id: &str,
+    user_id: i64,
+    body: &Value,
+    hydration: Hydration,
+) -> AddOne {
     const FAILED: &str = "Failed to add card to list";
     let fail = |e: &dyn std::fmt::Debug| internal_fail(FAILED, "lists add-card", e);
     let card_id_v = body.get("card_id");
@@ -302,10 +335,17 @@ async fn add_one(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value, hydra
         Err(e) => return AddOne::Response(fail(&e)),
     };
     if !exists {
-        return AddOne::Response(json_error(StatusCode::NOT_FOUND, "List not found or unauthorized"));
+        return AddOne::Response(json_error(
+            StatusCode::NOT_FOUND,
+            "List not found or unauthorized",
+        ));
     }
     let probe = js_bind(card_id);
-    let cached = match get_row_map(&conn, "SELECT id FROM card_cache WHERE id = ?1", std::slice::from_ref(&probe)) {
+    let cached = match get_row_map(
+        &conn,
+        "SELECT id FROM card_cache WHERE id = ?1",
+        std::slice::from_ref(&probe),
+    ) {
         Ok(c) => c,
         Err(e) => return AddOne::Response(fail(&e)),
     };
@@ -318,7 +358,10 @@ async fn add_one(pool: &Arc<DbPool>, id: &str, user_id: i64, body: &Value, hydra
         return AddOne::Forward;
     }
     match set_fold(&conn, id, &probe, card_id, qty) {
-        Ok(()) => AddOne::Response(json_response(StatusCode::OK, &json!({ "message": "Card added to list" }))),
+        Ok(()) => AddOne::Response(json_response(
+            StatusCode::OK,
+            &json!({ "message": "Card added to list" }),
+        )),
         Err(e) => AddOne::Response(fail(&e)),
     }
 }
@@ -340,11 +383,17 @@ enum Pre {
     Error,
 }
 
-pub async fn handle_bulk_add(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_bulk_add(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("lists_writes") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
@@ -370,7 +419,9 @@ pub async fn handle_bulk_add(Path(id): Path<String>, State(st): State<AppState>,
     };
     match bulk_add(&pool, &id, user.id, &entries, None).await {
         Ok(AddOne::Response(res)) => res,
-        Ok(AddOne::Forward) if !standalone(&st) => crate::proxy(State(st), rebuild(parts, &bytes)).await,
+        Ok(AddOne::Forward) if !standalone(&st) => {
+            crate::proxy(State(st), rebuild(parts, &bytes)).await
+        }
         Ok(AddOne::Forward) => {
             // Node-free: run getCardById's fetch for every uncached string id
             // (sequential, like Node's loop), then replay with the verdicts.
@@ -383,7 +434,14 @@ pub async fn handle_bulk_add(Path(id): Path<String>, State(st): State<AppState>,
                     let cached = pool
                         .get()
                         .ok()
-                        .and_then(|c| get_row_map(&c, "SELECT id FROM card_cache WHERE id = ?1", &[SqlValue::Text(cid.clone())]).ok())
+                        .and_then(|c| {
+                            get_row_map(
+                                &c,
+                                "SELECT id FROM card_cache WHERE id = ?1",
+                                &[SqlValue::Text(cid.clone())],
+                            )
+                            .ok()
+                        })
                         .flatten()
                         .is_some();
                     if !cached {
@@ -394,7 +452,11 @@ pub async fn handle_bulk_add(Path(id): Path<String>, State(st): State<AppState>,
             }
             match bulk_add(&pool, &id, user.id, &entries, Some(&fetched)).await {
                 Ok(AddOne::Response(res)) => res,
-                Ok(AddOne::Forward) => internal_fail("Failed to add cards to list", "lists bulk-add", &"unresolved hydrate"),
+                Ok(AddOne::Forward) => internal_fail(
+                    "Failed to add cards to list",
+                    "lists bulk-add",
+                    &"unresolved hydrate",
+                ),
                 Err(e) => internal_fail("Failed to add cards to list", "lists bulk-add", &e),
             }
         }
@@ -404,7 +466,11 @@ pub async fn handle_bulk_add(Path(id): Path<String>, State(st): State<AppState>,
 
 /// One bulk-add pre-pass entry: the hydrate check Node would run before any
 /// local write (getCardById is reached only for truthy, cache-missing ids).
-fn pre_pass_verdict(conn: &Connection, entry: &Value, fetched: Option<&HashMap<String, bool>>) -> Pre {
+fn pre_pass_verdict(
+    conn: &Connection,
+    entry: &Value,
+    fetched: Option<&HashMap<String, bool>>,
+) -> Pre {
     let card_id = entry.get("card_id");
     if js_falsy(card_id) {
         return Pre::Skip;
@@ -413,7 +479,11 @@ fn pre_pass_verdict(conn: &Connection, entry: &Value, fetched: Option<&HashMap<S
     let Some(cid) = card_id else {
         return Pre::Skip;
     };
-    match get_row_map(conn, "SELECT id FROM card_cache WHERE id = ?1", &[js_bind(cid)]) {
+    match get_row_map(
+        conn,
+        "SELECT id FROM card_cache WHERE id = ?1",
+        &[js_bind(cid)],
+    ) {
         Ok(Some(_)) => Pre::Cached,
         Ok(None) => pre_pass_miss_verdict(card_id, fetched),
         Err(_) => Pre::Error,
@@ -463,7 +533,10 @@ async fn bulk_add(
         )));
     }
     // Pre-pass: which entries would touch getCardById?
-    let pre: Vec<Pre> = entries.iter().map(|entry| pre_pass_verdict(&conn, entry, fetched)).collect();
+    let pre: Vec<Pre> = entries
+        .iter()
+        .map(|entry| pre_pass_verdict(&conn, entry, fetched))
+        .collect();
     if pre.iter().any(|p| matches!(p, Pre::Hydrate)) {
         return Ok(AddOne::Forward);
     }
@@ -484,7 +557,9 @@ async fn bulk_add(
         }
         // Pre::Cached/Hydrate/Failed only exist for a truthy card_id, so the
         // pre-pass guarantees Some here; let-else drops the unwrap (L1).
-        let Some(card_id) = entry.get("card_id") else { continue };
+        let Some(card_id) = entry.get("card_id") else {
+            continue;
+        };
         let qty = qty_or_one(entry.get("quantity"));
         let probe = js_bind(card_id);
         match inc_fold(&conn, id, &probe, qty) {
@@ -513,11 +588,17 @@ async fn bulk_add(
 // POST /api/lists/:id/cards/bulk-remove — routes/lists.js:598
 // ---------------------------------------------------------------------------
 
-pub async fn handle_bulk_remove(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_bulk_remove(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("lists_writes") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
@@ -545,10 +626,18 @@ pub async fn handle_bulk_remove(Path(id): Path<String>, State(st): State<AppStat
     }
 }
 
-async fn bulk_remove(pool: &Arc<DbPool>, id: &str, user_id: i64, entries: &[Value]) -> Result<Response, WriteError> {
+async fn bulk_remove(
+    pool: &Arc<DbPool>,
+    id: &str,
+    user_id: i64,
+    entries: &[Value],
+) -> Result<Response, WriteError> {
     let conn = pool.get_async().await?;
     if !list_exists(&conn, id, user_id)? {
-        return Ok(json_error(StatusCode::NOT_FOUND, "List not found or unauthorized"));
+        return Ok(json_error(
+            StatusCode::NOT_FOUND,
+            "List not found or unauthorized",
+        ));
     }
     // No per-entry try/catch in Node's twin: one bad entry aborts the whole
     // route with the generic 500. `removed` is the only response field.
@@ -572,14 +661,21 @@ async fn bulk_remove(pool: &Arc<DbPool>, id: &str, user_id: i64, entries: &[Valu
         let probe = js_bind(card_id);
         // Cards whose printing is unknown to the cache never match the
         // target_cc join — Node skips them silently, as we do.
-        let Some(row) = get_row_map(&conn, &sql, &[probe.clone(), SqlValue::Text(id.to_string()), probe])? else {
+        let Some(row) = get_row_map(
+            &conn,
+            &sql,
+            &[probe.clone(), SqlValue::Text(id.to_string()), probe],
+        )?
+        else {
             continue;
         };
         let qty = qty_or_one(entry.get("quantity"));
         let have = js_num_opt(row.get("quantity"));
         // The SELECT projects lc.card_id, so the key is always present;
         // let-else drops the unwrap (L1).
-        let Some(row_card_id) = row.get("card_id") else { continue };
+        let Some(row_card_id) = row.get("card_id") else {
+            continue;
+        };
         let row_id = json_to_sql_value(row_card_id);
         let id_sql = SqlValue::Text(id.to_string());
         match have {
@@ -601,18 +697,27 @@ async fn bulk_remove(pool: &Arc<DbPool>, id: &str, user_id: i64, entries: &[Valu
             None => 0.0,
         };
     }
-    Ok(json_response(StatusCode::OK, &json!({ "removed": num_out(removed) })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "removed": num_out(removed) }),
+    ))
 }
 
 // ---------------------------------------------------------------------------
 // POST /api/lists/:id/remove-from-collection — routes/lists.js:430
 // ---------------------------------------------------------------------------
 
-pub async fn handle_remove_from_collection(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_remove_from_collection(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("lists_writes") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
@@ -636,7 +741,11 @@ pub async fn handle_remove_from_collection(Path(id): Path<String>, State(st): St
     // Node wraps the whole flow in withAllocationLock; the transaction only
     // covers the non-dry pass (db.withTransaction, BEGIN IMMEDIATE).
     let _guard = alloc_lock().lock().await;
-    let mode = if dry_run { RemovalMode::DryRun } else { RemovalMode::Commit };
+    let mode = if dry_run {
+        RemovalMode::DryRun
+    } else {
+        RemovalMode::Commit
+    };
     match remove_from_collection(&pool, &id, user.id, mode).await {
         Ok(res) => res,
         Err(e) => internal_fail(
@@ -655,10 +764,18 @@ enum RemovalMode {
     Commit,
 }
 
-async fn remove_from_collection(pool: &Arc<DbPool>, id: &str, user_id: i64, mode: RemovalMode) -> Result<Response, WriteError> {
+async fn remove_from_collection(
+    pool: &Arc<DbPool>,
+    id: &str,
+    user_id: i64,
+    mode: RemovalMode,
+) -> Result<Response, WriteError> {
     let conn = pool.get_async().await?;
     if !list_exists(&conn, id, user_id)? {
-        return Ok(json_error(StatusCode::NOT_FOUND, "List not found or unauthorized"));
+        return Ok(json_error(
+            StatusCode::NOT_FOUND,
+            "List not found or unauthorized",
+        ));
     }
     let body_json = if mode == RemovalMode::DryRun {
         // Node calls work() directly — per-statement autocommit, no tx.
@@ -693,7 +810,11 @@ struct RemovalRow<'a> {
 /// printing first, then newest ids) up to the budget-capped want, spending
 /// the shared per-key budget. Returns (taken, shortage?) — the shortage is
 /// Node's `shortages.push({card_id, name, wanted, removed})` row.
-fn take_from_owned(t: &RemovalRow<'_>, mode: RemovalMode, budget: &mut HashMap<String, f64>) -> Result<(f64, Option<Value>), WriteError> {
+fn take_from_owned(
+    t: &RemovalRow<'_>,
+    mode: RemovalMode,
+    budget: &mut HashMap<String, f64>,
+) -> Result<(f64, Option<Value>), WriteError> {
     let conn = t.conn;
     let quantity = t.quantity;
     let mut want = t.want;
@@ -714,7 +835,11 @@ fn take_from_owned(t: &RemovalRow<'_>, mode: RemovalMode, budget: &mut HashMap<S
         let owned_rows = rows_map(
             conn,
             &owned_sql,
-            &[json_to_sql_value(&t.card_id), SqlValue::Integer(t.user_id), json_to_sql_value(&t.card_id)],
+            &[
+                json_to_sql_value(&t.card_id),
+                SqlValue::Integer(t.user_id),
+                json_to_sql_value(&t.card_id),
+            ],
         )?;
         for entry in owned_rows {
             if want <= 0.0 {
@@ -759,7 +884,12 @@ fn take_from_owned(t: &RemovalRow<'_>, mode: RemovalMode, budget: &mut HashMap<S
 
 /// The remove-from-collection report body: per-row budgeted take over the
 /// list's positive-quantity rows (Node's `work()` closure).
-fn collection_removal_work(conn: &Connection, user_id: i64, id: &str, mode: RemovalMode) -> Result<Value, WriteError> {
+fn collection_removal_work(
+    conn: &Connection,
+    user_id: i64,
+    id: &str,
+    mode: RemovalMode,
+) -> Result<Value, WriteError> {
     let rows = rows_map(
         conn,
         "SELECT lc.card_id, lc.quantity, cc.name
@@ -827,11 +957,17 @@ fn initial_budget(status: Option<&Map<String, Value>>) -> f64 {
 // PUT /api/lists/:id/cheapest-printings — routes/lists.js:308
 // ---------------------------------------------------------------------------
 
-pub async fn handle_cheapest_printings(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_cheapest_printings(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("lists_writes") || req.method() != Method::PUT {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
@@ -852,14 +988,25 @@ pub async fn handle_cheapest_printings(Path(id): Path<String>, State(st): State<
     crate::stats::on_native_write(&st, user.id);
     match cheapest_printings(&pool, &id, user.id).await {
         Ok(res) => res,
-        Err(e) => internal_fail("Failed to move cards to cheapest printings", "lists cheapest-printings", &e),
+        Err(e) => internal_fail(
+            "Failed to move cards to cheapest printings",
+            "lists cheapest-printings",
+            &e,
+        ),
     }
 }
 
-async fn cheapest_printings(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Result<Response, WriteError> {
+async fn cheapest_printings(
+    pool: &Arc<DbPool>,
+    id: &str,
+    user_id: i64,
+) -> Result<Response, WriteError> {
     let conn = pool.get_async().await?;
     if !list_exists(&conn, id, user_id)? {
-        return Ok(json_error(StatusCode::NOT_FOUND, "List not found or unauthorized"));
+        return Ok(json_error(
+            StatusCode::NOT_FOUND,
+            "List not found or unauthorized",
+        ));
     }
     let key_sql = sql_card_key("cc");
     let key_rows = rows_map(
@@ -890,10 +1037,20 @@ async fn cheapest_printings(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Resul
     let mut tx = Tx::begin(&conn)?;
     let mut moved: i64 = 0;
     for demand in &demands {
-        let Some(Value::String(card_key)) = demand.get("card_key") else { continue };
-        let Some(target) = cheapest.get(card_key) else { continue };
+        let Some(Value::String(card_key)) = demand.get("card_key") else {
+            continue;
+        };
+        let Some(target) = cheapest.get(card_key) else {
+            continue;
+        };
         let quantity = demand.get("quantity").cloned().unwrap_or(Value::Null);
-        moved += i64::from(move_demand_to_cheapest(&conn, id, card_key, &target.card_id, &quantity)?);
+        moved += i64::from(move_demand_to_cheapest(
+            &conn,
+            id,
+            card_key,
+            &target.card_id,
+            &quantity,
+        )?);
     }
     tx.commit()?;
     Ok(json_response(
@@ -971,7 +1128,9 @@ pub async fn handle_printing(
     if !st.owns("lists_writes") || req.method() != Method::PUT {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
@@ -997,7 +1156,13 @@ pub async fn handle_printing(
         return json_error(StatusCode::BAD_REQUEST, "card_id is required");
     }
     let to_id = js_to_string(card_v);
-    let op = PrintingOp { list_id: &id, from_id: &card_id, user_id: user.id, to_id: &to_id, hydration: Hydration::NotFetched };
+    let op = PrintingOp {
+        list_id: &id,
+        from_id: &card_id,
+        user_id: user.id,
+        to_id: &to_id,
+        hydration: Hydration::NotFetched,
+    };
     match change_printing(&pool, &op).await {
         Ok(Some(res)) => res,
         Ok(None) if !standalone(&st) => crate::proxy(State(st), rebuild(parts, &bytes)).await,
@@ -1005,7 +1170,13 @@ pub async fn handle_printing(
             if !standalone_fetch(&st, &to_id).await {
                 return not_on_provider(&to_id);
             }
-            let op = PrintingOp { list_id: &id, from_id: &card_id, user_id: user.id, to_id: &to_id, hydration: Hydration::Fetched };
+            let op = PrintingOp {
+                list_id: &id,
+                from_id: &card_id,
+                user_id: user.id,
+                to_id: &to_id,
+                hydration: Hydration::Fetched,
+            };
             match change_printing(&pool, &op).await {
                 Ok(Some(res)) => res,
                 Ok(None) => not_on_provider(&to_id),
@@ -1028,19 +1199,37 @@ struct PrintingOp<'a> {
 
 /// Ok(None) = hydration Forward (target printing not cached; Node hydrates
 /// or 404s `Card <id> not found on any card provider.`).
-async fn change_printing(pool: &Arc<DbPool>, op: &PrintingOp<'_>) -> Result<Option<Response>, WriteError> {
+async fn change_printing(
+    pool: &Arc<DbPool>,
+    op: &PrintingOp<'_>,
+) -> Result<Option<Response>, WriteError> {
     let conn = pool.get_async().await?;
-    let PrintingOp { list_id: id, from_id, user_id, to_id, hydration: fetched } = *op;
+    let PrintingOp {
+        list_id: id,
+        from_id,
+        user_id,
+        to_id,
+        hydration: fetched,
+    } = *op;
     if !list_exists(&conn, id, user_id)? {
-        return Ok(Some(json_error(StatusCode::NOT_FOUND, "List not found or unauthorized")));
+        return Ok(Some(json_error(
+            StatusCode::NOT_FOUND,
+            "List not found or unauthorized",
+        )));
     }
     let row = get_row_map(
         &conn,
         "SELECT quantity FROM list_cards WHERE list_id = ?1 AND card_id = ?2",
-        &[SqlValue::Text(id.to_string()), SqlValue::Text(from_id.to_string())],
+        &[
+            SqlValue::Text(id.to_string()),
+            SqlValue::Text(from_id.to_string()),
+        ],
     )?;
     let Some(row) = row else {
-        return Ok(Some(json_error(StatusCode::NOT_FOUND, "Card not in this list")));
+        return Ok(Some(json_error(
+            StatusCode::NOT_FOUND,
+            "Card not in this list",
+        )));
     };
     if to_id == from_id {
         return Ok(Some(json_response(
@@ -1066,7 +1255,10 @@ async fn change_printing(pool: &Arc<DbPool>, op: &PrintingOp<'_>) -> Result<Opti
         &[SqlValue::Text(to_id.to_string()), SqlValue::Text(from_id.to_string())],
     )?;
     if same.is_none() {
-        return Ok(Some(json_error(StatusCode::BAD_REQUEST, "Pick a printing of the same card")));
+        return Ok(Some(json_error(
+            StatusCode::BAD_REQUEST,
+            "Pick a printing of the same card",
+        )));
     }
     let mut tx = Tx::begin(&conn)?;
     conn.execute(
@@ -1080,7 +1272,10 @@ async fn change_printing(pool: &Arc<DbPool>, op: &PrintingOp<'_>) -> Result<Opti
     )?;
     conn.execute(
         "DELETE FROM list_cards WHERE list_id = ?1 AND card_id = ?2",
-        rusqlite::params![SqlValue::Text(id.to_string()), SqlValue::Text(from_id.to_string())],
+        rusqlite::params![
+            SqlValue::Text(id.to_string()),
+            SqlValue::Text(from_id.to_string())
+        ],
     )?;
     tx.commit()?;
     Ok(Some(json_response(
@@ -1093,11 +1288,17 @@ async fn change_printing(pool: &Arc<DbPool>, op: &PrintingOp<'_>) -> Result<Opti
 // DELETE /api/lists/:id/cards/:card_id — routes/lists.js:673
 // ---------------------------------------------------------------------------
 
-pub async fn handle_remove_card(Path((id, card_id)): Path<(String, String)>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_remove_card(
+    Path((id, card_id)): Path<(String, String)>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("lists_writes") || req.method() != Method::DELETE {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
@@ -1122,10 +1323,18 @@ pub async fn handle_remove_card(Path((id, card_id)): Path<(String, String)>, Sta
     }
 }
 
-async fn remove_card(pool: &Arc<DbPool>, id: &str, card_id: &str, user_id: i64) -> Result<Response, WriteError> {
+async fn remove_card(
+    pool: &Arc<DbPool>,
+    id: &str,
+    card_id: &str,
+    user_id: i64,
+) -> Result<Response, WriteError> {
     let conn = pool.get_async().await?;
     if !list_exists(&conn, id, user_id)? {
-        return Ok(json_error(StatusCode::NOT_FOUND, "List not found or unauthorized"));
+        return Ok(json_error(
+            StatusCode::NOT_FOUND,
+            "List not found or unauthorized",
+        ));
     }
     let cc_key = sql_card_key("cc");
     let target_key = sql_card_key("target");
@@ -1137,7 +1346,10 @@ async fn remove_card(pool: &Arc<DbPool>, id: &str, card_id: &str, user_id: i64) 
         ),
         rusqlite::params![SqlValue::Text(id.to_string()), SqlValue::Text(card_id.to_string())],
     )?;
-    Ok(json_response(StatusCode::OK, &json!({ "message": "Card removed from list" })))
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "message": "Card removed from list" }),
+    ))
 }
 
 fn _import_anchors(b: Body) -> Response {

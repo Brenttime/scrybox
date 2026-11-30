@@ -57,11 +57,11 @@ pub use refresher::spawn_refresher;
 pub use refresher::tune_allocator;
 
 pub(crate) use super::util::js_parse_int;
+pub(crate) use cache::PREWARM_MIN_COST_MS_DEFAULT;
 pub(crate) use cache::TRIM_DIRTY_BYTES;
 pub(crate) use etag::etag_matches;
 pub(crate) use etag::gzip_bytes;
 pub(crate) use etag::wants_encoding;
-pub(crate) use cache::PREWARM_MIN_COST_MS_DEFAULT;
 pub(crate) use refresher::trim_heap;
 pub(crate) use rowval::json_num;
 pub(crate) use rowval::parse_array_col;

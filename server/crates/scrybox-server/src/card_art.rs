@@ -59,7 +59,10 @@ fn json_response(status: StatusCode, v: &Value) -> Response {
                 HeaderValue::from_static("public, max-age=0, must-revalidate"),
             ),
             // INFALLIBLE: body/stat ETags are quoted hex/base64 (visible ASCII), always valid header values
-            (header::ETAG, HeaderValue::from_str(&tag).expect("etag header")),
+            (
+                header::ETAG,
+                HeaderValue::from_str(&tag).expect("etag header"),
+            ),
         ],
         Body::from(bytes),
     )
@@ -247,7 +250,12 @@ fn file_freshness(m: &std::fs::Metadata) -> (String, i64, String) {
 /// express `send()`'s conditional arm: If-None-Match / If-Modified-Since both
 /// fresh → the 304 carrying just the four send headers. Absent validators or
 /// a stale one answer None (fall through to the 200).
-fn not_modified_response(headers_in: &HeaderMap, lm: &str, tag: &str, lm_secs: i64) -> Option<Response> {
+fn not_modified_response(
+    headers_in: &HeaderMap,
+    lm: &str,
+    tag: &str,
+    lm_secs: i64,
+) -> Option<Response> {
     let inm = headers_in
         .get(header::IF_NONE_MATCH)
         .and_then(|v| v.to_str().ok());
@@ -310,9 +318,15 @@ fn send_headers(lm: &str, tag: &str) -> HeaderMap {
     );
     h.insert("accept-ranges", HeaderValue::from_static("bytes"));
     // INFALLIBLE: HTTP-date strings are visible ASCII, always valid header values
-    h.insert(header::LAST_MODIFIED, HeaderValue::from_str(lm).expect("last-modified header"));
+    h.insert(
+        header::LAST_MODIFIED,
+        HeaderValue::from_str(lm).expect("last-modified header"),
+    );
     // INFALLIBLE: body/stat ETags are quoted hex/base64 (visible ASCII), always valid header values
-    h.insert(header::ETAG, HeaderValue::from_str(tag).expect("etag header"));
+    h.insert(
+        header::ETAG,
+        HeaderValue::from_str(tag).expect("etag header"),
+    );
     h
 }
 
@@ -353,7 +367,8 @@ async fn auth_then_404(st: &AppState, req: Request) -> Response {
         Some(p) if st.cfg.node_upstream.is_empty() => p,
         _ => return crate::proxy(State(st.clone()), req).await,
     };
-    let (parts, bytes, oversize) = crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
+    let (parts, bytes, oversize) =
+        crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
     }
@@ -392,12 +407,10 @@ fn save_art(st: &AppState, card_id: &str, buf: &[u8]) -> Result<(usize, u32), St
     if reader.format().is_none() {
         return Err(UNSUPPORTED_FORMAT.to_string());
     }
-    let mut dec = reader
-        .into_decoder()
-        .map_err(|e| {
-            tracing::debug!(error = %e, "card art decoder init failed");
-            UNSUPPORTED_FORMAT.to_string()
-        })?;
+    let mut dec = reader.into_decoder().map_err(|e| {
+        tracing::debug!(error = %e, "card art decoder init failed");
+        UNSUPPORTED_FORMAT.to_string()
+    })?;
     // sharp metadata() reads the header BEFORE rotate() — the reported
     // width is the PRE-ORIENTATION one (pinned with an EXIF-6 fixture).
     let (raw_w, raw_h) = dec.dimensions();
@@ -457,7 +470,8 @@ async fn handle_post(State(st): State<AppState>, req: Request) -> Response {
     let Some(pool) = st.db.clone() else {
         return crate::proxy(State(st), req).await;
     };
-    let (parts, bytes, oversize) = crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
+    let (parts, bytes, oversize) =
+        crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
     }
@@ -515,9 +529,10 @@ fn unknown_card_response(pool: &DbPool, card_id: &str) -> Option<Response> {
     };
     match known {
         Ok(Some(_)) => None,
-        Ok(None) => {
-            Some(crate::collection_writes::json_error(StatusCode::NOT_FOUND, "Unknown card"))
-        }
+        Ok(None) => Some(crate::collection_writes::json_error(
+            StatusCode::NOT_FOUND,
+            "Unknown card",
+        )),
         // node-sqlite3 rejects with the driver message (Sql) — ride the catch.
         Err(crate::collection_writes::WriteError::Sql(e)) => Some(upload_failed(&e.to_string())),
         Err(crate::collection_writes::WriteError::Bind) => {
@@ -550,7 +565,10 @@ fn image_b64_from_body(body: &Value) -> String {
 fn upload_success(card_id: &str, len: usize, width: u32) -> Response {
     let mut m = Map::new();
     m.insert("success".into(), Value::Bool(true));
-    m.insert("url".into(), Value::String(format!("/api/card-art/{card_id}.png")));
+    m.insert(
+        "url".into(),
+        Value::String(format!("/api/card-art/{card_id}.png")),
+    );
     m.insert("bytes".into(), Value::from(len as u64));
     m.insert("width".into(), Value::from(width));
     crate::collection_writes::json_response(StatusCode::OK, &Value::Object(m))
@@ -562,7 +580,8 @@ async fn handle_delete(State(st): State<AppState>, req: Request) -> Response {
     let Some(pool) = st.db.clone() else {
         return crate::proxy(State(st), req).await;
     };
-    let (parts, bytes, oversize) = crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
+    let (parts, bytes, oversize) =
+        crate::collection_writes::read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
         return too_large();
     }

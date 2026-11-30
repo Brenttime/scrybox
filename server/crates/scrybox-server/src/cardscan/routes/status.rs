@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{header, Method, StatusCode};
 use axum::response::Response;
 use serde_json::{Map, Value};
 
@@ -12,9 +12,9 @@ use crate::collection::{body_etag, etag_matches};
 use crate::collection_writes::node_exact;
 use crate::AppState;
 
-use super::{Access, authed, owns};
+use super::{authed, owns, Access};
 use crate::cardscan::respond::{fresh_allows_304, js_stringify, not_modified, res_json};
-use crate::cardscan::upstream::{SIDECAR_HEALTH_PROBE_TIMEOUT, Up, call_get, upstream_error};
+use crate::cardscan::upstream::{call_get, upstream_error, Up, SIDECAR_HEALTH_PROBE_TIMEOUT};
 
 /// GET /api/cardscan/status — http.get('/api/health', {timeout:2500}).
 pub async fn handle_status(State(st): State<AppState>, req: Request) -> Response {
@@ -60,9 +60,18 @@ fn build_status_reply(headers: &header::HeaderMap, status: u16, json: Option<Val
     }
     let v = Value::Object(body);
     let tag = body_etag(js_stringify(&v).as_bytes());
-    let inm = headers.get(header::IF_NONE_MATCH).and_then(|x| x.to_str().ok());
+    let inm = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|x| x.to_str().ok());
     if fresh_allows_304(headers) && etag_matches(inm, &tag) {
         return not_modified(&tag);
     }
-    res_json(if status == 200 { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE }, &v)
+    res_json(
+        if status == 200 {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
+        &v,
+    )
 }

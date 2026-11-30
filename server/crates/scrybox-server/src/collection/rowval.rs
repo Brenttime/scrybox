@@ -1,8 +1,8 @@
 //! SQL value -> JSON coercion, mirroring Node's sqlite3 driver +
 //! `JSON.stringify` semantics exactly (NaN vs 0 is observable).
 
-use rusqlite::Row;
 use rusqlite::types::ValueRef;
+use rusqlite::Row;
 use serde_json::{Map, Number, Value};
 
 pub(crate) fn sqlite_value(row: &Row<'_>, idx: usize) -> rusqlite::Result<Value> {
@@ -13,13 +13,14 @@ pub(crate) fn sqlite_value(row: &Row<'_>, idx: usize) -> rusqlite::Result<Value>
         ValueRef::Text(t) => Value::String(String::from_utf8_lossy(t).into_owned()),
         // No selected column is a BLOB; render Buffer JSON the way Node's
         // sqlite3 driver + JSON.stringify would, rather than silently 500.
-        ValueRef::Blob(b) => Value::Object(
-            Map::from_iter([
-                ("type".to_string(), Value::String("Buffer".into())),
-                ("data".to_string(), Value::Array(b.iter().map(|&x| Value::from(u64::from(x))).collect())),
-            ]),
-        ),
-        })
+        ValueRef::Blob(b) => Value::Object(Map::from_iter([
+            ("type".to_string(), Value::String("Buffer".into())),
+            (
+                "data".to_string(),
+                Value::Array(b.iter().map(|&x| Value::from(u64::from(x))).collect()),
+            ),
+        ])),
+    })
 }
 
 /// `JSON.stringify` formatting for doubles: integral values print without a
@@ -68,7 +69,13 @@ pub(crate) fn gt_zero(v: &Value) -> bool {
 }
 
 /// `resolveCardPrice(row)` from `utils/priceHelpers.js`, over raw row values.
-pub(crate) fn resolve_card_price(is_proxy: &Value, printing: &Value, pt: &Value, pn: &Value, ph: &Value) -> Value {
+pub(crate) fn resolve_card_price(
+    is_proxy: &Value,
+    printing: &Value,
+    pt: &Value,
+    pn: &Value,
+    ph: &Value,
+) -> Value {
     if truthy(is_proxy) {
         return Value::from(0);
     }
@@ -97,4 +104,3 @@ pub(crate) fn parse_array_col(v: &Value) -> Result<Value, String> {
     };
     serde_json::from_str(&text).map_err(|e| format!("bad array column: {e}"))
 }
-

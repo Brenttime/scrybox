@@ -16,13 +16,13 @@ use axum::{
 };
 use serde_json::{Map, Value};
 
-use crate::util::json_error;
 use crate::db::DbPool;
+use crate::util::json_error;
 use crate::{auth, ip_limit, AppState};
 
 use super::live::{
-    live_sentinel_response, serve_raw_q_standalone, standalone_raw_q_plan, standalone_search, SearchVerb, StandaloneReq,
-    InternalSearch,
+    live_sentinel_response, serve_raw_q_standalone, standalone_raw_q_plan, standalone_search,
+    InternalSearch, SearchVerb, StandaloneReq,
 };
 use super::plan::{parse_big_json, plan, plan_post, plan_standalone, BigBody, Plan, SearchQuery};
 use super::sql::bulk_refresh_stale;
@@ -43,7 +43,10 @@ pub(super) use respond::respond_entry;
 /// when nothing is idle, so a stall can never pin a worker. Same SQL, same
 /// value, same error→None arms — parity-neutral by construction.
 pub(super) async fn probe_revision(pool: &Arc<DbPool>) -> Option<i64> {
-    pool.get_async().await.ok().and_then(|c| crate::db::current_revision(&c).ok().flatten())
+    pool.get_async()
+        .await
+        .ok()
+        .and_then(|c| crate::db::current_revision(&c).ok().flatten())
 }
 
 /// The bigJson 413 body (server.js:634-642 `entity.too.large`).
@@ -51,7 +54,10 @@ const TOO_LARGE: &str = "Upload too large. Try exporting/importing in smaller ba
 
 /// One header value as an owned string (absent or non-ASCII → None).
 fn header_string<K: header::AsHeaderName>(headers: &HeaderMap, name: K) -> Option<String> {
-    headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
 }
 
 /// The conditional / content-negotiation request headers a cached answer
@@ -193,7 +199,18 @@ pub async fn handle(
 
     let raw_query = parts.uri.query().map(str::to_string);
     let r = SearchReq {
-        st, pool, parts, bytes, headers, user_id: user.id, is_post, internal, raw_query, body_map, cc, rate,
+        st,
+        pool,
+        parts,
+        bytes,
+        headers,
+        user_id: user.id,
+        is_post,
+        internal,
+        raw_query,
+        body_map,
+        cc,
+        rate,
     };
     dispatch(plan_for(&r), r).await
 }
@@ -203,7 +220,10 @@ pub async fn handle(
 /// entity.too.large gets a bespoke body; everything else — including
 /// strict-mode `SyntaxError` — logs and 500s), and happen BEFORE the
 /// limiter counts the request.
-fn read_body_map(headers: &HeaderMap, bytes: &[u8]) -> Result<Option<Map<String, Value>>, BodyReject> {
+fn read_body_map(
+    headers: &HeaderMap,
+    bytes: &[u8],
+) -> Result<Option<Map<String, Value>>, BodyReject> {
     match parse_big_json(headers, bytes) {
         BigBody::Parsed(m) => Ok(m),
         BigBody::Invalid => Err(BodyReject::Invalid),
@@ -240,11 +260,20 @@ fn rate_limit(st: &AppState, parts: &Parts, cc: ConnectInfo<std::net::SocketAddr
     let internal = parts.extensions.get::<InternalSearch>().is_some();
     let rl_key = ip_limit::client_ip_key(Some(cc.0.ip()), &parts.headers, &st.trust_proxy);
     let rl = if internal {
-        ip_limit::Verdict { blocked: false, remaining: 0, reset_secs: 0 }
+        ip_limit::Verdict {
+            blocked: false,
+            remaining: 0,
+            reset_secs: 0,
+        }
     } else {
         crate::cvscan::search_limiter().hit(&rl_key, crate::cvscan::now_ms())
     };
-    RateHeaders { internal, blocked: rl.blocked, remaining: rl.remaining, reset_secs: rl.reset_secs }
+    RateHeaders {
+        internal,
+        blocked: rl.blocked,
+        remaining: rl.remaining,
+        reset_secs: rl.reset_secs,
+    }
 }
 
 fn plan_for(r: &SearchReq) -> Plan {
@@ -260,7 +289,11 @@ fn plan_for(r: &SearchReq) -> Plan {
 
 /// Forward the original request (bytes untouched) to Node.
 async fn to_node(st: &AppState, parts: Parts, bytes: &[u8]) -> Response {
-    crate::proxy(State(st.clone()), crate::collection_writes::rebuild(parts, bytes)).await
+    crate::proxy(
+        State(st.clone()),
+        crate::collection_writes::rebuild(parts, bytes),
+    )
+    .await
 }
 
 /// Route the plan to its leg: the response-cached native path, or one of
@@ -277,12 +310,26 @@ async fn dispatch(plan: Plan, r: SearchReq) -> Response {
         }
         Plan::CollectionLocalRows(lq) => {
             let cond = CondHeaders::from_headers(&r.headers);
-            serve_local(LocalLeg { st: r.st, pool: r.pool, lq, cond, fallback: None }).await
+            serve_local(LocalLeg {
+                st: r.st,
+                pool: r.pool,
+                lq,
+                cond,
+                fallback: None,
+            })
+            .await
         }
         Plan::CollectionLocalTags { tags, walk } => {
             let cond = CondHeaders::from_headers(&r.headers);
             let req = crate::collection_writes::rebuild(r.parts, &r.bytes);
-            serve_local(LocalLeg { st: r.st, pool: r.pool, lq: tags, cond, fallback: Some((req, walk)) }).await
+            serve_local(LocalLeg {
+                st: r.st,
+                pool: r.pool,
+                lq: tags,
+                cond,
+                fallback: Some((req, walk)),
+            })
+            .await
         }
         Plan::InvalidQuery => json_error(StatusCode::BAD_REQUEST, "INVALID_QUERY"),
         Plan::Proxy => return proxy_leg(r).await,
@@ -295,7 +342,9 @@ async fn proxy_leg(r: SearchReq) -> Response {
     let node_free = r.st.cfg.node_upstream.is_empty();
     if node_free && !r.is_post {
         if let Some(rq) = standalone_raw_q_plan(r.user_id, r.raw_query.as_deref()) {
-            return r.rate.apply(serve_raw_q_standalone(&r.st, &r.pool, rq).await);
+            return r
+                .rate
+                .apply(serve_raw_q_standalone(&r.st, &r.pool, rq).await);
         }
     }
     if node_free && !r.internal {
@@ -306,7 +355,11 @@ async fn proxy_leg(r: SearchReq) -> Response {
             st: &r.st,
             pool: &r.pool,
             user_id: r.user_id,
-            verb: if r.is_post { SearchVerb::Post } else { SearchVerb::Get },
+            verb: if r.is_post {
+                SearchVerb::Post
+            } else {
+                SearchVerb::Get
+            },
             raw_query: r.raw_query.as_deref(),
             body: r.body_map.as_ref(),
             headers: &r.headers,
@@ -322,7 +375,11 @@ async fn proxy_leg(r: SearchReq) -> Response {
 async fn serve_native(r: SearchReq, p: SearchQuery) -> Response {
     // Express's res.json sets the body ETag on POST too, but conditional
     // revalidation only applies to GET/HEAD — a POST never replays as 304.
-    let inm = if r.is_post { None } else { header_string(&r.headers, "if-none-match") };
+    let inm = if r.is_post {
+        None
+    } else {
+        header_string(&r.headers, "if-none-match")
+    };
     let ae = header_string(&r.headers, header::ACCEPT_ENCODING);
 
     let rev_i = probe_revision(&r.pool).await.unwrap_or(-1);
@@ -350,7 +407,8 @@ async fn serve_native(r: SearchReq, p: SearchQuery) -> Response {
 
     // Express's default body ETag on res.json(cards): a matching conditional
     // GET replays as an empty 304, with the headers set before send().
-    r.rate.apply(respond_entry(&entry, inm.as_deref(), ae.as_deref(), None))
+    r.rate
+        .apply(respond_entry(&entry, inm.as_deref(), ae.as_deref(), None))
 }
 
 /// A failed native build: the live-merge sentinels answer Node's own

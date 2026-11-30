@@ -16,12 +16,11 @@ use crate::AppState;
 
 use super::entry::handle_entry;
 use super::helpers::get_i64;
-use super::BODY_NORMAL;
 use super::helpers::get_rows_map;
 use super::helpers::internal_error;
 use super::helpers::is_json_ct;
-use super::helpers::js_to_string;
 use super::helpers::js_parse_int_v;
+use super::helpers::js_to_string;
 use super::helpers::json_error;
 use super::helpers::node_exact;
 use super::helpers::parse_body;
@@ -29,20 +28,25 @@ use super::helpers::read_parts;
 use super::helpers::too_large;
 use super::helpers::tr;
 use super::helpers::unowned;
-use super::helpers::WriteError;
 use super::helpers::BodyOutcome;
+use super::helpers::WriteError;
+use super::BODY_NORMAL;
 
 /// `GET /collection/cardlist` — routes/collection.js:349.
 pub async fn handle_cardlist(State(st): State<AppState>, req: Request) -> Response {
     if req.method() != Method::GET {
         // Express: `PUT|DELETE /collection/:id` also matches this literal
         // segment (id = 'cardlist'). Standalone answers that route natively.
-        if st.cfg.node_upstream.is_empty() && (req.method() == Method::PUT || req.method() == Method::DELETE) {
+        if st.cfg.node_upstream.is_empty()
+            && (req.method() == Method::PUT || req.method() == Method::DELETE)
+        {
             return handle_entry(Path("cardlist".to_string()), State(st), req).await;
         }
         return unowned(st, req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
     if oversize && is_json_ct(&parts.headers) {
         return too_large();
@@ -66,7 +70,10 @@ pub async fn handle_cardlist(State(st): State<AppState>, req: Request) -> Respon
         Ok(resp) => resp,
         Err(e) => {
             tracing::error!(error = ?e, "cardlist failed");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to build card list")
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to build card list",
+            )
         }
     }
 }
@@ -98,19 +105,29 @@ fn card_list_lines(rows: &[Map<String, Value>], format: CardListFormat) -> Vec<S
         }
         let name = norm(r.get("name"));
         let line = if format == CardListFormat::Detailed {
-            let set = r
-                .get("set_id")
-                .map_or(String::new(), |v| if tr(Some(v)) { js_to_string(Some(v)).trim().to_uppercase() } else { String::new() });
+            let set = r.get("set_id").map_or(String::new(), |v| {
+                if tr(Some(v)) {
+                    js_to_string(Some(v)).trim().to_uppercase()
+                } else {
+                    String::new()
+                }
+            });
             let num = norm(r.get("number"));
             let mut l = name;
             if !set.is_empty() {
                 // INFALLIBLE: writing to a String-backed formatter never fails.
-                #[expect(clippy::let_underscore_must_use, reason = "String formatter is infallible")]
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "String formatter is infallible"
+                )]
                 let _ = write!(l, " ({set})");
             }
             if !num.is_empty() {
                 // INFALLIBLE: writing to a String-backed formatter never fails.
-                #[expect(clippy::let_underscore_must_use, reason = "String formatter is infallible")]
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "String formatter is infallible"
+                )]
                 let _ = write!(l, " {num}");
             }
             format!("{qty} {l}")
@@ -122,7 +139,12 @@ fn card_list_lines(rows: &[Map<String, Value>], format: CardListFormat) -> Vec<S
     lines
 }
 
-async fn cardlist(pool: &Arc<DbPool>, user_id: i64, uri: &Uri, headers: &HeaderMap) -> Result<Response, WriteError> {
+async fn cardlist(
+    pool: &Arc<DbPool>,
+    user_id: i64,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Result<Response, WriteError> {
     let conn = pool.get_async().await?;
     // Node: `Number(unresolved && unresolved.count) > 0` — count is always
     // numeric from COUNT(*).
@@ -151,7 +173,11 @@ async fn cardlist(pool: &Arc<DbPool>, user_id: i64, uri: &Uri, headers: &HeaderM
                 .unwrap_or_default()
         })
         .unwrap_or_default();
-    let detailed = if style == "detailed" { CardListFormat::Detailed } else { CardListFormat::Summary };
+    let detailed = if style == "detailed" {
+        CardListFormat::Detailed
+    } else {
+        CardListFormat::Summary
+    };
 
     let rows = get_rows_map(
         &conn,
@@ -172,21 +198,32 @@ async fn cardlist(pool: &Arc<DbPool>, user_id: i64, uri: &Uri, headers: &HeaderM
 
     // Express send(): a matching If-None-Match answers 304, and express
     // strips Content-Type/Content-Length on 304 while keeping the ETag.
-    let inm = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok());
+    let inm = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
     if inm.is_some_and(|inm| etag_matches(Some(inm), &tag)) {
         return Ok((
             StatusCode::NOT_MODIFIED,
             // INFALLIBLE: body/stat ETags are quoted hex/base64 (visible ASCII), always valid header values
-            [(header::ETAG, HeaderValue::from_str(&tag).expect("etag header"))],
+            [(
+                header::ETAG,
+                HeaderValue::from_str(&tag).expect("etag header"),
+            )],
         )
             .into_response());
     }
     Ok((
         StatusCode::OK,
         [
-            (header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8")),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            ),
             // INFALLIBLE: body/stat ETags are quoted hex/base64 (visible ASCII), always valid header values
-            (header::ETAG, HeaderValue::from_str(&tag).expect("etag header")),
+            (
+                header::ETAG,
+                HeaderValue::from_str(&tag).expect("etag header"),
+            ),
         ],
         Body::from(bytes),
     )
@@ -221,7 +258,12 @@ mod worker_park_tests {
         let pool = Arc::new(
             DbPool::open_with(
                 &path,
-                PoolConfig { max: 1, cache_kb: 2048, mmap_kb: 0, live_max: 1 },
+                PoolConfig {
+                    max: 1,
+                    cache_kb: 2048,
+                    mmap_kb: 0,
+                    live_max: 1,
+                },
             )
             .unwrap(),
         );
@@ -271,6 +313,9 @@ mod worker_park_tests {
             .expect("cardlist never completed after the cap released")
             .unwrap()
             .unwrap();
-        assert!(resp.status().is_success(), "cardlist must answer through the async checkout");
+        assert!(
+            resp.status().is_success(),
+            "cardlist must answer through the async checkout"
+        );
     }
 }

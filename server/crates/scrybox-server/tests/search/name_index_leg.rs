@@ -94,7 +94,11 @@ async fn index_path_body_bytes_equal_plain_path() {
             h2.get(header::ETAG).unwrap(),
             "etag mismatch for {url}"
         );
-        assert_ne!(b1, Vec::<u8>::new(), "indexed hit must carry a non-empty body");
+        assert_ne!(
+            b1,
+            Vec::<u8>::new(),
+            "indexed hit must carry a non-empty body"
+        );
     }
 }
 

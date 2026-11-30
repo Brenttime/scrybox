@@ -13,7 +13,9 @@ fn coeffs(ssize: usize, dsize: usize) -> (Vec<usize>, Vec<[i16; 2]>) {
     // resize(): inv_scale = (double)dsize/ssize; scale = 1./inv_scale.
     let inv = dsize as f64 / ssize as f64;
     let scale = 1.0 / inv;
-    let sat = |v: f32| (v.round_ties_even() as i32).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    let sat = |v: f32| {
+        (v.round_ties_even() as i32).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+    };
     let mut ofs = Vec::with_capacity(dsize);
     let mut coef = Vec::with_capacity(dsize);
     for dx in 0..dsize {
@@ -29,7 +31,10 @@ fn coeffs(ssize: usize, dsize: usize) -> (Vec<usize>, Vec<[i16; 2]>) {
             sx = ssize as i64 - 1;
         }
         ofs.push(sx as usize);
-        coef.push([sat((1.0f32 - fx) * COEF_SCALE as f32), sat(fx * COEF_SCALE as f32)]);
+        coef.push([
+            sat((1.0f32 - fx) * COEF_SCALE as f32),
+            sat(fx * COEF_SCALE as f32),
+        ]);
     }
     (ofs, coef)
 }
@@ -45,7 +50,10 @@ pub fn resize_linear(src: &Rgb, w: usize, h: usize) -> Rgb {
             for x in 0..w {
                 for c in 0..3 {
                     let p = |yy: usize, xx: usize| u32::from(src.px[(yy * src.w + xx) * 3 + c]);
-                    let s = p(2 * y, 2 * x) + p(2 * y, 2 * x + 1) + p(2 * y + 1, 2 * x) + p(2 * y + 1, 2 * x + 1);
+                    let s = p(2 * y, 2 * x)
+                        + p(2 * y, 2 * x + 1)
+                        + p(2 * y + 1, 2 * x)
+                        + p(2 * y + 1, 2 * x + 1);
                     out.px[(y * w + x) * 3 + c] = ((s + 2) >> 2) as u8;
                 }
             }
@@ -95,14 +103,22 @@ mod tests {
 
     #[test]
     fn constant_stays_constant() {
-        let img = Rgb { w: 7, h: 5, px: vec![200; 105] };
+        let img = Rgb {
+            w: 7,
+            h: 5,
+            px: vec![200; 105],
+        };
         let o = resize_linear(&img, 3, 2);
         assert!(o.px.iter().all(|&v| v == 200));
     }
 
     #[test]
     fn exact_half_is_area_average() {
-        let img = Rgb { w: 2, h: 2, px: vec![0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3] };
+        let img = Rgb {
+            w: 2,
+            h: 2,
+            px: vec![0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3],
+        };
         let o = resize_linear(&img, 1, 1);
         assert_eq!(o.px, vec![2, 2, 2]);
     }

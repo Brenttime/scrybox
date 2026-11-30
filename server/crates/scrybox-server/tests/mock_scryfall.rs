@@ -272,7 +272,10 @@ fn harness_self_check() {
     assert_eq!(card["name"], "Test Card");
     assert_eq!(card["collector_number"], "1");
     assert_eq!(card["prices"]["usd"], "1.5");
-    assert_eq!(raw_card("x", "Free", "10e", "1", None)["prices"], Value::Null);
+    assert_eq!(
+        raw_card("x", "Free", "10e", "1", None)["prices"],
+        Value::Null
+    );
 
     let state = Arc::new(MockState::default());
     shared(&state.hits).push(("GET /sets".to_string(), String::new()));

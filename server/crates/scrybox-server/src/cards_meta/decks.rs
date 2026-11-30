@@ -9,8 +9,8 @@ use axum::{
 };
 use serde_json::Value;
 
+use crate::collection::json_num;
 use crate::collection_writes::sql_is_basic_land_expr;
-use crate::collection::{json_num};
 use crate::decks_reads::sql_card_key;
 use crate::AppState;
 
@@ -26,7 +26,11 @@ fn number_or_zero(f: f64) -> Value {
     }
 }
 
-pub async fn handle_card_decks(State(st): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
+pub async fn handle_card_decks(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
     if !st.owns("cards_meta") || req.method() != Method::GET || st.db.is_none() {
         return crate::proxy(State(st), req).await;
     }

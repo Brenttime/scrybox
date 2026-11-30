@@ -52,7 +52,13 @@ fn scrub(b: &[u8]) -> Vec<u8> {
         let last = parts.pop().unwrap_or(""); // page/offset always appended last
         parts.sort_unstable();
         parts.push(last);
-        format!("\"{}\":\"{}?{}\"", String::from_utf8_lossy(&c[1]), String::from_utf8_lossy(&c[2]), parts.join("&")).into_bytes()
+        format!(
+            "\"{}\":\"{}?{}\"",
+            String::from_utf8_lossy(&c[1]),
+            String::from_utf8_lossy(&c[2]),
+            parts.join("&")
+        )
+        .into_bytes()
     })
     .into_owned()
 }
@@ -94,7 +100,10 @@ fn build_request(base: &str, path: &str, post: Option<&String>) -> Request<Body>
 
 /// One in-process-vs-live request pair plus the accumulated byte-diff report.
 struct DiffHarness {
-    client: hyper_util::client::legacy::Client<hyper_util::client::legacy::connect::HttpConnector, Body>,
+    client: hyper_util::client::legacy::Client<
+        hyper_util::client::legacy::connect::HttpConnector,
+        Body,
+    >,
     live: String,
     diffs: Vec<String>,
     requests: usize,
@@ -103,7 +112,10 @@ struct DiffHarness {
 impl DiffHarness {
     fn new(live: String) -> Self {
         Self {
-            client: hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build_http::<Body>(),
+            client: hyper_util::client::legacy::Client::builder(
+                hyper_util::rt::TokioExecutor::new(),
+            )
+            .build_http::<Body>(),
             live,
             diffs: Vec::new(),
             requests: 0,
@@ -112,7 +124,15 @@ impl DiffHarness {
 
     /// The same request against both engines: in-process sentinel, then live.
     async fn both(&self, path: &str, post: Option<String>) -> (Resp, Resp) {
-        let inproc = collect(lsf::send(&self.client, build_request(lsf::INPROC_BASE, path, post.as_ref())).await.expect("inproc")).await;
+        let inproc = collect(
+            lsf::send(
+                &self.client,
+                build_request(lsf::INPROC_BASE, path, post.as_ref()),
+            )
+            .await
+            .expect("inproc"),
+        )
+        .await;
         let live = collect(
             self.client
                 .request(build_request(&self.live, path, post.as_ref()))
@@ -130,11 +150,20 @@ impl DiffHarness {
         if a == b {
             return;
         }
-        let at = a.2.iter().zip(b.2.iter()).position(|(x, y)| x != y).unwrap_or(a.2.len().min(b.2.len()));
+        let at =
+            a.2.iter()
+                .zip(b.2.iter())
+                .position(|(x, y)| x != y)
+                .unwrap_or(a.2.len().min(b.2.len()));
         let lo = at.saturating_sub(80);
         self.diffs.push(format!(
             "{what}: inproc {} {:?} {}B vs live {} {:?} {}B @{at}: {:?} | {:?}",
-            a.0, a.1, a.2.len(), b.0, b.1, b.2.len(),
+            a.0,
+            a.1,
+            a.2.len(),
+            b.0,
+            b.1,
+            b.2.len(),
             String::from_utf8_lossy(&a.2[lo..(at + 80).min(a.2.len())]),
             String::from_utf8_lossy(&b.2[lo..(at + 80).min(b.2.len())])
         ));
@@ -145,9 +174,11 @@ impl DiffHarness {
 /// sidecar test-suite queries.
 fn load_corpus() -> Vec<String> {
     let mut queries: Vec<String> = Vec::new();
-    let corpus: Vec<Value> = serde_json::from_str(include_str!("fixtures/scryq_expected.json")).unwrap();
+    let corpus: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/scryq_expected.json")).unwrap();
     queries.extend(corpus.iter().map(|r| r["q"].as_str().unwrap().to_string()));
-    let extra: Vec<String> = serde_json::from_str(include_str!("fixtures/lsf/diff_queries.json")).unwrap();
+    let extra: Vec<String> =
+        serde_json::from_str(include_str!("fixtures/lsf/diff_queries.json")).unwrap();
     queries.extend(extra);
     let mut seen = std::collections::HashSet::new();
     queries.retain(|q| seen.insert(q.clone()));
@@ -210,11 +241,30 @@ async fn run_search_corpus(h: &mut DiffHarness, queries: &[String]) -> SearchTal
 
 /// Portal statics, set pages and a few misses — the non-query corpus.
 fn fixed_paths() -> Vec<String> {
-    let mut fixed: Vec<String> = ["/sets", "/api/sets", "/api/sets?q=dominaria", "/api/healthz-not", "/", "/index.html", "/app.js", "/styles.css", "/sets.html", "/sets.js", "/set.html", "/set.js", "/sets.css", "/sets/lea", "/nope"]
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    for code in ["lea", "dom", "mh2", "sld", "m21", "zen", "neo", "one", "woe", "lci", "mkm", "otj", "blb", "dsk", "fdn", "plst", "cmm", "40k", "who", "ltr"] {
+    let mut fixed: Vec<String> = [
+        "/sets",
+        "/api/sets",
+        "/api/sets?q=dominaria",
+        "/api/healthz-not",
+        "/",
+        "/index.html",
+        "/app.js",
+        "/styles.css",
+        "/sets.html",
+        "/sets.js",
+        "/set.html",
+        "/set.js",
+        "/sets.css",
+        "/sets/lea",
+        "/nope",
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    for code in [
+        "lea", "dom", "mh2", "sld", "m21", "zen", "neo", "one", "woe", "lci", "mkm", "otj", "blb",
+        "dsk", "fdn", "plst", "cmm", "40k", "who", "ltr",
+    ] {
         fixed.push(format!("/api/set/{code}"));
     }
     fixed
@@ -222,7 +272,9 @@ fn fixed_paths() -> Vec<String> {
 
 /// Normalise a scry.get answer for comparison: drop the per-request keys
 /// the engines are allowed to stamp differently.
-fn norm_scry(r: Result<Option<Value>, (Option<u16>, bool)>) -> Result<Option<Value>, (Option<u16>, bool)> {
+fn norm_scry(
+    r: Result<Option<Value>, (Option<u16>, bool)>,
+) -> Result<Option<Value>, (Option<u16>, bool)> {
     r.map(|maybe| {
         maybe.map(|mut v| {
             if let Some(m) = v.as_object_mut() {
@@ -249,20 +301,65 @@ async fn run_consumer_checks(diffs: &mut Vec<String>, queries: &[String], live: 
     std::env::set_var("LOCAL_SCRYFALL_URL", live);
     let st_live = scrybox_server::AppState::new(cfg);
     std::env::remove_var("LOCAL_SCRYFALL_URL");
-    assert_eq!(st_in.scry.env().local_url, lsf::INPROC_BASE, "in-proc state must swap the scry base to the sentinel");
+    assert_eq!(
+        st_in.scry.env().local_url,
+        lsf::INPROC_BASE,
+        "in-proc state must swap the scry base to the sentinel"
+    );
     let mut consumer_checks = 0usize;
     for q in queries.iter().take(120) {
         let u = format!("https://api.scryfall.com/cards/search?q={}", enc(q));
-        let a = st_in.scry.get(&u, &ScryOpts::default()).await.map_err(|e| (e.status, e.message.contains("timeout")));
-        let b = st_live.scry.get(&u, &ScryOpts::default()).await.map_err(|e| (e.status, e.message.contains("timeout")));
+        let a = st_in
+            .scry
+            .get(&u, &ScryOpts::default())
+            .await
+            .map_err(|e| (e.status, e.message.contains("timeout")));
+        let b = st_live
+            .scry
+            .get(&u, &ScryOpts::default())
+            .await
+            .map_err(|e| (e.status, e.message.contains("timeout")));
         consumer_checks += 1;
         if norm_scry(a) != norm_scry(b) {
             diffs.push(format!("scry.get {q:?} differs"));
         }
     }
-    for name in ["Lightning Bolt", "Shalai, Voice of Plenty", "Fire // Ice", "Black Lotus", "Opt", "Llanowar Elves", "Sol Ring", "Nonexistent Cardname Zz"] {
-        let a = scrybox_server::sidecar::walk_name(&st_in, &scrybox_server::sidecar::NameWalkRequest { base: lsf::INPROC_BASE, clean_name: name, lang_name: "English", offset: 0, limit: 200 }).await.ok().map(|o| (o.cards, o.total, o.source));
-        let b = scrybox_server::sidecar::walk_name(&st_live, &scrybox_server::sidecar::NameWalkRequest { base: live, clean_name: name, lang_name: "English", offset: 0, limit: 200 }).await.ok().map(|o| (o.cards, o.total, o.source));
+    for name in [
+        "Lightning Bolt",
+        "Shalai, Voice of Plenty",
+        "Fire // Ice",
+        "Black Lotus",
+        "Opt",
+        "Llanowar Elves",
+        "Sol Ring",
+        "Nonexistent Cardname Zz",
+    ] {
+        let a = scrybox_server::sidecar::walk_name(
+            &st_in,
+            &scrybox_server::sidecar::NameWalkRequest {
+                base: lsf::INPROC_BASE,
+                clean_name: name,
+                lang_name: "English",
+                offset: 0,
+                limit: 200,
+            },
+        )
+        .await
+        .ok()
+        .map(|o| (o.cards, o.total, o.source));
+        let b = scrybox_server::sidecar::walk_name(
+            &st_live,
+            &scrybox_server::sidecar::NameWalkRequest {
+                base: live,
+                clean_name: name,
+                lang_name: "English",
+                offset: 0,
+                limit: 200,
+            },
+        )
+        .await
+        .ok()
+        .map(|o| (o.cards, o.total, o.source));
         consumer_checks += 1;
         if a != b {
             diffs.push(format!("walk_name {name:?} differs"));
@@ -281,7 +378,10 @@ async fn boot_inproc_engine(data_dir: &str, root: &std::path::Path) -> u128 {
     std::env::set_var("SCRYBOX_LSF_VENDORED_DIR", root.join("local-scryfall/data"));
     let t0 = Instant::now();
     lsf::start_from_env();
-    assert!(lsf::wait_ready(Duration::from_secs(600)).await, "engine never became ready");
+    assert!(
+        lsf::wait_ready(Duration::from_secs(600)).await,
+        "engine never became ready"
+    );
     let boot_ms = t0.elapsed().as_millis();
     eprintln!("in-process engine ready in {boot_ms} ms");
     boot_ms
@@ -296,7 +396,10 @@ fn print_report(summary: &Value) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn inprocess_matches_live_sidecar() {
-    let (Ok(live), Ok(data)) = (std::env::var("SCRYBOX_LSF_DIFF_URL"), std::env::var("SCRYBOX_LSF_DIFF_DATA")) else {
+    let (Ok(live), Ok(data)) = (
+        std::env::var("SCRYBOX_LSF_DIFF_URL"),
+        std::env::var("SCRYBOX_LSF_DIFF_DATA"),
+    ) else {
         eprintln!("SKIP lsf_differential: set SCRYBOX_LSF_DIFF_URL + SCRYBOX_LSF_DIFF_DATA (live sidecar + copy of its data)");
         return;
     };
@@ -332,7 +435,12 @@ async fn inprocess_matches_live_sidecar() {
         }
     }
     // collection POST (ids + a name + a set/cn + a miss)
-    let mut idents: Vec<Value> = tally.ids_seen.iter().take(40).map(|i| serde_json::json!({ "id": i })).collect();
+    let mut idents: Vec<Value> = tally
+        .ids_seen
+        .iter()
+        .take(40)
+        .map(|i| serde_json::json!({ "id": i }))
+        .collect();
     idents.push(serde_json::json!({"name": "Lightning Bolt"}));
     idents.push(serde_json::json!({"set": "lea", "collector_number": "161"}));
     idents.push(serde_json::json!({"id": "00000000-0000-0000-0000-000000000000"}));
@@ -361,5 +469,9 @@ async fn inprocess_matches_live_sidecar() {
     });
     print_report(&summary);
     assert!(queries.len() >= 300, "corpus too small: {}", queries.len());
-    assert!(harness.diffs.is_empty(), "{} byte diffs vs live sidecar", summary["byte_diffs"]);
+    assert!(
+        harness.diffs.is_empty(),
+        "{} byte diffs vs live sidecar",
+        summary["byte_diffs"]
+    );
 }

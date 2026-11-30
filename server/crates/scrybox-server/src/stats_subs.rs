@@ -33,10 +33,10 @@ use axum::{
 use bytes::Bytes;
 use serde_json::{Map, Value};
 
-use crate::poison::LockExt;
 use crate::collection::{etag_matches, sqlite_value, truthy, wants_encoding};
 use crate::db::DbPool;
-use crate::stats::{js_fixed_parsed, js_math_round, js_to_num, iso_utc_ms, StatsCache, StatsEntry};
+use crate::poison::LockExt;
+use crate::stats::{iso_utc_ms, js_fixed_parsed, js_math_round, js_to_num, StatsCache, StatsEntry};
 use crate::AppState;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -139,7 +139,11 @@ fn cache_flags() -> CacheFlags {
         let test = std::env::var("NODE_ENV").ok().as_deref() == Some("test");
         CacheFlags {
             response: !test && !zero,
-            history: if zero { HistCache::Disabled } else { HistCache::Enabled },
+            history: if zero {
+                HistCache::Disabled
+            } else {
+                HistCache::Enabled
+            },
         }
     })
 }
@@ -210,10 +214,16 @@ fn resolve_period(query: Option<&str>) -> Period {
         }
     }
     if !seen {
-        return Period { name: "30d".into(), style: Style::MonthDay };
+        return Period {
+            name: "30d".into(),
+            style: Style::MonthDay,
+        };
     }
     if obj {
-        return Period { name: "[object Object]".into(), style: Style::MonthDay };
+        return Period {
+            name: "[object Object]".into(),
+            style: Style::MonthDay,
+        };
     }
     if bracket || plain.len() >= 2 {
         // Array value: String(array) = comma-join, holes stringify to ''.
@@ -224,12 +234,18 @@ fn resolve_period(query: Option<&str>) -> Period {
             .map(|v| v.as_deref().unwrap_or(""))
             .collect::<Vec<_>>()
             .join(",");
-        return Period { name, style: Style::MonthDay };
+        return Period {
+            name,
+            style: Style::MonthDay,
+        };
     }
     // Exactly one plain occurrence → string value.
     let v = plain.into_iter().next().unwrap_or_default();
     if v.is_empty() {
-        return Period { name: "30d".into(), style: Style::MonthDay };
+        return Period {
+            name: "30d".into(),
+            style: Style::MonthDay,
+        };
     }
     let style = match v.as_str() {
         "7d" => Style::Weekday,
@@ -348,12 +364,20 @@ impl HistCards {
 
     /// (start, end) slice bounds of card `i`'s additions in the add_* arrays.
     fn add_range(&self, i: usize) -> (usize, usize) {
-        let start = if i == 0 { 0 } else { self.add_end[i - 1] as usize };
+        let start = if i == 0 {
+            0
+        } else {
+            self.add_end[i - 1] as usize
+        };
         (start, self.add_end[i] as usize)
     }
 
     fn hist_range(&self, i: usize) -> (usize, usize) {
-        let start = if i == 0 { 0 } else { self.hist_end[i - 1] as usize };
+        let start = if i == 0 {
+            0
+        } else {
+            self.hist_end[i - 1] as usize
+        };
         (start, self.hist_end[i] as usize)
     }
 }
@@ -398,9 +422,19 @@ fn hist_get(user_id: i64, revision: Option<&str>) -> Option<Arc<HistCards>> {
 
 fn hist_put(user_id: i64, revision: Option<String>, cards: Arc<HistCards>) {
     let mut store = hist_store().guard();
-    store.insert(user_id, HistEntry { revision, cards, last_use: hist_tick() });
+    store.insert(
+        user_id,
+        HistEntry {
+            revision,
+            cards,
+            last_use: hist_tick(),
+        },
+    );
     while store.len() > HIST_USERS_KEPT {
-        let victim = store.iter().min_by_key(|(_, e)| e.last_use).map(|(k, _)| *k);
+        let victim = store
+            .iter()
+            .min_by_key(|(_, e)| e.last_use)
+            .map(|(k, _)| *k);
         match victim {
             Some(k) => {
                 store.remove(&k);
@@ -412,14 +446,21 @@ fn hist_put(user_id: i64, revision: Option<String>, cards: Arc<HistCards>) {
 
 fn load_history_cards(pool: &DbPool, user_id: i64) -> Result<Vec<HistCard>, String> {
     let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
-    let mut stmt = conn.prepare(HISTORY_CARDS_SQL).map_err(|e| format!("prepare: {e}"))?;
+    let mut stmt = conn
+        .prepare(HISTORY_CARDS_SQL)
+        .map_err(|e| format!("prepare: {e}"))?;
     let mut rows = stmt
         .query_map([user_id], |row| {
-            Ok((row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?))
+            Ok((
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
         })
         .map_err(|e| format!("query: {e}"))?;
     let mut cards = Vec::new();
-    while let Some((additions, history)) = rows.next().transpose().map_err(|e| format!("row: {e}"))? {
+    while let Some((additions, history)) =
+        rows.next().transpose().map_err(|e| format!("row: {e}"))?
+    {
         let card = decode_hist_card(additions.as_deref(), history.as_deref())?;
         cards.push(card);
     }
@@ -432,14 +473,17 @@ fn load_history_cards(pool: &DbPool, user_id: i64) -> Result<Vec<HistCard>, Stri
 fn decode_hist_card(additions: Option<&str>, history: Option<&str>) -> Result<HistCard, String> {
     use crate::stats::parse_sqlite_utc;
 
-    let parsed: Vec<Value> = serde_json::from_str(additions.filter(|s| !s.is_empty()).unwrap_or("[]"))
-        .map_err(|e| format!("additions json: {e}"))?;
+    let parsed: Vec<Value> =
+        serde_json::from_str(additions.filter(|s| !s.is_empty()).unwrap_or("[]"))
+            .map_err(|e| format!("additions json: {e}"))?;
     let mut adds = Vec::with_capacity(parsed.len());
     for el in parsed {
         let arr = el.as_array().ok_or("additions element is not an array")?;
         let get = |i: usize| arr.get(i).cloned().unwrap_or(Value::Null);
         // const time = parseSqliteUtc(added_at).getTime(); if (!isFinite) drop.
-        let Some(time) = get(1).as_str().and_then(parse_sqlite_utc) else { continue };
+        let Some(time) = get(1).as_str().and_then(parse_sqlite_utc) else {
+            continue;
+        };
         let quantity = js_to_num(&get(0));
         let price = js_to_num(&crate::collection::resolve_card_price(
             &get(3),
@@ -448,13 +492,22 @@ fn decode_hist_card(additions: Option<&str>, history: Option<&str>) -> Result<Hi
             &get(5),
             &get(6),
         ));
-        adds.push(Addition { time, quantity, current_value: quantity * price });
+        adds.push(Addition {
+            time,
+            quantity,
+            current_value: quantity * price,
+        });
     }
     // .sort((a, b) => a.time - b.time) — stable, time already finite.
-    adds.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+    adds.sort_by(|a, b| {
+        a.time
+            .partial_cmp(&b.time)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
-    let parsed: Vec<Value> = serde_json::from_str(history.filter(|s| !s.is_empty()).unwrap_or("[]"))
-        .map_err(|e| format!("history json: {e}"))?;
+    let parsed: Vec<Value> =
+        serde_json::from_str(history.filter(|s| !s.is_empty()).unwrap_or("[]"))
+            .map_err(|e| format!("history json: {e}"))?;
     let mut hist: Vec<(String, f64, f64)> = Vec::with_capacity(parsed.len());
     for el in parsed {
         let arr = el.as_array().ok_or("history element is not an array")?;
@@ -477,11 +530,7 @@ fn decode_hist_card(additions: Option<&str>, history: Option<&str>) -> Result<Hi
     })
 }
 
-fn history_cards(
-    pool: &DbPool,
-    user_id: i64,
-    cache: HistCache,
-) -> Result<Arc<HistCards>, String> {
+fn history_cards(pool: &DbPool, user_id: i64, cache: HistCache) -> Result<Arc<HistCards>, String> {
     let rev = StatsCache::revision(pool);
     if cache == HistCache::Enabled {
         if let Some(hit) = hist_get(user_id, rev.as_deref()) {
@@ -509,8 +558,9 @@ fn history_cards(
 /// float-ordering is unit-testable against node-generated vectors.
 fn history_totals(cards: &HistCards, now_ms: i64, style: Style) -> Vec<f64> {
     let (count, step) = plan(style);
-    let targets: Vec<f64> =
-        (0..count).map(|i| (now_ms - (count as i64 - 1 - i as i64) * step) as f64).collect();
+    let targets: Vec<f64> = (0..count)
+        .map(|i| (now_ms - (count as i64 - 1 - i as i64) * step) as f64)
+        .collect();
     let mut totals = vec![0f64; count];
     for ci in 0..cards.ncards() {
         // SoA walk with per-card offsets — the index arithmetic is exactly
@@ -523,7 +573,9 @@ fn history_totals(cards: &HistCards, now_ms: i64, style: Style) -> Vec<f64> {
         let mut owned_current_value = 0f64;
         let mut history_index: i64 = -1;
         for (index, target) in targets.iter().enumerate() {
-            while addition_index < a_end - a_start && cards.add_time[a_start + addition_index] <= *target {
+            while addition_index < a_end - a_start
+                && cards.add_time[a_start + addition_index] <= *target
+            {
                 owned_quantity += cards.add_qty[a_start + addition_index];
                 owned_current_value += cards.add_val[a_start + addition_index];
                 addition_index += 1;
@@ -532,7 +584,9 @@ fn history_totals(cards: &HistCards, now_ms: i64, style: Style) -> Vec<f64> {
                 totals[index] += owned_current_value;
                 continue;
             }
-            while ((history_index + 1) as usize) < h_end - h_start && cards.hist_time[h_start + (history_index + 1) as usize] <= *target {
+            while ((history_index + 1) as usize) < h_end - h_start
+                && cards.hist_time[h_start + (history_index + 1) as usize] <= *target
+            {
                 history_index += 1;
             }
             let price = if history_index >= 0 {
@@ -546,7 +600,12 @@ fn history_totals(cards: &HistCards, now_ms: i64, style: Style) -> Vec<f64> {
     totals
 }
 
-fn build_history_body(pool: &DbPool, user_id: i64, period: &Period, hist_cache: HistCache) -> Result<Vec<u8>, String> {
+fn build_history_body(
+    pool: &DbPool,
+    user_id: i64,
+    period: &Period,
+    hist_cache: HistCache,
+) -> Result<Vec<u8>, String> {
     // const now = Date.now() runs at HANDLER start (after the cache wrapper
     // decided to compute), before the historyCards await.
     let now = crate::stats::now_ms();
@@ -575,15 +634,28 @@ fn networth_values(rows: &[Vec<Value>], now_ms: i64) -> Value {
         let (quantity, purchase_price, printing, is_proxy, price_currency, pt, pn, ph) = (
             &row[0], &row[1], &row[2], &row[3], &row[4], &row[5], &row[6], &row[7],
         );
-        let qty = if truthy(quantity) { js_to_num(quantity) } else { 1.0 };
-        let price = js_to_num(&crate::collection::resolve_card_price(is_proxy, printing, pt, pn, ph));
+        let qty = if truthy(quantity) {
+            js_to_num(quantity)
+        } else {
+            1.0
+        };
+        let price = js_to_num(&crate::collection::resolve_card_price(
+            is_proxy, printing, pt, pn, ph,
+        ));
         let value = qty * price;
         total_cards += qty;
         total_value += value;
-        let spent = if truthy(purchase_price) { js_to_num(purchase_price) } else { 0.0 };
+        let spent = if truthy(purchase_price) {
+            js_to_num(purchase_price)
+        } else {
+            0.0
+        };
         total_spent += qty * spent;
         if value > 0.0 {
-            let cur = price_currency.as_str().filter(|s| !s.is_empty()).unwrap_or("USD");
+            let cur = price_currency
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("USD");
             currencies.insert(cur.to_string());
         }
     }
@@ -599,9 +671,15 @@ fn networth_values(rows: &[Vec<Value>], now_ms: i64) -> Value {
             Value::Null
         },
     );
-    m.insert("totalCards".into(), crate::collection::json_num(total_cards));
+    m.insert(
+        "totalCards".into(),
+        crate::collection::json_num(total_cards),
+    );
     m.insert("uniqueEntries".into(), Value::from(rows.len() as i64));
-    m.insert("currencies".into(), Value::Array(currencies.into_iter().map(Value::String).collect()));
+    m.insert(
+        "currencies".into(),
+        Value::Array(currencies.into_iter().map(Value::String).collect()),
+    );
     m.insert("asOf".into(), Value::String(iso_utc_ms(now_ms)));
     Value::Object(m)
 }
@@ -614,12 +692,17 @@ fn build_networth_body(pool: &DbPool, user_id: i64) -> Result<Vec<u8>, String> {
 }
 
 fn networth_rows(conn: &rusqlite::Connection, user_id: i64) -> Result<Vec<Vec<Value>>, String> {
-    let mut stmt = conn.prepare(NETWORTH_SQL).map_err(|e| format!("prepare: {e}"))?;
+    let mut stmt = conn
+        .prepare(NETWORTH_SQL)
+        .map_err(|e| format!("prepare: {e}"))?;
     let n = stmt.column_count();
-    let mut rows = stmt.query_map([user_id], |row| {
-        (0..n).map(|i| sqlite_value(row, i)).collect::<rusqlite::Result<Vec<_>>>()
-    })
-    .map_err(|e| format!("query: {e}"))?;
+    let mut rows = stmt
+        .query_map([user_id], |row| {
+            (0..n)
+                .map(|i| sqlite_value(row, i))
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|e| format!("query: {e}"))?;
     let mut out = Vec::new();
     while let Some(r) = rows.next().transpose().map_err(|e| format!("row: {e}"))? {
         out.push(r);
@@ -631,7 +714,13 @@ fn networth_rows(conn: &rusqlite::Connection, user_id: i64) -> Result<Vec<Vec<Va
 /// row in SELECT order so the key order + rounding is testable.
 fn top_mover_values(names: &[String], vals: &[Value]) -> Value {
     // INFALLIBLE: callers only pass column names from the constant SELECT list
-    let col = |name: &str| vals[names.iter().position(|c| c == name).expect("column name in SELECT list")].clone();
+    let col = |name: &str| {
+        vals[names
+            .iter()
+            .position(|c| c == name)
+            .expect("column name in SELECT list")]
+        .clone()
+    };
     let cur = js_to_num(&col("cur"));
     let prev = js_to_num(&col("prev"));
     let gain = js_to_num(&col("gain"));
@@ -651,22 +740,40 @@ fn top_mover_values(names: &[String], vals: &[Value]) -> Value {
     }
     let mut m = Map::new();
     m.insert("card".into(), Value::Object(card));
-    m.insert("prev".into(), crate::collection::json_num(js_math_round(prev * 100.0) / 100.0));
-    m.insert("price".into(), crate::collection::json_num(js_math_round(cur * 100.0) / 100.0));
-    m.insert("gain".into(), crate::collection::json_num(js_math_round(gain * 100.0) / 100.0));
-    m.insert("pct".into(), crate::collection::json_num(js_math_round((gain / prev) * 1000.0) / 10.0));
+    m.insert(
+        "prev".into(),
+        crate::collection::json_num(js_math_round(prev * 100.0) / 100.0),
+    );
+    m.insert(
+        "price".into(),
+        crate::collection::json_num(js_math_round(cur * 100.0) / 100.0),
+    );
+    m.insert(
+        "gain".into(),
+        crate::collection::json_num(js_math_round(gain * 100.0) / 100.0),
+    );
+    m.insert(
+        "pct".into(),
+        crate::collection::json_num(js_math_round((gain / prev) * 1000.0) / 10.0),
+    );
     Value::Object(m)
 }
 
 fn build_top_mover_body(pool: &DbPool, user_id: i64) -> Result<Vec<u8>, String> {
     let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
-    let mut stmt = conn.prepare(TOP_MOVER_SQL).map_err(|e| format!("prepare: {e}"))?;
-    let names: Vec<String> =
-        (0..stmt.column_count()).map(|i| stmt.column_name(i).unwrap_or("").to_string()).collect();
-    let mut rows = stmt.query_map([user_id], |row| {
-        (0..names.len()).map(|i| sqlite_value(row, i)).collect::<rusqlite::Result<Vec<_>>>()
-    })
-    .map_err(|e| format!("query: {e}"))?;
+    let mut stmt = conn
+        .prepare(TOP_MOVER_SQL)
+        .map_err(|e| format!("prepare: {e}"))?;
+    let names: Vec<String> = (0..stmt.column_count())
+        .map(|i| stmt.column_name(i).unwrap_or("").to_string())
+        .collect();
+    let mut rows = stmt
+        .query_map([user_id], |row| {
+            (0..names.len())
+                .map(|i| sqlite_value(row, i))
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|e| format!("query: {e}"))?;
     let body = match rows.next().transpose().map_err(|e| format!("row: {e}"))? {
         None => {
             let mut m = Map::new();
@@ -734,7 +841,11 @@ pub async fn handle_networth(method: Method, State(st): State<AppState>, req: Re
     route("/api/stats/networth", method, st, req, |_| Kind::Networth).await
 }
 
-pub async fn handle_top_mover(method: Method, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_top_mover(
+    method: Method,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     route("/api/stats/top-mover", method, st, req, |_| Kind::TopMover).await
 }
 
@@ -782,7 +893,10 @@ async fn serve_cached(
     // REVIEW M5: async checkout so the per-request rev read never
     // parks the runtime worker.
     let key = {
-        let conn = pool.get_async().await.map_err(|e| format!("read pool: {e}"))?;
+        let conn = pool
+            .get_async()
+            .await
+            .map_err(|e| format!("read pool: {e}"))?;
         let gen = cache.gen_of(user_id);
         let rev = StatsCache::revision_of(&conn);
         StatsCache::key_named(user_id, gen, rev.as_deref(), &kind.cache_name())
@@ -846,14 +960,17 @@ async fn serve_uncached(
     .await
     {
         Ok(r) => r.map_err(ResolveFailure::Compute),
-        Err(e) => Err(ResolveFailure::TaskPanicked(format!("stats task panicked: {e}"))),
+        Err(e) => Err(ResolveFailure::TaskPanicked(format!(
+            "stats task panicked: {e}"
+        ))),
     }
 }
 
 /// Express default `ETag` + `If-None-Match` replay.
 fn not_modified(etag: &str, cache_header: Option<HeaderValue>) -> Response {
-    let mut resp =
-        Response::builder().status(StatusCode::NOT_MODIFIED).header(header::ETAG, etag);
+    let mut resp = Response::builder()
+        .status(StatusCode::NOT_MODIFIED)
+        .header(header::ETAG, etag);
     if let Some(h) = cache_header {
         resp = resp.header("x-stats-cache", h);
     }
@@ -862,12 +979,19 @@ fn not_modified(etag: &str, cache_header: Option<HeaderValue>) -> Response {
 }
 
 /// The 200 response: gzip negotiation plus the wrapper's cache stamp.
-fn ok_response(entry: &StatsEntry, cache_header: Option<HeaderValue>, ae: Option<&str>) -> Response {
+fn ok_response(
+    entry: &StatsEntry,
+    cache_header: Option<HeaderValue>,
+    ae: Option<&str>,
+) -> Response {
     let raw_len = entry.raw().len();
     let use_gzip = wants_encoding(ae, "gzip", raw_len) && entry.gz().is_some();
     // INFALLIBLE: use_gzip already requires entry.gz().is_some()
-    let body_bytes: Bytes =
-        if use_gzip { entry.gz().clone().expect("gz checked Some above") } else { entry.raw().clone() };
+    let body_bytes: Bytes = if use_gzip {
+        entry.gz().clone().expect("gz checked Some above")
+    } else {
+        entry.raw().clone()
+    };
 
     let mut resp = Response::builder()
         .status(StatusCode::OK)
@@ -877,10 +1001,13 @@ fn ok_response(entry: &StatsEntry, cache_header: Option<HeaderValue>, ae: Option
         resp = resp.header("x-stats-cache", h);
     }
     if use_gzip {
-        resp = resp.header(header::CONTENT_ENCODING, "gzip").header(header::VARY, "Accept-Encoding");
+        resp = resp
+            .header(header::CONTENT_ENCODING, "gzip")
+            .header(header::VARY, "Accept-Encoding");
     }
     // INFALLIBLE: constant status + visible-ASCII header values (ETag/static strings); Response::builder cannot fail
-    resp.body(Body::from(body_bytes)).expect("valid response parts")
+    resp.body(Body::from(body_bytes))
+        .expect("valid response parts")
 }
 
 /// Shared handler for the three sub-routes. `path` is the exact public
@@ -893,7 +1020,11 @@ async fn route(
     req: Request,
     kind_fn: impl FnOnce(&Request) -> Kind,
 ) -> Response {
-    if method != Method::GET || req.uri().path() != path || !st.owns("stats_subs") || st.db.is_none() {
+    if method != Method::GET
+        || req.uri().path() != path
+        || !st.owns("stats_subs")
+        || st.db.is_none()
+    {
         return proxy_fallback(&st, req).await;
     }
     let kind = kind_fn(&req);
@@ -904,13 +1035,24 @@ async fn route(
         Ok(id) => id,
         Err(res) => return *res,
     };
-    let inm = req.headers().get("if-none-match").and_then(|v| v.to_str().ok()).map(str::to_string);
-    let ae =
-        req.headers().get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let inm = req
+        .headers()
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let ae = req
+        .headers()
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
 
     let cache = Arc::clone(&st.stats_cache);
     let flags = cache_flags();
-    let stamp = if flags.response { CacheStamp::Miss } else { CacheStamp::Silent };
+    let stamp = if flags.response {
+        CacheStamp::Miss
+    } else {
+        CacheStamp::Silent
+    };
 
     let outcome = if flags.response {
         serve_cached(&cache, &pool, user_id, &kind, flags.history)
@@ -975,7 +1117,8 @@ fn server_error(msg: &str, stamp: CacheStamp, detail: Option<&str>) -> Response 
     )
         .into_response();
     if matches!(stamp, CacheStamp::Miss) {
-        resp.headers_mut().insert("x-stats-cache", HeaderValue::from_static("miss"));
+        resp.headers_mut()
+            .insert("x-stats-cache", HeaderValue::from_static("miss"));
     }
     resp
 }
@@ -996,7 +1139,11 @@ mod stats_subs_tests {
         HistCard {
             additions: adds
                 .iter()
-                .map(|(t, q, cv)| Addition { time: *t, quantity: *q, current_value: *cv })
+                .map(|(t, q, cv)| Addition {
+                    time: *t,
+                    quantity: *q,
+                    current_value: *cv,
+                })
                 .collect(),
             times: hist.iter().map(|(t, _)| *t).collect(),
             prices: hist.iter().map(|(_, p)| *p).collect(),
@@ -1077,10 +1224,16 @@ mod stats_subs_tests {
                 &[(now as f64 - 5.0 * d, 1.5), (now as f64 - 2.0 * d, 2.0)],
             ),
             hcard(
-                &[(now as f64 - 40.0 * d, 1.0, 10.0), (now as f64 - 1.0 * d, 3.0, 1.5)],
+                &[
+                    (now as f64 - 40.0 * d, 1.0, 10.0),
+                    (now as f64 - 1.0 * d, 3.0, 1.5),
+                ],
                 &[],
             ),
-            hcard(&[(now as f64 - 3.0 * d, 0.0, 0.0)], &[(now as f64 - 6.0 * d, 0.7)]),
+            hcard(
+                &[(now as f64 - 3.0 * d, 0.0, 0.0)],
+                &[(now as f64 - 6.0 * d, 0.7)],
+            ),
             hcard(&[(now as f64 + 1.0, 9.0, 9.0)], &[]),
             hcard(
                 &[(now as f64 - 12.0 * d, 2.0, 3.0)],
@@ -1109,7 +1262,10 @@ mod stats_subs_tests {
         let totals = history_totals(&HistCards::from_cards(&cards), now, Style::MonthDay);
         // qty 2 added long ago; every target except possibly the last uses
         // prices[0]=3 → 6 per point. Target[29]=now > history time, still 3.
-        assert!(totals.iter().all(|t| (t - 6.0).abs() < f64::EPSILON), "{totals:?}");
+        assert!(
+            totals.iter().all(|t| (t - 6.0).abs() < f64::EPSILON),
+            "{totals:?}"
+        );
     }
 
     #[test]
@@ -1117,11 +1273,56 @@ mod stats_subs_tests {
         let n = |v: f64| Value::from(v);
         let rows = vec![
             // qty null → 1; price via trend; proxy → 0; holo picks holofoil.
-            vec![Value::Null, Value::Null, Value::Null, Value::from(0), Value::String("USD".into()), n(3.5), Value::Null, Value::Null],
-            vec![Value::from(2), Value::from(4), Value::Null, Value::from(0), Value::String("EUR".into()), n(1.0), Value::Null, Value::Null],
-            vec![Value::from(3), Value::Null, Value::Null, Value::from(1), Value::String("USD".into()), n(50.0), Value::Null, Value::Null],
-            vec![Value::from(1), Value::Null, Value::String("Holofoil".into()), Value::from(0), Value::Null, n(1.0), Value::Null, n(2.675)],
-            vec![Value::from(0), Value::Null, Value::String("Normal".into()), Value::from(0), Value::String("usd".into()), n(9.0), n(2.005), Value::Null],
+            vec![
+                Value::Null,
+                Value::Null,
+                Value::Null,
+                Value::from(0),
+                Value::String("USD".into()),
+                n(3.5),
+                Value::Null,
+                Value::Null,
+            ],
+            vec![
+                Value::from(2),
+                Value::from(4),
+                Value::Null,
+                Value::from(0),
+                Value::String("EUR".into()),
+                n(1.0),
+                Value::Null,
+                Value::Null,
+            ],
+            vec![
+                Value::from(3),
+                Value::Null,
+                Value::Null,
+                Value::from(1),
+                Value::String("USD".into()),
+                n(50.0),
+                Value::Null,
+                Value::Null,
+            ],
+            vec![
+                Value::from(1),
+                Value::Null,
+                Value::String("Holofoil".into()),
+                Value::from(0),
+                Value::Null,
+                n(1.0),
+                Value::Null,
+                n(2.675),
+            ],
+            vec![
+                Value::from(0),
+                Value::Null,
+                Value::String("Normal".into()),
+                Value::from(0),
+                Value::String("usd".into()),
+                n(9.0),
+                n(2.005),
+                Value::Null,
+            ],
         ];
         let v = networth_values(&rows, 1_730_000_000_000);
         let m = v.as_object().unwrap();
@@ -1129,8 +1330,14 @@ mod stats_subs_tests {
         assert_eq!(
             keys,
             vec![
-                "totalValue", "totalSpent", "gain", "gainPct", "totalCards",
-                "uniqueEntries", "currencies", "asOf"
+                "totalValue",
+                "totalSpent",
+                "gain",
+                "gainPct",
+                "totalCards",
+                "uniqueEntries",
+                "currencies",
+                "asOf"
             ]
         );
         // node-generated expected (script in iter-25 PROGRESS log — note
@@ -1146,7 +1353,12 @@ mod stats_subs_tests {
         // currencies only where value > 0: USD, EUR, USD(holo), usd(normal)
         assert_eq!(
             m["currencies"],
-            Value::Array(["EUR", "USD", "usd"].iter().map(|s| Value::String(s.to_string())).collect())
+            Value::Array(
+                ["EUR", "USD", "usd"]
+                    .iter()
+                    .map(|s| Value::String(s.to_string()))
+                    .collect()
+            )
         );
         assert_eq!(m["asOf"], Value::String("2024-10-27T03:33:20.000Z".into()));
     }
@@ -1154,16 +1366,28 @@ mod stats_subs_tests {
     #[test]
     fn networth_no_purchase_price_null_pct() {
         let rows = vec![vec![
-            Value::from(1), Value::Null, Value::Null, Value::from(0), Value::Null,
-            Value::from(1.234), Value::Null, Value::Null,
+            Value::from(1),
+            Value::Null,
+            Value::Null,
+            Value::from(0),
+            Value::Null,
+            Value::from(1.234),
+            Value::Null,
+            Value::Null,
         ]];
-        let m = networth_values(&rows, 1_730_000_000_000).as_object().unwrap().clone();
+        let m = networth_values(&rows, 1_730_000_000_000)
+            .as_object()
+            .unwrap()
+            .clone();
         assert_eq!(m["gainPct"], Value::Null);
         assert_eq!(m["totalValue"], Value::from(1.23));
         assert_eq!(m["totalSpent"], Value::from(0));
         assert_eq!(m["gain"], Value::from(1.23));
         // price null → USD
-        assert_eq!(m["currencies"], Value::Array(vec![Value::String("USD".into())]));
+        assert_eq!(
+            m["currencies"],
+            Value::Array(vec![Value::String("USD".into())])
+        );
     }
 
     #[test]
@@ -1203,22 +1427,40 @@ mod stats_subs_tests {
         // of a pool here — check the pure branch through the same shape:)
         let mut m = Map::new();
         m.insert("card".into(), Value::Null);
-        assert_eq!(serde_json::to_string(&Value::Object(m)).unwrap(), r#"{"card":null}"#);
+        assert_eq!(
+            serde_json::to_string(&Value::Object(m)).unwrap(),
+            r#"{"card":null}"#
+        );
     }
 
     #[test]
     fn cache_names_match_statscache_wrapper() {
-        assert_eq!(Kind::History(Period { name: "7d".into(), style: Style::Weekday }).cache_name(), "history:7d");
+        assert_eq!(
+            Kind::History(Period {
+                name: "7d".into(),
+                style: Style::Weekday
+            })
+            .cache_name(),
+            "history:7d"
+        );
         assert_eq!(Kind::Networth.cache_name(), "networth");
         assert_eq!(Kind::TopMover.cache_name(), "top-mover");
-        assert_eq!(StatsCache::key_named(3, 2, Some("1.2.3"), "networth"), "3|2|1.2.3|networth");
-        assert_eq!(StatsCache::key_named(3, 0, None, "history:30d"), "3|0||history:30d");
+        assert_eq!(
+            StatsCache::key_named(3, 2, Some("1.2.3"), "networth"),
+            "3|2|1.2.3|networth"
+        );
+        assert_eq!(
+            StatsCache::key_named(3, 0, None, "history:30d"),
+            "3|0||history:30d"
+        );
     }
 
     #[test]
     fn set_named_shares_store_but_never_touches_swr_latest() {
         let cache = StatsCache::new();
-        let e = Arc::new(StatsEntry::new(Bytes::from_static(b"[{\"date\":\"Nov 9\",\"value\":1}]")));
+        let e = Arc::new(StatsEntry::new(Bytes::from_static(
+            b"[{\"date\":\"Nov 9\",\"value\":1}]",
+        )));
         let key = StatsCache::key_named(42, 0, Some("1.1.1"), "history:30d");
         cache.set_named(42, key.clone(), Arc::clone(&e));
         // Served back for the same key.
@@ -1261,17 +1503,29 @@ mod stats_subs_tests {
         let cards = |n: f64| Arc::new(HistCards::from_cards(&[hcard(&[(n, 1.0, 1.0)], &[])]));
         // Large negative ids: cannot collide with real user ids in-proc.
         let u = |k: i64| -(k + 1_000_000);
-        hist_store().guard().retain(|k, _| *k != u(1) && *k != u(2) && *k != u(3));
+        hist_store()
+            .guard()
+            .retain(|k, _| *k != u(1) && *k != u(2) && *k != u(3));
         hist_put(u(1), Some("r1".into()), cards(1.0));
         hist_put(u(2), Some("r2".into()), cards(2.0));
         // Touch u(1) ⇒ u(2) is the LRU victim when u(3) arrives.
-        assert!(hist_get(u(1), Some("r1")).is_some(), "revision match must hit");
+        assert!(
+            hist_get(u(1), Some("r1")).is_some(),
+            "revision match must hit"
+        );
         hist_put(u(3), Some("r3".into()), cards(3.0));
         {
             let store = hist_store().guard();
-            assert_eq!(store.len(), HIST_USERS_KEPT, "store must not exceed the LRU bound");
+            assert_eq!(
+                store.len(),
+                HIST_USERS_KEPT,
+                "store must not exceed the LRU bound"
+            );
             assert!(store.contains_key(&u(1)) && store.contains_key(&u(3)));
-            assert!(!store.contains_key(&u(2)), "least-recently-touched user must be evicted");
+            assert!(
+                !store.contains_key(&u(2)),
+                "least-recently-touched user must be evicted"
+            );
         }
         // Node's cached.revision === dataRevision: mismatch ⇒ miss, and no
         // revision yet ⇒ miss (old `Some(rev)` requirement).
@@ -1280,7 +1534,9 @@ mod stats_subs_tests {
         // A failed hit must not refresh recency: u(4) is oldest, u(5) is a
         // fresh miss, u(6) is newest; a miss-lookup of u(4) that wrongly
         // touched it would evict u(5) instead of u(4).
-        hist_store().guard().retain(|k, _| *k != u(4) && *k != u(5) && *k != u(6));
+        hist_store()
+            .guard()
+            .retain(|k, _| *k != u(4) && *k != u(5) && *k != u(6));
         hist_put(u(4), Some("r4".into()), cards(5.0));
         hist_put(u(5), Some("r5".into()), cards(6.0));
         assert!(hist_get(u(4), Some("stale")).is_none());
@@ -1289,9 +1545,14 @@ mod stats_subs_tests {
             let store = hist_store().guard();
             assert_eq!(store.len(), HIST_USERS_KEPT);
             assert!(store.contains_key(&u(5)) && store.contains_key(&u(6)));
-            assert!(!store.contains_key(&u(4)), "failed-hit lookup must not refresh recency");
+            assert!(
+                !store.contains_key(&u(4)),
+                "failed-hit lookup must not refresh recency"
+            );
         }
-        hist_store().guard().retain(|k, _| *k != u(1) && *k != u(2) && *k != u(3) && *k != u(4) && *k != u(5) && *k != u(6));
+        hist_store().guard().retain(|k, _| {
+            *k != u(1) && *k != u(2) && *k != u(3) && *k != u(4) && *k != u(5) && *k != u(6)
+        });
     }
 
     #[test]

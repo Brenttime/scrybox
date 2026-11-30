@@ -39,9 +39,16 @@ fn helmet_present(h: &axum::http::HeaderMap) {
         ("referrer-policy", "no-referrer"),
         ("origin-agent-cluster", "?1"),
     ] {
-        assert_eq!(h.get(k).map(|v| v.to_str().unwrap()), Some(v), "header {k}: {h:?}");
+        assert_eq!(
+            h.get(k).map(|v| v.to_str().unwrap()),
+            Some(v),
+            "header {k}: {h:?}"
+        );
     }
-    assert!(h.contains_key("content-security-policy-report-only"), "{h:?}");
+    assert!(
+        h.contains_key("content-security-policy-report-only"),
+        "{h:?}"
+    );
 }
 
 /// `iters:salt:hex` stored hash for `PW` (Node's `pbkdf2_sha512` format).
@@ -75,9 +82,12 @@ async fn serve(router: Router) -> std::net::SocketAddr {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-            .await
-            .unwrap();
+        axum::serve(
+            l,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
     addr
 }
@@ -101,7 +111,11 @@ async fn standalone_spa_api_miss_has_helmet_and_finalhandler_404() {
 fn make_spa_tree(dir: &tempfile::TempDir) -> std::path::PathBuf {
     let spa_dir = dir.path().join("dist");
     std::fs::create_dir_all(&spa_dir).unwrap();
-    std::fs::write(spa_dir.join("index.html"), "<!doctype html><title>t</title>").unwrap();
+    std::fs::write(
+        spa_dir.join("index.html"),
+        "<!doctype html><title>t</title>",
+    )
+    .unwrap();
     spa_dir
 }
 
@@ -130,27 +144,43 @@ async fn run_case(spa: Spa) {
         async move {
             let (mut parts, body) = req.into_parts();
             parts.uri = format!("http://{addr}{}", parts.uri).parse().unwrap();
-            let res = client.request(Request::from_parts(parts, body)).await.unwrap();
+            let res = client
+                .request(Request::from_parts(parts, body))
+                .await
+                .unwrap();
             let (p, b) = res.into_parts();
             axum::response::Response::from_parts(p, Body::new(b))
         }
     };
 
     // Unauthenticated unknown /api path: 401 + helmet.
-    let res = send(Request::get("/api/does-not-exist").body(Body::empty()).unwrap()).await;
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "unauthenticated 401 expected");
+    let res = send(
+        Request::get("/api/does-not-exist")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(
+        res.status(),
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated 401 expected"
+    );
     helmet_present(res.headers());
 
     // Login, then the same path authenticated: finalhandler 404 + helmet.
     let res = send(
         Request::post("/api/auth/login")
             .header("content-type", "application/json")
-            .body(Body::from(format!(r#"{{"username":"admin","password":"{PW}"}}"#)))
+            .body(Body::from(format!(
+                r#"{{"username":"admin","password":"{PW}"}}"#
+            )))
             .unwrap(),
     )
     .await;
     assert!(res.status().is_success(), "login {}", res.status());
-    let b = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let b = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
     let tok = serde_json::from_slice::<serde_json::Value>(&b).unwrap()["token"]
         .as_str()
         .unwrap()
@@ -162,9 +192,15 @@ async fn run_case(spa: Spa) {
             .unwrap(),
     )
     .await;
-    assert_eq!(res.status(), StatusCode::NOT_FOUND, "authenticated 404 expected");
+    assert_eq!(
+        res.status(),
+        StatusCode::NOT_FOUND,
+        "authenticated 404 expected"
+    );
     helmet_present(res.headers());
-    let b = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let b = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
     assert!(
         String::from_utf8_lossy(&b).contains("<pre>Cannot GET /api/does-not-exist</pre>"),
         "finalhandler body expected, got {b:?}"

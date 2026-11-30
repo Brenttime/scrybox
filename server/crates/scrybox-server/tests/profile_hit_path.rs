@@ -19,7 +19,8 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(include_str!("stats_seed.sql")).unwrap();
     conn.execute_batch(
         "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
@@ -67,7 +68,10 @@ fn profile_hit_path() {
     for _ in 0..N {
         auth::authenticate(&pool, token.as_deref(), true).ok();
     }
-    println!("authenticate: {:.2} us/call", t.elapsed().as_secs_f64() * 1e6 / f64::from(N));
+    println!(
+        "authenticate: {:.2} us/call",
+        t.elapsed().as_secs_f64() * 1e6 / f64::from(N)
+    );
 
     let conn = pool.get().unwrap();
     for _ in 0..1000 {
@@ -77,7 +81,10 @@ fn profile_hit_path() {
     for _ in 0..N {
         scrybox_server::db::current_revision(&conn).unwrap();
     }
-    println!("current_revision: {:.2} us/call", t.elapsed().as_secs_f64() * 1e6 / f64::from(N));
+    println!(
+        "current_revision: {:.2} us/call",
+        t.elapsed().as_secs_f64() * 1e6 / f64::from(N)
+    );
 
     // Full per-request blocking sequence as stats handler does it today:
     // two separate pool checkouts.
@@ -90,7 +97,10 @@ fn profile_hit_path() {
         scrybox_server::db::current_revision(&c2).unwrap();
         drop(c2);
     }
-    println!("checkout+auth+checkout+rev: {:.2} us/call", t.elapsed().as_secs_f64() * 1e6 / f64::from(N));
+    println!(
+        "checkout+auth+checkout+rev: {:.2} us/call",
+        t.elapsed().as_secs_f64() * 1e6 / f64::from(N)
+    );
 
     // Merged: one checkout, both reads on one connection.
     let t = Instant::now();
@@ -100,5 +110,8 @@ fn profile_hit_path() {
         scrybox_server::db::current_revision(&c).unwrap();
         drop(c);
     }
-    println!("one-checkout auth+rev: {:.2} us/call", t.elapsed().as_secs_f64() * 1e6 / f64::from(N));
+    println!(
+        "one-checkout auth+rev: {:.2} us/call",
+        t.elapsed().as_secs_f64() * 1e6 / f64::from(N)
+    );
 }

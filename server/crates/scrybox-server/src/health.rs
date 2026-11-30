@@ -24,8 +24,8 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 
-use crate::{json_error, strip_hop_by_hop, AppState};
 use crate::poison::LockExt;
+use crate::{json_error, strip_hop_by_hop, AppState};
 
 pub const DEFAULT_PROBE_TICK_MS: u64 = 500;
 pub const DEFAULT_TTL_MS: u64 = 1_000;
@@ -82,11 +82,20 @@ enum ProbeMode {
 impl HealthCache {
     pub fn new_from_env() -> Self {
         let ms = |k: &str, d: u64| {
-            std::env::var(k).ok().and_then(|v| v.parse::<u64>().ok()).filter(|v| *v > 0).unwrap_or(d)
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(d)
         };
         Self::new(
-            std::env::var("SCRYBOX_HEALTH_CACHE")
-                .map_or(CacheSwitch::Enabled, |v| if v == "0" { CacheSwitch::Disabled } else { CacheSwitch::Enabled }),
+            std::env::var("SCRYBOX_HEALTH_CACHE").map_or(CacheSwitch::Enabled, |v| {
+                if v == "0" {
+                    CacheSwitch::Disabled
+                } else {
+                    CacheSwitch::Enabled
+                }
+            }),
             Duration::from_millis(ms("SCRYBOX_HEALTH_TICK_MS", DEFAULT_PROBE_TICK_MS)),
             Duration::from_millis(ms("SCRYBOX_HEALTH_TTL_MS", DEFAULT_TTL_MS)),
         )
@@ -152,7 +161,12 @@ impl HealthCache {
                 Some((name, value))
             })
             .collect();
-        *self.entry.guard() = Some(Cached { status, headers, body, at: Instant::now() });
+        *self.entry.guard() = Some(Cached {
+            status,
+            headers,
+            body,
+            at: Instant::now(),
+        });
     }
 
     fn clear(&self) {
@@ -183,7 +197,9 @@ async fn probe(st: &AppState, mode: ProbeMode) -> Response {
         Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "bad upstream"),
     };
     // INFALLIBLE: uri is an already-parsed Uri and GET has no extra parts that can fail
-    let req = Request::get(uri).body(Body::empty()).expect("static request");
+    let req = Request::get(uri)
+        .body(Body::empty())
+        .expect("static request");
     let res = tokio::time::timeout(PROBE_TIMEOUT, st.client.request(req)).await;
     match res {
         Ok(Ok(r)) if r.status().is_success() => {
@@ -201,7 +217,8 @@ async fn probe(st: &AppState, mode: ProbeMode) -> Response {
                     .into_response();
             };
             if bytes.len() <= MAX_CACHED_BODY {
-                st.health_cache.store(parts.status, parts.headers.clone(), bytes.clone());
+                st.health_cache
+                    .store(parts.status, parts.headers.clone(), bytes.clone());
             }
             Response::from_parts(parts, Body::from(bytes))
         }
@@ -244,9 +261,15 @@ async fn native_health(st: &AppState) -> Response {
             .and_then(|c| c.query_row("SELECT 1", [], |_| Ok(())).ok())
         {
             Some(()) => (StatusCode::OK, "{\"status\":\"ok\"}"),
-            None => (StatusCode::SERVICE_UNAVAILABLE, "{\"status\":\"db_unavailable\"}"),
+            None => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{\"status\":\"db_unavailable\"}",
+            ),
         },
-        None => (StatusCode::SERVICE_UNAVAILABLE, "{\"status\":\"db_initializing\"}"),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{\"status\":\"db_initializing\"}",
+        ),
     };
     // express etag twin: W/"{bodyLen as hex}-{base64(sha1(body))}" — values
     // captured from the live Node :3312 /api/health.
@@ -257,13 +280,18 @@ async fn native_health(st: &AppState) -> Response {
     };
     let mut headers = HeaderMap::new();
     // INFALLIBLE: constant ASCII literal is a valid header value
-    headers.insert("x-app-name", "Scrybox".parse().expect("static header value"));
+    headers.insert(
+        "x-app-name",
+        "Scrybox".parse().expect("static header value"),
+    );
     // INFALLIBLE: etag is one of three constant visible-ASCII literals above
     headers.insert(axum::http::header::ETAG, etag.parse().expect("static etag"));
     headers.insert(
         axum::http::header::CONTENT_TYPE,
         // INFALLIBLE: constant ASCII literal is a valid header value
-        "application/json; charset=utf-8".parse().expect("static header value"),
+        "application/json; charset=utf-8"
+            .parse()
+            .expect("static header value"),
     );
     (status, headers, body).into_response()
 }
@@ -319,9 +347,17 @@ mod store_tests {
 
     #[test]
     fn fresh_none_when_empty_and_after_clear() {
-        let c = HealthCache::new(CacheSwitch::Enabled, Duration::from_secs(60), Duration::from_secs(60));
+        let c = HealthCache::new(
+            CacheSwitch::Enabled,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
         assert!(c.fresh().is_none());
-        c.store(StatusCode::OK, HeaderMap::new(), Bytes::from_static(b"{\"status\":\"ok\"}"));
+        c.store(
+            StatusCode::OK,
+            HeaderMap::new(),
+            Bytes::from_static(b"{\"status\":\"ok\"}"),
+        );
         assert!(c.fresh().is_some());
         c.clear();
         assert!(c.fresh().is_none());
@@ -329,7 +365,11 @@ mod store_tests {
 
     #[test]
     fn fresh_none_after_ttl_expiry() {
-        let c = HealthCache::new(CacheSwitch::Enabled, Duration::from_secs(60), Duration::from_millis(20));
+        let c = HealthCache::new(
+            CacheSwitch::Enabled,
+            Duration::from_secs(60),
+            Duration::from_millis(20),
+        );
         c.store(StatusCode::OK, HeaderMap::new(), Bytes::from_static(b"x"));
         assert!(c.fresh().is_some());
         std::thread::sleep(Duration::from_millis(40));
@@ -338,7 +378,11 @@ mod store_tests {
 
     #[test]
     fn fresh_preserves_status_and_headers() {
-        let c = HealthCache::new(CacheSwitch::Enabled, Duration::from_secs(60), Duration::from_secs(60));
+        let c = HealthCache::new(
+            CacheSwitch::Enabled,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
         let mut h = HeaderMap::new();
         h.insert("x-app-name", "Scrybox".parse().unwrap());
         c.store(StatusCode::OK, h, Bytes::from_static(b"x"));
@@ -354,19 +398,39 @@ mod store_tests {
     /// prober's `credentialless` replayed where Node answers `require-corp`.
     #[test]
     fn store_strips_per_request_headers_keeps_the_rest() {
-        let c = HealthCache::new(CacheSwitch::Enabled, Duration::from_secs(60), Duration::from_secs(60));
+        let c = HealthCache::new(
+            CacheSwitch::Enabled,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
         let mut h = HeaderMap::new();
-        h.insert("cross-origin-embedder-policy", "credentialless".parse().unwrap());
-        h.insert("access-control-allow-origin", "http://localhost:5173".parse().unwrap());
+        h.insert(
+            "cross-origin-embedder-policy",
+            "credentialless".parse().unwrap(),
+        );
+        h.insert(
+            "access-control-allow-origin",
+            "http://localhost:5173".parse().unwrap(),
+        );
         h.insert("access-control-allow-credentials", "true".parse().unwrap());
         h.insert("cross-origin-opener-policy", "same-origin".parse().unwrap());
-        h.insert("vary", "User-Agent, Origin, Accept-Encoding".parse().unwrap());
+        h.insert(
+            "vary",
+            "User-Agent, Origin, Accept-Encoding".parse().unwrap(),
+        );
         h.insert("x-app-name", "Scrybox".parse().unwrap());
         h.insert("etag", "W/\"f-x\"".parse().unwrap());
         c.store(StatusCode::OK, h, Bytes::from_static(b"x"));
         let res = c.fresh().unwrap();
-        for dropped in ["cross-origin-embedder-policy", "access-control-allow-origin", "access-control-allow-credentials"] {
-            assert!(res.headers().get(dropped).is_none(), "{dropped} must not be cached");
+        for dropped in [
+            "cross-origin-embedder-policy",
+            "access-control-allow-origin",
+            "access-control-allow-credentials",
+        ] {
+            assert!(
+                res.headers().get(dropped).is_none(),
+                "{dropped} must not be cached"
+            );
         }
         assert_eq!(res.headers()["cross-origin-opener-policy"], "same-origin");
         assert_eq!(res.headers()["vary"], "User-Agent, Origin, Accept-Encoding");
@@ -376,7 +440,11 @@ mod store_tests {
 
     #[test]
     fn set_intervals_retones_ttl() {
-        let c = HealthCache::new(CacheSwitch::Enabled, Duration::from_secs(60), Duration::from_secs(60));
+        let c = HealthCache::new(
+            CacheSwitch::Enabled,
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        );
         c.store(StatusCode::OK, HeaderMap::new(), Bytes::from_static(b"x"));
         c.set_intervals(Duration::from_secs(60), Duration::from_millis(1));
         std::thread::sleep(Duration::from_millis(10));

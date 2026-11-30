@@ -38,7 +38,12 @@ fn router_for(routes: &[&str], static_dir: Option<PathBuf>, upstream: String) ->
     router_for_model(routes, static_dir, upstream, None)
 }
 
-fn router_for_model(routes: &[&str], static_dir: Option<PathBuf>, upstream: String, model: Option<PathBuf>) -> Router {
+fn router_for_model(
+    routes: &[&str],
+    static_dir: Option<PathBuf>,
+    upstream: String,
+    model: Option<PathBuf>,
+) -> Router {
     // owns() gates every native group on a live DB handle — hand the state
     // an empty temp sqlite file (the SPA mount never touches it).
     let d = tempfile::tempdir().unwrap();
@@ -47,7 +52,10 @@ fn router_for_model(routes: &[&str], static_dir: Option<PathBuf>, upstream: Stri
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream,
         static_dir,
-        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(d.path().join("t.db")),
         sidecar_url: None,
     };
@@ -65,7 +73,11 @@ fn spa_tree() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("index.html"), "<html>spa-index</html>").unwrap();
     std::fs::create_dir_all(d.path().join("assets")).unwrap();
-    std::fs::write(d.path().join("assets").join("App.abc123.js"), "console.log(1)").unwrap();
+    std::fs::write(
+        d.path().join("assets").join("App.abc123.js"),
+        "console.log(1)",
+    )
+    .unwrap();
     std::fs::write(d.path().join("logo.svg"), "<svg/>").unwrap();
     d
 }
@@ -79,10 +91,15 @@ async fn spawn_fake_node() -> SocketAddr {
         let mut out = axum::http::HeaderMap::new();
         out.insert("x-node", "1".parse().unwrap());
         out.insert("x-node-path", parts.uri.path().parse().unwrap());
-        out.insert("cross-origin-embedder-policy", "require-corp".parse().unwrap());
+        out.insert(
+            "cross-origin-embedder-policy",
+            "require-corp".parse().unwrap(),
+        );
         (StatusCode::IM_A_TEAPOT, out, "node-body").into_response()
     });
-    let r = Router::new().route("/api/health", any(|| async { (StatusCode::OK, "{}") })).fallback(echo);
+    let r = Router::new()
+        .route("/api/health", any(|| async { (StatusCode::OK, "{}") }))
+        .fallback(echo);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
@@ -99,9 +116,14 @@ async fn text(res: axum::response::Response) -> (axum::response::Response, Strin
 }
 
 async fn get(r: Router, uri: &str) -> axum::response::Response {
-    r.oneshot(Request::get(uri).header("user-agent", "curl/8").body(Body::empty()).unwrap())
-        .await
-        .unwrap()
+    r.oneshot(
+        Request::get(uri)
+            .header("user-agent", "curl/8")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -111,7 +133,11 @@ async fn get(r: Router, uri: &str) -> axum::response::Response {
 #[tokio::test]
 async fn root_and_deep_link_serve_index_natively_with_twin_headers() {
     let d = spa_tree();
-    let r = router_for(&["static_spa"], Some(d.path().to_path_buf()), dead_upstream());
+    let r = router_for(
+        &["static_spa"],
+        Some(d.path().to_path_buf()),
+        dead_upstream(),
+    );
     let res = get(r, "/").await;
     assert_eq!(res.status(), StatusCode::OK);
     let h = &res.headers();
@@ -130,7 +156,11 @@ async fn root_and_deep_link_serve_index_natively_with_twin_headers() {
     assert!(h.contains_key("content-security-policy-report-only"));
 
     // Deep link: identical bytes + tag (the sendFile path, not a redirect).
-    let r2 = router_for(&["static_spa"], Some(d.path().to_path_buf()), dead_upstream());
+    let r2 = router_for(
+        &["static_spa"],
+        Some(d.path().to_path_buf()),
+        dead_upstream(),
+    );
     let (res2, b2) = text(get(r2, "/collection/deep/x").await).await;
     assert_eq!(res2.status(), StatusCode::OK);
     assert_eq!(b2, "<html>spa-index</html>");
@@ -140,22 +170,40 @@ async fn root_and_deep_link_serve_index_natively_with_twin_headers() {
 #[tokio::test]
 async fn static_class_cache_controls_follow_setheaders_twin() {
     let d = spa_tree();
-    let r = router_for(&["static_spa"], Some(d.path().to_path_buf()), dead_upstream());
+    let r = router_for(
+        &["static_spa"],
+        Some(d.path().to_path_buf()),
+        dead_upstream(),
+    );
     let res = get(r, "/logo.svg").await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(res.headers()[header::CACHE_CONTROL], "no-cache");
     assert_eq!(res.headers()[header::CONTENT_TYPE], "image/svg+xml");
 
-    let r2 = router_for(&["static_spa"], Some(d.path().to_path_buf()), dead_upstream());
+    let r2 = router_for(
+        &["static_spa"],
+        Some(d.path().to_path_buf()),
+        dead_upstream(),
+    );
     let res2 = get(r2, "/assets/App.abc123.js").await;
-    assert_eq!(res2.headers()[header::CACHE_CONTROL], "public, max-age=31536000, immutable");
-    assert_eq!(res2.headers()[header::CONTENT_TYPE], "application/javascript; charset=UTF-8");
+    assert_eq!(
+        res2.headers()[header::CACHE_CONTROL],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(
+        res2.headers()[header::CONTENT_TYPE],
+        "application/javascript; charset=UTF-8"
+    );
 }
 
 #[tokio::test]
 async fn directory_get_redirects_with_the_pinned_document() {
     let d = spa_tree();
-    let r = router_for(&["static_spa"], Some(d.path().to_path_buf()), dead_upstream());
+    let r = router_for(
+        &["static_spa"],
+        Some(d.path().to_path_buf()),
+        dead_upstream(),
+    );
     let (res, b) = text(get(r, "/assets").await).await;
     assert_eq!(res.status(), StatusCode::MOVED_PERMANENTLY);
     assert_eq!(res.headers()[header::LOCATION], "/assets/");
@@ -166,7 +214,11 @@ async fn directory_get_redirects_with_the_pinned_document() {
 #[tokio::test]
 async fn non_get_on_spa_land_is_finalhandler_404_natively() {
     let d = spa_tree();
-    let r = router_for(&["static_spa"], Some(d.path().to_path_buf()), dead_upstream());
+    let r = router_for(
+        &["static_spa"],
+        Some(d.path().to_path_buf()),
+        dead_upstream(),
+    );
     let res = r
         .oneshot(
             Request::post("/collection")
@@ -183,7 +235,10 @@ async fn non_get_on_spa_land_is_finalhandler_404_natively() {
     // ahead of these).
     let ks: Vec<String> = h.keys().map(|k| k.as_str().to_string()).collect();
     let i_ct = ks.iter().position(|k| k == "content-type").unwrap();
-    let i_csp = ks.iter().position(|k| k == "content-security-policy").unwrap();
+    let i_csp = ks
+        .iter()
+        .position(|k| k == "content-security-policy")
+        .unwrap();
     let i_cl = ks.iter().position(|k| k == "content-length").unwrap();
     assert!(i_csp < i_ct && i_ct < i_cl, "{ks:?}");
     let (_, b) = text(res).await;
@@ -217,7 +272,11 @@ async fn scan_assets_stays_native_when_both_groups_are_on() {
 async fn api_under_the_wildcard_proxies_and_guard_passes_node_output_through() {
     let node = spawn_fake_node().await;
     let d = spa_tree();
-    let r = router_for(&["static_spa"], Some(d.path().to_path_buf()), format!("http://{node}"));
+    let r = router_for(
+        &["static_spa"],
+        Some(d.path().to_path_buf()),
+        format!("http://{node}"),
+    );
     let (res, b) = text(get(r, "/api/no-such-ported-route").await).await;
     assert_eq!(res.status(), StatusCode::IM_A_TEAPOT);
     assert_eq!(b, "node-body");
@@ -240,7 +299,11 @@ async fn apifoo_prefix_proxies_like_nodes_startswith_gate() {
     // finalhandler. The Rust twin proxies the same prefix to Node.
     let node = spawn_fake_node().await;
     let d = spa_tree();
-    let r = router_for(&["static_spa"], Some(d.path().to_path_buf()), format!("http://{node}"));
+    let r = router_for(
+        &["static_spa"],
+        Some(d.path().to_path_buf()),
+        format!("http://{node}"),
+    );
     let res = get(r, "/apifoo").await;
     assert_eq!(res.headers()["x-node"], "1");
     assert_eq!(res.headers()["x-node-path"], "/apifoo");
@@ -252,8 +315,16 @@ async fn trio_paths_proxy_when_static_assets_group_is_off() {
     // hands off to Node (which owns those mounts).
     let node = spawn_fake_node().await;
     let d = spa_tree();
-    let r = router_for(&["static_spa"], Some(d.path().to_path_buf()), format!("http://{node}"));
-    for p in ["/scan-assets/manifest.json", "/models/cornelius.onnx", "/scryfall-portal"] {
+    let r = router_for(
+        &["static_spa"],
+        Some(d.path().to_path_buf()),
+        format!("http://{node}"),
+    );
+    for p in [
+        "/scan-assets/manifest.json",
+        "/models/cornelius.onnx",
+        "/scryfall-portal",
+    ] {
         let res = get(r.clone(), p).await;
         assert_eq!(res.headers()["x-node"], "1", "{p} must proxy");
     }

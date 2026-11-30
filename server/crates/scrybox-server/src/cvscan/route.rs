@@ -125,9 +125,18 @@ fn hydrate_candidate(
     // {...cand, name, set, number, card} — existing keys keep their position,
     // the four hydration keys append in this order.
     let mut out = cand.clone();
-    out.insert("name".into(), use_card.get("name").cloned().unwrap_or(Value::Null));
-    out.insert("set".into(), use_card.get("set_id").cloned().unwrap_or(Value::Null));
-    out.insert("number".into(), use_card.get("number").cloned().unwrap_or(Value::Null));
+    out.insert(
+        "name".into(),
+        use_card.get("name").cloned().unwrap_or(Value::Null),
+    );
+    out.insert(
+        "set".into(),
+        use_card.get("set_id").cloned().unwrap_or(Value::Null),
+    );
+    out.insert(
+        "number".into(),
+        use_card.get("number").cloned().unwrap_or(Value::Null),
+    );
     out.insert("card".into(), use_card);
     Ok(Hydrate::Done(out))
 }
@@ -168,12 +177,17 @@ fn localized_printing(
     let loc = crate::decks_reads::one_row(
         conn,
         "SELECT * FROM card_cache WHERE set_id = ?1 AND number = ?2 AND language = ?3 LIMIT 1",
-        &[SqlValue::Text(set_str.to_lowercase()), SqlValue::Text(number_str), SqlValue::Text(name)],
+        &[
+            SqlValue::Text(set_str.to_lowercase()),
+            SqlValue::Text(number_str),
+            SqlValue::Text(name),
+        ],
     )
     .map_err(|e| e.to_string())?;
     match loc {
         Some(loc_row) => Ok(LocLeg::Found(
-            crate::decks_reads::parse_card_row(&loc_row).map_err(|e| format!("parseCardRow: {e}"))?,
+            crate::decks_reads::parse_card_row(&loc_row)
+                .map_err(|e| format!("parseCardRow: {e}"))?,
         )),
         // getPrintingInLang null → `localized || card`.
         None if fetch.is_prefetched() => Ok(LocLeg::Absent),
@@ -237,12 +251,22 @@ fn with_limit_headers(mut res: Response, verdict: &Verdict) -> Response {
     h.insert("ratelimit-policy", HeaderValue::from_static("300;w=900"));
     h.insert("ratelimit-limit", HeaderValue::from_static("300"));
     // INFALLIBLE: decimal integer strings are always valid header values.
-    h.insert("ratelimit-remaining", HeaderValue::from_str(&verdict.remaining.to_string()).expect("digits are a valid header"));
+    h.insert(
+        "ratelimit-remaining",
+        HeaderValue::from_str(&verdict.remaining.to_string()).expect("digits are a valid header"),
+    );
     // INFALLIBLE: decimal integer strings are always valid header values.
-    h.insert("ratelimit-reset", HeaderValue::from_str(&verdict.reset_secs.to_string()).expect("digits are a valid header"));
+    h.insert(
+        "ratelimit-reset",
+        HeaderValue::from_str(&verdict.reset_secs.to_string()).expect("digits are a valid header"),
+    );
     if verdict.blocked {
         // INFALLIBLE: decimal integer strings are always valid header values.
-        h.insert("retry-after", HeaderValue::from_str(&verdict.reset_secs.to_string()).expect("digits are a valid header"));
+        h.insert(
+            "retry-after",
+            HeaderValue::from_str(&verdict.reset_secs.to_string())
+                .expect("digits are a valid header"),
+        );
     }
     res
 }
@@ -398,7 +422,10 @@ fn gate_scan_request(st: &AppState, body: &Value, verdict: &Verdict) -> ScanGate
     };
     // No ORT dylib configured → the pipeline cannot run here; Node (with its
     // own bundled runtime) answers the whole request.
-    if std::env::var("ORT_DYLIB_PATH").unwrap_or_default().is_empty() {
+    if std::env::var("ORT_DYLIB_PATH")
+        .unwrap_or_default()
+        .is_empty()
+    {
         // Node-zero: no runtime and nobody to forward to — the model load
         // failing inside Node's try is its catch-all 500.
         if cardscan::standalone(st) {
@@ -418,10 +445,7 @@ fn gate_scan_request(st: &AppState, body: &Value, verdict: &Verdict) -> ScanGate
 /// `match_scan` on the blocking pool (ONE hop — the ONNX sweep must never
 /// park a runtime worker). Any fault maps to Node's catch-all 500.
 #[expect(clippy::result_large_err, reason = "route-edge error type")]
-async fn run_match_scan(
-    pool: &Arc<DbPool>,
-    job: &ScanJob,
-) -> Result<Map<String, Value>, Response> {
+async fn run_match_scan(pool: &Arc<DbPool>, job: &ScanJob) -> Result<Map<String, Value>, Response> {
     let buf = job.image.clone();
     let sets = job.sets.clone();
     let lang = job.lang_name.clone();
@@ -600,13 +624,22 @@ pub(crate) async fn fetch_card_by_id(
         // M5: the cache read must not park a runtime worker on the live-cap
         // Condvar (cardscan handlers prefetch through here; cardscan_park pins).
         let conn = pool.get_async().await.ok()?;
-        if let Some(row) = crate::decks_reads::one_row(&conn, "SELECT * FROM card_cache WHERE id = ?1", &[SqlValue::Text(card_id.to_string())]).ok()? {
+        if let Some(row) = crate::decks_reads::one_row(
+            &conn,
+            "SELECT * FROM card_cache WHERE id = ?1",
+            &[SqlValue::Text(card_id.to_string())],
+        )
+        .ok()?
+        {
             return crate::decks_reads::parse_card_row(&row).ok();
         }
     }
     let raw = card_id.strip_prefix("mtg-").unwrap_or(card_id);
     let path = format!("/cards/{}", crate::sidecar::encode_uri_component(raw));
-    let v = match scry.get_opt(&path, &crate::scryfall::ScryOpts::default()).await {
+    let v = match scry
+        .get_opt(&path, &crate::scryfall::ScryOpts::default())
+        .await
+    {
         Ok(Some(v)) if v.is_object() => v,
         _ => return None,
     };
@@ -615,7 +648,8 @@ pub(crate) async fn fetch_card_by_id(
     let n2 = norm.clone();
     let wrote = tokio::task::spawn_blocking(move || -> Result<(), String> {
         let conn = pool.get().map_err(|e| e.to_string())?;
-        crate::card_cache::cache_normalized_cards(&conn, std::slice::from_ref(&n2)).map_err(|e| e.to_string())
+        crate::card_cache::cache_normalized_cards(&conn, std::slice::from_ref(&n2))
+            .map_err(|e| e.to_string())
     })
     .await;
     match wrote {
@@ -665,7 +699,11 @@ async fn prefetch_candidate(
     cand: &Value,
 ) {
     use rusqlite::types::Value as SqlValue;
-    let Some(card_id) = cand.get("cardId").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+    let Some(card_id) = cand
+        .get("cardId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
         return;
     };
     let Some(card) = fetch_card_by_id(scry, pool, card_id).await else {
@@ -692,7 +730,11 @@ async fn prefetch_candidate(
     };
     if cached(
         "SELECT * FROM card_cache WHERE set_id = ?1 AND number = ?2 AND language = ?3 LIMIT 1",
-        vec![SqlValue::Text(set.clone()), SqlValue::Text(number.clone()), SqlValue::Text(name.clone())],
+        vec![
+            SqlValue::Text(set.clone()),
+            SqlValue::Text(number.clone()),
+            SqlValue::Text(name.clone()),
+        ],
     )
     .is_some()
     {
@@ -798,7 +840,9 @@ mod tests {
     }
 
     fn serve_localized(hits: &Hits, set: &str, num: &str, lang: &str) -> Response {
-        hits.lock().unwrap().push(format!("/cards/{set}/{num}/{lang}"));
+        hits.lock()
+            .unwrap()
+            .push(format!("/cards/{set}/{num}/{lang}"));
         axum::Json(card_json(
             "aaaaaaaa-0000-0000-0000-0000000000ja",
             lang,
@@ -813,20 +857,26 @@ mod tests {
         use axum::Router;
         let hits: Hits = Arc::new(Mutex::new(Vec::<String>::new()));
         let r = Router::new()
-            .route("/cards/{id}", get({
-                let hits = Arc::clone(&hits);
-                move |Path(id): Path<String>| {
+            .route(
+                "/cards/{id}",
+                get({
                     let hits = Arc::clone(&hits);
-                    async move { serve_card(&hits, &id) }
-                }
-            }))
-            .route("/cards/{set}/{num}/{lang}", get({
-                let hits = Arc::clone(&hits);
-                move |Path((set, num, lang)): Path<(String, String, String)>| {
+                    move |Path(id): Path<String>| {
+                        let hits = Arc::clone(&hits);
+                        async move { serve_card(&hits, &id) }
+                    }
+                }),
+            )
+            .route(
+                "/cards/{set}/{num}/{lang}",
+                get({
                     let hits = Arc::clone(&hits);
-                    async move { serve_localized(&hits, &set, &num, &lang) }
-                }
-            }));
+                    move |Path((set, num, lang)): Path<(String, String, String)>| {
+                        let hits = Arc::clone(&hits);
+                        async move { serve_localized(&hits, &set, &num, &lang) }
+                    }
+                }),
+            );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
@@ -842,8 +892,10 @@ mod tests {
     fn mvp_pool() -> (tempfile::TempDir, Arc<DbPool>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.db");
-        rusqlite::Connection::open(&path).unwrap()
-            .execute_batch(include_str!("../../tests/schema_fixture.sql")).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(include_str!("../../tests/schema_fixture.sql"))
+            .unwrap();
         (dir, Arc::new(DbPool::open(path, 2).unwrap()))
     }
 
@@ -858,7 +910,14 @@ mod tests {
         prefetch_missing(&scry, &pool, &cands, "English").await;
         let conn = pool.get().unwrap();
         // Fetched + cached: hydrates fully (was Forward → standalone 502).
-        match hydrate_candidate(&conn, cands[0].as_object().unwrap(), "English", FetchLegs::Prefetched).unwrap() {
+        match hydrate_candidate(
+            &conn,
+            cands[0].as_object().unwrap(),
+            "English",
+            FetchLegs::Prefetched,
+        )
+        .unwrap()
+        {
             Hydrate::Done(m) => {
                 assert_eq!(m["name"], "Fling");
                 assert_eq!(m["set"], "eld");
@@ -867,19 +926,44 @@ mod tests {
             _ => panic!("expected Done after standalone fetch"),
         }
         // Scryfall 404: Node's `if (!card) return cand` — unchanged, never Forward.
-        match hydrate_candidate(&conn, cands[1].as_object().unwrap(), "English", FetchLegs::Prefetched).unwrap() {
+        match hydrate_candidate(
+            &conn,
+            cands[1].as_object().unwrap(),
+            "English",
+            FetchLegs::Prefetched,
+        )
+        .unwrap()
+        {
             Hydrate::Unchanged(m) => assert_eq!(&Value::Object(m), &cands[1]),
             _ => panic!("expected Unchanged for a Scryfall 404"),
         }
         // Proxy mode keeps the Forward contract.
         assert!(matches!(
-            hydrate_candidate(&conn, cands[1].as_object().unwrap(), "English", FetchLegs::ForwardOnMiss).unwrap(),
+            hydrate_candidate(
+                &conn,
+                cands[1].as_object().unwrap(),
+                "English",
+                FetchLegs::ForwardOnMiss
+            )
+            .unwrap(),
             Hydrate::Forward
         ));
         // A second prefetch is served from card_cache (no refetch of the hit).
-        let n = hits.lock().unwrap().iter().filter(|h| h.ends_with("000000000001")).count();
+        let n = hits
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|h| h.ends_with("000000000001"))
+            .count();
         prefetch_missing(&scry, &pool, &cands[..1], "English").await;
-        assert_eq!(hits.lock().unwrap().iter().filter(|h| h.ends_with("000000000001")).count(), n);
+        assert_eq!(
+            hits.lock()
+                .unwrap()
+                .iter()
+                .filter(|h| h.ends_with("000000000001"))
+                .count(),
+            n
+        );
     }
 
     #[tokio::test]
@@ -888,9 +972,23 @@ mod tests {
         let (_d, pool) = mvp_pool();
         let cands = vec![serde_json::json!({"cardId": "mtg-aaaaaaaa-0000-0000-0000-000000000001"})];
         prefetch_missing(&scry, &pool, &cands, "Japanese").await;
-        assert!(hits.lock().unwrap().iter().any(|h| h == "/cards/eld/126/ja"), "{:?}", hits.lock().unwrap());
+        assert!(
+            hits.lock()
+                .unwrap()
+                .iter()
+                .any(|h| h == "/cards/eld/126/ja"),
+            "{:?}",
+            hits.lock().unwrap()
+        );
         let conn = pool.get().unwrap();
-        match hydrate_candidate(&conn, cands[0].as_object().unwrap(), "Japanese", FetchLegs::Prefetched).unwrap() {
+        match hydrate_candidate(
+            &conn,
+            cands[0].as_object().unwrap(),
+            "Japanese",
+            FetchLegs::Prefetched,
+        )
+        .unwrap()
+        {
             Hydrate::Done(m) => assert_eq!(m["card"]["language"], "Japanese"),
             _ => panic!("expected localized Done"),
         }

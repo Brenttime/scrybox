@@ -1,15 +1,18 @@
 //! `is:` tag evaluation (calibrated against upstream lists).
 
 use super::scan;
-use crate::index::{BD_BORDERLESS, F2_ALLCT, F2_BEAR, F2_BG_ANY, F2_CBC, F2_CLASS_OUTLAW, F2_CLASS_PARTY,
-F2_COMPANION, F2_CRE_MAIN, F2_FRENCH, F2_HIDDEN, F2_HIST_WORD, F2_HYBRID, F2_LAND_MAIN,
-F2_LEGCRE_ANY, F2_LEG_MAIN, F2_MAIN_TEXT, F2_MELDTEXT, F2_NAME_SLASH, F2_PW_ANY, F2_PW_MAIN,
-F2_TOKEN, F2_VANILLA, F2_VEH_MAIN, F_ARTIFACT, F_BASIC, F_BATTLE, F_BOOSTER_FLAG,
-F_COLORLESS, F_CREATURE, F_DIGITAL, F_ENCHANTMENT, F_FULLART, FFX_LIST, F_GAMECHANGER, F_HIRES,
-FIN_ETCHED, FIN_FOIL, FIN_NONFOIL, F_INSTANT, F_LAND, F_LEGENDARY, F_MULTICOLORED, F_OVERSIZED,
-F_PERMANENT, F_PLANESWALKER, F_PREVIEW, F_PROMO, FR_1993, FR_1997, FR_2003, FR_2015, F_RESERVED,
-FR_FUTURE, F_SNOW, F_SORCERY, F_SPELL, F_SPOTLIGHT, F_TEXTLESS, G_PAPER, L_LEGAL, ST_NONE};
 use crate::index::{Card, Index};
+use crate::index::{
+    BD_BORDERLESS, F2_ALLCT, F2_BEAR, F2_BG_ANY, F2_CBC, F2_CLASS_OUTLAW, F2_CLASS_PARTY,
+    F2_COMPANION, F2_CRE_MAIN, F2_FRENCH, F2_HIDDEN, F2_HIST_WORD, F2_HYBRID, F2_LAND_MAIN,
+    F2_LEGCRE_ANY, F2_LEG_MAIN, F2_MAIN_TEXT, F2_MELDTEXT, F2_NAME_SLASH, F2_PW_ANY, F2_PW_MAIN,
+    F2_TOKEN, F2_VANILLA, F2_VEH_MAIN, FFX_LIST, FIN_ETCHED, FIN_FOIL, FIN_NONFOIL, FR_1993,
+    FR_1997, FR_2003, FR_2015, FR_FUTURE, F_ARTIFACT, F_BASIC, F_BATTLE, F_BOOSTER_FLAG,
+    F_COLORLESS, F_CREATURE, F_DIGITAL, F_ENCHANTMENT, F_FULLART, F_GAMECHANGER, F_HIRES,
+    F_INSTANT, F_LAND, F_LEGENDARY, F_MULTICOLORED, F_OVERSIZED, F_PERMANENT, F_PLANESWALKER,
+    F_PREVIEW, F_PROMO, F_RESERVED, F_SNOW, F_SORCERY, F_SPELL, F_SPOTLIGHT, F_TEXTLESS, G_PAPER,
+    L_LEGAL, ST_NONE,
+};
 use roaring::RoaringBitmap;
 
 /// Fold the upstream aliases onto their canonical `is:` tag name.
@@ -146,13 +149,11 @@ fn is_spell_permanent_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
         "default" => Some(scan(ix, |i| !ix.cards[i as usize].atypical)),
         "masterpiece" => Some(scan(ix, |i| ix.cards[i as usize].masterpiece)),
         // Universes Beyond prints (bulk promo_types carries 'universesbeyond').
-        "universesbeyond" | "universes_beyond" => {
-            Some(scan(ix, |i| {
-                ix.strings[ix.cards[i as usize].ptypes as usize]
-                    .split(',')
-                    .any(|x| x == "universesbeyond")
-            }))
-        }
+        "universesbeyond" | "universes_beyond" => Some(scan(ix, |i| {
+            ix.strings[ix.cards[i as usize].ptypes as usize]
+                .split(',')
+                .any(|x| x == "universesbeyond")
+        })),
         _ => None,
     }
 }
@@ -180,15 +181,13 @@ fn is_shape_finish_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
         // finishes (docs: "Each card is available in non-foil, in foil, or in
         // both"; is:foil is:nonfoil = prints available in both).
         "foil" => Some(finish_or_side(ix, FIN_FOIL)),
-        "nonfoil" => {
-            Some(scan(ix, |i| ix.cards[i as usize].finishes & FIN_NONFOIL != 0))
-        }
-        "vanilla" => {
-            Some(scan(ix, |i| {
-                let c = &ix.cards[i as usize];
-                c.flags2 & F2_TOKEN == 0 && c.flags2 & F2_VANILLA != 0
-            }))
-        }
+        "nonfoil" => Some(scan(ix, |i| {
+            ix.cards[i as usize].finishes & FIN_NONFOIL != 0
+        })),
+        "vanilla" => Some(scan(ix, |i| {
+            let c = &ix.cards[i as usize];
+            c.flags2 & F2_TOKEN == 0 && c.flags2 & F2_VANILLA != 0
+        })),
         "dfc" => {
             // transform + modal_dfc + double-sided tokens + double-sided art
             // series (names carry "//") + battles (double-faced: creature
@@ -463,26 +462,19 @@ fn is_group_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
                     && (c.flags2 & (F2_CLASS_PARTY | F2_ALLCT) != 0)
             }))
         }
-        "outlaw" => {
-            Some(scan(ix, |i| {
-                let c = &ix.cards[i as usize];
-                c.flags2 & F2_TOKEN == 0
-                    && c.flags2 & F2_CRE_MAIN != 0
-                    && (c.flags2 & (F2_CLASS_OUTLAW | F2_ALLCT) != 0)
-            }))
-        }
+        "outlaw" => Some(scan(ix, |i| {
+            let c = &ix.cards[i as usize];
+            c.flags2 & F2_TOKEN == 0
+                && c.flags2 & F2_CRE_MAIN != 0
+                && (c.flags2 & (F2_CLASS_OUTLAW | F2_ALLCT) != 0)
+        })),
         _ => None,
     }
 }
 
 /// The bulk `promo_types` tags (`in:set`, `promopack`, ...), matched on
 /// the visible pool like upstream.
-fn is_promo_type_tag(
-    t: &str,
-    tag: &str,
-    ix: &Index,
-    w: &mut Vec<String>,
-) -> Option<RoaringBitmap> {
+fn is_promo_type_tag(t: &str, tag: &str, ix: &Index, w: &mut Vec<String>) -> Option<RoaringBitmap> {
     match t {
         "datestamped" | "buyabox" | "boosterfun" | "fnm" | "judgegift" | "judge_gift"
         | "prerelease" | "inset" | "promopack" | "league" | "boxtopper" | "openrunner"
@@ -518,7 +510,11 @@ fn is_promo_type_tag(
 fn is_pool_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
     match t {
         "planechase" => {
-            let mut bm = ix.settype_idx.get("planechase").cloned().unwrap_or_default();
+            let mut bm = ix
+                .settype_idx
+                .get("planechase")
+                .cloned()
+                .unwrap_or_default();
             if let Some(l) = ix.layout_idx.get("planar") {
                 bm |= l;
             }
@@ -537,10 +533,30 @@ fn is_pool_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
                 &ix.strings[c.set_type as usize] == "alchemy"
             }))
         }
-        "funny" => Some(ix.settype_idx.get("funny").cloned().unwrap_or_else(RoaringBitmap::new)),
-        "arena" => Some(ix.games_idx.get("arena").cloned().unwrap_or_else(RoaringBitmap::new)),
-        "mtgo" => Some(ix.games_idx.get("mtgo").cloned().unwrap_or_else(RoaringBitmap::new)),
-        "paper" => Some(ix.games_idx.get("paper").cloned().unwrap_or_else(RoaringBitmap::new)),
+        "funny" => Some(
+            ix.settype_idx
+                .get("funny")
+                .cloned()
+                .unwrap_or_else(RoaringBitmap::new),
+        ),
+        "arena" => Some(
+            ix.games_idx
+                .get("arena")
+                .cloned()
+                .unwrap_or_else(RoaringBitmap::new),
+        ),
+        "mtgo" => Some(
+            ix.games_idx
+                .get("mtgo")
+                .cloned()
+                .unwrap_or_else(RoaringBitmap::new),
+        ),
+        "paper" => Some(
+            ix.games_idx
+                .get("paper")
+                .cloned()
+                .unwrap_or_else(RoaringBitmap::new),
+        ),
         _ => None,
     }
 }
@@ -548,14 +564,19 @@ fn is_pool_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
 /// Frame/reprint/collector special tags: old/new/borderless/... .
 fn is_frame_collect_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
     match t {
-        "old" => Some(scan(ix, |i| matches!(ix.cards[i as usize].frame, FR_1993 | FR_1997))),
+        "old" => Some(scan(ix, |i| {
+            matches!(ix.cards[i as usize].frame, FR_1993 | FR_1997)
+        })),
         "new" => Some(scan(ix, |i| {
             matches!(ix.cards[i as usize].frame, FR_2003 | FR_2015 | FR_FUTURE)
         })),
         "borderless" => Some(scan(ix, |i| ix.cards[i as usize].border == BD_BORDERLESS)),
         "colorshifted" => Some(scan(ix, |i| {
             ix.cards[i as usize].ffx
-                & (1 << FFX_LIST.iter().position(|e| *e == "colorshifted").unwrap_or(13))
+                & (1 << FFX_LIST
+                    .iter()
+                    .position(|e| *e == "colorshifted")
+                    .unwrap_or(13))
                 != 0
         })),
         "unique" => {
@@ -586,12 +607,7 @@ fn is_frame_collect_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
 }
 
 /// Land-cycle tags: exact name sets loaded from `data/land_cycles.json`.
-fn is_land_cycle_tag(
-    t: &str,
-    tag: &str,
-    ix: &Index,
-    w: &mut Vec<String>,
-) -> Option<RoaringBitmap> {
+fn is_land_cycle_tag(t: &str, tag: &str, ix: &Index, w: &mut Vec<String>) -> Option<RoaringBitmap> {
     match t {
         "dual" | "fetchland" | "shockland" | "pathway" | "painland" | "bounceland" | "karoo"
         | "triland" | "bikeland" | "checkland" | "fastland" | "scryland" | "surveilland"
@@ -633,7 +649,9 @@ fn is_layout_subdiv_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
         "leveler" => Some(scan(ix, |i| {
             layis(i, "leveler") && c0(i).flags2 & (F2_TOKEN | F2_HIDDEN) == 0
         })),
-        "meld" => Some(scan(ix, |i| layis(i, "meld") && c0(i).flags2 & F2_HIDDEN == 0)),
+        "meld" => Some(scan(ix, |i| {
+            layis(i, "meld") && c0(i).flags2 & F2_HIDDEN == 0
+        })),
         "meldpart" => Some(scan(ix, |i| {
             layis(i, "meld") && c0(i).flags2 & F2_MELDTEXT != 0 && c0(i).flags2 & F2_HIDDEN == 0
         })),
@@ -701,7 +719,11 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
     stage!(is_land_cycle_tag(t, tag, ix, w));
     stage!(is_layout_subdiv_tag(t, ix));
     if let Some(layout) = is_layout_name(t) {
-        return ix.layout_idx.get(layout).cloned().unwrap_or_else(RoaringBitmap::new);
+        return ix
+            .layout_idx
+            .get(layout)
+            .cloned()
+            .unwrap_or_else(RoaringBitmap::new);
     }
     w.push(format!("unknown is:{t} (ignored)"));
     RoaringBitmap::new()

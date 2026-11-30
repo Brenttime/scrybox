@@ -171,7 +171,13 @@ fn evaluate_frame(
     for (card_idx, crop) in crops.iter().enumerate() {
         let strip = scan_ocr::title_strip_in(
             crop,
-            &scan_ocr::TitleStrip { x0: 0.030, x1: 0.82, y0: 0.025, y1: 0.100, target_h: 96 },
+            &scan_ocr::TitleStrip {
+                x0: 0.030,
+                x1: 0.82,
+                y0: 0.025,
+                y1: 0.100,
+                target_h: 96,
+            },
         )
         .ok_or_else(|| format!("title_strip failed for frame {frame_idx} card {card_idx}"))?;
         strips_parity.observe(harness.refdir, frame_idx, card_idx, &strip);

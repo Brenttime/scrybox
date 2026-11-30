@@ -18,7 +18,7 @@ use crate::AppState;
 
 use super::client::{
     body_keys, js_num_json, number_or_zero, order_array, order_lines, order_number_matches, pick,
-    to_str_or_empty, IncludeExtras, LINE_KEYS, MpError, OrderLine, OrderLines,
+    to_str_or_empty, IncludeExtras, MpError, OrderLine, OrderLines, LINE_KEYS,
 };
 
 // ---------------------------------------------------------------------------
@@ -50,8 +50,7 @@ const MP_VALID_CONDITIONS: [&str; 5] = [
     "Heavily Played",
     "Damaged",
 ];
-const MP_NO_USABLE_LINES_MSG: &str =
-    "The order response did not include any usable line items.";
+const MP_NO_USABLE_LINES_MSG: &str = "The order response did not include any usable line items.";
 pub(super) const MP_NOT_CONNECTED_MSG: &str = "ManaPool is not configured or is turned off";
 
 /// parseOrderPayload output (key order = the Node object literal).
@@ -106,27 +105,49 @@ pub fn parse_order_payload(
     let lines = order_lines(&order, include_extras);
     // number: String(pick(order, [...]) ?? wantNumber ?? '').trim() || null
     let number_s = js_trim(
-        &pick(Some(&order), &["number", "orderNumber", "order_number", "id", "orderId"])
-            .map_or_else(|| want_number.to_string(), |v| js_to_string(Some(&v))),
+        &pick(
+            Some(&order),
+            &["number", "orderNumber", "order_number", "id", "orderId"],
+        )
+        .map_or_else(|| want_number.to_string(), |v| js_to_string(Some(&v))),
     )
     .to_string();
     let falsy_pick = |names: &[&str]| -> Value {
-        pick(Some(&order), names).filter(|v| !js_falsy(Some(v))).unwrap_or(Value::Null)
+        pick(Some(&order), names)
+            .filter(|v| !js_falsy(Some(v)))
+            .unwrap_or(Value::Null)
     };
-    let placed_at =
-        falsy_pick(&["created", "createdAt", "created_at", "date", "placedAt", "orderDate"]);
-    let status =
-        falsy_pick(&["status", "orderStatus", "fulfillmentStatus", "fulfillment_status"]);
+    let placed_at = falsy_pick(&[
+        "created",
+        "createdAt",
+        "created_at",
+        "date",
+        "placedAt",
+        "orderDate",
+    ]);
+    let status = falsy_pick(&[
+        "status",
+        "orderStatus",
+        "fulfillmentStatus",
+        "fulfillment_status",
+    ]);
     let currency = falsy_pick(&["currency", "currencySymbol"]);
-    let total_cents = pick(Some(&order), &["total_cents", "totalCents", "total", "orderTotal"])
-        .or_else(|| {
-            order
-                .get("payment")
-                .and_then(|p| pick(Some(p), &["total_cents", "subtotal_cents"]))
-        })
-        .unwrap_or(Value::Null);
+    let total_cents = pick(
+        Some(&order),
+        &["total_cents", "totalCents", "total", "orderTotal"],
+    )
+    .or_else(|| {
+        order
+            .get("payment")
+            .and_then(|p| pick(Some(p), &["total_cents", "subtotal_cents"]))
+    })
+    .unwrap_or(Value::Null);
     Ok(ParsedOrder {
-        number: if number_s.is_empty() { Value::Null } else { Value::String(number_s) },
+        number: if number_s.is_empty() {
+            Value::Null
+        } else {
+            Value::String(number_s)
+        },
         placed_at,
         status,
         currency,
@@ -143,7 +164,9 @@ fn payload_order(body: &Value, want_number: &str) -> Option<Value> {
     // direct: a plain object carrying a NON-EMPTY line array under any
     // LINE_KEYS name (no every-object gate here — orderLines applies that).
     let direct = body.is_object()
-        && LINE_KEYS.iter().any(|k| matches!(body.get(k), Some(Value::Array(a)) if !a.is_empty()));
+        && LINE_KEYS
+            .iter()
+            .any(|k| matches!(body.get(k), Some(Value::Array(a)) if !a.is_empty()));
     if direct {
         return Some(body.clone());
     }
@@ -162,7 +185,13 @@ fn payload_order(body: &Value, want_number: &str) -> Option<Value> {
     list.iter()
         .find(|o| order_number_matches(o, num))
         .cloned()
-        .or_else(|| if num.is_empty() { list.first().cloned() } else { None })
+        .or_else(|| {
+            if num.is_empty() {
+                list.first().cloned()
+            } else {
+                None
+            }
+        })
 }
 
 /// Which `buildUniq` caller's `cardKey` shape is in force: the add path's key
@@ -304,7 +333,13 @@ pub(super) async fn preview_fold(
         preview_cache_bulk(&conn, &bulk)?;
         let mut resolved = preview_resolve_pairs(&bulk, &uniq);
         preview_attach_owned(&conn, user_id, &mut resolved)?;
-        Ok(preview_summary(&resolved, &bulk, &uniq, &lines, include_extras))
+        Ok(preview_summary(
+            &resolved,
+            &bulk,
+            &uniq,
+            &lines,
+            include_extras,
+        ))
     });
     hop.await.map_err(|e| {
         tracing::error!(error = %e, "marketplace preview: blocking hop panicked");
@@ -328,12 +363,18 @@ fn preview_empty_body() -> Map<String, Value> {
 async fn fetch_preview_bulk(st: &AppState, uniq: &[OrderLine]) -> Result<BulkOut, String> {
     let rows = bulk_rows(uniq);
     if rows.is_empty() {
-        return Ok(BulkOut { cards: Vec::new(), pairs: Vec::new(), not_found: 0 });
+        return Ok(BulkOut {
+            cards: Vec::new(),
+            pairs: Vec::new(),
+            not_found: 0,
+        });
     }
     match bulk_fetch_by_identifier(st, &rows).await {
         Ok(b) => Ok(b),
         Err(e) => {
-            tracing::warn!("marketplace preview: scryfall bulk fetch failed ({e}); forwarding to Node");
+            tracing::warn!(
+                "marketplace preview: scryfall bulk fetch failed ({e}); forwarding to Node"
+            );
             Err(e)
         }
     }
@@ -344,8 +385,11 @@ fn preview_cache_bulk(conn: &Connection, bulk: &BulkOut) -> Result<(), String> {
     if bulk.cards.is_empty() {
         return Ok(());
     }
-    let fresh: Vec<Map<String, Value>> =
-        bulk.cards.iter().filter_map(|c| c.as_object().cloned()).collect();
+    let fresh: Vec<Map<String, Value>> = bulk
+        .cards
+        .iter()
+        .filter_map(|c| c.as_object().cloned())
+        .collect();
     if let Err(e) = cache_normalized_cards(conn, &fresh) {
         tracing::error!("marketplace preview: cacheCards failed: {e}; forwarding to Node");
         return Err(e.to_string());
@@ -399,7 +443,10 @@ fn preview_row(
     );
     r.insert(
         "image_url".into(),
-        card.get("image_url").filter(|v| !js_falsy(Some(v))).cloned().unwrap_or(Value::Null),
+        card.get("image_url")
+            .filter(|v| !js_falsy(Some(v)))
+            .cloned()
+            .unwrap_or(Value::Null),
     );
     r.insert(
         "set_code".into(),
@@ -427,7 +474,11 @@ fn preview_row(
     );
     r.insert(
         "price_cents".into(),
-        if line.price_cents.is_null() { Value::Null } else { line.price_cents.clone() },
+        if line.price_cents.is_null() {
+            Value::Null
+        } else {
+            line.price_cents.clone()
+        },
     );
     r.insert("matched".into(), json!(true));
     r
@@ -463,7 +514,9 @@ fn preview_attach_owned(
     let owned_rows = match rows_map(conn, &sql, &params) {
         Ok(rows) => rows,
         Err(e) => {
-            tracing::error!("marketplace preview: owned-count query failed: {e}; forwarding to Node");
+            tracing::error!(
+                "marketplace preview: owned-count query failed: {e}; forwarding to Node"
+            );
             return Err(e.to_string());
         }
     };
@@ -478,7 +531,10 @@ fn preview_attach_owned(
     }
     for r in resolved.iter_mut() {
         let key = js_to_string(r.get("card_id")).to_lowercase();
-        let o = owned.iter().find(|(k, _)| *k == key).map_or(0.0, |(_, v)| *v);
+        let o = owned
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(0.0, |(_, v)| *v);
         r.insert("owned".into(), js_num_json(o));
     }
     Ok(())
@@ -495,14 +551,22 @@ fn preview_summary(
     let extras_held = lines.extras as f64;
     let resolved_count = resolved.len();
     let total_copies: f64 = uniq.iter().fold(0.0, |n, l| {
-        n + (if js_falsy(Some(&Value::from(l.quantity))) { 1.0 } else { l.quantity })
+        n + (if js_falsy(Some(&Value::from(l.quantity))) {
+            1.0
+        } else {
+            l.quantity
+        })
     });
     let cents: f64 = lines.lines.iter().fold(0.0, |n, l| {
         if l.price_cents.is_null() {
             n
         } else {
             n + js_number(Some(&l.price_cents))
-                * (if js_falsy(Some(&Value::from(l.quantity))) { 1.0 } else { l.quantity })
+                * (if js_falsy(Some(&Value::from(l.quantity))) {
+                    1.0
+                } else {
+                    l.quantity
+                })
         }
     });
     let mut m = Map::new();
@@ -510,7 +574,10 @@ fn preview_summary(
         "cards".into(),
         Value::Array(resolved.iter().cloned().map(Value::Object).collect()),
     );
-    m.insert("totalListed".into(), js_num_json(uniq.len() as f64 + extras_held));
+    m.insert(
+        "totalListed".into(),
+        js_num_json(uniq.len() as f64 + extras_held),
+    );
     m.insert("totalCopies".into(), js_num_json(total_copies));
     m.insert("resolvedCount".into(), json!(resolved_count as i64));
     m.insert("unresolved".into(), json!(bulk.not_found));
@@ -519,7 +586,11 @@ fn preview_summary(
     m.insert("extrasIncluded".into(), json!(include_extras.on()));
     m.insert(
         "price_cents".into(),
-        if cents == 0.0 || cents.is_nan() { Value::Null } else { js_num_json(cents) },
+        if cents == 0.0 || cents.is_nan() {
+            Value::Null
+        } else {
+            js_num_json(cents)
+        },
     );
     m
 }
@@ -649,11 +720,17 @@ impl AddTally {
     /// cannot collide is faithful and the map-miss || 1 arm covers it.
     fn add_copies(&mut self, pp: &AddPlan) {
         let key = match pp {
-            AddPlan::Ready { card_id: SqlValue::Text(s), .. } => s.clone(),
+            AddPlan::Ready {
+                card_id: SqlValue::Text(s),
+                ..
+            } => s.clone(),
             _ => "\u{0}non-string-card-id".to_string(),
         };
-        self.added +=
-            self.qty_by_id.iter().find(|(k, _)| *k == key).map_or(1.0, |(_, v)| *v);
+        self.added += self
+            .qty_by_id
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or(1.0, |(_, v)| *v);
     }
 
     fn fail(&mut self, index: usize, p: &AddPlanEntry, error: String) {
@@ -699,10 +776,12 @@ pub(super) async fn add_fold(
     if input.node_free {
         resolved = node_free_prepass(st, &input).await?;
     }
-    let inner = spawn_add_hop(input, AddPass::Write, resolved).await.map_err(|e| {
-        tracing::error!(error = %e, "marketplace add: blocking hop panicked");
-        AddErr::Replay(Some("Could not add the order lines".into()))
-    })?;
+    let inner = spawn_add_hop(input, AddPass::Write, resolved)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "marketplace add: blocking hop panicked");
+            AddErr::Replay(Some("Could not add the order lines".into()))
+        })?;
     inner?.ok_or_else(|| AddErr::Replay(Some("Could not add the order lines".into())))
 }
 
@@ -716,15 +795,27 @@ fn add_order_opts(body: &Map<String, Value>) -> AddOpts {
     let copies_raw = js_number(body.get("copies"));
     // Number(copies) || 1 — NaN/0 fall to 1, Infinity stays Infinity and
     // clamps to 500 through Math.min (is_finite would wrongly clamp it to 1).
-    let copies_base = if copies_raw.is_nan() || copies_raw == 0.0 { 1.0 } else { copies_raw };
+    let copies_base = if copies_raw.is_nan() || copies_raw == 0.0 {
+        1.0
+    } else {
+        copies_raw
+    };
     let mult = copies_base.clamp(1.0, 500.0);
     let printing_mode = match body.get("printing_mode") {
         Some(Value::String(s)) if s == "foil" => "foil",
         Some(Value::String(s)) if s == "nonfoil" => "nonfoil",
         _ => "auto",
     };
-    let language = body.get("language").cloned().unwrap_or_else(|| json!("English"));
-    AddOpts { cond, mult, printing_mode, language }
+    let language = body
+        .get("language")
+        .cloned()
+        .unwrap_or_else(|| json!("English"));
+    AddOpts {
+        cond,
+        mult,
+        printing_mode,
+        language,
+    }
 }
 
 struct AddOpts {
@@ -746,12 +837,18 @@ async fn build_add_input(
     let uniq = build_uniq(lines, UniqPath::Add).map_err(AddErr::Boom)?;
     let rows = bulk_rows(&uniq);
     let bulk = if rows.is_empty() {
-        BulkOut { cards: Vec::new(), pairs: Vec::new(), not_found: 0 }
+        BulkOut {
+            cards: Vec::new(),
+            pairs: Vec::new(),
+            not_found: 0,
+        }
     } else {
         match bulk_fetch_by_identifier(st, &rows).await {
             Ok(b) => b,
             Err(e) => {
-                tracing::warn!("marketplace add: scryfall bulk fetch failed ({e}); forwarding to Node");
+                tracing::warn!(
+                    "marketplace add: scryfall bulk fetch failed ({e}); forwarding to Node"
+                );
                 return Err(AddErr::Replay(Some(e)));
             }
         }
@@ -780,7 +877,10 @@ fn spawn_add_hop(
     resolved: Vec<(usize, ResolvedAdd)>,
 ) -> JoinHandle<Result<Option<AddResult>, AddErr>> {
     tokio::task::spawn_blocking(move || {
-        let mut hydration = Hydration { resolved, pending: Vec::new() };
+        let mut hydration = Hydration {
+            resolved,
+            pending: Vec::new(),
+        };
         add_hop(&input, pass, &mut hydration)
     })
 }
@@ -801,7 +901,10 @@ fn add_hop(
         }
     };
     cache_bulk_cards_for_add(&conn, &input.bulk)?;
-    let mode = AddMode { node_free: input.node_free, pass };
+    let mode = AddMode {
+        node_free: input.node_free,
+        pass,
+    };
     let plan = build_add_plan(input);
     // qtyById: Map keyed by card_id, quantity || 1 — `added` counts COPIES.
     let qty_by_id: Vec<(String, f64)> = plan
@@ -809,18 +912,32 @@ fn add_hop(
         .map(|p| {
             (
                 js_to_string(Some(&p.card_id)),
-                if js_falsy(Some(&Value::from(p.quantity))) { 1.0 } else { p.quantity },
+                if js_falsy(Some(&Value::from(p.quantity))) {
+                    1.0
+                } else {
+                    p.quantity
+                },
             )
         })
         .collect();
-    let hop = Hop { conn: &conn, user_id: input.user_id };
+    let hop = Hop {
+        conn: &conn,
+        user_id: input.user_id,
+    };
     // Two bulkAddToCollection calls, Normal group first, index restarting per
     // call — exactly the Secret Lair two-pass shape (all reads before any
     // write so a mid-add Forward can replay clean).
-    let mut tally = AddTally { qty_by_id, added: 0.0, failed: Vec::new() };
+    let mut tally = AddTally {
+        qty_by_id,
+        added: 0.0,
+        failed: Vec::new(),
+    };
     for group in ["Normal", "Holofoil"] {
-        let members: Vec<(usize, &AddPlanEntry)> =
-            plan.iter().enumerate().filter(|(_, p)| p.printing == group).collect();
+        let members: Vec<(usize, &AddPlanEntry)> = plan
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.printing == group)
+            .collect();
         if members.is_empty() {
             continue;
         }
@@ -856,8 +973,11 @@ fn cache_bulk_cards_for_add(conn: &Connection, bulk: &BulkOut) -> Result<(), Add
     if bulk.cards.is_empty() {
         return Ok(());
     }
-    let fresh: Vec<Map<String, Value>> =
-        bulk.cards.iter().filter_map(|c| c.as_object().cloned()).collect();
+    let fresh: Vec<Map<String, Value>> = bulk
+        .cards
+        .iter()
+        .filter_map(|c| c.as_object().cloned())
+        .collect();
     if let Err(e) = cache_normalized_cards(conn, &fresh) {
         tracing::error!("marketplace add: cacheCards failed: {e}; forwarding to Node");
         return Err(AddErr::Replay(Some(e.to_string())));
@@ -888,7 +1008,11 @@ fn build_add_plan(input: &AddFoldInput) -> Vec<AddPlanEntry> {
 /// One plan row: the copies multiplier (floored qty × copies, min 1), the
 /// printing mode, the `purchase_price` conversion and the grade fallback.
 fn plan_entry(input: &AddFoldInput, idv: Option<&Value>, line: &OrderLine) -> AddPlanEntry {
-    let base = if js_falsy(Some(&Value::from(line.quantity))) { 1.0 } else { line.quantity };
+    let base = if js_falsy(Some(&Value::from(line.quantity))) {
+        1.0
+    } else {
+        line.quantity
+    };
     let quantity = (base * input.mult).round().max(1.0);
     let printing = match input.printing_mode {
         "foil" => "Holofoil",
@@ -899,15 +1023,16 @@ fn plan_entry(input: &AddFoldInput, idv: Option<&Value>, line: &OrderLine) -> Ad
     let purchase_price = if line.price_cents.is_null() {
         None
     } else {
-        Some(js_tofixed2_number(js_number(Some(&line.price_cents)) / 100.0))
+        Some(js_tofixed2_number(
+            js_number(Some(&line.price_cents)) / 100.0,
+        ))
     };
-    let condition = if !line.condition.is_empty()
-        && MP_VALID_CONDITIONS.contains(&line.condition.as_str())
-    {
-        line.condition.clone()
-    } else {
-        input.cond.clone()
-    };
+    let condition =
+        if !line.condition.is_empty() && MP_VALID_CONDITIONS.contains(&line.condition.as_str()) {
+            line.condition.clone()
+        } else {
+            input.cond.clone()
+        };
     AddPlanEntry {
         card_id: idv.cloned().unwrap_or(Value::Null),
         quantity,
@@ -1032,13 +1157,7 @@ fn hydration_planned(
 
 /// Write one planned card: execute or fold the failure, exactly the Node
 /// bulkAdd per-card arms.
-fn write_planned(
-    hop: &Hop<'_>,
-    index: usize,
-    p: &AddPlanEntry,
-    pl: Planned,
-    tally: &mut AddTally,
-) {
+fn write_planned(hop: &Hop<'_>, index: usize, p: &AddPlanEntry, pl: Planned, tally: &mut AddTally) {
     match pl {
         Planned::Ready(pp) => match execute_add(hop.conn, hop.user_id, &pp) {
             Ok(_) => tally.add_copies(&pp),
@@ -1089,7 +1208,10 @@ async fn resolve_hydration_payloads(
                 resolved.push((*index, ResolvedAdd::Reject(msg)));
             }
             Ok(StandalonePlan::NotFound(cid)) => {
-                resolved.push((*index, ResolvedAdd::Reject(format!("Card ID {cid} not found."))));
+                resolved.push((
+                    *index,
+                    ResolvedAdd::Reject(format!("Card ID {cid} not found.")),
+                ));
             }
             // Forward again after the hydration leg (fetch
             // failed): Node's generic per-card failure message.

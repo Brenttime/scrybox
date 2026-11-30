@@ -12,7 +12,7 @@ use crate::collection_writes::node_exact;
 use crate::mfx_payload::js_to_string;
 use crate::AppState;
 
-use super::{Access, authed, forward_or_500, owns, replay};
+use super::{authed, forward_or_500, owns, replay, Access};
 use crate::cardscan::body::{content_type, parse_telemetry_body};
 use crate::cardscan::js::truthy;
 use crate::cardscan::respond::{chrono_day, chrono_iso, js_stringify, res_json};
@@ -32,7 +32,8 @@ pub async fn handle_telemetry(State(st): State<AppState>, req: Request) -> Respo
         Err(res) => return node_exact(res).await,
     };
     // REVIEW-auth H1: capped stream read at the route's Node parser ceiling.
-    let (parts, bytes, oversize) = crate::cards_tags::read_body(req, crate::collection_writes::BODY_TELEMETRY).await;
+    let (parts, bytes, oversize) =
+        crate::cards_tags::read_body(req, crate::collection_writes::BODY_TELEMETRY).await;
     if oversize && telemetry_ct_is_parsed(&parts.headers) {
         return crate::collection_writes::too_large();
     }
@@ -45,7 +46,10 @@ pub async fn handle_telemetry(State(st): State<AppState>, req: Request) -> Respo
     }
     let records = telemetry_records(&body);
     if records.is_empty() {
-        return res_json(StatusCode::BAD_REQUEST, &serde_json::json!({"ok":false,"error":"No records"}));
+        return res_json(
+            StatusCode::BAD_REQUEST,
+            &serde_json::json!({"ok":false,"error":"No records"}),
+        );
     }
     let lines = telemetry_lines(&body, &records, uid, &parts.headers);
     // Node's promise chain: mkdir → stat(size) → append (skipped over cap)
@@ -53,7 +57,10 @@ pub async fn handle_telemetry(State(st): State<AppState>, req: Request) -> Respo
     if append_telemetry(&telemetry_dir(&st), &lines).await {
         StatusCode::NO_CONTENT.into_response()
     } else {
-        res_json(StatusCode::INTERNAL_SERVER_ERROR, &serde_json::json!({"ok":false}))
+        res_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &serde_json::json!({"ok":false}),
+        )
     }
 }
 
@@ -75,7 +82,12 @@ fn telemetry_records(body: &Value) -> Vec<Value> {
 /// Content types telemetry's own `express.json` arm would have parsed; an
 /// oversize body of either type is Node's 413.
 fn telemetry_ct_is_parsed(headers: &HeaderMap) -> bool {
-    let first = content_type(headers).split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let first = content_type(headers)
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     matches!(first.as_str(), "application/json" | "text/plain")
 }
 
@@ -113,8 +125,8 @@ fn telemetry_lines(body: &Value, records: &[Value], uid: i64, headers: &HeaderMa
             }
         }
         m.insert("recv".into(), Value::String(chrono_iso())); // fresh Date per record
-        // `JSON.stringify`({...meta, ...r, recv}) — canonical numbers, and
-        // undefined slots (absent keys) never enter the object.
+                                                              // `JSON.stringify`({...meta, ...r, recv}) — canonical numbers, and
+                                                              // undefined slots (absent keys) never enter the object.
         lines.push_str(&js_stringify(&Value::Object(m)));
         lines.push('\n');
     }
@@ -138,7 +150,11 @@ async fn append_telemetry(dir: &std::path::Path, lines: &str) -> bool {
         if size + lines_c.len() > TELEMETRY_FILE_CAP {
             return true;
         }
-        match std::fs::OpenOptions::new().create(true).append(true).open(&file_c) {
+        match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file_c)
+        {
             Ok(mut f) => f.write_all(lines_c.as_bytes()).is_ok(),
             Err(_) => false,
         }
@@ -152,7 +168,15 @@ fn telemetry_dir(st: &AppState) -> std::path::PathBuf {
     // snapshot like Node's top-level const; for the container that is the
     // DB dir, so mirror the rules-cache convention (dirname(DB)).
     static DIR: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
-    if let Some(d) = DIR.get_or_init(|| std::env::var("SCAN_TELEMETRY_DIR").ok().filter(|d| !d.is_empty()).map(std::path::PathBuf::from)).as_ref() {
+    if let Some(d) = DIR
+        .get_or_init(|| {
+            std::env::var("SCAN_TELEMETRY_DIR")
+                .ok()
+                .filter(|d| !d.is_empty())
+                .map(std::path::PathBuf::from)
+        })
+        .as_ref()
+    {
         return d.clone();
     }
     st.cfg

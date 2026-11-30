@@ -52,8 +52,8 @@ pub(crate) use upstream::compress;
 
 // Internal twins kept reachable for cvscan / model_assets / catalog_build.
 pub(crate) use body::parse_outer_json;
-pub(crate) use respond::res_json;
 pub use respond::cardscan_day;
+pub(crate) use respond::res_json;
 
 /// Standalone (no Node upstream) twin of `hydrate()`'s fetch lane: run
 /// `getCardById`'s `scryGet` + `cacheCards` for every id `hydrate()` would read, so

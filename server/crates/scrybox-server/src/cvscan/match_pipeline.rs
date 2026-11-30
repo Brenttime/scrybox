@@ -10,7 +10,7 @@ use super::engine::{
     detect_and_dewarp, run_session, search_top_k, to_tensor, use_client_crop, CatRows, Det,
 };
 use super::image_twin::{decode_rgb, encode_jpeg, resize_width_allow_up, RawRgb};
-use super::{CROP_SIDE, EMBED_SIZE, GAP_K, gap_floor};
+use super::{gap_floor, CROP_SIDE, EMBED_SIZE, GAP_K};
 
 // ---------------------------------------------------------------------------
 // match() — cvScan.js:355
@@ -61,7 +61,11 @@ pub(super) fn parse_set_list(set: Option<&Value>) -> Result<Vec<String>, ()> {
         // Numbers/objects/arrays: (x || '') keeps the value, .split throws.
         _ => return Err(()),
     };
-    Ok(s.split(',').map(str::trim).filter(|t| !t.is_empty()).map(String::from).collect())
+    Ok(s.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(String::from)
+        .collect())
 }
 
 /// JS `String(x)` for card id fields (only used on truthy values, which the
@@ -152,8 +156,12 @@ fn embed_card_frame(
         CropMode::ClientCrop => use_client_crop(&decoded),
         CropMode::Detect => detect_and_dewarp(&models.corn, &decoded)?,
     };
-    let mut outs =
-        run_session(&models.milo, to_tensor(&det.rgb, EMBED_SIZE), EMBED_SIZE, &["embedding"])?;
+    let mut outs = run_session(
+        &models.milo,
+        to_tensor(&det.rgb, EMBED_SIZE),
+        EMBED_SIZE,
+        &["embedding"],
+    )?;
     if outs.is_empty() {
         return Err("no embedding".into());
     }
@@ -264,7 +272,10 @@ fn with_score(card: Value, max: Option<f64>) -> Value {
 
 /// Stable sort by score desc (unscored = -Infinity), ties by `image_url`
 /// truthiness — JS Array#sort semantics.
-#[expect(clippy::float_cmp, reason = "exact score equality is the JS comparator's tie test: equal scores must fall through to the image_url tiebreak")]
+#[expect(
+    clippy::float_cmp,
+    reason = "exact score equality is the JS comparator's tie test: equal scores must fall through to the image_url tiebreak"
+)]
 fn sort_scored(mut scored: Vec<(Option<f64>, Value)>) -> Vec<Value> {
     scored.sort_by(|(a, ca), (b, cb)| {
         let a = a.unwrap_or(f64::NEG_INFINITY);
@@ -363,23 +374,34 @@ pub(super) fn run_scan_job(job: &ScanJob<'_>) -> Result<Value, MatchError> {
         CropMode::Detect => detect_and_dewarp(&models.corn, &decoded).map_err(MatchError)?,
     };
 
-    let emb = run_session(&models.milo, to_tensor(&det.rgb, EMBED_SIZE), EMBED_SIZE, &["embedding"])
-        .map_err(MatchError)?
-        // run_session yields one tensor per requested name; pop() keeps a
-        // broken model contract an error instead of a panic.
-        .pop()
-        .ok_or_else(|| MatchError("milo: no embedding output".into()))?;
+    let emb = run_session(
+        &models.milo,
+        to_tensor(&det.rgb, EMBED_SIZE),
+        EMBED_SIZE,
+        &["embedding"],
+    )
+    .map_err(MatchError)?
+    // run_session yields one tensor per requested name; pop() keeps a
+    // broken model contract an error instead of a panic.
+    .pop()
+    .ok_or_else(|| MatchError("milo: no embedding output".into()))?;
     check_embedding_dims(&emb, scope.search.iter().map(|s| s.catalog.as_ref()))?;
 
     let want: HashSet<&str> = scope.wanted.iter().map(String::as_str).collect();
     let (mut hits, winner) = sweep_catalogs(&scope.search, &emb, job.top_k, &want);
     // Stable sort, descending (JS Array#sort is stable).
-    hits.sort_by(|a, b| b.sim.partial_cmp(&a.sim).unwrap_or(std::cmp::Ordering::Equal));
+    hits.sort_by(|a, b| {
+        b.sim
+            .partial_cmp(&a.sim)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     let candidates = assemble_candidates(&hits, &scope.search, job.game, job.top_k);
 
     let crop_jpeg = crop_data_url(&det)?;
     let outcome = ScanOutcome { det: &det, winner };
-    Ok(build_reply(job.game, candidates, crop_jpeg, &scope, &outcome))
+    Ok(build_reply(
+        job.game, candidates, crop_jpeg, &scope, &outcome,
+    ))
 }
 
 /// Public scan-match entry point: runs the full pipeline for one [`ScanJob`].
@@ -399,36 +421,63 @@ fn select_scoped_catalogs(
     game: &str,
     pool: &crate::db::DbPool,
 ) -> Result<ScanScope, MatchError> {
-    let wanted: Vec<String> =
-        sets.iter().map(|x| x.to_lowercase()).filter(|x| !x.is_empty()).collect();
+    let wanted: Vec<String> = sets
+        .iter()
+        .map(|x| x.to_lowercase())
+        .filter(|x| !x.is_empty())
+        .collect();
     if wanted.is_empty() {
         let search = cats
             .iter()
-            .map(|c| ScopedCatalog { catalog: Arc::clone(c), set_of: None })
+            .map(|c| ScopedCatalog {
+                catalog: Arc::clone(c),
+                set_of: None,
+            })
             .collect();
-        return Ok(ScanScope { search, wanted, scoped_rows: None });
+        return Ok(ScanScope {
+            search,
+            wanted,
+            scoped_rows: None,
+        });
     }
     let want: HashSet<&str> = wanted.iter().map(String::as_str).collect();
     let mut search: Vec<ScopedCatalog> = Vec::new();
     let mut scoped_rows = 0usize;
     for c in cats {
         let set_of = row_sets(c, game, pool).map_err(MatchError)?;
-        let rows = set_of.iter().filter(|v| v.as_deref().is_some_and(|v| want.contains(v))).count();
+        let rows = set_of
+            .iter()
+            .filter(|v| v.as_deref().is_some_and(|v| want.contains(v)))
+            .count();
         if rows == 0 {
             continue;
         }
-        search.push(ScopedCatalog { catalog: Arc::clone(c), set_of: Some(set_of) });
+        search.push(ScopedCatalog {
+            catalog: Arc::clone(c),
+            set_of: Some(set_of),
+        });
         scoped_rows += rows;
     }
     if search.is_empty() {
         // Unscoped fallback sweep of every catalog.
         let all = cats
             .iter()
-            .map(|c| ScopedCatalog { catalog: Arc::clone(c), set_of: None })
+            .map(|c| ScopedCatalog {
+                catalog: Arc::clone(c),
+                set_of: None,
+            })
             .collect();
-        return Ok(ScanScope { search: all, wanted, scoped_rows: None });
+        return Ok(ScanScope {
+            search: all,
+            wanted,
+            scoped_rows: None,
+        });
     }
-    Ok(ScanScope { search, wanted, scoped_rows: Some(scoped_rows) })
+    Ok(ScanScope {
+        search,
+        wanted,
+        scoped_rows: Some(scoped_rows),
+    })
 }
 
 /// Per-catalog top-k sweeps (sims finite-filtered). Returns the merged hits
@@ -448,13 +497,19 @@ fn sweep_catalogs(
             let want: HashSet<&str> = want.iter().copied().collect();
             // Annotation (not an `as` cast) performs the unsize coercion.
             let f: Box<dyn Fn(usize) -> bool> = Box::new(move |i: usize| -> bool {
-                so.get(i).and_then(|v| v.as_deref()).is_some_and(|v| want.contains(v))
+                so.get(i)
+                    .and_then(|v| v.as_deref())
+                    .is_some_and(|v| want.contains(v))
             });
             f
         });
         let mut own = search_top_k(
             emb,
-            CatRows { cat: &sc.catalog.cat, n: sc.catalog.n, dim: sc.catalog.dim },
+            CatRows {
+                cat: &sc.catalog.cat,
+                n: sc.catalog.n,
+                dim: sc.catalog.dim,
+            },
             k,
             allow_fn.as_deref(),
         );
@@ -463,10 +518,17 @@ fn sweep_catalogs(
             continue;
         }
         let gap = catalog_gap(&own);
-        if winner.as_ref().is_none_or(|(w, _)| f64::from(own[0].1) > f64::from(*w)) {
+        if winner
+            .as_ref()
+            .is_none_or(|(w, _)| f64::from(own[0].1) > f64::from(*w))
+        {
             winner = Some((own[0].1, gap));
         }
-        hits.extend(own.into_iter().map(|(row, sim)| Hit { row, sim, catalog: ci }));
+        hits.extend(own.into_iter().map(|(row, sim)| Hit {
+            row,
+            sim,
+            catalog: ci,
+        }));
     }
     (hits, winner)
 }
@@ -499,7 +561,11 @@ fn assemble_candidates(
         if !seen.insert(id.clone()) {
             continue;
         }
-        let card_id = if c.local { id.clone() } else { format!("{game}-{id}") };
+        let card_id = if c.local {
+            id.clone()
+        } else {
+            format!("{game}-{id}")
+        };
         let mut m = Map::new();
         m.insert("cardId".into(), Value::String(card_id));
         m.insert(
@@ -517,7 +583,11 @@ fn assemble_candidates(
 
 /// The 448 dewarp re-encoded as the 220-wide base64 data-url crop Node ships.
 fn crop_data_url(det: &Det) -> Result<String, MatchError> {
-    let img = RawRgb { w: EMBED_SIZE, h: EMBED_SIZE, px: det.rgb.clone() };
+    let img = RawRgb {
+        w: EMBED_SIZE,
+        h: EMBED_SIZE,
+        px: det.rgb.clone(),
+    };
     let small = resize_width_allow_up(&img, CROP_SIDE);
     let jpeg = encode_jpeg(&small).map_err(MatchError)?;
     Ok(format!("data:image/jpeg;base64,{}", base64_encode(&jpeg)))
@@ -547,7 +617,10 @@ fn build_reply(
     let mut out = Map::new();
     out.insert("game".into(), Value::String(game.into()));
     out.insert("verified".into(), Value::Bool(false));
-    out.insert("candidates".into(), Value::Array(candidates.into_iter().map(Value::Object).collect()));
+    out.insert(
+        "candidates".into(),
+        Value::Array(candidates.into_iter().map(Value::Object).collect()),
+    );
     out.insert("crop".into(), Value::String(crop_jpeg));
     if let Some(rows) = scope.scoped_rows {
         out.insert("scoped".into(), Value::String(scope.wanted.join(",")));
@@ -557,14 +630,17 @@ fn build_reply(
     out.insert(
         "catalogs".into(),
         Value::Array(
-            scope.search.iter().map(|s| Value::String(s.catalog.lang.clone())).collect(),
+            scope
+                .search
+                .iter()
+                .map(|s| Value::String(s.catalog.lang.clone()))
+                .collect(),
         ),
     );
     out.insert("detected".into(), Value::Bool(det.detected));
     out.insert(
         "sharpness".into(),
-        serde_json::Number::from_f64(f64::from(det.sharpness))
-            .map_or(Value::Null, Value::Number),
+        serde_json::Number::from_f64(f64::from(det.sharpness)).map_or(Value::Null, Value::Number),
     );
     out.insert(
         "margin".into(),
@@ -572,7 +648,8 @@ fn build_reply(
     );
     out.insert(
         "gap".into(),
-        gap.and_then(serde_json::Number::from_f64).map_or(Value::Null, Value::Number),
+        gap.and_then(serde_json::Number::from_f64)
+            .map_or(Value::Null, Value::Number),
     );
     out.insert("notInCatalog".into(), Value::Bool(not_in_catalog));
     out.insert("engine".into(), Value::String("collectorvision".into()));
@@ -594,23 +671,34 @@ mod tests {
 
     #[test]
     fn check_embedding_dims_rejects_truncated_embedding() {
-        let catalog = |dim: usize| Arc::new(Catalog {
-            lang: "English".into(),
-            local: false,
-            n: 1,
-            dim,
-            cat: CatBuf::Owned(vec![0.0; dim]),
-            ids: IdStore::from_vec(&["id-0".to_string()]),
-            set_of: Mutex::new(None),
-        });
-        let check = |emb: &[f32], cats: &[Arc<Catalog>]| check_embedding_dims(emb, cats.iter().map(Arc::as_ref));
+        let catalog = |dim: usize| {
+            Arc::new(Catalog {
+                lang: "English".into(),
+                local: false,
+                n: 1,
+                dim,
+                cat: CatBuf::Owned(vec![0.0; dim]),
+                ids: IdStore::from_vec(&["id-0".to_string()]),
+                set_of: Mutex::new(None),
+            })
+        };
+        let check = |emb: &[f32], cats: &[Arc<Catalog>]| {
+            check_embedding_dims(emb, cats.iter().map(Arc::as_ref))
+        };
         let full = vec![0.0f32; 4];
         assert!(check(&full, &[catalog(4)]).is_ok(), "exact fit must pass");
-        assert!(check(&full, &[catalog(2), catalog(4)]).is_ok(), "longer-than-dim emb is fine for every catalog");
+        assert!(
+            check(&full, &[catalog(2), catalog(4)]).is_ok(),
+            "longer-than-dim emb is fine for every catalog"
+        );
         // Truncated embedding => MatchError naming both lengths (HTTP 500,
         // not the ordinary catalog miss the NaN-similarity retain produced).
         let err = check(&[0.0f32; 3], &[catalog(4)]).unwrap_err();
-        assert!(err.0.contains('3') && err.0.contains('4'), "message names lengths: {}", err.0);
+        assert!(
+            err.0.contains('3') && err.0.contains('4'),
+            "message names lengths: {}",
+            err.0
+        );
         // The offender may be any selected catalog, not just the first.
         assert!(check(&[0.0f32; 3], &[catalog(2), catalog(4)]).is_err());
     }
@@ -625,7 +713,10 @@ mod tests {
         // (5||'').split throws upstream; the route answers 500.
         assert!(parse_set_list(Some(&serde_json::json!(5))).is_err());
         assert!(parse_set_list(Some(&serde_json::json!(["who"]))).is_err());
-        assert_eq!(parse_set_list(Some(&Value::Null)).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            parse_set_list(Some(&Value::Null)).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -653,7 +744,9 @@ mod tests {
     // (SCRYBOX_LOCAL_CARGO=1), where a missing-artifact SKIP stays soft.
     fn eval_skip(what: &str) {
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let remote = manifest.ancestors().any(|a| a.file_name() == Some(std::ffi::OsStr::new("rustbuild")))
+        let remote = manifest
+            .ancestors()
+            .any(|a| a.file_name() == Some(std::ffi::OsStr::new("rustbuild")))
             || manifest.join("../..").join(".rc-stamp").exists();
         let opt_out = std::env::var("SCRYBOX_ALLOW_EVAL_SKIP").is_ok_and(|v| v == "1");
         assert!(
@@ -693,7 +786,10 @@ mod tests {
 
     /// Point the ORT / model / jpeg-shim env at the detected lane artifacts.
     fn configure_lane_env(dylib: &Path, models: &Path) {
-        if std::env::var("ORT_DYLIB_PATH").unwrap_or_default().is_empty() {
+        if std::env::var("ORT_DYLIB_PATH")
+            .unwrap_or_default()
+            .is_empty()
+        {
             // SAFETY: test-only environment mutation, done before this test
             // starts any worker; no other test in this binary reads these
             // variables concurrently.
@@ -703,7 +799,10 @@ mod tests {
             // SAFETY: same single-test setup window as ORT_DYLIB_PATH above.
             unsafe { std::env::set_var("CV_MODEL_DIR", models) };
         }
-        if std::env::var("SCRYBOX_JPEG_LIB").unwrap_or_default().is_empty() {
+        if std::env::var("SCRYBOX_JPEG_LIB")
+            .unwrap_or_default()
+            .is_empty()
+        {
             let shim = models.parent().map(|p| p.join("lib/libscryjpeg.so"));
             if shim.as_ref().is_some_and(|p| p.exists()) {
                 // INFALLIBLE: the is_some_and guard above guarantees Some.
@@ -771,43 +870,106 @@ mod tests {
             crop: CropMode::Detect,
             pool,
         };
-        let out = run_scan_job(&job)
-            .unwrap_or_else(|e| panic!("{file}: match_scan: {}", e.0));
+        let out = run_scan_job(&job).unwrap_or_else(|e| panic!("{file}: match_scan: {}", e.0));
         let o = out.as_object().unwrap();
         if std::env::var("SCAN_DEBUG").is_ok() {
             let crop_dbg = o["crop"].as_str().unwrap();
-            let cb_dbg = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &crop_dbg["data:image/jpeg;base64,".len()..]).unwrap();
+            let cb_dbg = base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                &crop_dbg["data:image/jpeg;base64,".len()..],
+            )
+            .unwrap();
             std::fs::write(format!("/tmp/rust-crop-{file}.jpg"), &cb_dbg).unwrap();
-            eprintln!("{file} RUST margin={:?} gap={:?} cands={:?}",
-                o["margin"], o["gap"],
-                o["candidates"].as_array().unwrap().iter().map(|c| (c["cardId"].as_str().unwrap().to_string(), c["score"].as_f64().unwrap())).collect::<Vec<_>>());
-            eprintln!("{file} NODE margin={:?} gap={:?} cands={:?}",
-                ej["margin"], ej["gap"],
-                ej["candidates"].as_array().unwrap().iter().map(|c| (c["cardId"].as_str().unwrap().to_string(), c["score"].as_f64().unwrap())).collect::<Vec<_>>());
+            eprintln!(
+                "{file} RUST margin={:?} gap={:?} cands={:?}",
+                o["margin"],
+                o["gap"],
+                o["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| (
+                        c["cardId"].as_str().unwrap().to_string(),
+                        c["score"].as_f64().unwrap()
+                    ))
+                    .collect::<Vec<_>>()
+            );
+            eprintln!(
+                "{file} NODE margin={:?} gap={:?} cands={:?}",
+                ej["margin"],
+                ej["gap"],
+                ej["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| (
+                        c["cardId"].as_str().unwrap().to_string(),
+                        c["score"].as_f64().unwrap()
+                    ))
+                    .collect::<Vec<_>>()
+            );
         }
         // Key order shipped to the client, exactly as Node's res.json.
         let ka: Vec<&str> = o.keys().map(String::as_str).collect();
         let kb: Vec<&str> = ej.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(ka, kb, "{file}: key order");
-        for k in ["game", "verified", "lang", "engine", "detected", "notInCatalog"] {
+        for k in [
+            "game",
+            "verified",
+            "lang",
+            "engine",
+            "detected",
+            "notInCatalog",
+        ] {
             assert_eq!(o[k], ej[k], "{file}: {k}");
         }
         assert_eq!(
-            o["catalogs"].as_array().unwrap().iter().map(Value::as_str).collect::<Vec<_>>(),
-            ej["catalogs"].as_array().unwrap().iter().map(Value::as_str).collect::<Vec<_>>(),
+            o["catalogs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(Value::as_str)
+                .collect::<Vec<_>>(),
+            ej["catalogs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(Value::as_str)
+                .collect::<Vec<_>>(),
             "{file}: catalogs"
         );
         // crop: valid jpeg data-url (encoder bytes diverge by design).
         let crop = o["crop"].as_str().unwrap();
-        assert!(crop.starts_with("data:image/jpeg;base64,"), "{file}: crop prefix");
-        let cb = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &crop["data:image/jpeg;base64,".len()..]).unwrap();
+        assert!(
+            crop.starts_with("data:image/jpeg;base64,"),
+            "{file}: crop prefix"
+        );
+        let cb = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            &crop["data:image/jpeg;base64,".len()..],
+        )
+        .unwrap();
         assert_eq!((&cb[0], &cb[1]), (&0xFFu8, &0xD8u8), "{file}: crop SOI");
         // Numbers: Float32 sims tolerate ≤1 decoder LSB; gates must agree.
         let near = |a: f64, b: f64, eps: f64, what: &str| {
-            assert!((a - b).abs() <= eps, "{file}: {what} {a} vs {b} (d={})", a - b);
+            assert!(
+                (a - b).abs() <= eps,
+                "{file}: {what} {a} vs {b} (d={})",
+                a - b
+            );
         };
-        near(o["sharpness"].as_f64().unwrap(), ej["sharpness"].as_f64().unwrap(), ABS_SHARP, "sharpness");
-        near(o["margin"].as_f64().unwrap(), ej["margin"].as_f64().unwrap(), ABS_SCORE, "margin");
+        near(
+            o["sharpness"].as_f64().unwrap(),
+            ej["sharpness"].as_f64().unwrap(),
+            ABS_SHARP,
+            "sharpness",
+        );
+        near(
+            o["margin"].as_f64().unwrap(),
+            ej["margin"].as_f64().unwrap(),
+            ABS_SCORE,
+            "margin",
+        );
         match (o["gap"].as_f64(), ej["gap"].as_f64()) {
             (None, None) => {}
             (Some(a), Some(b)) => near(a, b, ABS_SCORE, "gap"),
@@ -822,8 +984,16 @@ mod tests {
             let g = got.as_object().unwrap();
             let t = &cb_[i];
             assert_eq!(g["cardId"], t["cardId"], "{file}: cand[{i}].cardId");
-            assert_eq!(g["catalogLang"], t["catalogLang"], "{file}: cand[{i}].catalogLang");
-            near(g["score"].as_f64().unwrap(), t["score"].as_f64().unwrap(), ABS_SCORE, &format!("cand[{i}].score"));
+            assert_eq!(
+                g["catalogLang"], t["catalogLang"],
+                "{file}: cand[{i}].catalogLang"
+            );
+            near(
+                g["score"].as_f64().unwrap(),
+                t["score"].as_f64().unwrap(),
+                ABS_SCORE,
+                &format!("cand[{i}].score"),
+            );
         }
     }
 }

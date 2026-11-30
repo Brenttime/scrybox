@@ -42,7 +42,10 @@ async fn spawn_fake_node() -> SocketAddr {
         let (parts, body) = req.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
         (
             StatusCode::OK,
             out,
@@ -54,7 +57,8 @@ async fn spawn_fake_node() -> SocketAddr {
         )
             .into_response()
     });
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
+    let health =
+        axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -65,7 +69,8 @@ async fn spawn_fake_node() -> SocketAddr {
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "CREATE TABLE card_lists (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,14 +115,23 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
     app(AppState::new(cfg))
 }
 
-async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+async fn request(
+    r: &Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut rb = Request::builder().method(method).uri(path);
     for &(k, v) in headers {
         rb = rb.header(k, v);
@@ -126,7 +140,10 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)],
     let resp = r.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -135,7 +152,10 @@ fn json_body(b: &[u8]) -> Value {
 }
 
 const AUTH: [(&str, &str); 1] = [("authorization", "Bearer sess-1")];
-const JSON_CT: [(&str, &str); 2] = [("authorization", "Bearer sess-1"), ("content-type", "application/json")];
+const JSON_CT: [(&str, &str); 2] = [
+    ("authorization", "Bearer sess-1"),
+    ("content-type", "application/json"),
+];
 const JSON_ONLY: [(&str, &str); 1] = [("content-type", "application/json")];
 
 fn open(db: &PathBuf) -> Connection {
@@ -168,11 +188,20 @@ async fn ctx(name: &str, routes: &[&str]) -> Ctx {
     let dir = tempfile::tempdir().unwrap().keep();
     let db = seeded_db(&dir, name);
     let upstream = spawn_fake_node().await;
-    Ctx { router: router_for(db.clone(), routes, &url_of(&upstream)), db }
+    Ctx {
+        router: router_for(db.clone(), routes, &url_of(&upstream)),
+        db,
+    }
 }
 
 impl Ctx {
-    async fn call(&self, method: &str, path: &str, headers: &[(&str, &str)], body: Option<Value>) -> (StatusCode, HeaderMap, Value) {
+    async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<Value>,
+    ) -> (StatusCode, HeaderMap, Value) {
         let raw = body.map(|b| serde_json::to_string(&b).unwrap());
         let (s, h, b) = request(&self.router, method, path, headers, raw.as_deref()).await;
         (s, h, json_body(&b))
@@ -190,9 +219,16 @@ impl Ctx {
 async fn add_card_sets_quantity_and_folds_equivalents() {
     let c = ctx("lb-add.db", &["lists_writes"]).await;
     // z-alpha2 is an alternate printing of 'Alpha Card'; the equivalent-row
-// query (ORDER BY (lc.card_id = ?) DESC, lc.card_id) resolves the key to the
-// EXISTING z-alpha row, which is SET to 2 (not incremented, no new row).
-    let (s, h, body) = c.call("POST", "/api/lists/201/cards", &JSON_CT, Some(json!({"card_id": "z-alpha2", "quantity": "2x"}))).await;
+    // query (ORDER BY (lc.card_id = ?) DESC, lc.card_id) resolves the key to the
+    // EXISTING z-alpha row, which is SET to 2 (not incremented, no new row).
+    let (s, h, body) = c
+        .call(
+            "POST",
+            "/api/lists/201/cards",
+            &JSON_CT,
+            Some(json!({"card_id": "z-alpha2", "quantity": "2x"})),
+        )
+        .await;
     assert_eq!(s, 200, "{body}");
     assert_eq!(body["message"], "Card added to list");
     assert!(h.get("x-node").is_none(), "must not proxy");
@@ -207,30 +243,73 @@ async fn add_card_sets_quantity_and_folds_equivalents() {
 async fn add_card_new_row_and_clamps() {
     let c = ctx("lb-add2.db", &["lists_writes"]).await;
     // quantity 0 -> parseInt 0 -> || 1 -> 1; '7abc' -> 7; SET semantics.
-    let (s, _, body) = c.call("POST", "/api/lists/201/cards", &JSON_CT, Some(json!({"card_id": "z-gamma", "quantity": 0}))).await;
+    let (s, _, body) = c
+        .call(
+            "POST",
+            "/api/lists/201/cards",
+            &JSON_CT,
+            Some(json!({"card_id": "z-gamma", "quantity": 0})),
+        )
+        .await;
     assert_eq!(s, 200, "{body}");
-    let (s, _, _) = c.call("POST", "/api/lists/201/cards", &JSON_CT, Some(json!({"card_id": "z-alpha", "quantity": "7abc"}))).await;
+    let (s, _, _) = c
+        .call(
+            "POST",
+            "/api/lists/201/cards",
+            &JSON_CT,
+            Some(json!({"card_id": "z-alpha", "quantity": "7abc"})),
+        )
+        .await;
     assert_eq!(s, 200);
     let got = lc(&c.conn(), 201);
-    assert!(got.iter().any(|(card, q)| card == "z-gamma" && *q == 1), "{got:?}");
+    assert!(
+        got.iter().any(|(card, q)| card == "z-gamma" && *q == 1),
+        "{got:?}"
+    );
     assert_eq!(got.iter().find(|(card, _)| card == "z-alpha").unwrap().1, 7);
     // Missing quantity -> destructuring default 1.
-    let (s, _, _) = c.call("POST", "/api/lists/202/cards", &JSON_CT, Some(json!({"card_id": "z-alpha"}))).await;
+    let (s, _, _) = c
+        .call(
+            "POST",
+            "/api/lists/202/cards",
+            &JSON_CT,
+            Some(json!({"card_id": "z-alpha"})),
+        )
+        .await;
     assert_eq!(s, 200);
-    assert_eq!(lc(&c.conn(), 202), vec![("z-alpha".into(), 1), ("z-beta".into(), 1)]);
+    assert_eq!(
+        lc(&c.conn(), 202),
+        vec![("z-alpha".into(), 1), ("z-beta".into(), 1)]
+    );
 }
 
 #[tokio::test]
 async fn add_card_error_gates_and_ordering() {
     let c = ctx("lb-add-gates.db", &["lists_writes"]).await;
-    let (s, _, body) = c.call("POST", "/api/lists/201/cards", &JSON_CT, Some(json!({}))).await;
+    let (s, _, body) = c
+        .call("POST", "/api/lists/201/cards", &JSON_CT, Some(json!({})))
+        .await;
     assert_eq!(s, 400);
     assert_eq!(body["error"], "card_id is required");
     // Unauthenticated with a JSON body: auth runs before the route body.
-    let (s, _, _) = c.call("POST", "/api/lists/201/cards", &JSON_ONLY, Some(json!({"card_id": "z-gamma"}))).await;
+    let (s, _, _) = c
+        .call(
+            "POST",
+            "/api/lists/201/cards",
+            &JSON_ONLY,
+            Some(json!({"card_id": "z-gamma"})),
+        )
+        .await;
     assert_eq!(s, 401);
     // Someone else's list -> 404, nothing written.
-    let (s, _, body) = c.call("POST", "/api/lists/204/cards", &JSON_CT, Some(json!({"card_id": "z-gamma"}))).await;
+    let (s, _, body) = c
+        .call(
+            "POST",
+            "/api/lists/204/cards",
+            &JSON_CT,
+            Some(json!({"card_id": "z-gamma"})),
+        )
+        .await;
     assert_eq!(s, 404);
     assert_eq!(body["error"], "List not found or unauthorized");
     assert_eq!(lc(&c.conn(), 204), Vec::<(String, i64)>::new());
@@ -240,7 +319,14 @@ async fn add_card_error_gates_and_ordering() {
 async fn add_card_hydration_forward_and_type_error() {
     let c = ctx("lb-add-fwd.db", &["lists_writes"]).await;
     // String id, cache miss -> whole request forwarded untouched, no local row.
-    let (s, h, body) = c.call("POST", "/api/lists/201/cards", &JSON_CT, Some(json!({"card_id": "z-uncached-9", "quantity": 4}))).await;
+    let (s, h, body) = c
+        .call(
+            "POST",
+            "/api/lists/201/cards",
+            &JSON_CT,
+            Some(json!({"card_id": "z-uncached-9", "quantity": 4})),
+        )
+        .await;
     assert_eq!(s, 200);
     assert_eq!(h.get("x-node").map(|v| v.to_str().unwrap()), Some("1"));
     assert_eq!(body["pq"], "/api/lists/201/cards");
@@ -249,11 +335,22 @@ async fn add_card_hydration_forward_and_type_error() {
     assert_eq!(inner["quantity"], 4);
     let n: i64 = c
         .conn()
-        .query_row("SELECT COUNT(*) FROM list_cards WHERE card_id = 'z-uncached-9'", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM list_cards WHERE card_id = 'z-uncached-9'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(n, 0, "forward path writes nothing before deciding");
     // Non-string id on a cache miss: Node's getCardById TypeError -> route 500.
-    let (s, h, body) = c.call("POST", "/api/lists/201/cards", &JSON_CT, Some(json!({"card_id": 931_211_931}))).await;
+    let (s, h, body) = c
+        .call(
+            "POST",
+            "/api/lists/201/cards",
+            &JSON_CT,
+            Some(json!({"card_id": 931_211_931})),
+        )
+        .await;
     assert_eq!(s, 500);
     assert_eq!(body["error"], "Failed to add card to list");
     assert!(h.get("x-node").is_none());
@@ -266,14 +363,35 @@ async fn add_card_hydration_forward_and_type_error() {
 #[tokio::test]
 async fn bulk_add_gates() {
     let c = ctx("lb-bulk-gates.db", &["lists_writes"]).await;
-    let oversize: Vec<Value> = (0..251).map(|i| json!({"card_id": format!("z-c{i}")})).collect();
-    for bad in [json!({}), json!({"cards": "z-beta"}), json!({"cards": []}), json!({"cards": oversize})] {
-        let (s, h, body) = c.call("POST", "/api/lists/201/cards/bulk", &JSON_CT, Some(bad.clone())).await;
+    let oversize: Vec<Value> = (0..251)
+        .map(|i| json!({"card_id": format!("z-c{i}")}))
+        .collect();
+    for bad in [
+        json!({}),
+        json!({"cards": "z-beta"}),
+        json!({"cards": []}),
+        json!({"cards": oversize}),
+    ] {
+        let (s, h, body) = c
+            .call(
+                "POST",
+                "/api/lists/201/cards/bulk",
+                &JSON_CT,
+                Some(bad.clone()),
+            )
+            .await;
         assert_eq!(s, 400, "{body} for {bad}");
         assert_eq!(body["error"], "cards must be 1-250 entries");
         assert!(h.get("x-node").is_none());
     }
-    let (s, _, _) = c.call("POST", "/api/lists/201/cards/bulk", &JSON_ONLY, Some(json!({"cards": []}))).await;
+    let (s, _, _) = c
+        .call(
+            "POST",
+            "/api/lists/201/cards/bulk",
+            &JSON_ONLY,
+            Some(json!({"cards": []})),
+        )
+        .await;
     assert_eq!(s, 401, "entry gate is inside the router, auth precedes");
 }
 
@@ -301,9 +419,18 @@ async fn bulk_add_increments_and_skips_falsy() {
     let got = lc(&c.conn(), 201);
     // z-beta 2+3=5; the alpha key increments the existing z-alpha row (self
     // preferred by ORDER BY), never creating a parallel z-alpha2 row.
-    assert!(got.iter().any(|(card, q)| card == "z-beta" && *q == 5), "{got:?}");
-    assert!(got.iter().any(|(card, q)| card == "z-alpha" && *q == 3), "{got:?}");
-    assert!(!got.iter().any(|(card, _)| card == "z-alpha2"), "no duplicate key rows {got:?}");
+    assert!(
+        got.iter().any(|(card, q)| card == "z-beta" && *q == 5),
+        "{got:?}"
+    );
+    assert!(
+        got.iter().any(|(card, q)| card == "z-alpha" && *q == 3),
+        "{got:?}"
+    );
+    assert!(
+        !got.iter().any(|(card, _)| card == "z-alpha2"),
+        "no duplicate key rows {got:?}"
+    );
 }
 
 #[tokio::test]
@@ -322,7 +449,11 @@ async fn bulk_add_hydration_forwards_whole_request() {
     // The read-only pre-pass wrote nothing: Node's replay sees a pristine list.
     let q: i64 = c
         .conn()
-        .query_row("SELECT quantity FROM list_cards WHERE list_id = 201 AND card_id = 'z-beta'", [], |r| r.get(0))
+        .query_row(
+            "SELECT quantity FROM list_cards WHERE list_id = 201 AND card_id = 'z-beta'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(q, 2);
 }
@@ -331,12 +462,20 @@ async fn bulk_add_hydration_forwards_whole_request() {
 async fn bulk_add_all_failed_500() {
     let c = ctx("lb-bulk-fail.db", &["lists_writes"]).await;
     let (s, _, body) = c
-        .call("POST", "/api/lists/201/cards/bulk", &JSON_CT, Some(json!({"cards": [{"card_id": 111}, {"card_id": false}]})))
+        .call(
+            "POST",
+            "/api/lists/201/cards/bulk",
+            &JSON_CT,
+            Some(json!({"cards": [{"card_id": 111}, {"card_id": false}]})),
+        )
         .await;
     // false is falsy -> skipped (not failed); only 111 fails, added 0 -> 500.
     assert_eq!(s, 500);
     // Node: res.status(500).json({ added, failed }) — counts body, key order kept.
-    assert_eq!(serde_json::to_string(&body).unwrap(), r#"{"added":0,"failed":[111]}"#);
+    assert_eq!(
+        serde_json::to_string(&body).unwrap(),
+        r#"{"added":0,"failed":[111]}"#
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -362,17 +501,34 @@ async fn bulk_remove_decrements_and_silently_skips() {
     assert_eq!(s, 200, "{body}");
     assert!(h.get("x-node").is_none());
     assert_eq!(body["removed"], 2);
-    assert!(body.get("failed").is_none(), "Node's bulk-remove has no failed array");
+    assert!(
+        body.get("failed").is_none(),
+        "Node's bulk-remove has no failed array"
+    );
     assert_eq!(lc(&c.conn(), 201), vec![("z-beta".into(), 1)]);
 }
 
 #[tokio::test]
 async fn bulk_remove_gates_and_foreign() {
     let c = ctx("lb-bulkrm-g.db", &["lists_writes"]).await;
-    let (s, _, body) = c.call("POST", "/api/lists/201/cards/bulk-remove", &JSON_CT, Some(json!({"cards": []}))).await;
+    let (s, _, body) = c
+        .call(
+            "POST",
+            "/api/lists/201/cards/bulk-remove",
+            &JSON_CT,
+            Some(json!({"cards": []})),
+        )
+        .await;
     assert_eq!(s, 400);
     assert_eq!(body["error"], "cards must be 1-250 entries");
-    let (s, _, _) = c.call("POST", "/api/lists/204/cards/bulk-remove", &JSON_CT, Some(json!({"cards": [{"card_id": "z-beta"}]}))).await;
+    let (s, _, _) = c
+        .call(
+            "POST",
+            "/api/lists/204/cards/bulk-remove",
+            &JSON_CT,
+            Some(json!({"cards": [{"card_id": "z-beta"}]})),
+        )
+        .await;
     assert_eq!(s, 404);
 }
 
@@ -383,13 +539,21 @@ async fn bulk_remove_gates_and_foreign() {
 #[tokio::test]
 async fn remove_from_collection_dry_run_then_real() {
     let c = ctx("lb-rfc.db", &["lists_writes"]).await;
-    c.conn().execute_batch(
-        "INSERT INTO collection (card_id, quantity, user_id) VALUES
+    c.conn()
+        .execute_batch(
+            "INSERT INTO collection (card_id, quantity, user_id) VALUES
            ('z-alpha', 2, 1), ('z-alpha2', 1, 1), ('z-alpha', 1, 2);",
-    )
-    .unwrap();
+        )
+        .unwrap();
     // list 201 wants 1x z-alpha (own 3 across printings) + 2x z-beta (own 0).
-    let (s, h, body) = c.call("POST", "/api/lists/201/remove-from-collection", &JSON_CT, Some(json!({"dry_run": true}))).await;
+    let (s, h, body) = c
+        .call(
+            "POST",
+            "/api/lists/201/remove-from-collection",
+            &JSON_CT,
+            Some(json!({"dry_run": true})),
+        )
+        .await;
     assert_eq!(s, 200, "{body}");
     assert!(h.get("x-node").is_none());
     assert_eq!(body["dry_run"], true);
@@ -399,43 +563,110 @@ async fn remove_from_collection_dry_run_then_real() {
         body["short"],
         json!([{"card_id": "z-beta", "name": "Beta Card", "wanted": 2, "removed": 0}])
     );
-    let n: i64 = c.conn().query_row("SELECT COUNT(*) FROM collection WHERE user_id = 1", [], |r| r.get(0)).unwrap();
+    let n: i64 = c
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM collection WHERE user_id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(n, 2, "dry_run leaves the collection byte-identical");
 
-    let (s, _, body) = c.call("POST", "/api/lists/201/remove-from-collection", &JSON_CT, Some(json!({}))).await;
+    let (s, _, body) = c
+        .call(
+            "POST",
+            "/api/lists/201/remove-from-collection",
+            &JSON_CT,
+            Some(json!({})),
+        )
+        .await;
     assert_eq!(s, 200);
     assert_eq!(body["dry_run"], false);
     assert_eq!(body["removed"], 1);
     // Exact-printing-first, newest-first: the z-alpha row (q2) decremented to 1.
     let binding = c.conn();
-    let mut stmt = binding.prepare("SELECT id, quantity FROM collection WHERE user_id = 1 ORDER BY id").unwrap();
-    let got: Vec<(i64, i64)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|r| r.unwrap()).collect();
+    let mut stmt = binding
+        .prepare("SELECT id, quantity FROM collection WHERE user_id = 1 ORDER BY id")
+        .unwrap();
+    let got: Vec<(i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
     assert_eq!(got, vec![(1, 1), (2, 1)]);
     // Other user's rows untouched.
-    let n: i64 = c.conn().query_row("SELECT COUNT(*) FROM collection WHERE user_id = 2", [], |r| r.get(0)).unwrap();
+    let n: i64 = c
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM collection WHERE user_id = 2",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(n, 1);
 }
 
 #[tokio::test]
 async fn remove_from_collection_deletes_whole_row_when_take_equals_qty() {
     let c = ctx("lb-rfc-del.db", &["lists_writes"]).await;
-    c.conn().execute("INSERT INTO collection (card_id, quantity, user_id) VALUES ('z-alpha', 1, 1)", []).unwrap();
-    let (s, _, body) = c.call("POST", "/api/lists/201/remove-from-collection", &JSON_CT, Some(json!({"dry_run": "truthy"}))).await;
+    c.conn()
+        .execute(
+            "INSERT INTO collection (card_id, quantity, user_id) VALUES ('z-alpha', 1, 1)",
+            [],
+        )
+        .unwrap();
+    let (s, _, body) = c
+        .call(
+            "POST",
+            "/api/lists/201/remove-from-collection",
+            &JSON_CT,
+            Some(json!({"dry_run": "truthy"})),
+        )
+        .await;
     assert_eq!(s, 200);
     assert_eq!(body["dry_run"], true, "any truthy value counts");
-    let (s, _, _) = c.call("POST", "/api/lists/201/remove-from-collection", &JSON_CT, Some(json!({}))).await;
+    let (s, _, _) = c
+        .call(
+            "POST",
+            "/api/lists/201/remove-from-collection",
+            &JSON_CT,
+            Some(json!({})),
+        )
+        .await;
     assert_eq!(s, 200);
-    let n: i64 = c.conn().query_row("SELECT COUNT(*) FROM collection WHERE user_id = 1", [], |r| r.get(0)).unwrap();
+    let n: i64 = c
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM collection WHERE user_id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(n, 0, "take >= entry.quantity deletes the row");
 }
 
 #[tokio::test]
 async fn remove_from_collection_gates() {
     let c = ctx("lb-rfc-gates.db", &["lists_writes"]).await;
-    let (s, _, body) = c.call("POST", "/api/lists/204/remove-from-collection", &JSON_CT, Some(json!({"dry_run": true}))).await;
+    let (s, _, body) = c
+        .call(
+            "POST",
+            "/api/lists/204/remove-from-collection",
+            &JSON_CT,
+            Some(json!({"dry_run": true})),
+        )
+        .await;
     assert_eq!(s, 404);
     assert_eq!(body["error"], "List not found or unauthorized");
-    let (s, _, _) = c.call("POST", "/api/lists/201/remove-from-collection", &JSON_ONLY, None).await;
+    let (s, _, _) = c
+        .call(
+            "POST",
+            "/api/lists/201/remove-from-collection",
+            &JSON_ONLY,
+            None,
+        )
+        .await;
     assert_eq!(s, 401);
 }
 
@@ -446,7 +677,14 @@ async fn remove_from_collection_gates() {
 #[tokio::test]
 async fn cheapest_printings_moves_only_misaligned_demands() {
     let c = ctx("lb-cheap.db", &["lists_writes"]).await;
-    let (s, h, body) = c.call("PUT", "/api/lists/201/cheapest-printings", &JSON_CT, Some(json!({}))).await;
+    let (s, h, body) = c
+        .call(
+            "PUT",
+            "/api/lists/201/cheapest-printings",
+            &JSON_CT,
+            Some(json!({})),
+        )
+        .await;
     assert_eq!(s, 200, "{body}");
     assert!(h.get("x-node").is_none());
     assert_eq!(body["message"], "Cards moved to their cheapest printings");
@@ -455,10 +693,24 @@ async fn cheapest_printings_moves_only_misaligned_demands() {
     assert_eq!(body["moved"], 1);
     let got = lc(&c.conn(), 201);
     assert_eq!(got.len(), 2);
-    assert!(got.iter().any(|(card, q)| card == "z-alpha-cheap" && *q == 1), "{got:?}");
-    assert!(got.iter().any(|(card, q)| card == "z-beta" && *q == 2), "{got:?}");
+    assert!(
+        got.iter()
+            .any(|(card, q)| card == "z-alpha-cheap" && *q == 1),
+        "{got:?}"
+    );
+    assert!(
+        got.iter().any(|(card, q)| card == "z-beta" && *q == 2),
+        "{got:?}"
+    );
     // Idempotent rerun.
-    let (_, _, body) = c.call("PUT", "/api/lists/201/cheapest-printings", &JSON_CT, Some(json!({}))).await;
+    let (_, _, body) = c
+        .call(
+            "PUT",
+            "/api/lists/201/cheapest-printings",
+            &JSON_CT,
+            Some(json!({})),
+        )
+        .await;
     assert_eq!(body["moved"], 0);
 }
 
@@ -466,15 +718,38 @@ async fn cheapest_printings_moves_only_misaligned_demands() {
 async fn cheapest_printings_unpriced_and_foreign() {
     let c = ctx("lb-cheap2.db", &["lists_writes"]).await;
     // z-gamma has no priced printing: a demand without a target is left alone.
-    c.conn().execute("INSERT INTO list_cards (list_id, card_id, quantity) VALUES (201, 'z-gamma', 4)", []).unwrap();
-    let (_, _, body) = c.call("PUT", "/api/lists/201/cheapest-printings", &JSON_CT, Some(json!({}))).await;
+    c.conn()
+        .execute(
+            "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (201, 'z-gamma', 4)",
+            [],
+        )
+        .unwrap();
+    let (_, _, body) = c
+        .call(
+            "PUT",
+            "/api/lists/201/cheapest-printings",
+            &JSON_CT,
+            Some(json!({})),
+        )
+        .await;
     assert_eq!(body["moved"], 1);
     let q: i64 = c
         .conn()
-        .query_row("SELECT quantity FROM list_cards WHERE list_id = 201 AND card_id = 'z-gamma'", [], |r| r.get(0))
+        .query_row(
+            "SELECT quantity FROM list_cards WHERE list_id = 201 AND card_id = 'z-gamma'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(q, 4);
-    let (s, _, body) = c.call("PUT", "/api/lists/204/cheapest-printings", &JSON_CT, Some(json!({}))).await;
+    let (s, _, body) = c
+        .call(
+            "PUT",
+            "/api/lists/204/cheapest-printings",
+            &JSON_CT,
+            Some(json!({})),
+        )
+        .await;
     assert_eq!(s, 404);
     assert_eq!(body["error"], "List not found or unauthorized");
 }
@@ -486,44 +761,107 @@ async fn cheapest_printings_unpriced_and_foreign() {
 #[tokio::test]
 async fn printing_gates_and_moves() {
     let c = ctx("lb-print.db", &["lists_writes"]).await;
-    let (s, _, body) = c.call("PUT", "/api/lists/201/cards/z-alpha/printing", &JSON_CT, Some(json!({}))).await;
+    let (s, _, body) = c
+        .call(
+            "PUT",
+            "/api/lists/201/cards/z-alpha/printing",
+            &JSON_CT,
+            Some(json!({})),
+        )
+        .await;
     assert_eq!(s, 400);
     assert_eq!(body["error"], "card_id is required");
-    let (s, _, body) = c.call("PUT", "/api/lists/201/cards/z-nope/printing", &JSON_CT, Some(json!({"card_id": "z-alpha2"}))).await;
+    let (s, _, body) = c
+        .call(
+            "PUT",
+            "/api/lists/201/cards/z-nope/printing",
+            &JSON_CT,
+            Some(json!({"card_id": "z-alpha2"})),
+        )
+        .await;
     assert_eq!(s, 404);
     assert_eq!(body["error"], "Card not in this list");
-    let (s, _, body) = c.call("PUT", "/api/lists/201/cards/z-alpha/printing", &JSON_CT, Some(json!({"card_id": "z-alpha"}))).await;
+    let (s, _, body) = c
+        .call(
+            "PUT",
+            "/api/lists/201/cards/z-alpha/printing",
+            &JSON_CT,
+            Some(json!({"card_id": "z-alpha"})),
+        )
+        .await;
     assert_eq!(s, 200);
     assert_eq!(body["message"], "Printing unchanged");
     assert_eq!(body["card_id"], "z-alpha");
-    let (s, _, body) = c.call("PUT", "/api/lists/201/cards/z-alpha/printing", &JSON_CT, Some(json!({"card_id": "z-beta"}))).await;
+    let (s, _, body) = c
+        .call(
+            "PUT",
+            "/api/lists/201/cards/z-alpha/printing",
+            &JSON_CT,
+            Some(json!({"card_id": "z-beta"})),
+        )
+        .await;
     assert_eq!(s, 400);
     assert_eq!(body["error"], "Pick a printing of the same card");
     // Number body value: falsy gate first, then String() coercion -> "99", a
     // string id not in cache -> hydration forward.
-    let (s, h, _) = c.call("PUT", "/api/lists/201/cards/z-alpha/printing", &JSON_CT, Some(json!({"card_id": 99}))).await;
+    let (s, h, _) = c
+        .call(
+            "PUT",
+            "/api/lists/201/cards/z-alpha/printing",
+            &JSON_CT,
+            Some(json!({"card_id": 99})),
+        )
+        .await;
     assert_eq!(h.get("x-node").map(|v| v.to_str().unwrap()), Some("1"));
     assert_eq!(s, 200);
     // The real move.
-    let (s, _, body) = c.call("PUT", "/api/lists/201/cards/z-alpha/printing", &JSON_CT, Some(json!({"card_id": "z-alpha2"}))).await;
+    let (s, _, body) = c
+        .call(
+            "PUT",
+            "/api/lists/201/cards/z-alpha/printing",
+            &JSON_CT,
+            Some(json!({"card_id": "z-alpha2"})),
+        )
+        .await;
     assert_eq!(s, 200);
     assert_eq!(body["message"], "Printing changed");
     assert_eq!(body["card_id"], "z-alpha2");
     let got = lc(&c.conn(), 201);
     assert_eq!(got.len(), 2);
-    assert!(got.iter().any(|(card, q)| card == "z-alpha2" && *q == 1), "{got:?}");
-    assert!(!got.iter().any(|(card, _)| card == "z-alpha"), "old row deleted {got:?}");
+    assert!(
+        got.iter().any(|(card, q)| card == "z-alpha2" && *q == 1),
+        "{got:?}"
+    );
+    assert!(
+        !got.iter().any(|(card, _)| card == "z-alpha"),
+        "old row deleted {got:?}"
+    );
 }
 
 #[tokio::test]
 async fn printing_merges_onto_existing_target_row() {
     let c = ctx("lb-print-merge.db", &["lists_writes"]).await;
-    c.conn().execute("INSERT INTO list_cards (list_id, card_id, quantity) VALUES (201, 'z-alpha2', 3)", []).unwrap();
-    let (s, _, _) = c.call("PUT", "/api/lists/201/cards/z-alpha/printing", &JSON_CT, Some(json!({"card_id": "z-alpha2"}))).await;
+    c.conn()
+        .execute(
+            "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (201, 'z-alpha2', 3)",
+            [],
+        )
+        .unwrap();
+    let (s, _, _) = c
+        .call(
+            "PUT",
+            "/api/lists/201/cards/z-alpha/printing",
+            &JSON_CT,
+            Some(json!({"card_id": "z-alpha2"})),
+        )
+        .await;
     assert_eq!(s, 200);
     let got = lc(&c.conn(), 201);
     // ON CONFLICT merge: 3 + 1, and the from-row is gone.
-    assert!(got.iter().any(|(card, q)| card == "z-alpha2" && *q == 4), "{got:?}");
+    assert!(
+        got.iter().any(|(card, q)| card == "z-alpha2" && *q == 4),
+        "{got:?}"
+    );
     assert!(!got.iter().any(|(card, _)| card == "z-alpha"), "{got:?}");
 }
 
@@ -538,14 +876,24 @@ async fn remove_card_sweeps_equivalent_rows() {
         "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (201, 'z-alpha2', 3), (202, 'z-alpha', 5);",
     )
     .unwrap();
-    let (s, h, body) = c.call("DELETE", "/api/lists/201/cards/z-alpha", &AUTH, None).await;
+    let (s, h, body) = c
+        .call("DELETE", "/api/lists/201/cards/z-alpha", &AUTH, None)
+        .await;
     assert_eq!(s, 200, "{body}");
     assert!(h.get("x-node").is_none());
     assert_eq!(body["message"], "Card removed from list");
-    assert_eq!(lc(&c.conn(), 201), vec![("z-beta".into(), 2)], "every same-key row in THIS list is gone");
+    assert_eq!(
+        lc(&c.conn(), 201),
+        vec![("z-beta".into(), 2)],
+        "every same-key row in THIS list is gone"
+    );
     let n: i64 = c
         .conn()
-        .query_row("SELECT COUNT(*) FROM list_cards WHERE list_id = 202 AND card_id = 'z-alpha'", [], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM list_cards WHERE list_id = 202 AND card_id = 'z-alpha'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(n, 1, "sibling list untouched");
 }
@@ -553,13 +901,19 @@ async fn remove_card_sweeps_equivalent_rows() {
 #[tokio::test]
 async fn remove_card_gates() {
     let c = ctx("lb-del-g.db", &["lists_writes"]).await;
-    let (s, _, body) = c.call("DELETE", "/api/lists/204/cards/z-beta", &AUTH, None).await;
+    let (s, _, body) = c
+        .call("DELETE", "/api/lists/204/cards/z-beta", &AUTH, None)
+        .await;
     assert_eq!(s, 404);
     assert_eq!(body["error"], "List not found or unauthorized");
-    let (s, _, _) = c.call("DELETE", "/api/lists/201/cards/z-beta", &[], None).await;
+    let (s, _, _) = c
+        .call("DELETE", "/api/lists/201/cards/z-beta", &[], None)
+        .await;
     assert_eq!(s, 401);
     // Uncached card id: the equivalent sweep degenerates to the exact row.
-    let (s, _, _) = c.call("DELETE", "/api/lists/201/cards/z-uncached-9", &AUTH, None).await;
+    let (s, _, _) = c
+        .call("DELETE", "/api/lists/201/cards/z-uncached-9", &AUTH, None)
+        .await;
     assert_eq!(s, 200);
     assert_eq!(lc(&c.conn(), 201).len(), 2, "nothing removed, still 200");
 }
@@ -577,12 +931,32 @@ async fn kill_switch_and_shape_guards() {
     // Group OFF: every card-body shape goes to Node — never a bare 405.
     let off = router_for(db_path.clone(), &["lists_reads"], &url_of(&upstream));
     let shapes: [(&str, &str, Option<Value>); 7] = [
-        ("POST", "/api/lists/201/cards", Some(json!({"card_id": "z-gamma"}))),
-        ("POST", "/api/lists/201/cards/bulk", Some(json!({"cards": [{"card_id": "z-gamma"}]}))),
-        ("POST", "/api/lists/201/cards/bulk-remove", Some(json!({"cards": [{"card_id": "z-gamma"}]}))),
-        ("POST", "/api/lists/201/remove-from-collection", Some(json!({"dry_run": true}))),
+        (
+            "POST",
+            "/api/lists/201/cards",
+            Some(json!({"card_id": "z-gamma"})),
+        ),
+        (
+            "POST",
+            "/api/lists/201/cards/bulk",
+            Some(json!({"cards": [{"card_id": "z-gamma"}]})),
+        ),
+        (
+            "POST",
+            "/api/lists/201/cards/bulk-remove",
+            Some(json!({"cards": [{"card_id": "z-gamma"}]})),
+        ),
+        (
+            "POST",
+            "/api/lists/201/remove-from-collection",
+            Some(json!({"dry_run": true})),
+        ),
         ("PUT", "/api/lists/201/cheapest-printings", Some(json!({}))),
-        ("PUT", "/api/lists/201/cards/z-alpha/printing", Some(json!({"card_id": "z-alpha2"}))),
+        (
+            "PUT",
+            "/api/lists/201/cards/z-alpha/printing",
+            Some(json!({"card_id": "z-alpha2"})),
+        ),
         ("DELETE", "/api/lists/201/cards/z-alpha", None),
     ];
     for (method, path, body) in shapes {
@@ -590,14 +964,22 @@ async fn kill_switch_and_shape_guards() {
         let (s, h, bytes) = request(&off, method, path, &JSON_CT, raw.as_deref()).await;
         let echoed = json_body(&bytes);
         assert_eq!(s, 200, "{method} {path}: {echoed}");
-        assert_eq!(h.get("x-node").map(|v| v.to_str().unwrap()), Some("1"), "{method} {path} must proxy");
+        assert_eq!(
+            h.get("x-node").map(|v| v.to_str().unwrap()),
+            Some("1"),
+            "{method} {path} must proxy"
+        );
         assert_eq!(echoed["method"], method);
         assert_eq!(echoed["pq"], path);
     }
 
     // Group ON but a method Node's router also lacks on the path
     // (GET on a POST-only path) must forward, never 405/404 from Rust.
-    let on = router_for(db_path, &["lists_writes", "lists_reads"], &url_of(&upstream));
+    let on = router_for(
+        db_path,
+        &["lists_writes", "lists_reads"],
+        &url_of(&upstream),
+    );
     let (s, h, bytes) = request(&on, "GET", "/api/lists/201/cards", &AUTH, None).await;
     assert_eq!(h.get("x-node").map(|v| v.to_str().unwrap()), Some("1"));
     assert_eq!(s, 200, "{:?}", String::from_utf8_lossy(&bytes));

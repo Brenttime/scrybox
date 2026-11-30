@@ -91,7 +91,9 @@ impl ScryEnv {
 /// \b means the next char is not [A-Za-z0-9_].
 pub fn is_card_endpoint_path(path: &str) -> bool {
     const NAMES: [&str; 4] = ["search", "named", "random", "collection"];
-    let Some(rest) = path.strip_prefix("/cards/") else { return false };
+    let Some(rest) = path.strip_prefix("/cards/") else {
+        return false;
+    };
     NAMES.iter().any(|n| {
         rest.starts_with(n)
             && match rest.as_bytes().get(n.len()) {
@@ -119,7 +121,10 @@ fn url_path(url: &str) -> &str {
 /// the bucket list in the module docs: the 2/s card bucket, the 10/min
 /// manifest bucket, and the global floor any two paced requests share.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(clippy::struct_field_names, reason = "the _ms suffix states each gap's unit; these are pacing constants where the unit is the point")]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the _ms suffix states each gap's unit; these are pacing constants where the unit is the point"
+)]
 pub struct Gaps {
     /// `/cards/(search|named|random|collection)` — 2/second.
     pub card_ms: u64,
@@ -217,7 +222,11 @@ impl ScryError {
         self.status == Some(code)
     }
     fn transport(message: impl Into<String>) -> Self {
-        Self { status: None, message: message.into(), retry_after_secs: None }
+        Self {
+            status: None,
+            message: message.into(),
+            retry_after_secs: None,
+        }
     }
 
     /// The `err.message` an axios client error carries in Node — what a
@@ -236,10 +245,20 @@ impl ScryError {
         if m.ends_with(": timeout") {
             return format!("timeout of {}ms exceeded", REQUEST_TIMEOUT.as_millis());
         }
-        let Some((url, err)) = m.split_once(": ") else { return m.to_string() };
-        let Ok(uri) = url.parse::<hyper::Uri>() else { return m.to_string() };
+        let Some((url, err)) = m.split_once(": ") else {
+            return m.to_string();
+        };
+        let Ok(uri) = url.parse::<hyper::Uri>() else {
+            return m.to_string();
+        };
         let host = uri.host().unwrap_or("").to_string();
-        let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("https") { 443 } else { 80 });
+        let port = uri
+            .port_u16()
+            .unwrap_or(if uri.scheme_str() == Some("https") {
+                443
+            } else {
+                80
+            });
         let low = err.to_ascii_lowercase();
         if low.contains("dns") || low.contains("lookup") || low.contains("resolve") {
             return format!("getaddrinfo ENOTFOUND {host}");
@@ -296,7 +315,10 @@ fn note_rate_limit(state: &mut LimiterState, retry_after_secs: Option<i64>) {
     let until = now_ms() + wait;
     if until > state.cooldown_until {
         state.cooldown_until = until;
-        tracing::warn!("Scryfall rate-limited us — pausing all Scryfall traffic for {}s", wait / 1000);
+        tracing::warn!(
+            "Scryfall rate-limited us — pausing all Scryfall traffic for {}s",
+            wait / 1000
+        );
     }
 }
 
@@ -388,18 +410,29 @@ impl Scry {
             } else {
                 format!("{}{}", self.env.base_url, url)
             };
-            return Resolved { url: abs, paced: true };
+            return Resolved {
+                url: abs,
+                paced: true,
+            };
         }
         let abs = if url.starts_with("http://") || url.starts_with("https://") {
             self.scry_url(url)
         } else {
-            let base = if self.env.local { &self.env.local_url } else { &self.env.base_url };
+            let base = if self.env.local {
+                &self.env.local_url
+            } else {
+                &self.env.base_url
+            };
             format!("{base}{url}")
         };
         // Pacing only applies to what still faces upstream: a sidecar swap
         // onto a local host skips it (the queue would freeze local searches
         // behind 60 s upstream cooldowns); anything not swapped keeps it.
-        let paced = if self.env.local { !host_is_local(&abs) } else { true };
+        let paced = if self.env.local {
+            !host_is_local(&abs)
+        } else {
+            true
+        };
         Resolved { url: abs, paced }
     }
 
@@ -442,7 +475,10 @@ impl Scry {
             }
             Err(e) if e.is_status(404) => {
                 if opts.breaker {
-                    self.inner.breaker.guard().insert(abs, now_ms() + BREAKER_TTL_MS);
+                    self.inner
+                        .breaker
+                        .guard()
+                        .insert(abs, now_ms() + BREAKER_TTL_MS);
                 }
                 Ok(None)
             }
@@ -553,7 +589,9 @@ impl Scry {
         abs: &str,
         body: Option<Value>,
     ) -> Result<Request<String>, ScryError> {
-        let uri = abs.parse::<hyper::Uri>().map_err(|e| ScryError::transport(format!("bad url {abs}: {e}")))?;
+        let uri = abs
+            .parse::<hyper::Uri>()
+            .map_err(|e| ScryError::transport(format!("bad url {abs}: {e}")))?;
         let mut builder = Request::builder()
             .method(method)
             .uri(uri)
@@ -582,11 +620,16 @@ impl Scry {
         let res: hyper::Response<axum::body::Body> = if crate::lsf::is_inproc_url(abs) {
             let (parts, body) = req.into_parts();
             let req = Request::from_parts(parts, axum::body::Body::from(body));
-            let eng = crate::lsf::inproc().ok_or_else(|| ScryError::transport(format!("{abs}: local scryfall engine not ready")))?;
-            tokio::time::timeout(REQUEST_TIMEOUT, crate::lsf::ScryfallEngine::call(eng.as_ref(), req))
-                .await
-                .map_err(|_elapsed| ScryError::transport(format!("{abs}: timeout")))?
-                .map_err(|e| ScryError::transport(format!("{abs}: {e}")))?
+            let eng = crate::lsf::inproc().ok_or_else(|| {
+                ScryError::transport(format!("{abs}: local scryfall engine not ready"))
+            })?;
+            tokio::time::timeout(
+                REQUEST_TIMEOUT,
+                crate::lsf::ScryfallEngine::call(eng.as_ref(), req),
+            )
+            .await
+            .map_err(|_elapsed| ScryError::transport(format!("{abs}: timeout")))?
+            .map_err(|e| ScryError::transport(format!("{abs}: {e}")))?
         } else {
             // A broken native trust store surfaces here as a transport
             // error (never a panic); the in-process sentinel path above
@@ -618,7 +661,11 @@ impl Scry {
             .into_body()
             .collect()
             .await
-            .map_err(|e| ScryError { status: Some(status), message: format!("body: {e}"), retry_after_secs })?
+            .map_err(|e| ScryError {
+                status: Some(status),
+                message: format!("body: {e}"),
+                retry_after_secs,
+            })?
             .to_bytes();
         if status >= 400 {
             return Err(ScryError {
@@ -639,12 +686,18 @@ impl Scry {
 
     /// True when the breaker currently holds a negative entry for a URL
     /// (effective form). Test hook.
-    #[expect(clippy::unused_async, reason = "tests/scryfall_jobs.rs:711 (outside this lane) awaits this; dropping async would change that test's call")]
+    #[expect(
+        clippy::unused_async,
+        reason = "tests/scryfall_jobs.rs:711 (outside this lane) awaits this; dropping async would change that test's call"
+    )]
     // Review round 2 asked to drop the trait-impl expect on the theory that
     // only `unused_async` exists; lane_check.sh (build-server clippy) still
     // emits `clippy::unused_async_trait_impl` for this fn, so the expect is
     // fulfilled on this toolchain — removing it leaves a gate warning.
-    #[expect(clippy::unused_async_trait_impl, reason = "build-server clippy flags this async trait impl without .await; async kept only for the out-of-lane test caller (see unused_async expect above)")]
+    #[expect(
+        clippy::unused_async_trait_impl,
+        reason = "build-server clippy flags this async trait impl without .await; async kept only for the out-of-lane test caller (see unused_async expect above)"
+    )]
     pub async fn breaker_hit(&self, url: &str, opts: &ScryOpts) -> bool {
         let abs = self.resolve(url, opts).url;
         self.inner
@@ -675,7 +728,9 @@ fn asked_oracle_set() -> &'static Mutex<HashSet<String>> {
 }
 
 fn host_is_local(abs: &str) -> bool {
-    let Some((_, rest)) = abs.split_once("://") else { return false };
+    let Some((_, rest)) = abs.split_once("://") else {
+        return false;
+    };
     let authority = rest.split('/').next().unwrap_or("");
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();

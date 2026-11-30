@@ -7,10 +7,10 @@ use std::time::Duration;
 use crate::db::DbPool;
 use crate::AppState;
 
+use super::cache::slot_key;
 use super::cache::CacheEntry;
 use super::cache::CollectionCache;
 use super::cache::RevPair;
-use super::cache::slot_key;
 use super::cache::DECK_MISSING;
 use super::cache::PREWARM_GEN_BUDGET_MS;
 use super::cache::REFRESH_ACTIVE;
@@ -96,7 +96,11 @@ pub fn spawn_idle_trim_timer(state: &AppState) {
         let mut quiet_ticks: u32 = 0;
         loop {
             tick.tick().await;
-            if idle_trim_due(&mut last, (collection.computes(), search.computes()), &mut quiet_ticks) {
+            if idle_trim_due(
+                &mut last,
+                (collection.computes(), search.computes()),
+                &mut quiet_ticks,
+            ) {
                 trim_heap();
             }
         }
@@ -237,7 +241,9 @@ impl RevisionDebounce {
 
 /// One revision read per tick (both counters on one connection), kept off
 /// the runtime workers. `Err` = the runtime is shutting down.
-async fn tick_revisions(pool: &Arc<DbPool>) -> Result<(Option<i64>, Option<i64>), tokio::task::JoinError> {
+async fn tick_revisions(
+    pool: &Arc<DbPool>,
+) -> Result<(Option<i64>, Option<i64>), tokio::task::JoinError> {
     let pool2 = Arc::clone(pool);
     let read = tokio::task::spawn_blocking(move || {
         pool2.get().ok().map(|c| {
@@ -289,7 +295,8 @@ fn prewarm_shape(
         // whoever gets here first computes, everyone else awaits the same
         // OnceCell. (Type annotation pins the nested Result like the
         // request-path call in `handle`.)
-        let res: Result<&Result<Arc<CacheEntry>, String>, String> = slot.get_or_try_init(init).await;
+        let res: Result<&Result<Arc<CacheEntry>, String>, String> =
+            slot.get_or_try_init(init).await;
         let error = match res {
             Ok(Ok(_)) => None,
             Ok(Err(e)) => Some(e.clone()),
@@ -339,7 +346,11 @@ mod alloc_tune {
         std::env::set_var("MALLOC_ARENA_MAX", "abc");
         assert_eq!(arena_max_from_env(), None);
         std::env::remove_var("MALLOC_ARENA_MAX");
-        assert_eq!(arena_max_from_env(), None, "unset -> in-code default applies");
+        assert_eq!(
+            arena_max_from_env(),
+            None,
+            "unset -> in-code default applies"
+        );
     }
 
     #[test]
@@ -349,7 +360,10 @@ mod alloc_tune {
         // Activity on either counter keeps resetting: never trim mid-traffic.
         for i in 0..(IDLE_TRIM_QUIET_TICKS * 2) {
             let now = (u64::from(i) / 3, 0);
-            assert!(!idle_trim_due(&mut last, now, &mut q), "moving counters must not trim (tick {i})");
+            assert!(
+                !idle_trim_due(&mut last, now, &mut q),
+                "moving counters must not trim (tick {i})"
+            );
         }
         // Fully idle: fires exactly once per window, not every tick.
         let mut fired = 0;
@@ -363,4 +377,3 @@ mod alloc_tune {
         assert!(!idle_trim_due(&mut last, (99, 100), &mut q));
     }
 }
-

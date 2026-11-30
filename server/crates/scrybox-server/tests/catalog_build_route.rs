@@ -9,12 +9,7 @@
 
 use std::{collections::BTreeSet, net::SocketAddr};
 
-use axum::{
-    body::Body,
-    extract::Request,
-    http::StatusCode,
-    Router,
-};
+use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -31,7 +26,8 @@ async fn spawn_fake_node() -> SocketAddr {
             axum::Json(json!({"pq": parts.uri.path_and_query().unwrap().as_str()})),
         )
     });
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
+    let health =
+        axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -47,7 +43,8 @@ fn seeded_db(dir: &std::path::Path) {
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS set_data_gaps (language TEXT, set_id TEXT, reason TEXT);
          INSERT INTO users (id, username, password_hash, role, api_key, share_token) VALUES (1,'u1','x','admin','tok-api','share-1');
@@ -78,7 +75,10 @@ fn router_for(dir: &std::path::Path, routes: &[&str], upstream: &str) -> Router 
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(dir.join("db.sqlite")),
         sidecar_url: None,
     };
@@ -110,7 +110,9 @@ fn post_json(uri: &str, auth: Option<&str>, body: &str) -> Request {
 }
 
 async fn body_val(res: axum::response::Response) -> Value {
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
@@ -132,17 +134,37 @@ async fn admin_ladder(r: Router, uri: &str) {
         json!({"error": "Access denied. No token provided."}),
         "{uri}: no-token body"
     );
-    let res = r.clone().oneshot(get_uri(uri, Some("Bearer nope"))).await.unwrap();
+    let res = r
+        .clone()
+        .oneshot(get_uri(uri, Some("Bearer nope")))
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}: bad token");
-    let res = r.clone().oneshot(get_uri(uri, Some("Bearer tok-api"))).await.unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN, "{uri}: api key on admin");
+    let res = r
+        .clone()
+        .oneshot(get_uri(uri, Some("Bearer tok-api")))
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::FORBIDDEN,
+        "{uri}: api key on admin"
+    );
     assert_eq!(
         body_val(res).await,
         json!({"error": "API keys cannot access admin endpoints. Use a login session."}),
         "{uri}: api-key body"
     );
-    let res = r.clone().oneshot(get_uri(uri, Some("Bearer tok-member"))).await.unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN, "{uri}: member on admin");
+    let res = r
+        .clone()
+        .oneshot(get_uri(uri, Some("Bearer tok-member")))
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::FORBIDDEN,
+        "{uri}: member on admin"
+    );
     assert_eq!(
         body_val(res).await,
         json!({"error": "Access denied. Administrator privileges required."}),
@@ -158,14 +180,22 @@ async fn catalogs_auth_ladder_and_list_shape() {
     let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
     admin_ladder(r.clone(), "/api/admin/catalogs").await;
 
-    let res = r.clone().oneshot(get_uri("/api/admin/catalogs", SESS)).await.unwrap();
+    let res = r
+        .clone()
+        .oneshot(get_uri("/api/admin/catalogs", SESS))
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let v = body_val(res).await;
     let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(keys, ["catalogs", "progress", "last"]);
     assert!(v["catalogs"].is_array());
 
-    let res = r.clone().oneshot(get_uri("/api/admin/catalogs/progress", SESS)).await.unwrap();
+    let res = r
+        .clone()
+        .oneshot(get_uri("/api/admin/catalogs/progress", SESS))
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let v = body_val(res).await;
     let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -181,7 +211,11 @@ async fn build_unknown_game_is_409_and_stop_idle_is_false() {
 
     // Wait out any job another test may have left running (process-global).
     for _ in 0..100 {
-        let res = r.clone().oneshot(get_uri("/api/admin/catalogs/progress", SESS)).await.unwrap();
+        let res = r
+            .clone()
+            .oneshot(get_uri("/api/admin/catalogs/progress", SESS))
+            .await
+            .unwrap();
         if body_val(res).await["progress"].is_null() {
             break;
         }
@@ -190,7 +224,11 @@ async fn build_unknown_game_is_409_and_stop_idle_is_false() {
 
     let res = r
         .clone()
-        .oneshot(post_json("/api/admin/catalogs/build", SESS, r#"{"game":"pokemon"}"#))
+        .oneshot(post_json(
+            "/api/admin/catalogs/build",
+            SESS,
+            r#"{"game":"pokemon"}"#,
+        ))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::CONFLICT);
@@ -198,7 +236,10 @@ async fn build_unknown_game_is_409_and_stop_idle_is_false() {
     assert_eq!(v["error"], "unknown game pokemon");
     assert!(v.get("progress").is_some());
 
-    let res = r.oneshot(post_json("/api/admin/catalogs/stop", SESS, "{}")).await.unwrap();
+    let res = r
+        .oneshot(post_json("/api/admin/catalogs/stop", SESS, "{}"))
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let v = body_val(res).await;
     let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -215,7 +256,11 @@ async fn build_smoke_runs_to_done_and_last() {
 
     // Serialize on the process-global job slot.
     let started = loop {
-        let res = r.clone().oneshot(get_uri("/api/admin/catalogs/progress", SESS)).await.unwrap();
+        let res = r
+            .clone()
+            .oneshot(get_uri("/api/admin/catalogs/progress", SESS))
+            .await
+            .unwrap();
         if body_val(res).await["progress"].is_null() {
             let res = r
                 .clone()
@@ -228,15 +273,33 @@ async fn build_smoke_runs_to_done_and_last() {
                 .unwrap();
             assert_eq!(res.status(), StatusCode::OK);
             let v = body_val(res).await;
-            assert_eq!(v.as_object().unwrap().keys().collect::<Vec<_>>(), ["progress"]);
+            assert_eq!(
+                v.as_object().unwrap().keys().collect::<Vec<_>>(),
+                ["progress"]
+            );
             break v["progress"].clone();
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     };
-    let keys: Vec<&str> = started.as_object().unwrap().keys().map(String::as_str).collect();
+    let keys: Vec<&str> = started
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(
         keys,
-        ["game", "lang", "sets", "phase", "done", "total", "message", "startedAt", "cancelled"]
+        [
+            "game",
+            "lang",
+            "sets",
+            "phase",
+            "done",
+            "total",
+            "message",
+            "startedAt",
+            "cancelled"
+        ]
     );
     assert_eq!(started["game"], "mtg");
     assert_eq!(started["lang"], "English");
@@ -246,7 +309,11 @@ async fn build_smoke_runs_to_done_and_last() {
     // The skipCache + empty-embed job finishes on its own; poll for last.
     let mut last = Value::Null;
     for _ in 0..100 {
-        let res = r.clone().oneshot(get_uri("/api/admin/catalogs/progress", SESS)).await.unwrap();
+        let res = r
+            .clone()
+            .oneshot(get_uri("/api/admin/catalogs/progress", SESS))
+            .await
+            .unwrap();
         let v = body_val(res).await;
         if !v["last"].is_null() && v["progress"].is_null() {
             last = v["last"].clone();
@@ -256,7 +323,10 @@ async fn build_smoke_runs_to_done_and_last() {
     }
     assert!(!last.is_null(), "job never reached done");
     assert_eq!(last["phase"], "done");
-    assert_eq!(last["message"], "0 cards embedded (0 new, 0 reused, 0 failed)");
+    assert_eq!(
+        last["message"],
+        "0 cards embedded (0 new, 0 reused, 0 failed)"
+    );
     assert_eq!(last["cancelled"], false);
 }
 
@@ -297,22 +367,42 @@ async fn models_status_shape_and_download_409() {
     let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
     admin_ladder(r.clone(), "/api/admin/models").await;
 
-    let res = r.clone().oneshot(get_uri("/api/admin/models", SESS)).await.unwrap();
+    let res = r
+        .clone()
+        .oneshot(get_uri("/api/admin/models", SESS))
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let v = body_val(res).await;
     let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(keys, ["dir", "license", "models", "catalogs", "progress", "last"]);
-    assert_eq!(v["dir"], dir.path().join("models").to_string_lossy().to_string());
+    assert_eq!(
+        keys,
+        ["dir", "license", "models", "catalogs", "progress", "last"]
+    );
+    assert_eq!(
+        v["dir"],
+        dir.path().join("models").to_string_lossy().to_string()
+    );
     assert!(v["models"].is_array() && !v["models"].as_array().unwrap().is_empty());
-    assert!(v["models"].as_array().unwrap()[0].get("present").unwrap().is_boolean());
+    assert!(v["models"].as_array().unwrap()[0]
+        .get("present")
+        .unwrap()
+        .is_boolean());
 
     let res = r
         .clone()
-        .oneshot(post_json("/api/admin/models/download", SESS, r#"{"what":"bogus"}"#))
+        .oneshot(post_json(
+            "/api/admin/models/download",
+            SESS,
+            r#"{"what":"bogus"}"#,
+        ))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::CONFLICT);
-    assert_eq!(body_val(res).await["error"], "nothing to download for \"bogus\"");
+    assert_eq!(
+        body_val(res).await["error"],
+        "nothing to download for \"bogus\""
+    );
 
     // Non-GET on /api/admin/models falls through to Node's 404.
     let res = r
@@ -328,9 +418,17 @@ async fn kill_switch_off_proxies_everything() {
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
     let r = router_for(dir.path(), &[], &format!("http://{node}"));
-    for uri in ["/api/admin/catalogs", "/api/admin/catalogs/progress", "/api/admin/models"] {
+    for uri in [
+        "/api/admin/catalogs",
+        "/api/admin/catalogs/progress",
+        "/api/admin/models",
+    ] {
         let res = r.clone().oneshot(get_uri(uri, SESS)).await.unwrap();
-        assert_eq!(res.headers().get("x-node").unwrap(), "1", "{uri} should proxy");
+        assert_eq!(
+            res.headers().get("x-node").unwrap(),
+            "1",
+            "{uri} should proxy"
+        );
     }
     let res = r
         .oneshot(post_json("/api/admin/catalogs/build", SESS, "{}"))

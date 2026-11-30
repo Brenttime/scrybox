@@ -12,7 +12,10 @@
 //! redacted `***` reached the route as the password). Non-dictionary.
 // One-line form: the custom linter reads the attribute head line only, so
 // `reason = ".."` must live on the same line as `#![expect(`.
-#![expect(clippy::unwrap_used, reason = "integration test crate: unwrap on fixed harness fixtures (RUST-STANDARDS: tests may unwrap)")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap on fixed harness fixtures (RUST-STANDARDS: tests may unwrap)"
+)]
 
 use std::fmt::Write as _;
 use std::net::SocketAddr;
@@ -31,7 +34,8 @@ const U7_PW: &str = concat!("U7-", "seed-", "ckx-v9");
 fn stored_owner_hash() -> String {
     let salt = "0123456789abcdef0123456789abcdef";
     let iters = 10_000u32;
-    let hash = scrybox_server::auth_support::pbkdf2_sha512(U7_PW.as_bytes(), salt.as_bytes(), iters);
+    let hash =
+        scrybox_server::auth_support::pbkdf2_sha512(U7_PW.as_bytes(), salt.as_bytes(), iters);
     let mut stored = format!("{iters}:{salt}:");
     for byte in hash {
         // INFALLIBLE: formatting a u8 into a growing String cannot fail.
@@ -40,13 +44,25 @@ fn stored_owner_hash() -> String {
     stored
 }
 
-type HttpClient = hyper_util::client::legacy::Client<hyper_util::client::legacy::connect::HttpConnector, axum::body::Body>;
+type HttpClient = hyper_util::client::legacy::Client<
+    hyper_util::client::legacy::connect::HttpConnector,
+    axum::body::Body,
+>;
 
 /// One real-HTTP round trip through the standalone app, fully decomposed.
-async fn send(client: &HttpClient, request: Request<axum::body::Body>) -> (StatusCode, HeaderMap, axum::body::Bytes) {
+async fn send(
+    client: &HttpClient,
+    request: Request<axum::body::Body>,
+) -> (StatusCode, HeaderMap, axum::body::Bytes) {
     let response = client.request(request).await.unwrap();
     let (parts, body) = response.into_parts();
-    (parts.status, parts.headers, axum::body::to_bytes(axum::body::Body::new(body), usize::MAX).await.unwrap())
+    (
+        parts.status,
+        parts.headers,
+        axum::body::to_bytes(axum::body::Body::new(body), usize::MAX)
+            .await
+            .unwrap(),
+    )
 }
 
 #[tokio::test]
@@ -78,10 +94,17 @@ async fn node_free_standalone_boots_and_logs_in() {
     let addr = listener.local_addr().unwrap();
     let router = app(state);
     tokio::spawn(async move {
-        axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
     });
 
-    let client: HttpClient = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build_http();
+    let client: HttpClient =
+        hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+            .build_http();
 
     // /api/health answered locally (no upstream to probe).
     let health = Request::builder()

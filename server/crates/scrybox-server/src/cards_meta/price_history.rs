@@ -24,12 +24,20 @@ enum DaysSel {
     /// own names): the windowed query runs with a garbage `-… days` modifier
     /// → `datetime()` NULL → zero rows. `windowDays` is DROPPED (function value)
     /// for 'constructor', or {} (Object.prototype) for '__proto__'.
-    Garbage { desc: &'static str, window_days: Value, drop: bool },
+    Garbage {
+        desc: &'static str,
+        window_days: Value,
+        drop: bool,
+    },
     /// undefined ⇒ 'all': unwindowed query, `windowDays`: null.
     All,
 }
 
-pub async fn handle_price_history(State(st): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
+pub async fn handle_price_history(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
     if !st.owns("cards_meta") || req.method() != Method::GET || st.db.is_none() {
         return crate::proxy(State(st), req).await;
     }
@@ -43,13 +51,26 @@ pub async fn handle_price_history(State(st): State<AppState>, Path(id): Path<Str
     let range_key = qs_or(query.as_deref(), "range", "30d").to_lowercase();
     let days = match range_key.as_str() {
         "30d" => DaysSel::D(30),
-        "constructor" => DaysSel::Garbage { desc: "constructor", window_days: Value::Null, drop: true },
-        "__proto__" => DaysSel::Garbage { desc: "[object object]", window_days: Value::Object(Map::new()), drop: false },
+        "constructor" => DaysSel::Garbage {
+            desc: "constructor",
+            window_days: Value::Null,
+            drop: true,
+        },
+        "__proto__" => DaysSel::Garbage {
+            desc: "[object object]",
+            window_days: Value::Object(Map::new()),
+            drop: false,
+        },
         _ => DaysSel::All,
     };
     let days_for_fetch = days.clone();
-    let Ok(Ok(rows)) = tokio::task::spawn_blocking(move || fetch_price_rows(&pool, &id, &days_for_fetch)).await else {
-        return err_json(StatusCode::INTERNAL_SERVER_ERROR, "Failed to retrieve price history");
+    let Ok(Ok(rows)) =
+        tokio::task::spawn_blocking(move || fetch_price_rows(&pool, &id, &days_for_fetch)).await
+    else {
+        return err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to retrieve price history",
+        );
     };
 
     // points = recorded.map(h => ({price: h.price,
@@ -71,10 +92,16 @@ pub async fn handle_price_history(State(st): State<AppState>, Path(id): Path<Str
 
     // data.map's new Date(p.time).toISOString() THROWS on NaN → whole 500.
     if collapsed.iter().any(|(_, t)| t.is_none()) {
-        return err_json(StatusCode::INTERNAL_SERVER_ERROR, "Failed to retrieve price history");
+        return err_json(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to retrieve price history",
+        );
     }
 
-    res_json(&price_history_payload(&days, &points, &collapsed, recorded_count), &cond)
+    res_json(
+        &price_history_payload(&days, &points, &collapsed, recorded_count),
+        &cond,
+    )
 }
 
 /// The `windowed/unwindowed` SELECT + its `-{n} days` `datetime()` param
@@ -112,12 +139,19 @@ fn price_query(days: &DaysSel) -> (&'static str, Option<String>) {
 }
 
 /// The recorded-leg query on the blocking pool.
-fn fetch_price_rows(db: &DbPool, id: &str, days: &DaysSel) -> Result<Vec<(Value, Option<String>)>, String> {
+fn fetch_price_rows(
+    db: &DbPool,
+    id: &str,
+    days: &DaysSel,
+) -> Result<Vec<(Value, Option<String>)>, String> {
     let conn = db.get().map_err(|e| e.to_string())?;
     let (sql, param) = price_query(days);
     let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
     let map = |r: &rusqlite::Row<'_>| {
-        Ok((sqlv_json(r.get::<_, rusqlite::types::Value>(0)?), r.get::<_, Option<String>>(1)?))
+        Ok((
+            sqlv_json(r.get::<_, rusqlite::types::Value>(0)?),
+            r.get::<_, Option<String>>(1)?,
+        ))
     };
     let rows = match param {
         Some(p) => stmt.query_map(rusqlite::params![id, p], map),
@@ -184,7 +218,10 @@ fn price_history_payload(
             obj(&[
                 ("price", price.clone()),
                 // INFALLIBLE: data with any None time returns 500 earlier in this handler
-                ("recorded_at", Value::String(iso_utc_ms(t.expect("times checked Some above") as i64))),
+                (
+                    "recorded_at",
+                    Value::String(iso_utc_ms(t.expect("times checked Some above") as i64)),
+                ),
                 ("source", Value::String("recorded".into())),
             ])
         })
@@ -194,13 +231,18 @@ fn price_history_payload(
     m.insert("data".into(), Value::Array(data_json));
     m.insert("marketCount".into(), json_num(0.0));
     m.insert("recordedCount".into(), json_num(recorded_count as f64));
-    m.insert("insufficientHistory".into(), Value::Bool(collapsed.len() < 2));
+    m.insert(
+        "insufficientHistory".into(),
+        Value::Bool(collapsed.len() < 2),
+    );
     m.insert("spanDays".into(), price_span_days(points));
     match days {
         DaysSel::D(n) => {
             m.insert("windowDays".into(), json_num(*n as f64));
         }
-        DaysSel::Garbage { window_days, drop, .. } => {
+        DaysSel::Garbage {
+            window_days, drop, ..
+        } => {
             if !*drop {
                 m.insert("windowDays".into(), window_days.clone());
             }

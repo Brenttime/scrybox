@@ -115,7 +115,10 @@ fn js_random() -> Result<f64, getrandom::Error> {
 }
 
 /// `js_random` mapped to the route's ready-made 500, logging the CSPRNG error.
-#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Err is the route's ready-made HTTP reply"
+)]
 fn seed_random() -> Result<f64, Response> {
     js_random().map_err(|e| {
         tracing::error!(error = %e, "seed_cards: OS RNG unavailable");
@@ -257,7 +260,10 @@ async fn fetch_seed_pool(st: &AppState, pool: &DbPool) -> Vec<Value> {
 
 /// Empty-pool fallback: up to 500 `card_cache` rows through parseCardRow;
 /// zero rows is the verbatim 502. Err carries the already-built response.
-#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Err is the route's ready-made HTTP reply"
+)]
 fn backfill_from_cache(conn: &rusqlite::Connection) -> Result<Vec<Value>, Response> {
     let cached = rows_map(conn, "SELECT * FROM card_cache LIMIT 500", &[]).map_err(|e| {
         tracing::error!(error = ?e, "seed_cards cache fallback");
@@ -278,7 +284,10 @@ fn backfill_from_cache(conn: &rusqlite::Connection) -> Result<Vec<Value>, Respon
 
 /// parseCardRow over the cache rows; a row-parse failure mirrors Node's
 /// throw into the route catch (500 'Failed to seed test cards').
-#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Err is the route's ready-made HTTP reply"
+)]
 fn parse_cached_rows(cached: &[Map<String, Value>]) -> Result<Vec<Value>, Response> {
     let mut pool = Vec::with_capacity(cached.len());
     for r in cached {
@@ -319,7 +328,10 @@ const LANGS: [&str; 4] = ["English", "English", "English", "Japanese"];
 /// withAllocationLock + BEGIN IMMEDIATE, removals guard, DELETE, the 208
 /// random inserts, commit (admin.js:44-110). Ok carries addedCount; Err is
 /// the already-built 409/500 reply (the transaction is rolled back first).
-#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Err is the route's ready-made HTTP reply"
+)]
 async fn seed_collection(
     conn: PooledConn<'_>,
     user_id: i64,
@@ -370,7 +382,10 @@ async fn seed_collection(
 
 /// Removals + allocation guard (admin.js:48-64): every removal group must
 /// leave enough unlocked stock, else the whole seed aborts with 409.
-#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Err is the route's ready-made HTTP reply"
+)]
 fn assert_removals_free(
     conn: &rusqlite::Connection,
     user_id: i64,
@@ -417,7 +432,10 @@ fn assert_removals_free(
 }
 
 /// DELETE the seeded sets' collection rows (admin.js replacement step).
-#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Err is the route's ready-made HTTP reply"
+)]
 fn delete_seed_rows(
     conn: &rusqlite::Connection,
     set_params: &[SqlValue],
@@ -454,7 +472,10 @@ fn prints_for_card(card: &Value) -> Vec<&'static str> {
 
 /// The 168 + 40 random inserts (admin.js:88-104). Ok carries addedCount
 /// (sums qty, NEVER row count); Err mirrors Node's insert throw → route 500.
-#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Err is the route's ready-made HTTP reply"
+)]
 fn insert_seed_rows(
     conn: &rusqlite::Connection,
     user_id: i64,

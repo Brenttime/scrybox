@@ -31,23 +31,24 @@ pub(crate) fn json_response(status: StatusCode, v: &Value) -> Response {
     let bytes = serde_json::to_vec(v).unwrap_or_else(|_| b"{}".to_vec());
     (
         status,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json; charset=utf-8"),
-            ),
-        ],
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        )],
         Body::from(bytes),
     )
         .into_response()
 }
 
 pub(crate) fn json_error(status: StatusCode, msg: &str) -> Response {
-    json_response(status, &Value::Object({
-        let mut m = Map::new();
-        m.insert("error".into(), Value::String(msg.to_string()));
-        m
-    }))
+    json_response(
+        status,
+        &Value::Object({
+            let mut m = Map::new();
+            m.insert("error".into(), Value::String(msg.to_string()));
+            m
+        }),
+    )
 }
 
 /// `encodeURIComponent` (unreserved set A-Za-z0-9-_.!~*'()).
@@ -140,7 +141,10 @@ fn active_generation(conn: &rusqlite::Connection) -> Result<Option<i64>, String>
 /// Capped sibling of `collection_writes::read_parts` (REVIEW-auth.md H1):
 /// streams at most `cap+1` bytes, reports oversize instead of buffering the
 /// whole stream, and clears `content-length` on the oversize parts.
-pub(crate) async fn read_body(req: Request, cap: usize) -> (axum::http::request::Parts, Vec<u8>, bool) {
+pub(crate) async fn read_body(
+    req: Request,
+    cap: usize,
+) -> (axum::http::request::Parts, Vec<u8>, bool) {
     let (parts, body) = req.into_parts();
     if let Ok(b) = axum::body::to_bytes(body, cap.saturating_add(1)).await {
         return (parts, b.to_vec(), false);
@@ -181,7 +185,10 @@ fn oracle_cached(conn: &rusqlite::Connection, card_id: &str) -> Option<Result<Va
         .ok();
     if let Some((oracle_text, oracle_faces)) = &row {
         if oracle_text.is_some() {
-            return Some(Ok(oracle_shape(oracle_text.clone(), oracle_faces.as_deref())));
+            return Some(Ok(oracle_shape(
+                oracle_text.clone(),
+                oracle_faces.as_deref(),
+            )));
         }
     }
     if !card_id.starts_with("mtg-") {
@@ -193,11 +200,7 @@ fn oracle_cached(conn: &rusqlite::Connection, card_id: &str) -> Option<Result<Va
 /// getOracleText, phase 3: normalize the fetched card, backfill only the
 /// rules-text columns (a full re-cache would also overwrite the row's
 /// prices/art outside the normal refresh path — Node comment), answer.
-fn oracle_after_fetch(
-    conn: &rusqlite::Connection,
-    card_id: &str,
-    fetched_card: &Value,
-) -> Value {
+fn oracle_after_fetch(conn: &rusqlite::Connection, card_id: &str, fetched_card: &Value) -> Value {
     let norm = normalize_card(fetched_card, None);
     let text = norm
         .get("oracle_text")
@@ -206,7 +209,9 @@ fn oracle_after_fetch(
         .to_string();
     let faces = norm.get("oracle_faces").cloned().unwrap_or(Value::Null);
     let exists: Option<i64> = conn
-        .query_row("SELECT 1 FROM card_cache WHERE id = ?", [card_id], |_| Ok(1))
+        .query_row("SELECT 1 FROM card_cache WHERE id = ?", [card_id], |_| {
+            Ok(1)
+        })
         .ok();
     if exists.is_some() {
         let faces_json = if faces.is_null() {
@@ -231,10 +236,16 @@ fn oracle_after_fetch(
 
 /// Run `f` on a read-pool connection; checkout failure answers the generic
 /// 500 (boxed: Response is large, these closures must stay cheap to move).
-fn with_read_pool<T>(pool: &crate::db::DbPool, f: impl FnOnce(&rusqlite::Connection) -> T) -> Result<T, Box<Response>> {
+fn with_read_pool<T>(
+    pool: &crate::db::DbPool,
+    f: impl FnOnce(&rusqlite::Connection) -> T,
+) -> Result<T, Box<Response>> {
     let conn = pool.get().map_err(|e| {
         tracing::warn!(error = ?e, "read pool checkout failed");
-        Box::new(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"))
+        Box::new(json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal server error",
+        ))
     })?;
     Ok(f(&conn))
 }
@@ -304,7 +315,9 @@ pub async fn handle_oracle(State(st): State<AppState>, req: Request) -> Response
         }
     };
     // Phase 3: normalize + rules-text-only backfill.
-    match with_read_pool(&pool, |conn| oracle_after_fetch(conn, &card_id, &fetched_card)) {
+    match with_read_pool(&pool, |conn| {
+        oracle_after_fetch(conn, &card_id, &fetched_card)
+    }) {
         Ok(v) => json_response(StatusCode::OK, &v),
         Err(res) => *res,
     }
@@ -379,7 +392,10 @@ fn direct_tag_entries(
         let mut m = Map::new();
         m.insert("slug".into(), slug.map_or(Value::Null, Value::String));
         m.insert("label".into(), label.map_or(Value::Null, Value::String));
-        m.insert("description".into(), description.map_or(Value::Null, Value::String));
+        m.insert(
+            "description".into(),
+            description.map_or(Value::Null, Value::String),
+        );
         tags.push(Value::Object(m));
     }
     Ok((tags, direct))
@@ -427,7 +443,12 @@ fn inherited_tag_entries(
         } else {
             inherited.push((
                 tag_id,
-                InheritedEntry { slug, label, description, via: Vec::new() },
+                InheritedEntry {
+                    slug,
+                    label,
+                    description,
+                    via: Vec::new(),
+                },
             ));
             inherited.len() - 1
         };
@@ -443,8 +464,14 @@ fn inherited_tag_entries(
             let mut m = Map::new();
             m.insert("slug".into(), it.slug.map_or(Value::Null, Value::String));
             m.insert("label".into(), it.label.map_or(Value::Null, Value::String));
-            m.insert("description".into(), it.description.map_or(Value::Null, Value::String));
-            m.insert("via".into(), Value::Array(it.via.into_iter().map(Value::String).collect()));
+            m.insert(
+                "description".into(),
+                it.description.map_or(Value::Null, Value::String),
+            );
+            m.insert(
+                "via".into(),
+                Value::Array(it.via.into_iter().map(Value::String).collect()),
+            );
             Value::Object(m)
         })
         .collect())
@@ -476,7 +503,12 @@ fn oracle_tags_query(
 
     let (tags, direct) = direct_tag_entries(conn, gen, &oracle_id)?;
     let inherited = inherited_tag_entries(conn, gen, &oracle_id, &direct)?;
-    Ok(tag_view(TagReady::Yes, Value::String(oracle_id), tags, inherited))
+    Ok(tag_view(
+        TagReady::Yes,
+        Value::String(oracle_id),
+        tags,
+        inherited,
+    ))
 }
 
 pub async fn handle_oracle_tags(State(st): State<AppState>, req: Request) -> Response {
@@ -524,7 +556,11 @@ pub async fn handle_oracle_tags(State(st): State<AppState>, req: Request) -> Res
 // POST /api/cards/role-tags — routes/stats.js:560
 // ---------------------------------------------------------------------------
 
-fn role_tags(conn: &rusqlite::Connection, ids: &[String], slugs: &[String]) -> Result<Value, String> {
+fn role_tags(
+    conn: &rusqlite::Connection,
+    ids: &[String],
+    slugs: &[String],
+) -> Result<Value, String> {
     let Some(gen) = active_generation(conn)? else {
         let mut m = Map::new();
         m.insert("ready".into(), Value::Bool(false));
@@ -750,7 +786,9 @@ fn group_tag_buckets(
         if is_noise_slug(&slug) {
             continue;
         }
-        let label = label.filter(|l| !l.is_empty()).unwrap_or_else(|| slug.clone());
+        let label = label
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| slug.clone());
         let bucket = by_slug.entry(slug.clone()).or_insert_with(|| {
             order.push(slug.clone());
             Bucket {
@@ -805,7 +843,10 @@ fn tag_stats(conn: &rusqlite::Connection, ids: &[String]) -> Result<Value, Strin
     let (order, by_slug) = group_tag_buckets(rows);
     let mut out = Map::new();
     out.insert("ready".into(), Value::Bool(true));
-    out.insert("tags".into(), Value::Array(scored_tag_values(order, by_slug)));
+    out.insert(
+        "tags".into(),
+        Value::Array(scored_tag_values(order, by_slug)),
+    );
     Ok(Value::Object(out))
 }
 

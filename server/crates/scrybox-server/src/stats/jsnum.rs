@@ -19,10 +19,20 @@ use crate::collection::json_num;
 fn js_to_fixed(x: f64, n: usize) -> String {
     if x == 0.0 {
         // Includes -0: (-0).toFixed(2) === "0.00" (no sign).
-        return if n == 0 { "0".into() } else { format!("0.{}", "0".repeat(n)) };
+        return if n == 0 {
+            "0".into()
+        } else {
+            format!("0.{}", "0".repeat(n))
+        };
     }
     if !x.is_finite() {
-        return if x.is_nan() { "NaN".into() } else if x > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+        return if x.is_nan() {
+            "NaN".into()
+        } else if x > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        };
     }
     let neg = x < 0.0; // false for -0 (handled above)
     let expanded = format!("{:.80}", x.abs()); // correctly rounded, 80 fractional digits
@@ -154,7 +164,13 @@ pub(crate) fn js_to_num(v: &Value) -> f64 {
     match v {
         Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
         Value::Null => 0.0,
-        Value::Bool(b) => if *b { 1.0 } else { 0.0 },
+        Value::Bool(b) => {
+            if *b {
+                1.0
+            } else {
+                0.0
+            }
+        }
         Value::String(s) => {
             let t = s.trim();
             if t.is_empty() {
@@ -250,7 +266,7 @@ mod js_number_tests {
     use super::*;
     use serde_json::json;
 
-        #[test]
+    #[test]
     fn to_fixed_matches_v8_vectors() {
         let cases: &[(f64, usize, &str)] = &[
             (0.125, 2, "0.13"),
@@ -363,8 +379,15 @@ mod js_number_tests {
     fn normalized_json_parses_sqlite_float_integers() {
         // SQLite json emits 12.0 for integer REALs; Node's parse→stringify
         // cycle emits 12 — normalization reproduces Node's bytes.
-        let v = js_parse_json_array(&Value::String(r#"[{"name":"X","value":12.0,"count":3.0}]"#.into()), "x").unwrap();
-        assert_eq!(serde_json::to_string(&v).unwrap(), r#"[{"name":"X","value":12,"count":3}]"#);
+        let v = js_parse_json_array(
+            &Value::String(r#"[{"name":"X","value":12.0,"count":3.0}]"#.into()),
+            "x",
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_string(&v).unwrap(),
+            r#"[{"name":"X","value":12,"count":3}]"#
+        );
         // null / empty-string → the `|| '[]'` fallback.
         let v = js_parse_json_array(&Value::Null, "x").unwrap();
         assert_eq!(serde_json::to_string(&v).unwrap(), "[]");

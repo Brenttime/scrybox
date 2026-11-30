@@ -45,7 +45,10 @@ pub(crate) fn root_collator() -> CollatorBorrowed<'static> {
 /// Node's candidate ordering key: `(b.qty - a.qty) || localeCompare(card_id)`.
 /// The sort's first element under that total order is the argmin, so a strict
 /// "is c better than b" test picks the same winner.
-#[expect(clippy::float_cmp, reason = "exact f64 equality mirrors Node's === zero test")]
+#[expect(
+    clippy::float_cmp,
+    reason = "exact f64 equality mirrors Node's === zero test"
+)]
 fn preferred_candidate<'c>(
     coll: &CollatorBorrowed<'_>,
     best: &'c (Value, f64),

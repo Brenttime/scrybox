@@ -23,8 +23,8 @@ use crate::AppState;
 
 use super::csv::{generate_export_csv, resolve_card_price_for_export};
 use super::{
-    export_failed, js_number_as_f64, js_to_string_opt, node_crash_divergence,
-    node_sqlite_message, replay_get, replay_post,
+    export_failed, js_number_as_f64, js_to_string_opt, node_crash_divergence, node_sqlite_message,
+    replay_get, replay_post,
 };
 
 /// normalJson — mounted before the gate, so /api/export's POST cap.
@@ -103,7 +103,9 @@ fn dedup_entry_ids(ids: &[Value]) -> Vec<Value> {
     let mut entry_ids = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for id in ids {
-        let Some(n) = js_number_as_f64(id) else { continue };
+        let Some(n) = js_number_as_f64(id) else {
+            continue;
+        };
         if !n.is_finite() || n.fract() != 0.0 {
             continue; // Number.isInteger
         }
@@ -123,7 +125,6 @@ enum ExportBodyKind {
     Csv,
 }
 
-
 // ---------------------------------------------------------------------------
 // exportRows
 // ---------------------------------------------------------------------------
@@ -139,8 +140,7 @@ fn export_rows_blocking(
             let mut raw = Vec::new();
             for chunk in ids.chunks(500) {
                 let placeholders = vec!["?"; chunk.len()].join(",");
-                let sql =
-                    format!("{EXPORT_SELECT} AND c.id IN ({placeholders})");
+                let sql = format!("{EXPORT_SELECT} AND c.id IN ({placeholders})");
                 let mut params = vec![SqlValue::Integer(user_id)];
                 params.extend(chunk.iter().map(json_to_sql_value));
                 raw.extend(rows_map(conn, &sql, &params)?);
@@ -181,17 +181,20 @@ fn export_rows_blocking(
             }
             // resolveCardPrice input: {price_trend, price_normal, price_holofoil, ...keep}
             let mut card_input = Map::new();
-            card_input
-                .insert("price_trend".into(), price_trend.unwrap_or(Value::Null));
-            card_input
-                .insert("price_normal".into(), price_normal.unwrap_or(Value::Null));
-            card_input
-                .insert("price_holofoil".into(), price_holofoil.unwrap_or(Value::Null));
+            card_input.insert("price_trend".into(), price_trend.unwrap_or(Value::Null));
+            card_input.insert("price_normal".into(), price_normal.unwrap_or(Value::Null));
+            card_input.insert(
+                "price_holofoil".into(),
+                price_holofoil.unwrap_or(Value::Null),
+            );
             for (k, v) in &resolved {
                 card_input.insert(k.clone(), v.clone());
             }
             let mut out = resolved;
-            out.insert("market_price".into(), resolve_card_price_for_export(&card_input));
+            out.insert(
+                "market_price".into(),
+                resolve_card_price_for_export(&card_input),
+            );
             out
         })
         .collect())
@@ -226,9 +229,15 @@ fn send_export_bytes(
             }
         }
     }
-    let ae = headers.get(axum::http::header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok());
+    let ae = headers
+        .get(axum::http::header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
     let use_gzip = wants_encoding(ae, "gzip", raw.len());
-    let bytes = if use_gzip { Body::from(gzip_bytes(&raw)) } else { Body::from(raw) };
+    let bytes = if use_gzip {
+        Body::from(gzip_bytes(&raw))
+    } else {
+        Body::from(raw)
+    };
     let mut b = Response::builder()
         .status(StatusCode::OK)
         .header(axum::http::header::CONTENT_TYPE, content_type)
@@ -240,7 +249,8 @@ fn send_export_bytes(
             .header(axum::http::header::VARY, "Accept-Encoding");
     }
     // Invalid disposition (control chars in the ecosystem) -> shared 500, as above.
-    b.body(bytes).unwrap_or_else(|_| crate::collection_writes::internal_error())
+    b.body(bytes)
+        .unwrap_or_else(|_| crate::collection_writes::internal_error())
 }
 
 fn send_export(
@@ -276,7 +286,6 @@ fn send_export(
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // GET /api/export
 // ---------------------------------------------------------------------------
@@ -289,7 +298,9 @@ pub async fn route_export(State(st): State<AppState>, req: Request) -> Response 
     if req.method() != Method::GET {
         return crate::collection_writes::unowned(st, req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let headers: HeaderMap = req.headers().clone();
     let token = bearer_token(&headers).map(str::to_string);
     let user = match authenticate_async(&pool, token.as_deref(), true).await {
@@ -319,7 +330,7 @@ pub async fn route_export(State(st): State<AppState>, req: Request) -> Response 
                 if st.cfg.node_upstream.is_empty() {
                     return node_crash_divergence("GET /api/export format array/object");
                 }
-                return replay_get(st, &headers, "/api/export", query).await
+                return replay_get(st, &headers, "/api/export", query).await;
             }
             _ => {}
         }
@@ -331,7 +342,11 @@ pub async fn route_export(State(st): State<AppState>, req: Request) -> Response 
     }
     let target_format = get_target_format(&eco_val, &fmt_val);
     // sendExport's branch test is String(format).toLowerCase() === 'json'.
-    let kind = if fmt_is_json(&fmt_val) { ExportBodyKind::Json } else { ExportBodyKind::Csv };
+    let kind = if fmt_is_json(&fmt_val) {
+        ExportBodyKind::Json
+    } else {
+        ExportBodyKind::Csv
+    };
 
     let db = pool;
     let uid = user.id;
@@ -344,8 +359,12 @@ pub async fn route_export(State(st): State<AppState>, req: Request) -> Response 
         Ok(Ok(rows)) => rows,
         // Node's catch answers {error:'Export failed', message:<sqlite
         // text>}; hybrid lets Node author it, standalone synthesizes it.
-        Ok(Err(e)) if st.cfg.node_upstream.is_empty() => return export_failed(&node_sqlite_message(&e)),
-        Err(_) if st.cfg.node_upstream.is_empty() => return crate::collection_writes::internal_error(),
+        Ok(Err(e)) if st.cfg.node_upstream.is_empty() => {
+            return export_failed(&node_sqlite_message(&e))
+        }
+        Err(_) if st.cfg.node_upstream.is_empty() => {
+            return crate::collection_writes::internal_error()
+        }
         _ => return replay_get(st, &headers, "/api/export", query).await,
     };
     send_export(&headers, &rows, kind, &target_format, "scrybox_collection")
@@ -364,10 +383,11 @@ pub async fn route_export_post(State(st): State<AppState>, req: Request) -> Resp
     if req.method() != Method::POST {
         return crate::collection_writes::unowned(st, req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let headers: HeaderMap = req.headers().clone();
-    let (body_req, early) =
-        crate::precons::read_json_body(req, NORMAL_BODY_LIMIT).await;
+    let (body_req, early) = crate::precons::read_json_body(req, NORMAL_BODY_LIMIT).await;
     if let Some(res) = early {
         return res;
     }
@@ -385,7 +405,10 @@ pub async fn route_export_post(State(st): State<AppState>, req: Request) -> Resp
         Some(Value::Array(a)) if !a.is_empty() && a.len() <= 200_000 => a.clone(),
         _ => {
             let mut m = Map::new();
-            m.insert("error".into(), Value::String("entry_ids must be a non-empty array".into()));
+            m.insert(
+                "error".into(),
+                Value::String("entry_ids must be a non-empty array".into()),
+            );
             return crate::precons::json_response(StatusCode::BAD_REQUEST, &m);
         }
     };
@@ -393,12 +416,18 @@ pub async fn route_export_post(State(st): State<AppState>, req: Request) -> Resp
     let entry_ids = dedup_entry_ids(&ids);
     if entry_ids.is_empty() {
         let mut m = Map::new();
-        m.insert("error".into(), Value::String("entry_ids must be integers".into()));
+        m.insert(
+            "error".into(),
+            Value::String("entry_ids must be integers".into()),
+        );
         return crate::precons::json_response(StatusCode::BAD_REQUEST, &m);
     }
 
     // format default 'csv'; targetFormat = String(ecosystem || 'internal')
-    let fmt = body_obj.get("format").cloned().unwrap_or(Value::String("csv".into()));
+    let fmt = body_obj
+        .get("format")
+        .cloned()
+        .unwrap_or(Value::String("csv".into()));
     let kind = if js_string(&fmt).to_lowercase() == "json" {
         ExportBodyKind::Json
     } else {
@@ -418,10 +447,13 @@ pub async fn route_export_post(State(st): State<AppState>, req: Request) -> Resp
     .await
     {
         Ok(Ok(rows)) => rows,
-        Ok(Err(e)) if st.cfg.node_upstream.is_empty() => return export_failed(&node_sqlite_message(&e)),
-        Err(_) if st.cfg.node_upstream.is_empty() => return crate::collection_writes::internal_error(),
+        Ok(Err(e)) if st.cfg.node_upstream.is_empty() => {
+            return export_failed(&node_sqlite_message(&e))
+        }
+        Err(_) if st.cfg.node_upstream.is_empty() => {
+            return crate::collection_writes::internal_error()
+        }
         _ => return replay_post(st, &headers, "/api/export", &body_req).await,
     };
     send_export(&headers, &rows, kind, &target_format, "scrybox_view")
 }
-

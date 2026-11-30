@@ -10,7 +10,10 @@
 //! growing is exclusively the boot warm.
 // One-line form: the custom linter reads the attribute head line only, so
 // `reason = ".."` must live on the same line as `#![expect(`.
-#![expect(clippy::unwrap_used, reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS: tests may unwrap)")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS: tests may unwrap)"
+)]
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -51,7 +54,8 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(include_str!("stats_seed.sql")).unwrap();
     conn.execute_batch(
         "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
@@ -77,11 +81,19 @@ fn state_for(db_path: PathBuf) -> AppState {
 }
 
 async fn get(st: &AppState, path: &str) -> StatusCode {
-    let req = Request::builder().method("GET").uri(path).body(Body::empty()).unwrap();
+    let req = Request::builder()
+        .method("GET")
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
     app(st.clone()).oneshot(req).await.unwrap().status()
 }
 
-async fn wait_store_len(cache: &scrybox_server::stats::StatsCache, want: usize, budget_ms: u64) -> bool {
+async fn wait_store_len(
+    cache: &scrybox_server::stats::StatsCache,
+    want: usize,
+    budget_ms: u64,
+) -> bool {
     for _ in 0..budget_ms / 20 {
         if cache.store_len() >= want {
             return true;
@@ -119,7 +131,11 @@ async fn boot_warm_defers_until_first_real_request() {
     // lib.rs traffic layer and the wait below times out.)
     assert_eq!(get(&st, "/api/health").await, StatusCode::OK);
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(cache.store_len(), 0, "health probes alone must not start the warm");
+    assert_eq!(
+        cache.store_len(),
+        0,
+        "health probes alone must not start the warm"
+    );
 
     // First REAL request opens the gate: the layer sits AHEAD of the
     // handler, so even an unauthenticated 401 on /api/stats counts as real
@@ -168,6 +184,10 @@ async fn boot_warm_off_mode_never_warms() {
     // Open the gate anyway: Off must not warm even then.
     st.open_traffic_gate_for_test();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(cache.store_len(), 0, "=0 must stay pure lazy even with traffic");
+    assert_eq!(
+        cache.store_len(),
+        0,
+        "=0 must stay pure lazy even with traffic"
+    );
     std::env::remove_var("SCRYBOX_STATS_PREWARM");
 }

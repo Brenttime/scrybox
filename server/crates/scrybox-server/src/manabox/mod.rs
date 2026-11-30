@@ -23,11 +23,11 @@ mod plan;
 mod routes;
 
 pub use export::{
-    parse_csv, parse_manabox_export, CardRow, CsvTable, Expectation, ListEntry, OwnedRow, Parsed,
-    Rejected, identity_mismatch,
+    identity_mismatch, parse_csv, parse_manabox_export, CardRow, CsvTable, Expectation, ListEntry,
+    OwnedRow, Parsed, Rejected,
 };
 pub use plan::{
-    AddRow, BuildOutcome, CollPlan, CollRow, ExistingList, IncludeLists, ListsPlan, Plan, ReportMode,
-    Summary, build_plan, cards_by_id, plan_collection, plan_lists, report,
+    build_plan, cards_by_id, plan_collection, plan_lists, report, AddRow, BuildOutcome, CollPlan,
+    CollRow, ExistingList, IncludeLists, ListsPlan, Plan, ReportMode, Summary,
 };
 pub use routes::{handle_apply, handle_preview, handle_report, handle_runs, js_number_pub};

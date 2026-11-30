@@ -35,4 +35,7 @@ pub use routes::{
     handle_add_author, handle_deck_sync, handle_deck_update, handle_delete_author, handle_status,
     handle_sync_contents, handle_sync_decklist,
 };
-pub use scheduler::{boot_catch_up, clamp_interval, spawn_scheduler, tick, try_in_flight, wait_in_flight, InFlightGuard};
+pub use scheduler::{
+    boot_catch_up, clamp_interval, spawn_scheduler, tick, try_in_flight, wait_in_flight,
+    InFlightGuard,
+};

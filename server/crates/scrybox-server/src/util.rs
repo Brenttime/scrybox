@@ -166,9 +166,15 @@ pub(crate) fn json_response(status: StatusCode, value: &Value) -> Response {
     (
         status,
         [
-            (header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8")),
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json; charset=utf-8"),
+            ),
             // INFALLIBLE: body/stat ETags are quoted hex/base64 (visible ASCII), always valid header values
-            (header::ETAG, HeaderValue::from_str(&crate::collection::body_etag(&body)).expect("etag header")),
+            (
+                header::ETAG,
+                HeaderValue::from_str(&crate::collection::body_etag(&body)).expect("etag header"),
+            ),
         ],
         Body::from(body),
     )
@@ -188,7 +194,10 @@ pub(crate) fn json_error_express(status: StatusCode, msg: &str) -> Response {
 pub(crate) fn json_error(status: StatusCode, msg: &str) -> Response {
     (
         status,
-        [(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"))],
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        )],
         axum::Json(json!({ "error": msg })),
     )
         .into_response()
@@ -203,11 +212,19 @@ mod tests {
     use super::*;
 
     fn hdr(res: &Response, name: &'static str) -> Option<String> {
-        res.headers().get(name).and_then(|v| v.to_str().ok()).map(ToString::to_string)
+        res.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string)
     }
     async fn body(res: Response) -> String {
-        String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec())
-            .unwrap()
+        String::from_utf8(
+            axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -215,8 +232,14 @@ mod tests {
         let i = now_ms();
         let u = now_ms_u64();
         // Any time after 2025-01-01; guards against unit slips (seconds/µs).
-        assert!((1_735_689_600_000..4_000_000_000_000).contains(&i), "now_ms = {i}");
-        assert!((i as u64).abs_diff(u) < 60_000, "i64/u64 twins drifted: {i} vs {u}");
+        assert!(
+            (1_735_689_600_000..4_000_000_000_000).contains(&i),
+            "now_ms = {i}"
+        );
+        assert!(
+            (i as u64).abs_diff(u) < 60_000,
+            "i64/u64 twins drifted: {i} vs {u}"
+        );
     }
 
     // -- shared parseInt semantics across every wrapper ---------------------
@@ -260,9 +283,18 @@ mod tests {
     #[test]
     fn parse_int_overflow_mag_saturate() {
         // auth_support fold: magnitude saturates, THEN the sign applies.
-        assert_eq!(js_parse_int_unicode_sat("99999999999999999999"), Some(i64::MAX));
-        assert_eq!(js_parse_int_unicode_sat("-99999999999999999999"), Some(-i64::MAX));
-        assert_ne!(js_parse_int_unicode_sat("-99999999999999999999"), Some(i64::MIN));
+        assert_eq!(
+            js_parse_int_unicode_sat("99999999999999999999"),
+            Some(i64::MAX)
+        );
+        assert_eq!(
+            js_parse_int_unicode_sat("-99999999999999999999"),
+            Some(-i64::MAX)
+        );
+        assert_ne!(
+            js_parse_int_unicode_sat("-99999999999999999999"),
+            Some(i64::MIN)
+        );
     }
 
     #[test]
@@ -302,7 +334,10 @@ mod tests {
             hdr(&res, "content-type").as_deref(),
             Some("application/json; charset=utf-8")
         );
-        assert!(res.headers().get("etag").is_none(), "axum-Json shape must not carry an ETag");
+        assert!(
+            res.headers().get("etag").is_none(),
+            "axum-Json shape must not carry an ETag"
+        );
         assert_eq!(body(res).await, r#"{"error":"bad thing"}"#);
     }
 

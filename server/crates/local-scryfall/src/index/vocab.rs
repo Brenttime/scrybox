@@ -310,8 +310,8 @@ const PLAIN_KEYWORDS: [&str; 40] = [
 fn strip_activation_prefix(low: &str) -> &str {
     let low = low.trim_start_matches(|c: char| c.is_whitespace());
     // activation costs "{W}: " prefix a keyword ability (Trample etc.)
-    let low = low
-        .trim_start_matches(|c: char| c == '{' || c == '}' || c == ' ' || (c.is_ascii_digit()));
+    let low =
+        low.trim_start_matches(|c: char| c == '{' || c == '}' || c == ' ' || (c.is_ascii_digit()));
     let low = low.trim_start_matches(':').trim();
     // "{1}{W}: " style needs a second pass after symbols
     let low = low.trim_start_matches(|c: char| {

@@ -411,7 +411,10 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
 /// body-parser twin that runs ABOVE the auth gate: non-JSON content types
 /// and GET leave `req.body = {}`; oversize answers 413; malformed or
 /// primitive JSON answers the generic 500 (express.json strict mode).
-#[expect(clippy::result_large_err, reason = "Err is the route's ready-made HTTP reply")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Err is the route's ready-made HTTP reply"
+)]
 async fn parse_pre_auth_body(
     method: &Method,
     headers: &HeaderMap,

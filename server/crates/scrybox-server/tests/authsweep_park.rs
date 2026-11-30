@@ -16,7 +16,8 @@
 //! combos 404s on the missing deck; export reads an empty collection; the
 //! bogus-token arms die inside the two auth SELECTs).
 #![expect(
-    clippy::unwrap_used, clippy::panic,
+    clippy::unwrap_used,
+    clippy::panic,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
 
@@ -30,7 +31,8 @@ fn seed(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("bindarr.db");
     std::fs::write(&path, []).unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'u1','x','member','tok-1',1,NULL);
@@ -93,7 +95,8 @@ fn parked_request(
     b = b.extension(axum::extract::ConnectInfo(
         "127.0.0.1:9".parse::<std::net::SocketAddr>().unwrap(),
     ));
-    b.body(axum::body::Body::from(body.unwrap_or("").to_string())).unwrap()
+    b.body(axum::body::Body::from(body.unwrap_or("").to_string()))
+        .unwrap()
 }
 
 /// Build the parked STANDALONE app: `rust_routes` pins exactly the group
@@ -128,7 +131,12 @@ fn parked_probe(probe: &ParkedProbe<'_>) -> (u16, Vec<u8>, Arc<scrybox_server::d
     let pool = Arc::new(
         scrybox_server::db::DbPool::open_with(
             &db_path,
-            scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
+            scrybox_server::db::PoolConfig {
+                max: 1,
+                cache_kb: 1024,
+                mmap_kb: 0,
+                live_max: 1,
+            },
         )
         .unwrap(),
     );
@@ -146,7 +154,10 @@ fn parked_probe(probe: &ParkedProbe<'_>) -> (u16, Vec<u8>, Arc<scrybox_server::d
     let body_owned = probe.body;
 
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         rt.block_on(async move {
             let r = parked_app(&pool_for_rt, group_owned, db_for_rt);
 
@@ -163,7 +174,10 @@ fn parked_probe(probe: &ParkedProbe<'_>) -> (u16, Vec<u8>, Arc<scrybox_server::d
             );
             let resp = r.oneshot(req).await.unwrap();
             let status = resp.status().as_u16();
-            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec();
             tx.send((status, bytes)).ok();
         });
     });
@@ -177,13 +191,18 @@ fn parked_probe(probe: &ParkedProbe<'_>) -> (u16, Vec<u8>, Arc<scrybox_server::d
     let method = probe.method;
     let uri = probe.uri;
     let expected = probe.expected;
-    let (status, bytes) = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or_else(|_| {
-        panic!(
+    let (status, bytes) = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|_| {
+            panic!(
             "{method} {uri} never completed: the handler parked the runtime worker on the DbPool \
              live cap (synchronous authenticate()/pool.get() inline on the worker)"
         )
-    });
-    assert_eq!(status, expected, "{method} {uri} answered {status}, expected {expected}");
+        });
+    assert_eq!(
+        status, expected,
+        "{method} {uri} answered {status}, expected {expected}"
+    );
     (status, bytes, pool)
 }
 
@@ -209,8 +228,15 @@ fn limited_valid_auth_never_parks_a_runtime_worker() {
         body: Some(r#"{"list":""}"#),
         expected: 400,
     });
-    assert_eq!(parse(&bytes), json!({"error": "No cards found in the list"}));
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        parse(&bytes),
+        json!({"error": "No cards found in the list"})
+    );
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -227,8 +253,15 @@ fn limited_auth_reject_never_parks_a_runtime_worker() {
         body: Some(r#"{"list":""}"#),
         expected: 401,
     });
-    assert_eq!(parse(&bytes), json!({"error": "Invalid or expired session token."}));
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        parse(&bytes),
+        json!({"error": "Invalid or expired session token."})
+    );
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -249,8 +282,15 @@ fn combos_missing_deck_never_parks_a_runtime_worker() {
         body: None,
         expected: 404,
     });
-    assert_eq!(parse(&bytes), json!({"error": "Deck not found or unauthorized"}));
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        parse(&bytes),
+        json!({"error": "Deck not found or unauthorized"})
+    );
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -264,8 +304,15 @@ fn combos_auth_reject_never_parks_a_runtime_worker() {
         body: None,
         expected: 401,
     });
-    assert_eq!(parse(&bytes), json!({"error": "Invalid or expired session token."}));
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        parse(&bytes),
+        json!({"error": "Invalid or expired session token."})
+    );
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -285,8 +332,16 @@ fn export_empty_collection_never_parks_a_runtime_worker() {
         body: None,
         expected: 200,
     });
-    assert_eq!(parse(&bytes), json!([]), "empty export must survive the hops");
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        parse(&bytes),
+        json!([]),
+        "empty export must survive the hops"
+    );
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }
 
 #[test]
@@ -300,6 +355,13 @@ fn export_auth_reject_never_parks_a_runtime_worker() {
         body: None,
         expected: 401,
     });
-    assert_eq!(parse(&bytes), json!({"error": "Invalid or expired session token."}));
-    assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
+    assert_eq!(
+        parse(&bytes),
+        json!({"error": "Invalid or expired session token."})
+    );
+    assert_eq!(
+        pool.live_count(),
+        0,
+        "every checkout must be returned to the pool"
+    );
 }

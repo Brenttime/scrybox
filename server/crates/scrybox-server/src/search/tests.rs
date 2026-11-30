@@ -3,12 +3,11 @@ use std::sync::{atomic::Ordering, Arc};
 use axum::{http::StatusCode, response::Response};
 use bytes::Bytes;
 
-use crate::poison::LockExt;
 use crate::db::DbPool;
+use crate::poison::LockExt;
 
 use super::cache::{
-    search_store_max_bytes, CatalogMeta, SearchCache, SearchEntry,
-    SEARCH_STORE_MAX_BYTES_DEFAULT,
+    search_store_max_bytes, CatalogMeta, SearchCache, SearchEntry, SEARCH_STORE_MAX_BYTES_DEFAULT,
 };
 use super::handler::{probe_revision, respond_entry};
 #[cfg(test)]
@@ -46,7 +45,10 @@ mod cache_budget_tests {
         c.insert("b".into(), entry(1, &body));
         assert!(c.get("a", 1).is_some()); // refresh a -> b is now the LRU
         c.insert("c".into(), entry(1, &body));
-        assert!(c.get("a", 1).is_some(), "recently-served entry must survive");
+        assert!(
+            c.get("a", 1).is_some(),
+            "recently-served entry must survive"
+        );
         assert!(c.get("b", 1).is_none(), "LRU victim must be evicted");
         assert!(c.get("c", 1).is_some());
         let e = c.inner.guard();
@@ -63,8 +65,14 @@ mod cache_budget_tests {
         // body must not count against the store at all.
         assert!(c.get("a", 1).is_none());
         let e = c.inner.guard();
-        assert!(!e.entries.contains_key("a"), "dead-rev entry must be dropped");
-        assert!(!e.bytes.contains_key("a"), "dead-rev bytes must be uncounted");
+        assert!(
+            !e.entries.contains_key("a"),
+            "dead-rev entry must be dropped"
+        );
+        assert!(
+            !e.bytes.contains_key("a"),
+            "dead-rev bytes must be uncounted"
+        );
     }
 
     #[test]
@@ -145,7 +153,10 @@ mod cache_budget_tests {
         }
         assert!(!c.take_trim(), "no big drop while under the count cap");
         c.insert("cap".into(), entry(1, &body)); // 66th sees len>64 -> clears the store
-        assert!(c.take_trim(), "count-cap clear frees the store -> arms trim");
+        assert!(
+            c.take_trim(),
+            "count-cap clear frees the store -> arms trim"
+        );
     }
 }
 
@@ -183,11 +194,20 @@ mod poison_m2 {
                 });
             });
         }));
-        assert!(poisoned.is_err(), "precondition: the poisoning thread must panic");
+        assert!(
+            poisoned.is_err(),
+            "precondition: the poisoning thread must panic"
+        );
         // Pre-fix (`.lock().unwrap()`) BOTH of these panicked with "mutex is poisoned".
-        assert!(c.get("a", 1).is_some(), "reads must survive a poisoned store");
+        assert!(
+            c.get("a", 1).is_some(),
+            "reads must survive a poisoned store"
+        );
         c.insert("b".into(), entry(1, "body-B"));
-        assert!(c.get("b", 1).is_some(), "writes must survive a poisoned store");
+        assert!(
+            c.get("b", 1).is_some(),
+            "writes must survive a poisoned store"
+        );
     }
 }
 
@@ -202,7 +222,11 @@ mod headers_l2 {
     //! parity-relevant control.
     use super::*;
 
-    fn entry_with_catalog(snapshot: &str, total: Option<&str>, upstream: Option<&str>) -> SearchEntry {
+    fn entry_with_catalog(
+        snapshot: &str,
+        total: Option<&str>,
+        upstream: Option<&str>,
+    ) -> SearchEntry {
         SearchEntry {
             rev: 1,
             raw: Bytes::from_static(br#"{"cards":[]}"#),
@@ -228,23 +252,51 @@ mod headers_l2 {
 
     #[test]
     fn valid_catalog_values_serve_the_full_header_set() {
-        let r = serve(entry_with_catalog("snap-2026-11-13", Some("123"), Some("456")));
+        let r = serve(entry_with_catalog(
+            "snap-2026-11-13",
+            Some("123"),
+            Some("456"),
+        ));
         assert_eq!(r.status(), StatusCode::OK);
         let h = r.headers();
-        assert_eq!(h.get("x-catalog-snapshot").and_then(|v| v.to_str().ok()), Some("snap-2026-11-13"));
-        assert_eq!(h.get("x-total-count").and_then(|v| v.to_str().ok()), Some("123"));
-        assert_eq!(h.get("x-catalog-upstream-total").and_then(|v| v.to_str().ok()), Some("456"));
-        assert_eq!(h.get("x-source").and_then(|v| v.to_str().ok()), Some("sidecar"));
-        assert_eq!(h.get("x-catalog-cache").and_then(|v| v.to_str().ok()), Some("hit"));
+        assert_eq!(
+            h.get("x-catalog-snapshot").and_then(|v| v.to_str().ok()),
+            Some("snap-2026-11-13")
+        );
+        assert_eq!(
+            h.get("x-total-count").and_then(|v| v.to_str().ok()),
+            Some("123")
+        );
+        assert_eq!(
+            h.get("x-catalog-upstream-total")
+                .and_then(|v| v.to_str().ok()),
+            Some("456")
+        );
+        assert_eq!(
+            h.get("x-source").and_then(|v| v.to_str().ok()),
+            Some("sidecar")
+        );
+        assert_eq!(
+            h.get("x-catalog-cache").and_then(|v| v.to_str().ok()),
+            Some("hit")
+        );
     }
 
     #[test]
     fn control_char_in_snapshot_skips_the_header_instead_of_panicking() {
         let r = serve(entry_with_catalog("snap\nX-Evil: 1", None, None));
         assert_eq!(r.status(), StatusCode::OK);
-        assert!(r.headers().get("x-catalog-snapshot").is_none(), "invalid snapshot must skip the header, not panic");
+        assert!(
+            r.headers().get("x-catalog-snapshot").is_none(),
+            "invalid snapshot must skip the header, not panic"
+        );
         // The rest of the contract survives.
-        assert_eq!(r.headers().get("x-catalog-cache").and_then(|v| v.to_str().ok()), Some("hit"));
+        assert_eq!(
+            r.headers()
+                .get("x-catalog-cache")
+                .and_then(|v| v.to_str().ok()),
+            Some("hit")
+        );
     }
 
     #[test]
@@ -252,9 +304,18 @@ mod headers_l2 {
         let r = serve(entry_with_catalog("ok", Some("1 2\n"), Some("x\r\n")));
         assert_eq!(r.status(), StatusCode::OK);
         let h = r.headers();
-        assert!(h.get("x-total-count").is_none(), "invalid c.total must skip the header");
-        assert!(h.get("x-catalog-upstream-total").is_none(), "invalid upstream_total must skip the header");
-        assert_eq!(h.get("x-catalog-snapshot").and_then(|v| v.to_str().ok()), Some("ok"));
+        assert!(
+            h.get("x-total-count").is_none(),
+            "invalid c.total must skip the header"
+        );
+        assert!(
+            h.get("x-catalog-upstream-total").is_none(),
+            "invalid upstream_total must skip the header"
+        );
+        assert_eq!(
+            h.get("x-catalog-snapshot").and_then(|v| v.to_str().ok()),
+            Some("ok")
+        );
     }
 
     #[test]
@@ -263,8 +324,16 @@ mod headers_l2 {
         e.source = "bad\nvalue";
         let r = serve(e);
         assert_eq!(r.status(), StatusCode::OK);
-        assert!(r.headers().get("x-source").is_none(), "invalid source must skip x-source, not panic");
-        assert_eq!(r.headers().get("x-catalog-snapshot").and_then(|v| v.to_str().ok()), Some("ok"));
+        assert!(
+            r.headers().get("x-source").is_none(),
+            "invalid source must skip x-source, not panic"
+        );
+        assert_eq!(
+            r.headers()
+                .get("x-catalog-snapshot")
+                .and_then(|v| v.to_str().ok()),
+            Some("ok")
+        );
     }
 }
 
@@ -277,8 +346,8 @@ mod headers_l2 {
 #[cfg(test)]
 mod revision_probe_park_tests {
     use super::*;
-    use rusqlite::Connection;
     use crate::db::PoolConfig;
+    use rusqlite::Connection;
     use std::sync::Arc;
 
     #[test]
@@ -288,8 +357,16 @@ mod revision_probe_park_tests {
         // DbPool opens READ_WRITE without CREATE — the file must exist.
         Connection::open(&path).unwrap();
         let pool = Arc::new(
-            DbPool::open_with(&path, PoolConfig { max: 1, cache_kb: 2048, mmap_kb: 0, live_max: 1 })
-                .unwrap(),
+            DbPool::open_with(
+                &path,
+                PoolConfig {
+                    max: 1,
+                    cache_kb: 2048,
+                    mmap_kb: 0,
+                    live_max: 1,
+                },
+            )
+            .unwrap(),
         );
         {
             let c = pool.get().unwrap();
@@ -335,6 +412,10 @@ mod revision_probe_park_tests {
                 .expect("probe_revision never completed after the cap released")
                 .unwrap()
         });
-        assert_eq!(rev, Some(7), "revision must read through the async checkout");
+        assert_eq!(
+            rev,
+            Some(7),
+            "revision must read through the async checkout"
+        );
     }
 }

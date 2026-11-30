@@ -1,9 +1,8 @@
 //! Body-parser twins: the outer bigJson, `express.raw` image arms and
 //! telemetry's `express.json` arm, with Node's parse-order verdicts.
 
-use axum::http::{HeaderMap, header};
+use axum::http::{header, HeaderMap};
 use serde_json::{Map, Value};
-
 
 /// The route parsers' `limit` on the post-auth bodies (15 mb raw / bigJson).
 const MAX_POST_AUTH_BODY: usize = 15 * 1024 * 1024;
@@ -11,11 +10,20 @@ const MAX_POST_AUTH_BODY: usize = 15 * 1024 * 1024;
 const MAX_TELEMETRY_JSON_BODY: usize = 512 * 1024;
 
 pub(super) fn content_type(headers: &HeaderMap) -> String {
-    headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string()
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string()
 }
 
 pub(super) fn ct_is(headers: &HeaderMap, ty: &str) -> bool {
-    content_type(headers).split(';').next().unwrap_or("").trim().eq_ignore_ascii_case(ty)
+    content_type(headers)
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .eq_ignore_ascii_case(ty)
 }
 
 /// Content types the app-level parsers would have consumed (outer bigJson
@@ -24,8 +32,16 @@ pub(super) fn ct_is(headers: &HeaderMap, ty: &str) -> bool {
 /// types produces Node's 413 (entity.too.large → global rewrite); any other
 /// type was never parsed, so there is no size error to reproduce.
 pub(super) fn oversize_ct_is_parsed(headers: &HeaderMap) -> bool {
-    let first = content_type(headers).split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    matches!(first.as_str(), "application/json" | "image/jpeg" | "application/octet-stream")
+    let first = content_type(headers)
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        first.as_str(),
+        "application/json" | "image/jpeg" | "application/octet-stream"
+    )
 }
 
 // Body-parse failures never produce a locally-authored error: Node's own
@@ -67,7 +83,12 @@ pub(crate) fn parse_outer_json(headers: &HeaderMap, bytes: &[u8]) -> Result<Valu
 /// — returns Some(bytes) only for a RAW-eligible content-type.
 pub(super) fn parse_raw_image(headers: &HeaderMap, bytes: &[u8]) -> Result<Option<Vec<u8>>, ()> {
     let ct = content_type(headers);
-    let first = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let first = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     if first != "image/jpeg" && first != "application/octet-stream" {
         return Ok(None); // outer express.json ate it → req.body not a Buffer
     }

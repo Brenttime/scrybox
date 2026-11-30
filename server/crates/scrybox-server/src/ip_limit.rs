@@ -90,7 +90,10 @@ impl Trust {
 fn parse_cidr(s: &str) -> Option<(IpAddr, u8)> {
     let (addr, bits) = match s.split_once('/') {
         Some((a, b)) => (a.parse::<IpAddr>().ok()?, b.parse::<u8>().ok()?),
-        None => (s.parse::<IpAddr>().ok()?, if s.contains(':') { 128 } else { 32 }),
+        None => (
+            s.parse::<IpAddr>().ok()?,
+            if s.contains(':') { 128 } else { 32 },
+        ),
     };
     let max = if addr.is_ipv6() { 128 } else { 32 };
     if bits > max {
@@ -124,9 +127,7 @@ fn is_uniquelocal(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();
-            o[0] == 10
-                || (o[0] == 172 && (16..=31).contains(&o[1]))
-                || (o[0] == 192 && o[1] == 168)
+            o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168)
         }
         IpAddr::V6(v6) => {
             let s = v6.segments()[0];
@@ -152,7 +153,11 @@ fn xff_values(headers: &HeaderMap) -> Vec<String> {
         .map(String::from)
         .collect::<Vec<_>>()
         .join(", ");
-    joined.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    joined
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// express-rate-limit v8 `ipKeyGenerator`: IPv6 clients bucket per /64 so a
@@ -275,7 +280,10 @@ impl FixedWindowLimiter {
         Self {
             window_ms,
             limit,
-            buckets: Mutex::new(Buckets { map: HashMap::new(), high_water: PRUNE_FLOOR }),
+            buckets: Mutex::new(Buckets {
+                map: HashMap::new(),
+                high_water: PRUNE_FLOOR,
+            }),
         }
     }
 

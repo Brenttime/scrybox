@@ -36,21 +36,33 @@ fn err_body(msg: &str) -> Value {
 }
 
 fn err_detail_body(msg: &str, detail: &str) -> Value {
-    Value::Object(report([("error", Value::String(msg.to_string())), ("detail", Value::String(detail.to_string()))]))
+    Value::Object(report([
+        ("error", Value::String(msg.to_string())),
+        ("detail", Value::String(detail.to_string())),
+    ]))
 }
 
 /// `MoxfieldError` status → 404 for an upstream 404, else 502.
 fn mox_response(status: u16, err: &SyncError) -> Response {
-    let code = if status == 404 { StatusCode::NOT_FOUND } else { StatusCode::BAD_GATEWAY };
+    let code = if status == 404 {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::BAD_GATEWAY
+    };
     json_response(code, &err_body(&err.message))
 }
 
-#[expect(clippy::result_large_err, reason = "route-edge error type: the Err is the ready auth Response")]
+#[expect(
+    clippy::result_large_err,
+    reason = "route-edge error type: the Err is the ready auth Response"
+)]
 fn auth_gate(st: &AppState, headers: &HeaderMap, policy: ApiKeyPolicy) -> Result<i64, Response> {
-    let pool = st
-        .db
-        .as_ref()
-        .ok_or_else(|| json_response(StatusCode::INTERNAL_SERVER_ERROR, &err_body("Internal Server Error")))?;
+    let pool = st.db.as_ref().ok_or_else(|| {
+        json_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &err_body("Internal Server Error"),
+        )
+    })?;
     let token = bearer_token(headers).map(ToString::to_string);
     let auth = authenticate(pool, token.as_deref(), policy)?;
     // statsCache.invalidateOnWrite twin: authenticated non-GET bumps the
@@ -78,8 +90,12 @@ fn status_intervals(st: &AppState) -> Map<String, Value> {
     });
     let (decklist_min, content_min) = match &settings {
         Some(s) => (
-            s.get("moxfield_decklist_interval_min").cloned().unwrap_or(Value::from(60)),
-            s.get("moxfield_content_interval_min").cloned().unwrap_or(Value::from(1)),
+            s.get("moxfield_decklist_interval_min")
+                .cloned()
+                .unwrap_or(Value::from(60)),
+            s.get("moxfield_content_interval_min")
+                .cloned()
+                .unwrap_or(Value::from(1)),
         ),
         None => (Value::from(60), Value::from(1)),
     };
@@ -104,7 +120,10 @@ pub async fn handle_status(State(st): State<AppState>, req: Request) -> Response
     drop(conn);
     let intervals = status_intervals(&st);
     let body = report([
-        ("authors", Value::Array(authors.into_iter().map(Value::Object).collect())),
+        (
+            "authors",
+            Value::Array(authors.into_iter().map(Value::Object).collect()),
+        ),
         ("intervals", Value::Object(intervals)),
     ]);
     json_response(StatusCode::OK, &Value::Object(body))
@@ -127,7 +146,9 @@ impl BodyReject {
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "Upload too large. Try exporting/importing in smaller batches.",
             ),
-            BodyReject::Invalid => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"),
+            BodyReject::Invalid => {
+                json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+            }
         }
     }
 }
@@ -158,7 +179,10 @@ fn add_author_error(err: &SyncError) -> Response {
         return json_response(StatusCode::BAD_REQUEST, &err_body(&err.message));
     }
     tracing::error!("moxfield add-author failed: {}", err.message);
-    json_response(StatusCode::INTERNAL_SERVER_ERROR, &err_detail_body("Failed to add Moxfield author", &err.message))
+    json_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &err_detail_body("Failed to add Moxfield author", &err.message),
+    )
 }
 
 pub async fn handle_add_author(State(st): State<AppState>, req: Request) -> Response {
@@ -181,7 +205,11 @@ pub async fn handle_add_author(State(st): State<AppState>, req: Request) -> Resp
     }
 }
 
-pub async fn handle_delete_author(State(st): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
+pub async fn handle_delete_author(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
     if req.method() != Method::DELETE || !st.owns("moxfield") || st.db.is_none() {
         return crate::proxy(State(st), req).await;
     }
@@ -203,7 +231,10 @@ pub async fn handle_delete_author(State(st): State<AppState>, Path(id): Path<Str
         return json_response(StatusCode::NOT_FOUND, &err_body(&err.message));
     }
     tracing::error!("moxfield remove-author failed: {}", err.message);
-    json_response(StatusCode::INTERNAL_SERVER_ERROR, &err_body("Failed to remove Moxfield author"))
+    json_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &err_body("Failed to remove Moxfield author"),
+    )
 }
 
 /// The manual per-author sync jobs.
@@ -262,24 +293,39 @@ async fn sync_author_route(st: &AppState, req: Request, job: AuthorJob, id: &str
         return mox_response(status, &err);
     }
     tracing::error!("moxfield {} sync failed: {}", job.label(), err.message);
-    json_response(StatusCode::INTERNAL_SERVER_ERROR, &err_detail_body(job.failure(), &err.message))
+    json_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &err_detail_body(job.failure(), &err.message),
+    )
 }
 
-pub async fn handle_sync_decklist(State(st): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
+pub async fn handle_sync_decklist(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
     if req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
     sync_author_route(&st, req, AuthorJob::Decklist, &id).await
 }
 
-pub async fn handle_sync_contents(State(st): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
+pub async fn handle_sync_contents(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    req: Request,
+) -> Response {
     if req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
     sync_author_route(&st, req, AuthorJob::Content, &id).await
 }
 
-pub async fn handle_deck_sync(State(st): State<AppState>, Path(public_id): Path<String>, req: Request) -> Response {
+pub async fn handle_deck_sync(
+    State(st): State<AppState>,
+    Path(public_id): Path<String>,
+    req: Request,
+) -> Response {
     if req.method() != Method::POST || !st.owns("moxfield") || st.db.is_none() {
         return crate::proxy(State(st), req).await;
     }
@@ -308,7 +354,10 @@ pub async fn handle_deck_sync(State(st): State<AppState>, Path(public_id): Path<
         return mox_response(status, &err);
     }
     tracing::error!("moxfield deck sync failed: {}", err.message);
-    json_response(StatusCode::INTERNAL_SERVER_ERROR, &err_detail_body("Deck sync failed", &err.message))
+    json_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &err_detail_body("Deck sync failed", &err.message),
+    )
 }
 
 /// routes/moxfield.js:123-126 — 409 ONLY for `ALLOCATION_CONFLICT`;
@@ -321,10 +370,17 @@ fn deck_update_error(err: &SyncError) -> Response {
         return json_response(StatusCode::NOT_FOUND, &err_body(&err.message));
     }
     tracing::error!("moxfield deck update failed: {}", err.message);
-    json_response(StatusCode::INTERNAL_SERVER_ERROR, &err_detail_body("Failed to update Moxfield deck", &err.message))
+    json_response(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &err_detail_body("Failed to update Moxfield deck", &err.message),
+    )
 }
 
-pub async fn handle_deck_update(State(st): State<AppState>, Path(public_id): Path<String>, req: Request) -> Response {
+pub async fn handle_deck_update(
+    State(st): State<AppState>,
+    Path(public_id): Path<String>,
+    req: Request,
+) -> Response {
     if req.method() != Method::PUT || !st.owns("moxfield") || st.db.is_none() {
         return crate::proxy(State(st), req).await;
     }

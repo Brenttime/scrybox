@@ -155,7 +155,11 @@ const SESS: Option<&str> = Some("Bearer tok-session");
 async fn assert_no_art_404s(r: &Router, uris: &[&str]) {
     for uri in uris {
         let res = r.clone().oneshot(get_uri(uri, None)).await.unwrap();
-        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri} must 404 like isValidId");
+        assert_eq!(
+            res.status(),
+            StatusCode::NOT_FOUND,
+            "{uri} must 404 like isValidId"
+        );
         assert_eq!(
             body_val(res).await,
             json!({"error": "No art for this card"}),
@@ -167,9 +171,20 @@ async fn assert_no_art_404s(r: &Router, uris: &[&str]) {
 /// POST and DELETE on a card-art id without a token answer Node's 401 shape
 /// locally (the mutating legs are native when the group is on).
 async fn assert_anonymous_writes_denied(r: &Router, uri: &str) {
-    for (name, builder) in [("POST", Request::post(uri)), ("DELETE", Request::delete(uri))] {
-        let res = r.clone().oneshot(builder.body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{name} {uri} without token");
+    for (name, builder) in [
+        ("POST", Request::post(uri)),
+        ("DELETE", Request::delete(uri)),
+    ] {
+        let res = r
+            .clone()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::UNAUTHORIZED,
+            "{name} {uri} without token"
+        );
         assert_eq!(
             body_val(res).await["error"],
             "Access denied. No token provided.",
@@ -181,7 +196,11 @@ async fn assert_anonymous_writes_denied(r: &Router, uri: &str) {
 /// The request must have ridden the catch-all proxy to the fake node.
 async fn assert_proxied(r: &Router, req: Request, what: &str) {
     let res = r.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.headers().get("x-node").unwrap(), "1", "{what} must ride the proxy");
+    assert_eq!(
+        res.headers().get("x-node").unwrap(),
+        "1",
+        "{what} must ride the proxy"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -395,7 +414,11 @@ async fn scan_sets_router(dir: &std::path::Path, model: std::path::PathBuf) -> R
 /// bad token both 401 with Node's exact bodies; an API key is a GET credential
 /// and passes (this is not admin surface).
 async fn scan_sets_auth_ladder(r: &Router) {
-    let res = r.clone().oneshot(get_uri("/api/scan-sets", None)).await.unwrap();
+    let res = r
+        .clone()
+        .oneshot(get_uri("/api/scan-sets", None))
+        .await
+        .unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "no token");
     assert_eq!(
         body_val(res).await,
@@ -440,7 +463,11 @@ async fn scan_sets_counts_and_gates() {
 
     scan_sets_auth_ladder(&r).await;
 
-    let res = r.clone().oneshot(get_uri("/api/scan-sets", SESS)).await.unwrap();
+    let res = r
+        .clone()
+        .oneshot(get_uri("/api/scan-sets", SESS))
+        .await
+        .unwrap();
     let v = body_val(res).await;
     assert_eq!(
         v,
@@ -451,7 +478,11 @@ async fn scan_sets_counts_and_gates() {
         })
     );
     // lang resolves through languages.js semantics (code, name, scryfall, junk).
-    let res = r.clone().oneshot(get_uri("/api/scan-sets?lang=ja", SESS)).await.unwrap();
+    let res = r
+        .clone()
+        .oneshot(get_uri("/api/scan-sets?lang=ja", SESS))
+        .await
+        .unwrap();
     let v = body_val(res).await;
     assert_eq!(v["lang"], "Japanese", "lang=ja resolves by code");
     assert_eq!(
@@ -476,7 +507,11 @@ async fn scan_sets_counts_and_gates() {
     std::fs::write(model.join("milo-mtg-japanese-local.json"), b"{\"ids\":[]}").unwrap();
     std::fs::write(model.join("milo-mtg-japanese-local.bin"), b"").unwrap();
 
-    let res = r.clone().oneshot(get_uri("/api/scan-sets", SESS)).await.unwrap();
+    let res = r
+        .clone()
+        .oneshot(get_uri("/api/scan-sets", SESS))
+        .await
+        .unwrap();
     let v = body_val(res).await;
     assert_eq!(v["sets"], json!({"brc": {"cached": 2, "embedded": 1}}));
     assert_eq!(v["local"], json!(true));

@@ -116,7 +116,11 @@ fn bulk_meta_base() -> String {
         .to_string()
 }
 
-async fn get(c: &Https, url: &str, timeout: Duration) -> Result<hyper::Response<hyper::body::Incoming>, String> {
+async fn get(
+    c: &Https,
+    url: &str,
+    timeout: Duration,
+) -> Result<hyper::Response<hyper::body::Incoming>, String> {
     let req = hyper::Request::get(url)
         .header("user-agent", UA)
         .header("accept", "*/*")
@@ -135,10 +139,19 @@ async fn get(c: &Https, url: &str, timeout: Duration) -> Result<hyper::Response<
 /// The live versioned `jsonl_download_uri` for a bulk type (None on any
 /// failure — callers fall back to the pinned URL / skip the refresh).
 pub async fn live_url(c: &Https, bulk_type: &str) -> Option<String> {
-    let res = get(c, &format!("{}/{bulk_type}", bulk_meta_base()), Duration::from_secs(30)).await.ok()?;
+    let res = get(
+        c,
+        &format!("{}/{bulk_type}", bulk_meta_base()),
+        Duration::from_secs(30),
+    )
+    .await
+    .ok()?;
     let b = res.into_body().collect().await.ok()?.to_bytes();
     let v: serde_json::Value = serde_json::from_slice(&b).ok()?;
-    v.get("jsonl_download_uri")?.as_str().map(str::to_string).filter(|s| !s.is_empty())
+    v.get("jsonl_download_uri")?
+        .as_str()
+        .map(str::to_string)
+        .filter(|s| !s.is_empty())
 }
 
 /// H-ERR-3 for the scripts' `|| true` housekeeping: filesystem cleanups that
@@ -155,7 +168,9 @@ fn best_effort<T>(op: &str, outcome: std::io::Result<T>) {
 pub(crate) async fn download(c: &Https, url: &str, part: &Path) -> Result<u64, String> {
     let fut = async {
         let res = get(c, url, Duration::from_secs(60)).await?;
-        let mut f = tokio::fs::File::create(part).await.map_err(|e| format!("create {}: {e}", part.display()))?;
+        let mut f = tokio::fs::File::create(part)
+            .await
+            .map_err(|e| format!("create {}: {e}", part.display()))?;
         let mut body = res.into_body();
         let mut n = 0u64;
         while let Some(frame) = body.frame().await {
@@ -175,7 +190,10 @@ pub(crate) async fn download(c: &Https, url: &str, part: &Path) -> Result<u64, S
     };
     if r.is_err() {
         if let Err(e) = tokio::fs::remove_file(part).await {
-            tracing::debug!("fetch-data: could not remove failed part {}: {e}", part.display());
+            tracing::debug!(
+                "fetch-data: could not remove failed part {}: {e}",
+                part.display()
+            );
         }
     }
     r
@@ -184,7 +202,9 @@ pub(crate) async fn download(c: &Https, url: &str, part: &Path) -> Result<u64, S
 /// `gunzip -t`: the whole stream must decode (a truncated gzip must never
 /// reach the index loader, which would panic mid-build).
 pub fn gzip_ok(p: &Path) -> bool {
-    let Ok(f) = std::fs::File::open(p) else { return false };
+    let Ok(f) = std::fs::File::open(p) else {
+        return false;
+    };
     let mut d = flate2::read::MultiGzDecoder::new(std::io::BufReader::with_capacity(1 << 20, f));
     std::io::copy(&mut d, &mut std::io::sink()).is_ok()
 }
@@ -203,7 +223,9 @@ pub async fn ensure_data(dir: &Path) {
     let c = match try_client() {
         Ok(c) => c,
         Err(e) => {
-            tracing::warn!("fetch-data: cannot build TLS client: {e} — skipping boot bulk download");
+            tracing::warn!(
+                "fetch-data: cannot build TLS client: {e} — skipping boot bulk download"
+            );
             return;
         }
     };
@@ -255,24 +277,37 @@ async fn resolve_fetch_url(c: &Https, ty: &str, pinned: &str) -> String {
 fn promote_fetched_bulk(dir: &Path, out: &str, part: &Path, url: &str, n: u64) {
     if let Err(e) = std::fs::rename(part, dir.join(out)) {
         tracing::warn!("fetch-data: WARN {out} rename failed: {e}");
-        best_effort(&format!("remove {}", part.display()), std::fs::remove_file(part));
+        best_effort(
+            &format!("remove {}", part.display()),
+            std::fs::remove_file(part),
+        );
         return;
     }
     let sd = dir.join(".refresh-stamps");
     best_effort("create .refresh-stamps dir", std::fs::create_dir_all(&sd));
     best_effort(
         &format!("write stamp for {out}"),
-        std::fs::write(sd.join(format!("{out}.stamp")), format!("{}\n", stamp_of(url))),
+        std::fs::write(
+            sd.join(format!("{out}.stamp")),
+            format!("{}\n", stamp_of(url)),
+        ),
     );
     tracing::info!("fetch-data: {out} OK ({n} bytes)");
 }
 
 /// Exclusive non-blocking flock on `.refresh.lock` (same file the host
 /// script locks). None = someone else is refreshing.
-struct Flock(#[expect(dead_code, reason = "held only to keep the flock alive until drop")] std::fs::File);
+struct Flock(
+    #[expect(dead_code, reason = "held only to keep the flock alive until drop")] std::fs::File,
+);
 fn try_lock(dir: &Path) -> Option<Flock> {
     use std::os::unix::io::AsRawFd;
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".refresh.lock")).ok()?;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(".refresh.lock"))
+        .ok()?;
     // SAFETY: plain flock(2) on an fd we own; released on drop/close.
     let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     (rc == 0).then_some(Flock(f))
@@ -299,8 +334,13 @@ async fn resolve_refresh_url(c: &Https, ty: &str) -> Result<String, RefreshOne> 
     if let Some(url) = live_url(c, ty).await {
         return Ok(url);
     }
-    if get(c, &bulk_meta_base(), Duration::from_secs(15)).await.is_ok() {
-        tracing::warn!("scryfall refresh: {ty} — could not resolve live URL from /bulk-data (old data kept)");
+    if get(c, &bulk_meta_base(), Duration::from_secs(15))
+        .await
+        .is_ok()
+    {
+        tracing::warn!(
+            "scryfall refresh: {ty} — could not resolve live URL from /bulk-data (old data kept)"
+        );
         return Err(RefreshOne::Failed);
     }
     Err(RefreshOne::Unreachable)
@@ -309,7 +349,9 @@ async fn resolve_refresh_url(c: &Https, ty: &str) -> Result<String, RefreshOne> 
 /// `gunzip -t` off the runtime (the decode of a ~100 MB stream is heavy).
 async fn verified_part(part: &Path) -> bool {
     let p2 = part.to_path_buf();
-    tokio::task::spawn_blocking(move || gzip_ok(&p2)).await.unwrap_or(false)
+    tokio::task::spawn_blocking(move || gzip_ok(&p2))
+        .await
+        .unwrap_or(false)
 }
 
 /// backup → swap → stamp for a verified `.part`; the host script's swap leg.
@@ -319,20 +361,32 @@ fn promote_part(target: &BulkTarget<'_>, part: &Path, stamp: &str) -> RefreshOne
     let bdir = dir.join(".backup");
     best_effort("create .backup dir", std::fs::create_dir_all(&bdir));
     if std::fs::metadata(&dest).is_ok_and(|m| m.len() > 0) {
-        best_effort(&format!("backup {out}"), std::fs::copy(&dest, bdir.join(out)));
+        best_effort(
+            &format!("backup {out}"),
+            std::fs::copy(&dest, bdir.join(out)),
+        );
     }
     if let Err(e) = std::fs::rename(part, &dest) {
-        best_effort(&format!("remove {}", part.display()), std::fs::remove_file(part));
+        best_effort(
+            &format!("remove {}", part.display()),
+            std::fs::remove_file(part),
+        );
         tracing::warn!("scryfall refresh: {ty} swap failed: {e}");
         return RefreshOne::Failed;
     }
     let stamps = dir.join(".refresh-stamps");
-    best_effort("create .refresh-stamps dir", std::fs::create_dir_all(&stamps));
+    best_effort(
+        "create .refresh-stamps dir",
+        std::fs::create_dir_all(&stamps),
+    );
     best_effort(
         &format!("write stamp for {out}"),
         std::fs::write(stamps.join(format!("{out}.stamp")), format!("{stamp}\n")),
     );
-    tracing::info!("applied {out} -> {stamp} ({} bytes)", std::fs::metadata(&dest).map_or(0, |m| m.len()));
+    tracing::info!(
+        "applied {out} -> {stamp} ({} bytes)",
+        std::fs::metadata(&dest).map_or(0, |m| m.len())
+    );
     RefreshOne::Applied(out.to_string())
 }
 
@@ -357,8 +411,13 @@ async fn refresh_one(c: &Https, dir: &Path, ty: &str, out: &str) -> RefreshOne {
         return RefreshOne::Failed;
     }
     if !verified_part(&part).await {
-        best_effort(&format!("remove unverified {}", part.display()), std::fs::remove_file(&part));
-        tracing::warn!("scryfall refresh: {ty} downloaded file failed gzip integrity check (old data kept)");
+        best_effort(
+            &format!("remove unverified {}", part.display()),
+            std::fs::remove_file(&part),
+        );
+        tracing::warn!(
+            "scryfall refresh: {ty} downloaded file failed gzip integrity check (old data kept)"
+        );
         return RefreshOne::Failed;
     }
     promote_part(&target, &part, &stamp)
@@ -369,7 +428,9 @@ async fn refresh_one(c: &Https, dir: &Path, ty: &str, out: &str) -> RefreshOne {
 async fn healthy(l: &crate::lsf::Loaded) -> bool {
     use tower::ServiceExt;
     // INFALLIBLE: constant path literal; building a bodyless GET cannot fail
-    let req = axum::http::Request::get("/cards/search?q=lotus").body(axum::body::Body::empty()).expect("static request");
+    let req = axum::http::Request::get("/cards/search?q=lotus")
+        .body(axum::body::Body::empty())
+        .expect("static request");
     matches!(l.router.clone().oneshot(req).await, Ok(r) if r.status().is_success())
 }
 
@@ -391,7 +452,10 @@ async fn rebuild(eng: &Arc<InProcessEngine>) -> Option<crate::lsf::Loaded> {
 /// The BULK refresh legs, gated by `SCRYBOX_LSF_FETCH`; returns the file
 /// names that were actually applied this pass.
 async fn refresh_bulk_files(c: &Https, dir: &Path) -> Vec<String> {
-    if matches!(std::env::var("SCRYBOX_LSF_FETCH").as_deref(), Ok("off" | "0" | "false")) {
+    if matches!(
+        std::env::var("SCRYBOX_LSF_FETCH").as_deref(),
+        Ok("off" | "0" | "false")
+    ) {
         return Vec::new();
     }
     let mut changed: Vec<String> = Vec::new();
@@ -412,7 +476,10 @@ fn rollback_changed(dir: &Path, changed: &[String]) {
             tracing::error!("ALERT no backup for {f} — leaving new file in place");
             continue;
         }
-        best_effort(&format!("restore backup of {f}"), std::fs::copy(&b, dir.join(f)));
+        best_effort(
+            &format!("restore backup of {f}"),
+            std::fs::copy(&b, dir.join(f)),
+        );
         best_effort(
             &format!("drop stamp for {f}"),
             std::fs::remove_file(dir.join(".refresh-stamps").join(format!("{f}.stamp"))),
@@ -434,7 +501,9 @@ async fn restore_index_if_empty(eng: &Arc<InProcessEngine>) {
 /// new index was installed.
 pub async fn refresh_pass(eng: &Arc<InProcessEngine>) -> bool {
     let dir = eng.data_dir.clone();
-    let Some(_lock) = try_lock(&dir) else { return false };
+    let Some(_lock) = try_lock(&dir) else {
+        return false;
+    };
     let c = match try_client() {
         Ok(c) => c,
         Err(e) => {
@@ -443,7 +512,9 @@ pub async fn refresh_pass(eng: &Arc<InProcessEngine>) -> bool {
         }
     };
     let changed = refresh_bulk_files(&c, &dir).await;
-    let stale = eng.current().is_none_or(|l| l.fingerprint != crate::lsf::fingerprint(&dir));
+    let stale = eng
+        .current()
+        .is_none_or(|l| l.fingerprint != crate::lsf::fingerprint(&dir));
     if changed.is_empty() && !stale {
         return false;
     }
@@ -460,7 +531,11 @@ pub async fn refresh_pass(eng: &Arc<InProcessEngine>) -> bool {
 /// The failed-rebuild arm of a pass: externally changed files that do not
 /// load keep serving the old index (no retry until they change again); files
 /// this pass applied are rolled back from `.backup/`.
-async fn recover_failed_refresh(eng: &Arc<InProcessEngine>, dir: &Path, changed: &[String]) -> bool {
+async fn recover_failed_refresh(
+    eng: &Arc<InProcessEngine>,
+    dir: &Path,
+    changed: &[String],
+) -> bool {
     if changed.is_empty() {
         tracing::error!("ALERT local scryfall: bulk files changed on disk but the new index failed to build/health-check — old index kept");
         return false;
@@ -477,7 +552,11 @@ pub(crate) fn secs_until(hh: u32, mm: u32) -> u64 {
     let now = Local::now();
     let now_s = i64::from(now.num_seconds_from_midnight());
     let target = i64::from(hh * 3600 + mm * 60);
-    let d = if target > now_s { target - now_s } else { 86_400 - now_s + target };
+    let d = if target > now_s {
+        target - now_s
+    } else {
+        86_400 - now_s + target
+    };
     d.max(1) as u64
 }
 
@@ -486,7 +565,9 @@ pub(crate) fn secs_until(hh: u32, mm: u32) -> u64 {
 /// and hot-swap; a failed rebuild backs off so the poll never rebuild-loops.
 async fn reload_if_bulk_changed(eng: &Arc<InProcessEngine>) {
     let dir = eng.data_dir.clone();
-    let stale = eng.current().is_none_or(|l| l.fingerprint != crate::lsf::fingerprint(&dir));
+    let stale = eng
+        .current()
+        .is_none_or(|l| l.fingerprint != crate::lsf::fingerprint(&dir));
     if !stale || !dir.join("default-cards.jsonl.gz").exists() {
         return;
     }
@@ -513,7 +594,12 @@ pub async fn refresh_loop(eng: Arc<InProcessEngine>) {
     }
     let (hh, mm) = at
         .split_once(':')
-        .and_then(|(h, m)| Some((h.parse::<u32>().ok()?.min(23), m.parse::<u32>().ok()?.min(59))))
+        .and_then(|(h, m)| {
+            Some((
+                h.parse::<u32>().ok()?.min(23),
+                m.parse::<u32>().ok()?.min(59),
+            ))
+        })
         .unwrap_or((5, 0));
     let poll = Duration::from_mins(15);
     loop {

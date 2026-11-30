@@ -12,15 +12,17 @@ use crate::AppState;
 
 use super::detect::missing_image;
 use super::{
-    CachedMark, ScanLeg, forward_or_500, hydrate_results_leg, owns, post_auth,
-    read_post_body, sidecar_reject, sidecar_service_error,
+    forward_or_500, hydrate_results_leg, owns, post_auth, read_post_body, sidecar_reject,
+    sidecar_service_error, CachedMark, ScanLeg,
 };
 use crate::cardscan::body::{parse_outer_json, parse_raw_image};
-use crate::cardscan::hydrate::{MissPolicy, fetch_ids_of, js_or_array, prefetch_ids};
+use crate::cardscan::hydrate::{fetch_ids_of, js_or_array, prefetch_ids, MissPolicy};
 use crate::cardscan::js::{is_word_or, sanitize, truthy};
 use crate::cardscan::respond::{js_stringify, res_json};
-use crate::cardscan::upstream::{MIN_IMAGE_BYTES, TIMEOUT, Up, call_bytes, call_json, upstream_error};
 use crate::cardscan::standalone;
+use crate::cardscan::upstream::{
+    call_bytes, call_json, upstream_error, Up, MIN_IMAGE_BYTES, TIMEOUT,
+};
 
 /// The frame/scan arm selector: a row the DB does not hold forwards to Node
 /// in hybrid mode, answers from the local null arms in standalone.
@@ -56,7 +58,9 @@ pub async fn handle_frame(State(st): State<AppState>, req: Request) -> Response 
         // (binary junk) is Node's own 500, so Forward and let it answer.
         // A short raw image is Node's `req.body.length < 100` arm.
         Ok(Some(_)) => return missing_image(),
-        Ok(None) if parse_outer_json(&post.parts.headers, &post.bytes).is_ok() => return missing_image(),
+        Ok(None) if parse_outer_json(&post.parts.headers, &post.bytes).is_ok() => {
+            return missing_image()
+        }
         // bigJson SyntaxError → global 500 (raw Err is unreachable: 413 above).
         _ => return forward_or_500(&st, post.clone_for_forward()).await,
     };
@@ -64,9 +68,11 @@ pub async fn handle_frame(State(st): State<AppState>, req: Request) -> Response 
     push_scan_identity(&headers, uid, &mut extra);
     let t0 = now_ms();
     match call_bytes("/api/scan-frame", raw, "image/jpeg", &extra).await {
-        Up::Resp { status: 200, json: Some(v), .. } if truthy(v.get("ok")) => {
-            frame_success(&st, pool, v, post, t0).await
-        }
+        Up::Resp {
+            status: 200,
+            json: Some(v),
+            ..
+        } if truthy(v.get("ok")) => frame_success(&st, pool, v, post, t0).await,
         Up::Resp { status, json, .. } => sidecar_reject(status, json),
         up => upstream_error(&up),
     }
@@ -98,15 +104,16 @@ async fn frame_success(
     // M5 (REVIEW): the checkout + hydrate loop is ONE blocking-pool
     // leg — db.rs get() parks on the live-cap Condvar, which must
     // never happen on a worker (cardscan_park frame pin).
-    let results: Vec<Value> = match hydrate_results_leg(pool, results_in, miss, CachedMark::Keep).await {
-        ScanLeg::Done(r) => r,
-        ScanLeg::Pool | ScanLeg::Throw => return sidecar_service_error(),
-        ScanLeg::Forward => {
-            // Standalone: Hydrate::Forward cannot occur (fetch_on_miss is
-            // false); only a SQLite fault lands here.
-            return forward_or_500(st, post.into_request()).await;
-        }
-    };
+    let results: Vec<Value> =
+        match hydrate_results_leg(pool, results_in, miss, CachedMark::Keep).await {
+            ScanLeg::Done(r) => r,
+            ScanLeg::Pool | ScanLeg::Throw => return sidecar_service_error(),
+            ScanLeg::Forward => {
+                // Standalone: Hydrate::Forward cannot occur (fetch_on_miss is
+                // false); only a SQLite fault lands here.
+                return forward_or_500(st, post.into_request()).await;
+            }
+        };
     let Ok(cands) = js_or_array(&v, "candidates") else {
         return sidecar_service_error();
     };
@@ -133,16 +140,26 @@ async fn frame_success(
 
 /// X-Scan-Client / X-Scan-Session forwarded on the frame leg, sanitized the
 /// way Node's `sanitize()` calls do (session gets the `{uid}-` prefix).
-fn push_scan_identity(headers: &axum::http::HeaderMap, uid: i64, extra: &mut Vec<(&'static str, String)>) {
+fn push_scan_identity(
+    headers: &axum::http::HeaderMap,
+    uid: i64,
+    extra: &mut Vec<(&'static str, String)>,
+) {
     let via = sanitize(
-        headers.get("x-scan-client").and_then(|v| v.to_str().ok()).unwrap_or(""),
+        headers
+            .get("x-scan-client")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or(""),
         &|c| is_word_or(c, &[' ', '.', ':', '=', ',', '/', '-']),
         120,
     );
     if !via.is_empty() {
         extra.push(("x-scan-client", via));
     }
-    let session_raw = headers.get("x-scan-session").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let session_raw = headers
+        .get("x-scan-session")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     let session = sanitize(session_raw, &|c| is_word_or(c, &[]), 40);
     if !session.is_empty() {
         extra.push(("x-scan-session", format!("{uid}-{session}")));
@@ -199,10 +216,20 @@ pub async fn handle_scan(State(st): State<AppState>, req: Request) -> Response {
     // parsed through strict express.json, so numbers are in JS-canonical
     // form on the Node leg too — `js_stringify` reproduces that exactly.
     let payload = js_stringify(&serde_json::json!({ "cards": cards }));
-    match call_json("/api/scan-scene", payload, "application/json", &[("x-scene-protocol", "3".into())], TIMEOUT).await {
-        Up::Resp { status: 200, json: Some(v), .. } if truthy(v.get("ok")) => {
-            scan_success(&st, pool, v, post).await
-        }
+    match call_json(
+        "/api/scan-scene",
+        payload,
+        "application/json",
+        &[("x-scene-protocol", "3".into())],
+        TIMEOUT,
+    )
+    .await
+    {
+        Up::Resp {
+            status: 200,
+            json: Some(v),
+            ..
+        } if truthy(v.get("ok")) => scan_success(&st, pool, v, post).await,
         Up::Resp { status, json, .. } => sidecar_reject(status, json),
         up => upstream_error(&up),
     }
@@ -237,15 +264,16 @@ async fn scan_success(
     }
     // M5 (REVIEW): checkout + hydrate loop in ONE blocking-pool leg
     // (cardscan_park scan pin).
-    let results: Vec<Value> = match hydrate_results_leg(pool, results_in, miss, CachedMark::Skip).await {
-        ScanLeg::Done(r) => r,
-        ScanLeg::Pool | ScanLeg::Throw => return sidecar_service_error(),
-        ScanLeg::Forward => {
-            // Standalone: Hydrate::Forward cannot occur (fetch_on_miss is
-            // false); only a SQLite fault lands here.
-            return forward_or_500(st, post.into_request()).await;
-        }
-    };
+    let results: Vec<Value> =
+        match hydrate_results_leg(pool, results_in, miss, CachedMark::Skip).await {
+            ScanLeg::Done(r) => r,
+            ScanLeg::Pool | ScanLeg::Throw => return sidecar_service_error(),
+            ScanLeg::Forward => {
+                // Standalone: Hydrate::Forward cannot occur (fetch_on_miss is
+                // false); only a SQLite fault lands here.
+                return forward_or_500(st, post.into_request()).await;
+            }
+        };
     let mut body = Map::new();
     body.insert("ok".into(), Value::Bool(true));
     body.insert("results".into(), Value::Array(results));
@@ -255,7 +283,14 @@ async fn scan_success(
     }
     // fire-and-forget scene-complete (Node `.catch(() => {})`)
     tokio::spawn(async move {
-        let _sent = call_json("/api/scene-complete", "{}".into(), "application/json", &[], TIMEOUT).await;
+        let _sent = call_json(
+            "/api/scene-complete",
+            "{}".into(),
+            "application/json",
+            &[],
+            TIMEOUT,
+        )
+        .await;
     });
     res_json(StatusCode::OK, &Value::Object(body))
 }

@@ -277,7 +277,9 @@ enum NotContext {
 /// return the sheets, is:token returns tokens, plain text search does NOT).
 /// api.rs skips the default-search pool gate for these queries.
 pub fn wants_extras(nodes: &[Node]) -> bool {
-    nodes.iter().any(|n| node_wants_extras(n, NotContext::Outside))
+    nodes
+        .iter()
+        .any(|n| node_wants_extras(n, NotContext::Outside))
 }
 
 fn node_wants_extras(n: &Node, ctx: NotContext) -> bool {
@@ -669,8 +671,12 @@ fn eval_filter(f: &Filter, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
         Filter::Mana(v) => text::eval_filter_mana(v, ix, w),
         Filter::Artist(v) => text::eval_filter_artist(v, ix, w),
         Filter::Regex { field, pat } => text::eval_filter_regex(field, pat, ix, w),
-        Filter::Colors { mask, op, identity } => color::eval_colors(*mask, *op, (*identity).into(), ix),
-        Filter::ColorSpecial { identity, kind } => color::eval_color_special((*identity).into(), *kind, ix),
+        Filter::Colors { mask, op, identity } => {
+            color::eval_colors(*mask, *op, (*identity).into(), ix)
+        }
+        Filter::ColorSpecial { identity, kind } => {
+            color::eval_color_special((*identity).into(), *kind, ix)
+        }
         Filter::Id(v) => color::eval_card_id(v, ix, w),
         Filter::Cmp { field, op, val } => numeric::eval_compare_field(*field, *op, *val, ix, w),
         Filter::CmpRange { field, lo, hi } => numeric::eval_compare_range(*field, *lo, *hi, ix),

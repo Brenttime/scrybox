@@ -68,7 +68,11 @@ pub(crate) fn slot_guarded<C: FlightCache + ?Sized>(
     let slot = cache.flight_slot(key);
     (
         Arc::clone(&slot),
-        SlotGuard { cache: Arc::clone(cache), key: key.to_string(), slot },
+        SlotGuard {
+            cache: Arc::clone(cache),
+            key: key.to_string(),
+            slot,
+        },
     )
 }
 
@@ -92,7 +96,9 @@ mod tests {
     }
     impl TestCache {
         fn new() -> Self {
-            Self { inflight: Mutex::new(HashMap::new()) }
+            Self {
+                inflight: Mutex::new(HashMap::new()),
+            }
         }
         fn len(&self, key: &str) -> usize {
             usize::from(self.inflight.lock().unwrap().contains_key(key))
@@ -101,7 +107,13 @@ mod tests {
     impl FlightCache for TestCache {
         type Slot = ComputeSlot;
         fn flight_slot(&self, key: &str) -> Arc<Self::Slot> {
-            Arc::clone(self.inflight.lock().unwrap().entry(key.to_string()).or_default())
+            Arc::clone(
+                self.inflight
+                    .lock()
+                    .unwrap()
+                    .entry(key.to_string())
+                    .or_default(),
+            )
         }
         fn flight_remove(&self, key: &str, slot: &Arc<Self::Slot>) {
             let mut e = self.inflight.lock().unwrap();
@@ -141,12 +153,22 @@ mod tests {
         })
         .catch_unwind()
         .await;
-        assert!(res.is_err(), "the compute must panic for this to test anything");
-        assert_eq!(cache.len("k"), 0, "panicked compute must not leak the inflight slot");
+        assert!(
+            res.is_err(),
+            "the compute must panic for this to test anything"
+        );
+        assert_eq!(
+            cache.len("k"),
+            0,
+            "panicked compute must not leak the inflight slot"
+        );
         // And the key is reusable: a fresh compute stores cleanly afterwards.
         let (slot, g) = slot_guarded(&cache, "k");
         assert_eq!(
-            *slot.get_or_try_init(|| async { Ok::<_, String>(Ok(7u32)) }).await.unwrap(),
+            *slot
+                .get_or_try_init(|| async { Ok::<_, String>(Ok(7u32)) })
+                .await
+                .unwrap(),
             Ok(7)
         );
         drop(g);
@@ -185,11 +207,19 @@ mod tests {
         .catch_unwind()
         .await;
         assert!(res.is_err(), "{name}: the guarded body must panic");
-        assert_eq!(cache.flight_len("k"), 0, "{name}: panicked scope leaked the slot");
+        assert_eq!(
+            cache.flight_len("k"),
+            0,
+            "{name}: panicked scope leaked the slot"
+        );
         // Normal path: guard drop reclaims.
         let (_slot, g) = slot_guarded(&cache, "k2");
         drop(g);
-        assert_eq!(cache.flight_len("k2"), 0, "{name}: normal drop must reclaim");
+        assert_eq!(
+            cache.flight_len("k2"),
+            0,
+            "{name}: normal drop must reclaim"
+        );
         // Late guard: key reclaimed while the guard is still alive, a newer
         // compute claims the key, then the stale guard fires.
         let (slot, late) = slot_guarded(&cache, "k3");

@@ -8,16 +8,16 @@ use axum::extract::Request;
 use axum::extract::State;
 use axum::http::header;
 use axum::http::HeaderValue;
+use axum::http::Method;
 use axum::http::StatusCode;
 use axum::response::Response;
-use axum::http::Method;
 use bytes::Bytes;
 
-use crate::AppState;
 use crate::collection::etag_matches;
 use crate::collection::wants_encoding;
 use crate::db::DbPool;
 use crate::util::json_error;
+use crate::AppState;
 
 use super::cache::StatsCache;
 use super::cache::StatsEntry;
@@ -47,8 +47,14 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
         Err(res) => return res,
     };
 
-    let inm = headers.get("if-none-match").and_then(|v| v.to_str().ok()).map(str::to_string);
-    let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let inm = headers
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let ae = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
 
     let (origin, entry) =
         match resolve_body(Arc::clone(&pool), Arc::clone(&st.stats_cache), user.id).await {
@@ -56,7 +62,10 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
             Err(e) => {
                 // stats.js catch: console.error + 500 { error: 'Failed to compute statistics' }
                 tracing::error!(error = %e, "stats computation failed");
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to compute statistics");
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Failed to compute statistics",
+                );
             }
         };
 
@@ -208,9 +217,12 @@ fn serve(entry: &StatsEntry, origin: CacheState, inm: Option<&str>, ae: Option<&
         .header(header::ETAG, entry.etag.as_str())
         .header("x-stats-cache", cache_header);
     if use_gzip {
-        resp = resp.header(header::CONTENT_ENCODING, "gzip").header(header::VARY, "Accept-Encoding");
+        resp = resp
+            .header(header::CONTENT_ENCODING, "gzip")
+            .header(header::VARY, "Accept-Encoding");
     }
     // INFALLIBLE: static status/headers (the etag is hex-shaped, visible ASCII);
     // Builder::body never fails for a body built from Bytes.
-    resp.body(Body::from(body_bytes)).expect("valid response parts")
+    resp.body(Body::from(body_bytes))
+        .expect("valid response parts")
 }

@@ -23,7 +23,9 @@ pub fn build_router(routes: &[&str]) -> (axum::Router, Arc<scrybox_server::db::D
     // (SQLite treats a zero-length file as a fresh database).
     std::fs::write(dir.join("bindarr.db"), []).expect("create empty bindarr.db in temp dir");
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().expect("statically valid bind address literal"),
+        bind: "127.0.0.1:0"
+            .parse()
+            .expect("statically valid bind address literal"),
         node_upstream: "http://127.0.0.1:1".to_string(),
         static_dir: Some(dir.clone()),
         rust_routes: routes.iter().map(ToString::to_string).collect(),
@@ -31,8 +33,12 @@ pub fn build_router(routes: &[&str]) -> (axum::Router, Arc<scrybox_server::db::D
         sidecar_url: None,
     };
     let st = AppState::new(cfg);
-    let pool = st.db.clone().expect("AppState::new with db_path set opens a DbPool");
-    pool.get().expect("checkout from freshly opened pool")
+    let pool = st
+        .db
+        .clone()
+        .expect("AppState::new with db_path set opens a DbPool");
+    pool.get()
+        .expect("checkout from freshly opened pool")
         .execute_batch(schema_fixture())
         .expect("schema fixture applies to fresh database");
     (scrybox_server::app(st), pool)
@@ -53,7 +59,13 @@ pub async fn request(
     router: &axum::Router,
     req: TestRequest<'_>,
 ) -> (axum::http::StatusCode, HeaderMap, String) {
-    let TestRequest { peer, method, uri, headers, body } = req;
+    let TestRequest {
+        peer,
+        method,
+        uri,
+        headers,
+        body,
+    } = req;
     let mut rb = Request::builder()
         .method(
             Method::from_bytes(method.as_bytes())
@@ -69,7 +81,8 @@ pub async fn request(
     let mut req = rb
         .body(body.map_or_else(Body::empty, Body::from))
         .expect("request built entirely from literals");
-    req.extensions_mut().insert(axum::extract::ConnectInfo(peer));
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(peer));
     let res = router
         .clone()
         .oneshot(req)
@@ -80,11 +93,17 @@ pub async fn request(
     let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
         .await
         .expect("response body drains");
-    (status, headers, String::from_utf8_lossy(&bytes).into_owned())
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
 }
 
 pub fn peer() -> SocketAddr {
-    "203.0.113.9:5555".parse().expect("statically valid TEST-NET peer address")
+    "203.0.113.9:5555"
+        .parse()
+        .expect("statically valid TEST-NET peer address")
 }
 
 pub fn bearer(token: &str) -> Vec<(&'static str, String)> {

@@ -6,7 +6,10 @@
 //! BYTE — schema (`sqlite_master` text incl. trigger bodies), columns, and
 //! data. Remaining tests cover the `user_version` gate, idempotency, the
 //! admin-seed/adopt path, and the cardArt.cleanupRetiredData twin.
-#![expect(clippy::panic, reason = "integration test crate: panic! is the assertion when a checked-in golden is missing (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)")]
+#![expect(
+    clippy::panic,
+    reason = "integration test crate: panic! is the assertion when a checked-in golden is missing (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::path::{Path, PathBuf};
 
@@ -248,13 +251,11 @@ fn legacy_upgrade_matches_node_baseline() {
     let db = legacy_db(&dir, "legacy1.db", LEGACY_SQL);
     // Sanity: the fixture really is the legacy shape.
     let conn = fixture(Connection::open(&db));
-    assert!(fixture(
-        conn.query_row(
-            "SELECT sql FROM sqlite_master WHERE name='collection'",
-            [],
-            |r| r.get::<_, String>(0)
-        )
-    )
+    assert!(fixture(conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE name='collection'",
+        [],
+        |r| r.get::<_, String>(0)
+    ))
     .contains("'Reverse Holofoil'"));
     drop(conn);
     run_migrate(&db, &MigOpts::default());
@@ -288,13 +289,11 @@ fn user_version_skips_and_full_reapply_is_noop() {
     let rep = run_migrate(&db, &MigOpts::default());
     assert!(!rep.skipped);
     let conn = fixture(Connection::open(&db));
-    let n: i64 = fixture(
-        conn.query_row(
-            "SELECT COUNT(*) FROM collection WHERE card_id='mtg-v' AND quantity=2",
-            [],
-            |r| r.get(0),
-        ),
-    );
+    let n: i64 = fixture(conn.query_row(
+        "SELECT COUNT(*) FROM collection WHERE card_id='mtg-v' AND quantity=2",
+        [],
+        |r| r.get(0),
+    ));
     assert_eq!(n, 1, "reapply must preserve rows");
     // Remove the seeded rows again before comparing no-op-ness: the inserts
     // (and these deletes) fire the revision-triggers, so the four counters
@@ -338,21 +337,24 @@ fn admin_seed_format_and_adopt_orphans() {
     let dir = tmp_dir("seed");
     let db = dir.join("bindarr.db");
     fixture(std::fs::write(&db, []));
-    let opts = MigOpts { admin_password: Some("hunter2!".into()), ..Default::default() };
+    let opts = MigOpts {
+        admin_password: Some("hunter2!".into()),
+        ..Default::default()
+    };
     let rep = run_migrate(&db, &opts);
     assert!(rep.seeded_admin);
-    let (hash, token): (String, String) = fixture(
-        fixture(Connection::open(&db)).query_row(
-            "SELECT password_hash, share_token FROM users WHERE username='admin'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ),
-    );
+    let (hash, token): (String, String) = fixture(fixture(Connection::open(&db)).query_row(
+        "SELECT password_hash, share_token FROM users WHERE username='admin'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ));
     let parts: Vec<&str> = hash.split(':').collect();
     assert_eq!(parts.len(), 3);
     assert_eq!(parts[0], "210000");
     assert_eq!(parts[1].len(), 32, "16-byte hex salt");
-    assert!(parts[1].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    assert!(parts[1]
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     assert_eq!(parts[2].len(), 128, "64-byte hex dk");
     assert!(verify_password("hunter2!", &hash));
     assert!(!verify_password("wrong", &hash));
@@ -393,16 +395,17 @@ fn gated_boot_still_runs_seed_adopt_and_cleanup() {
 
     let rep = run_migrate(&db, &opts);
     assert!(rep.skipped, "ladder must be gated");
-    assert_eq!(rep.removed_models, 1, "gated boot must still sweep retired models");
+    assert_eq!(
+        rep.removed_models, 1,
+        "gated boot must still sweep retired models"
+    );
     assert_eq!(rep.removed_art, 1, "gated boot must still sweep orphan art");
     let conn = fixture(Connection::open(&db));
-    let (n, uid): (i64, Option<i64>) = fixture(
-        conn.query_row(
-            "SELECT COUNT(*), MAX(user_id) FROM collection WHERE card_id='mtg-g1'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        ),
-    );
+    let (n, uid): (i64, Option<i64>) = fixture(conn.query_row(
+        "SELECT COUNT(*), MAX(user_id) FROM collection WHERE card_id='mtg-g1'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ));
     drop(conn);
     assert_eq!(n, 1);
     assert_eq!(uid, Some(1), "gated boot must still adopt orphan rows");
@@ -447,9 +450,11 @@ fn gated_boot_replays_every_boot_row_statements() {
     let rep = run_migrate(&db, &MigOpts::default());
     assert!(rep.skipped, "must exercise the gated-skip path");
     let conn = fixture(Connection::open(&db));
-    let n: i64 = fixture(
-        conn.query_row("SELECT COUNT(*) FROM app_settings WHERE id = 1", [], |r| r.get(0)),
-    );
+    let n: i64 = fixture(conn.query_row(
+        "SELECT COUNT(*) FROM app_settings WHERE id = 1",
+        [],
+        |r| r.get(0),
+    ));
     assert_eq!(n, 1, "app_settings row re-seeded by gated boot");
     for t in [
         "collection_snapshot",
@@ -457,18 +462,18 @@ fn gated_boot_replays_every_boot_row_statements() {
         "collection_read_revision",
         "stats_aux_revision",
     ] {
-        let n: i64 = fixture(
-            conn.query_row(&format!("SELECT COUNT(*) FROM {t} WHERE id = 1"), [], |r| r.get(0)),
-        );
-        assert_eq!(n, 1, "{t} seed row restored by gated boot");
-    }
-    let n: i64 = fixture(
-        conn.query_row(
-            "SELECT COUNT(*) FROM price_history WHERE card_id = 'ghost-card'",
+        let n: i64 = fixture(conn.query_row(
+            &format!("SELECT COUNT(*) FROM {t} WHERE id = 1"),
             [],
             |r| r.get(0),
-        ),
-    );
+        ));
+        assert_eq!(n, 1, "{t} seed row restored by gated boot");
+    }
+    let n: i64 = fixture(conn.query_row(
+        "SELECT COUNT(*) FROM price_history WHERE card_id = 'ghost-card'",
+        [],
+        |r| r.get(0),
+    ));
     assert_eq!(n, 0, "orphan price point deleted by gated boot");
 }
 
@@ -480,12 +485,18 @@ fn legacy_pokemon_db_is_renamed_before_open() {
     let dir = tmp_dir("legacyname");
     let legacy = dir.join("pokemon_cards.db");
     fixture(std::fs::write(&legacy, b"legacy-bytes"));
-    fixture(std::fs::write(dir.join("pokemon_cards.db-wal"), b"wal-bytes"));
+    fixture(std::fs::write(
+        dir.join("pokemon_cards.db-wal"),
+        b"wal-bytes",
+    ));
     let target = dir.join("bindarr.db");
     let resolved = scrybox_server::migrations::resolve_legacy_db_path(&target);
     assert_eq!(resolved, target);
     assert!(target.exists() && !legacy.exists(), "main file renamed");
-    assert!(!dir.join("pokemon_cards.db-wal").exists(), "wal sidecar moved");
+    assert!(
+        !dir.join("pokemon_cards.db-wal").exists(),
+        "wal sidecar moved"
+    );
     assert_eq!(fixture(std::fs::read(&target)), b"legacy-bytes");
     // No overwrite: target already present -> legacy untouched.
     let dir2 = tmp_dir("legacyname2");
@@ -493,7 +504,10 @@ fn legacy_pokemon_db_is_renamed_before_open() {
     fixture(std::fs::write(dir2.join("pokemon_cards.db"), b"stale"));
     let t2 = dir2.join("bindarr.db");
     assert_eq!(scrybox_server::migrations::resolve_legacy_db_path(&t2), t2);
-    assert_eq!(fixture(std::fs::read(dir2.join("pokemon_cards.db"))), b"stale");
+    assert_eq!(
+        fixture(std::fs::read(dir2.join("pokemon_cards.db"))),
+        b"stale"
+    );
     // Custom DB_PATH is the operator's decision: never attract the legacy name.
     let dir3 = tmp_dir("legacyname3");
     fixture(std::fs::write(dir3.join("pokemon_cards.db"), b"x"));
@@ -509,22 +523,18 @@ fn legacy_pokemon_db_is_renamed_before_open() {
 fn legacy_upgrade_adopts_orphan_collection_rows() {
     let dir = tmp_dir("adopt");
     let db = legacy_db(&dir, "legacy1.db", LEGACY_SQL);
-    let before: i64 = fixture(
-        fixture(Connection::open(&db)).query_row(
-            "SELECT COUNT(*) FROM collection WHERE user_id IS NULL",
-            [],
-            |r| r.get(0),
-        ),
-    );
+    let before: i64 = fixture(fixture(Connection::open(&db)).query_row(
+        "SELECT COUNT(*) FROM collection WHERE user_id IS NULL",
+        [],
+        |r| r.get(0),
+    ));
     assert!(before >= 1, "fixture must carry orphan rows");
     run_migrate(&db, &MigOpts::default());
-    let after: i64 = fixture(
-        fixture(Connection::open(&db)).query_row(
-            "SELECT COUNT(*) FROM collection WHERE user_id IS NULL",
-            [],
-            |r| r.get(0),
-        ),
-    );
+    let after: i64 = fixture(fixture(Connection::open(&db)).query_row(
+        "SELECT COUNT(*) FROM collection WHERE user_id IS NULL",
+        [],
+        |r| r.get(0),
+    ));
     assert_eq!(after, 0);
 }
 
@@ -551,12 +561,24 @@ fn cleanup_retired_data_twin() {
     // mtg-keep deliberately has NO collection row: its art must survive via
     // the card_cache, while mtg-coll's survives via the collection.
     let conn = fixture(Connection::open(&db));
-    fixture(conn.execute("INSERT INTO card_cache (id, name) VALUES ('mtg-keep', 'Keep')", []));
-    fixture(conn.execute("INSERT INTO card_cache (id, name) VALUES ('mtg-coll', 'Coll')", []));
+    fixture(conn.execute(
+        "INSERT INTO card_cache (id, name) VALUES ('mtg-keep', 'Keep')",
+        [],
+    ));
+    fixture(conn.execute(
+        "INSERT INTO card_cache (id, name) VALUES ('mtg-coll', 'Coll')",
+        [],
+    ));
     fixture(conn.execute("INSERT INTO collection (card_id) VALUES ('mtg-coll')", []));
     drop(conn);
 
-    for f in ["mtg-keep.png", "mtg-coll.png", "orphan.png", "ORPHAN2.PNG", "notpng.txt"] {
+    for f in [
+        "mtg-keep.png",
+        "mtg-coll.png",
+        "orphan.png",
+        "ORPHAN2.PNG",
+        "notpng.txt",
+    ] {
         fixture(std::fs::write(art.join(f), b"png?"));
     }
     reset_version(&db);
@@ -566,14 +588,21 @@ fn cleanup_retired_data_twin() {
         ..Default::default()
     };
     let rep = run_migrate(&db, &opts);
-    assert_eq!(rep.removed_models, RETIRED_MODEL_FILES.len(), "all retired model names, nothing else");
+    assert_eq!(
+        rep.removed_models,
+        RETIRED_MODEL_FILES.len(),
+        "all retired model names, nothing else"
+    );
     for f in &RETIRED_MODEL_FILES {
         assert!(!models.join(f).exists(), "{f} must be gone");
     }
     for f in &KEPT_MODEL_FILES {
         assert!(models.join(f).exists(), "{f} must be kept");
     }
-    assert!(models.join("milo-pokemon-dir.npz").exists(), "directories are skipped like statSync().isFile()");
+    assert!(
+        models.join("milo-pokemon-dir.npz").exists(),
+        "directories are skipped like statSync().isFile()"
+    );
     assert_eq!(rep.removed_art, 2, "orphan.png + ORPHAN2.PNG only");
     assert!(art.join("mtg-keep.png").exists());
     assert!(art.join("mtg-coll.png").exists());
@@ -585,18 +614,38 @@ fn cleanup_retired_data_twin() {
 #[test]
 fn printing_check_matcher_vs_js_regex() {
     // Positives: CHECK\s*\(\s*printing\s+IN\s*\(\s*'Normal'\s*,\s*'Holofoil'\s*\)\s*\)/i
-    assert!(has_mtg_printing_check("CREATE TABLE t (printing TEXT CHECK(printing IN ('Normal', 'Holofoil')))"));
-    assert!(has_mtg_printing_check("CHECK ( PRINTING IN ( 'NORMAL' , 'HOLOFOIL' ) )"));
-    assert!(has_mtg_printing_check("blah CHECK\n\t(printing\nIN\n(\n'Normal'\n,\n'Holofoil'\n)\n) trailing"));
-    assert!(has_mtg_printing_check("xmycheck(printing in ('normal','holofoil'))y")); // unanchored, no word boundary
-    // Negatives
+    assert!(has_mtg_printing_check(
+        "CREATE TABLE t (printing TEXT CHECK(printing IN ('Normal', 'Holofoil')))"
+    ));
+    assert!(has_mtg_printing_check(
+        "CHECK ( PRINTING IN ( 'NORMAL' , 'HOLOFOIL' ) )"
+    ));
+    assert!(has_mtg_printing_check(
+        "blah CHECK\n\t(printing\nIN\n(\n'Normal'\n,\n'Holofoil'\n)\n) trailing"
+    ));
+    assert!(has_mtg_printing_check(
+        "xmycheck(printing in ('normal','holofoil'))y"
+    )); // unanchored, no word boundary
+        // Negatives
     assert!(!has_mtg_printing_check("CHECK(printing IN ('Normal'))"));
-    assert!(!has_mtg_printing_check("CHECK(printing IN ('Normal', 'Reverse Holofoil'))"));
-    assert!(!has_mtg_printing_check("CHECK(printing IN ('Normal', 'Holofoil', '1st Edition'))"));
-    assert!(!has_mtg_printing_check("CHECK(printing IN ('Normal', 'Holofoil')"));
-    assert!(!has_mtg_printing_check("CHECK (printing IN ('Normal', 'Holofoil') x)"));
-    assert!(!has_mtg_printing_check("chek(printing in ('normal','holofoil'))"));
-    assert!(!has_mtg_printing_check("CHECK(printing IN ('Normal' , 'Holofoil' , ) )"));
+    assert!(!has_mtg_printing_check(
+        "CHECK(printing IN ('Normal', 'Reverse Holofoil'))"
+    ));
+    assert!(!has_mtg_printing_check(
+        "CHECK(printing IN ('Normal', 'Holofoil', '1st Edition'))"
+    ));
+    assert!(!has_mtg_printing_check(
+        "CHECK(printing IN ('Normal', 'Holofoil')"
+    ));
+    assert!(!has_mtg_printing_check(
+        "CHECK (printing IN ('Normal', 'Holofoil') x)"
+    ));
+    assert!(!has_mtg_printing_check(
+        "chek(printing in ('normal','holofoil'))"
+    ));
+    assert!(!has_mtg_printing_check(
+        "CHECK(printing IN ('Normal' , 'Holofoil' , ) )"
+    ));
 }
 
 #[test]
@@ -635,13 +684,18 @@ fn boot_tail_splits_stacked_collection_copies() {
              VALUES ('mtg-a', 3, 'Near Mint', 'Normal', 'English', 2.5, 1, 'manabox', '2020-01-01 00:00:00')",
             [],
         ));
-        fixture(conn.execute("INSERT INTO collection (card_id, quantity, user_id) VALUES ('mtg-a', 1, 1)", []));
+        fixture(conn.execute(
+            "INSERT INTO collection (card_id, quantity, user_id) VALUES ('mtg-a', 1, 1)",
+            [],
+        ));
         let created = fixture(scrybox_server::migrations::split_stacked_entries(&conn));
         assert_eq!(created, 2, "quantity 3 must yield two qty-1 siblings");
         let rows: Vec<StackRow> = fixture(
-            fixture(conn.prepare("SELECT quantity, source, added_at, purchase_price FROM collection ORDER BY id"))
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-                .and_then(|rows| rows.collect::<rusqlite::Result<Vec<StackRow>>>()),
+            fixture(conn.prepare(
+                "SELECT quantity, source, added_at, purchase_price FROM collection ORDER BY id",
+            ))
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .and_then(|rows| rows.collect::<rusqlite::Result<Vec<StackRow>>>()),
         );
         assert_eq!(rows.len(), 4);
         assert!(rows.iter().all(|(q, ..)| *q == 1));
@@ -666,18 +720,22 @@ fn boot_tail_splits_stacked_collection_copies() {
     run_migrate(&db2, &MigOpts::default());
     let conn = fixture(Connection::open(&db2));
     fixture(conn.execute("INSERT INTO card_cache (id, name) VALUES ('mtg-b','B')", []));
-    fixture(conn.execute("INSERT INTO collection (card_id, quantity) VALUES ('mtg-b', 3)", []));
+    fixture(conn.execute(
+        "INSERT INTO collection (card_id, quantity) VALUES ('mtg-b', 3)",
+        [],
+    ));
     drop(conn);
     let rep = run_migrate(&db2, &MigOpts::default());
     assert!(rep.skipped);
     let conn = fixture(Connection::open(&db2));
-    let n: i64 = fixture(
-        conn.query_row(
-            "SELECT COUNT(*) FROM collection WHERE card_id='mtg-b' AND quantity=3",
-            [],
-            |r| r.get(0),
-        ),
+    let n: i64 = fixture(conn.query_row(
+        "SELECT COUNT(*) FROM collection WHERE card_id='mtg-b' AND quantity=3",
+        [],
+        |r| r.get(0),
+    ));
+    assert_eq!(
+        n, 1,
+        "migrate() must leave stacked rows alone (boot step only)"
     );
-    assert_eq!(n, 1, "migrate() must leave stacked rows alone (boot step only)");
     std::fs::remove_dir_all(&dir).ok();
 }

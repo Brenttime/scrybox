@@ -16,9 +16,9 @@ use serde_json::{Map, Value};
 
 use crate::collection::{body_etag, etag_matches, gzip_bytes, wants_encoding};
 use crate::db::DbPool;
+use crate::poison::LockExt;
 use crate::scryfall::{Scry, ScryOpts};
 use crate::AppState;
-use crate::poison::LockExt;
 
 /// Node's `getScryfallSets` memo TTL (`cardSets.js` `SCRYFALL_SETS_TTL_MS`).
 pub const SCRYFALL_SETS_TTL_MS: i64 = 6 * 60 * 60 * 1000;
@@ -65,7 +65,10 @@ pub async fn scryfall_sets(scry: &Scry, memo: &ScryfallSetsMemo) -> Vec<Value> {
 // the struct by field name and card_sets.rs:74-83 reads them directly as
 // bools; bitflagging them requires coordinated edits in those (out-of-lane)
 // files, tracked for a follow-up lane.
-#[expect(clippy::struct_excessive_bools, reason = "pub bool fields + struct-literal construction are the calling API of out-of-lane card_sets.rs/catalog_build.rs; bitflag newtype needs their coordinated edits")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "pub bool fields + struct-literal construction are the calling API of out-of-lane card_sets.rs/catalog_build.rs; bitflag newtype needs their coordinated edits"
+)]
 pub struct Exclusions {
     pub tokens: bool,
     pub art_cards: bool,
@@ -126,11 +129,21 @@ pub fn build_child_map(sets: &[Value], exclusions: Exclusions) -> HashMap<String
         let mut brief = Map::new();
         brief.insert(
             "code".into(),
-            Value::String(s.get("code").and_then(Value::as_str).unwrap_or("").to_string()),
+            Value::String(
+                s.get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            ),
         );
         brief.insert(
             "name".into(),
-            Value::String(s.get("name").and_then(Value::as_str).unwrap_or("").to_string()),
+            Value::String(
+                s.get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            ),
         );
         brief.insert(
             "cardCount".into(),
@@ -140,9 +153,15 @@ pub fn build_child_map(sets: &[Value], exclusions: Exclusions) -> HashMap<String
         );
         brief.insert(
             "type".into(),
-            Value::String(if set_type.is_empty() { "subset".to_string() } else { set_type.to_string() }),
+            Value::String(if set_type.is_empty() {
+                "subset".to_string()
+            } else {
+                set_type.to_string()
+            }),
         );
-        map.entry(norm(&parent)).or_default().push(Value::Object(brief));
+        map.entry(norm(&parent))
+            .or_default()
+            .push(Value::Object(brief));
     }
     map
 }
@@ -227,7 +246,9 @@ pub async fn handle(
     // The set list changes only when Scryfall releases a set (refreshed
     // every few hours server-side); let the browser reuse it for an hour.
     // private: responses sit behind auth.
-    let raw = Value::Array(sets.into_iter().map(Value::Object).collect()).to_string().into_bytes();
+    let raw = Value::Array(sets.into_iter().map(Value::Object).collect())
+        .to_string()
+        .into_bytes();
     sets_response(&headers, raw)
 }
 
@@ -281,7 +302,12 @@ async fn load_exclusions(pool: Arc<DbPool>) -> Exclusions {
     tokio::task::spawn_blocking(move || pool.get().ok().map(|c| scan_exclusions(&c)))
         .await
         .unwrap_or(None)
-        .unwrap_or(Exclusions { tokens: false, art_cards: false, jumpstart: false, promos: false })
+        .unwrap_or(Exclusions {
+            tokens: false,
+            art_cards: false,
+            jumpstart: false,
+            promos: false,
+        })
 }
 
 /// The `?tree=1` fold (routes/sets.js): drop Scryfall child sets from the
@@ -295,7 +321,8 @@ fn attach_children(
     let child_codes: Vec<String> = child_map
         .values()
         .flat_map(|cs| {
-            cs.iter().filter_map(|c| c.get("code").and_then(Value::as_str).map(String::from))
+            cs.iter()
+                .filter_map(|c| c.get("code").and_then(Value::as_str).map(String::from))
         })
         .collect();
     *sets = std::mem::take(sets)
@@ -329,17 +356,29 @@ fn sets_unavailable_response() -> Response {
 /// etag/304 short-circuit + gzip-or-identity JSON reply (routes/sets.js tail).
 fn sets_response(headers: &HeaderMap, raw: Vec<u8>) -> Response {
     let tag = body_etag(&raw);
-    let inm = headers.get("if-none-match").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let inm = headers
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let builder = Response::builder()
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
         .header(header::CACHE_CONTROL, "private, max-age=3600")
         // INFALLIBLE: body/stat ETags are quoted hex/base64 (visible ASCII), always valid header values
-        .header(header::ETAG, HeaderValue::from_str(&tag).expect("etag header"));
+        .header(
+            header::ETAG,
+            HeaderValue::from_str(&tag).expect("etag header"),
+        );
     if etag_matches(inm.as_deref(), &tag) {
         // INFALLIBLE: constant status + visible-ASCII header values (ETag/static strings); Response::builder cannot fail
-        return builder.status(StatusCode::NOT_MODIFIED).body(Body::empty()).expect("valid response parts");
+        return builder
+            .status(StatusCode::NOT_MODIFIED)
+            .body(Body::empty())
+            .expect("valid response parts");
     }
-    let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let ae = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     if wants_encoding(ae.as_deref(), "gzip", raw.len()) {
         let gz = gzip_bytes(&raw);
         builder
@@ -351,6 +390,9 @@ fn sets_response(headers: &HeaderMap, raw: Vec<u8>) -> Response {
             .expect("valid response parts")
     } else {
         // INFALLIBLE: constant status + visible-ASCII header values (ETag/static strings); Response::builder cannot fail
-        builder.status(StatusCode::OK).body(Body::from(raw)).expect("valid response parts")
+        builder
+            .status(StatusCode::OK)
+            .body(Body::from(raw))
+            .expect("valid response parts")
     }
 }

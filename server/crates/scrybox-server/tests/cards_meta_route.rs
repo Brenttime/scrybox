@@ -33,7 +33,6 @@ use scrybox_server::{
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-
 async fn spawn_fake_node() -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
@@ -65,7 +64,8 @@ async fn spawn_fake_node() -> SocketAddr {
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'adm','x','admin','tok-a',0,NULL),
@@ -135,7 +135,10 @@ async fn fixture_mode(routes: &[&str], upstream: NodeUpstream) -> Fix {
             NodeUpstream::Absent => String::new(),
         },
         static_dir: None,
-        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db),
         sidecar_url: None,
     };
@@ -147,7 +150,11 @@ async fn fixture_mode(routes: &[&str], upstream: NodeUpstream) -> Fix {
         base_url: format!("http://{scry_addr}"),
         gap_scale: 0.0,
     }));
-    Fix { router: app(st), scry, _tmp: temp_home }
+    Fix {
+        router: app(st),
+        scry,
+        _tmp: temp_home,
+    }
 }
 
 async fn request(
@@ -165,7 +172,10 @@ async fn request(
     let resp = r.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -174,8 +184,10 @@ fn json_body(b: &[u8]) -> Value {
 }
 
 const MEMBER: [(&str, &str); 1] = [("authorization", "Bearer sess-member")];
-const MEMBER_JSON: [(&str, &str); 2] =
-    [("authorization", "Bearer sess-member"), ("content-type", "application/json")];
+const MEMBER_JSON: [(&str, &str); 2] = [
+    ("authorization", "Bearer sess-member"),
+    ("content-type", "application/json"),
+];
 
 // ---------------------------------------------------------------- decks
 
@@ -191,7 +203,14 @@ async fn decks_logical_match_all_printings_and_gates() {
         json!({"decks": [{"id": 11, "name": "Alpha Deck", "quantity": 3}]})
     );
     // Basic-land targets are never listed.
-    let (_, _, b) = request(&f.router, "GET", "/api/cards/mtg-plain/decks", &MEMBER, None).await;
+    let (_, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/cards/mtg-plain/decks",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(json_body(&b), json!({"decks": []}));
     // Unknown id → CROSS JOIN target yields nothing.
     let (_, _, b) = request(&f.router, "GET", "/api/cards/nope/decks", &MEMBER, None).await;
@@ -206,14 +225,35 @@ async fn decks_requires_auth_and_off_switch() {
     assert!(json_body(&b).get("error").is_some());
 
     let off = fixture(&[]).await;
-    let (s, h, _) = request(&off.router, "GET", "/api/cards/mtg-bolt/decks", &MEMBER, None).await;
+    let (s, h, _) = request(
+        &off.router,
+        "GET",
+        "/api/cards/mtg-bolt/decks",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h.get("x-node").unwrap(), "1");
     let (_, h, _) = request(&off.router, "GET", "/api/suggest?q=light", &MEMBER, None).await;
     assert_eq!(h.get("x-node").unwrap(), "1");
-    let (_, h, _) = request(&off.router, "GET", "/api/stats/commander-of-the-day", &MEMBER, None).await;
+    let (_, h, _) = request(
+        &off.router,
+        "GET",
+        "/api/stats/commander-of-the-day",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(h.get("x-node").unwrap(), "1");
-    let (_, h, _) = request(&off.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{\"q\":\"a\",\"names\":[\"a\"]}")).await;
+    let (_, h, _) = request(
+        &off.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{\"q\":\"a\",\"names\":[\"a\"]}"),
+    )
+    .await;
     assert_eq!(h.get("x-node").unwrap(), "1");
 }
 
@@ -222,31 +262,66 @@ async fn decks_requires_auth_and_off_switch() {
 #[tokio::test]
 async fn price_history_all_collapses_flat_runs() {
     let f = fixture(&["cards_meta"]).await;
-    let (s, _, b) = request(&f.router, "GET", "/api/cards/mtg-bolt/price-history?range=x", &MEMBER, None).await;
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/cards/mtg-bolt/price-history?range=x",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     let v = json_body(&b);
     // 2020 old row included under 'all'; the flat 2.5-run keeps only its
     // ends; the 3.0 tail always survives.
     // Flat 2.5-run keeps BOTH ends (prev/next interior only).
     assert_eq!(v["data"].as_array().unwrap().len(), 4);
-    assert_eq!(v["data"][0], json!({"price": 1, "recorded_at": "2020-01-01T00:00:00.000Z", "source": "recorded"}));
-    assert_eq!(v["data"][1], json!({"price": 2.5, "recorded_at": "2026-01-01T00:00:00.000Z", "source": "recorded"}));
-    assert_eq!(v["data"][2], json!({"price": 2.5, "recorded_at": "2026-01-03T00:00:00.000Z", "source": "recorded"}));
-    assert_eq!(v["data"][3], json!({"price": 3, "recorded_at": "2026-01-04T00:00:00.000Z", "source": "recorded"}));
+    assert_eq!(
+        v["data"][0],
+        json!({"price": 1, "recorded_at": "2020-01-01T00:00:00.000Z", "source": "recorded"})
+    );
+    assert_eq!(
+        v["data"][1],
+        json!({"price": 2.5, "recorded_at": "2026-01-01T00:00:00.000Z", "source": "recorded"})
+    );
+    assert_eq!(
+        v["data"][2],
+        json!({"price": 2.5, "recorded_at": "2026-01-03T00:00:00.000Z", "source": "recorded"})
+    );
+    assert_eq!(
+        v["data"][3],
+        json!({"price": 3, "recorded_at": "2026-01-04T00:00:00.000Z", "source": "recorded"})
+    );
     assert_eq!(v["recordedCount"], 5);
     assert_eq!(v["marketCount"], 0);
     assert_eq!(v["insufficientHistory"], false);
     // (2026-01-04 - 2020-01-01)/86400000 = 2194 days.
     assert_eq!(v["spanDays"], 2195); // 2020-01-01 → 2026-01-04
     assert_eq!(v["windowDays"], Value::Null);
-    assert_eq!(v.as_object().unwrap().keys().collect::<Vec<_>>(),
-        vec!["data", "marketCount", "recordedCount", "insufficientHistory", "spanDays", "windowDays"]);
+    assert_eq!(
+        v.as_object().unwrap().keys().collect::<Vec<_>>(),
+        vec![
+            "data",
+            "marketCount",
+            "recordedCount",
+            "insufficientHistory",
+            "spanDays",
+            "windowDays"
+        ]
+    );
 }
 
 #[tokio::test]
 async fn price_history_default_window_is_30d() {
     let f = fixture(&["cards_meta"]).await;
-    let (s, _, b) = request(&f.router, "GET", "/api/cards/mtg-bolt/price-history", &MEMBER, None).await;
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/cards/mtg-bolt/price-history",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     let v = json_body(&b);
     assert_eq!(v["data"].as_array().unwrap().len(), 0);
@@ -260,12 +335,29 @@ async fn price_history_default_window_is_30d() {
 async fn price_history_nan_time_paths() {
     let f = fixture(&["cards_meta"]).await;
     // A SURVIVING Invalid-Date point → toISOString throws → whole 500.
-    let (s, _, b) = request(&f.router, "GET", "/api/cards/mtg-bad/price-history?range=x", &MEMBER, None).await;
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/cards/mtg-bad/price-history?range=x",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(json_body(&b), json!({"error": "Failed to retrieve price history"}));
+    assert_eq!(
+        json_body(&b),
+        json!({"error": "Failed to retrieve price history"})
+    );
 
     // A NaN point COLLAPSED AWAY only poisons spanDays (Math.max → NaN).
-    let (s, _, b) = request(&f.router, "GET", "/api/cards/mtg-span/price-history?range=x", &MEMBER, None).await;
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/cards/mtg-span/price-history?range=x",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     let v = json_body(&b);
     assert_eq!(v["recordedCount"], 4);
@@ -278,17 +370,38 @@ async fn price_history_window_days_prototype_curiosities() {
     let f = fixture(&["cards_meta"]).await;
     // 'constructor' → truthy function: windowed query with a garbage
     // modifier (zero rows) and JSON.stringify DROPS windowDays.
-    let (s, _, b) = request(&f.router, "GET", "/api/cards/mtg-bolt/price-history?range=constructor", &MEMBER, None).await;
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/cards/mtg-bolt/price-history?range=constructor",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     let v = json_body(&b);
     assert_eq!(v["data"].as_array().unwrap().len(), 0);
     assert!(v.get("windowDays").is_none());
     // '__proto__' → Object.prototype: {} in JSON.
-    let (_, _, b) = request(&f.router, "GET", "/api/cards/mtg-bolt/price-history?range=__proto__", &MEMBER, None).await;
+    let (_, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/cards/mtg-bolt/price-history?range=__proto__",
+        &MEMBER,
+        None,
+    )
+    .await;
     let v = json_body(&b);
     assert_eq!(v["windowDays"], json!({}));
     // Array values join on ',': ['30d','x'] → '30d,x' → undefined → all.
-    let (_, _, b) = request(&f.router, "GET", "/api/cards/mtg-bolt/price-history?range[]=30d&range[]=x", &MEMBER, None).await;
+    let (_, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/cards/mtg-bolt/price-history?range[]=30d&range[]=x",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(json_body(&b)["windowDays"], Value::Null);
 }
 
@@ -298,15 +411,39 @@ async fn price_history_window_days_prototype_curiosities() {
 async fn highlight_validation_and_gate() {
     let fx = fixture(&["cards_meta"]).await;
     // Missing q/names → 400.
-    let (status, _, body) = request(&fx.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{}")).await;
+    let (status, _, body) = request(
+        &fx.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{}"),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&body), json!({"error": "q (1-500 chars) and names (1-1000) are required"}));
+    assert_eq!(
+        json_body(&body),
+        json!({"error": "q (1-500 chars) and names (1-1000) are required"})
+    );
     // names present but q missing (string check) → same 400.
-    let (status, _, _) = request(&fx.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{\"names\":[\"a\"]}")).await;
+    let (status, _, _) = request(
+        &fx.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{\"names\":[\"a\"]}"),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // Operator syntax → the analyze gate replays the WHOLE POST to Node.
-    let (status, headers, body) = request(&fx.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{\"q\":\"is:land\",\"names\":[\"a\"]}")).await;
+    let (status, headers, body) = request(
+        &fx.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{\"q\":\"is:land\",\"names\":[\"a\"]}"),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers.get("x-node").unwrap(), "1");
     let parsed = json_body(&body);
@@ -315,13 +452,30 @@ async fn highlight_validation_and_gate() {
     assert_eq!(parsed["body"], "{\"q\":\"is:land\",\"names\":[\"a\"]}");
 
     // Malformed JSON → body-parser's verdict is Node's → raw replay.
-    let (_, headers, body) = request(&fx.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{oops")).await;
+    let (_, headers, body) = request(
+        &fx.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{oops"),
+    )
+    .await;
     assert_eq!(headers.get("x-node").unwrap(), "1");
     assert_eq!(json_body(&body)["body"], "{oops");
 
     // Non-JSON content type → express.json leaves body undefined → the
     // 400 (Node's own answer) WITHOUT touching the engine.
-    let (status, _, _) = request(&fx.router, "POST", "/api/cards/highlight", &[("authorization", "Bearer sess-member"), ("content-type", "text/plain")], Some("q=a")).await;
+    let (status, _, _) = request(
+        &fx.router,
+        "POST",
+        "/api/cards/highlight",
+        &[
+            ("authorization", "Bearer sess-member"),
+            ("content-type", "text/plain"),
+        ],
+        Some("q=a"),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(fx.scry.hits_for("GET /cards/search"), Vec::new());
 }
@@ -339,11 +493,18 @@ async fn highlight_rejects_api_key_on_post() {
         &f.router,
         "POST",
         "/api/cards/highlight",
-        &[("authorization", "Bearer apikey-member"), ("content-type", "application/json")],
+        &[
+            ("authorization", "Bearer apikey-member"),
+            ("content-type", "application/json"),
+        ],
         Some("{\"q\":\"goblin\",\"names\":[\"Goblin Racketeer\"]}"),
     )
     .await;
-    assert_eq!(s, StatusCode::FORBIDDEN, "POST with an API key must 403 like Node");
+    assert_eq!(
+        s,
+        StatusCode::FORBIDDEN,
+        "POST with an API key must 403 like Node"
+    );
     assert_eq!(
         json_body(&b),
         json!({"error": "API keys are read-only. Use a login session for this request."})
@@ -353,7 +514,14 @@ async fn highlight_rejects_api_key_on_post() {
 
     // Positive controls (green both sides): the same key on the GET legs
     // of the module still authenticates (native /api/suggest answers)…
-    let (s, _, b) = request(&f.router, "GET", "/api/suggest?q=goblin", &[("authorization", "Bearer apikey-member")], None).await;
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/suggest?q=goblin",
+        &[("authorization", "Bearer apikey-member")],
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "GET with an API key stays allowed");
     assert!(json_body(&b)["suggestions"].is_array());
     // …and a login session still answers the POST natively.
@@ -372,8 +540,7 @@ async fn highlight_rejects_api_key_on_post() {
 #[tokio::test]
 async fn highlight_native_match_and_engine_error_ladder() {
     let f = fixture(&["cards_meta"]).await;
-    *f.scry.search.lock().unwrap() =
-        json!({"data": [{"name": "Goblin Racketeer"}, {"name": "Goblin Racketeer // Other"}], "has_more": false});
+    *f.scry.search.lock().unwrap() = json!({"data": [{"name": "Goblin Racketeer"}, {"name": "Goblin Racketeer // Other"}], "has_more": false});
     let (s, _, b) = request(
         &f.router,
         "POST",
@@ -386,39 +553,95 @@ async fn highlight_native_match_and_engine_error_ladder() {
     // Set-dedup is on the RAW string, so both case variants survive
     // (faithful to Node); the DFC front face matches the lowercase variant;
     // 'Island' (not engine-returned) drops out.
-    assert_eq!(json_body(&b), json!({"names": ["Goblin Racketeer", "goblin racketeer"]}));
+    assert_eq!(
+        json_body(&b),
+        json!({"names": ["Goblin Racketeer", "goblin racketeer"]})
+    );
     let hits = f.scry.hits_for("GET /cards/search");
     assert_eq!(hits.len(), 1);
     // (goblin) (!\"Goblin Racketeer\") — encodeURIComponent verbatim, plus
     // fetchWindow's order=name.
-    assert!(hits[0].0.contains("q=(goblin)%20(!%22Goblin%20Racketeer%22"), "{}", hits[0].0);
+    assert!(
+        hits[0]
+            .0
+            .contains("q=(goblin)%20(!%22Goblin%20Racketeer%22"),
+        "{}",
+        hits[0].0
+    );
     assert!(hits[0].0.contains("%20or%20!%22Island%22"), "{}", hits[0].0);
     assert!(hits[0].0.contains("&page=1"));
     assert!(hits[0].0.contains("&order=name"));
 
     // 404 on any page → {names: []}.
-    f.scry.statuses.lock().unwrap().insert("GET /cards/search".into(), vec![404]);
-    let (s, _, b) = request(&f.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{\"q\":\"goblin\",\"names\":[\"Island\"]}")).await;
+    f.scry
+        .statuses
+        .lock()
+        .unwrap()
+        .insert("GET /cards/search".into(), vec![404]);
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{\"q\":\"goblin\",\"names\":[\"Island\"]}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json_body(&b), json!({"names": []}));
 
     // 400 → the axios message.
-    f.scry.statuses.lock().unwrap().insert("GET /cards/search".into(), vec![400]);
-    let (s, _, b) = request(&f.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{\"q\":\"goblin\",\"names\":[\"Island\"]}")).await;
+    f.scry
+        .statuses
+        .lock()
+        .unwrap()
+        .insert("GET /cards/search".into(), vec![400]);
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{\"q\":\"goblin\",\"names\":[\"Island\"]}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&b), json!({"error": "Request failed with status code 400"}));
+    assert_eq!(
+        json_body(&b),
+        json!({"error": "Request failed with status code 400"})
+    );
 
     // 5xx → 502 'Search engine unavailable'.
-    f.scry.statuses.lock().unwrap().insert("GET /cards/search".into(), vec![503]);
-    let (s, _, b) = request(&f.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{\"q\":\"goblin\",\"names\":[\"Island\"]}")).await;
+    f.scry
+        .statuses
+        .lock()
+        .unwrap()
+        .insert("GET /cards/search".into(), vec![503]);
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{\"q\":\"goblin\",\"names\":[\"Island\"]}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     assert_eq!(json_body(&b), json!({"error": "Search engine unavailable"}));
 
     // 429 every time: scryGetRetried's 4 attempts all burn, then the
     // exhausted 429 lands in the catch's else → 502 twin.
     let before = f.scry.hits_for("GET /cards/search").len();
-    f.scry.statuses.lock().unwrap().insert("GET /cards/search".into(), vec![429]);
-    let (s, _, b) = request(&f.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{\"q\":\"goblin\",\"names\":[\"Goblin Racketeer\"]}")).await;
+    f.scry
+        .statuses
+        .lock()
+        .unwrap()
+        .insert("GET /cards/search".into(), vec![429]);
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{\"q\":\"goblin\",\"names\":[\"Goblin Racketeer\"]}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     assert_eq!(json_body(&b), json!({"error": "Search engine unavailable"}));
     // Four attempts per page (scryGetRetried retries = 4).
@@ -432,7 +655,16 @@ async fn suggest_dedup_cap_and_defaults() {
     let f = fixture(&["cards_meta"]).await;
     let mk = |i: usize, name: String| json!({"name": name, "set": format!("s{i}"), "image_small": null, "id": i});
     let many: Vec<Value> = (0..10)
-        .map(|i| mk(i, if i == 5 { "card 1".to_string() } else { format!("Card {i}") }))
+        .map(|i| {
+            mk(
+                i,
+                if i == 5 {
+                    "card 1".to_string()
+                } else {
+                    format!("Card {i}")
+                },
+            )
+        })
         .collect();
     *f.scry.suggest.lock().unwrap() = json!({"suggestions": many});
     let (s, _, b) = request(&f.router, "GET", "/api/suggest?q=card", &MEMBER, None).await;
@@ -444,7 +676,7 @@ async fn suggest_dedup_cap_and_defaults() {
     assert_eq!(arr[0]["set"], "s0");
     assert_eq!(arr[0]["image_small"], ""); // null || ''
     assert_eq!(arr[0]["id"], ""); // falsy 0 → ''
-    // Case-insensitive dedup: i=5 "card 1" loses to i=1 "Card 1".
+                                  // Case-insensitive dedup: i=5 "card 1" loses to i=1 "Card 1".
     assert_eq!(arr.iter().filter(|e| e["name"] == "Card 1").count(), 1);
     assert!(!arr.iter().any(|e| e["name"] == "card 1"));
 }
@@ -460,7 +692,11 @@ async fn suggest_empty_paths() {
 
     // Non-2xx → {suggestions: []}.
     *f.scry.suggest.lock().unwrap() = json!({"suggestions": [{"name": "Z"}]});
-    f.scry.statuses.lock().unwrap().insert("GET /api/suggest".into(), vec![500]);
+    f.scry
+        .statuses
+        .lock()
+        .unwrap()
+        .insert("GET /api/suggest".into(), vec![500]);
     let (s, _, b) = request(&f.router, "GET", "/api/suggest?q=zz", &MEMBER, None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json_body(&b), json!({"suggestions": []}));
@@ -489,8 +725,16 @@ fn cotd_card() -> Value {
 #[tokio::test]
 async fn cotd_day_param_payload_and_cache() {
     let fx = fixture(&["cards_meta"]).await;
-    *fx.scry.search.lock().unwrap() = json!({"data": [cotd_card()], "has_more": false, "total_cards": 1});
-    let (status, headers, body) = request(&fx.router, "GET", "/api/stats/commander-of-the-day?day=2026-11-12", &MEMBER, None).await;
+    *fx.scry.search.lock().unwrap() =
+        json!({"data": [cotd_card()], "has_more": false, "total_cards": 1});
+    let (status, headers, body) = request(
+        &fx.router,
+        "GET",
+        "/api/stats/commander-of-the-day?day=2026-11-12",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     // Express default ETag stamped on res.json.
     assert!(headers.get(header::ETAG).is_some());
@@ -500,20 +744,51 @@ async fn cotd_day_param_payload_and_cache() {
     assert_eq!(parsed["show"], false);
     assert_eq!(parsed["card"]["id"], "c1");
     assert_eq!(parsed["card"]["name"], "Ètali, Idyllic Tutor");
-    assert_eq!(parsed["card"]["type_line"], "Legendary Artifact Creature — SCarecrow");
+    assert_eq!(
+        parsed["card"]["type_line"],
+        "Legendary Artifact Creature — SCarecrow"
+    );
     assert_eq!(parsed["card"]["color_identity"], json!(["W"]));
     assert_eq!(parsed["card"]["set"], "one");
     assert_eq!(parsed["card"]["image_url"], "http://n");
     assert_eq!(parsed["card"]["art_crop"], "http://a");
-    assert_eq!(parsed["card"]["edhrec_url"], "https://edhrec.com/commanders/etali-idyllic-tutor");
-    assert_eq!(parsed.as_object().unwrap().keys().collect::<Vec<_>>(), vec!["day", "show", "card"]);
-    assert_eq!(parsed["card"].as_object().unwrap().keys().collect::<Vec<_>>(),
-        vec!["id", "name", "type_line", "color_identity", "set", "image_url", "art_crop", "edhrec_url"]);
+    assert_eq!(
+        parsed["card"]["edhrec_url"],
+        "https://edhrec.com/commanders/etali-idyllic-tutor"
+    );
+    assert_eq!(
+        parsed.as_object().unwrap().keys().collect::<Vec<_>>(),
+        vec!["day", "show", "card"]
+    );
+    assert_eq!(
+        parsed["card"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        vec![
+            "id",
+            "name",
+            "type_line",
+            "color_identity",
+            "set",
+            "image_url",
+            "art_crop",
+            "edhrec_url"
+        ]
+    );
 
     // Second call for the SAME day is served from the day cache: no new
     // sidecar hit (Node's cotdCache twin).
     let before = fx.scry.hits_for("GET /cards/search").len();
-    let (_, _, b2) = request(&fx.router, "GET", "/api/stats/commander-of-the-day?day=2026-11-12", &MEMBER, None).await;
+    let (_, _, b2) = request(
+        &fx.router,
+        "GET",
+        "/api/stats/commander-of-the-day?day=2026-11-12",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(json_body(&b2), parsed);
     assert_eq!(fx.scry.hits_for("GET /cards/search").len(), before);
 }
@@ -522,26 +797,53 @@ async fn cotd_day_param_payload_and_cache() {
 async fn cotd_error_shapes() {
     let f = fixture(&["cards_meta"]).await;
     // total falsy → 503 No commanders available.
-    *f.scry.search.lock().unwrap() = json!({"data": [cotd_card()], "has_more": false, "total_cards": 0});
-    let (s, _, b) = request(&f.router, "GET", "/api/stats/commander-of-the-day?day=2026-11-13", &MEMBER, None).await;
+    *f.scry.search.lock().unwrap() =
+        json!({"data": [cotd_card()], "has_more": false, "total_cards": 0});
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/stats/commander-of-the-day?day=2026-11-13",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(json_body(&b), json!({"error": "No commanders available"}));
 
     // total 3000 with an empty answer → the idx window comes back empty →
     // 503 No commander found.
     *f.scry.search.lock().unwrap() = json!({"data": [], "has_more": false, "total_cards": 3000});
-    let (s, _, b) = request(&f.router, "GET", "/api/stats/commander-of-the-day?day=2026-11-14", &MEMBER, None).await;
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/stats/commander-of-the-day?day=2026-11-14",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(json_body(&b), json!({"error": "No commander found"}));
 
     // Engine down (404 included — scryPage throws here) → 502 twin.
-    f.scry.statuses.lock().unwrap().insert("GET /cards/search".into(), vec![404]);
-    let (s, _, b) = request(&f.router, "GET", "/api/stats/commander-of-the-day?day=2026-11-15", &MEMBER, None).await;
+    f.scry
+        .statuses
+        .lock()
+        .unwrap()
+        .insert("GET /cards/search".into(), vec![404]);
+    let (s, _, b) = request(
+        &f.router,
+        "GET",
+        "/api/stats/commander-of-the-day?day=2026-11-15",
+        &MEMBER,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
-    assert_eq!(json_body(&b), json!({"error": "Commander of the day unavailable"}));
+    assert_eq!(
+        json_body(&b),
+        json!({"error": "Commander of the day unavailable"})
+    );
 }
-
-
 
 // ---------------------------------------------------------------------------
 // Node-free: highlight's replay legs answer natively.
@@ -551,20 +853,52 @@ async fn cotd_error_shapes() {
 async fn standalone_highlight_replay_legs_are_native() {
     let f = fixture_mode(&["cards_meta"], NodeUpstream::Absent).await;
     // Operator syntax goes to the engine (no Node parser to defer to).
-    *f.scry.search.lock().unwrap() = json!({"data": [{"name": "Island"}], "has_more": false, "total_cards": 1});
-    let (s, _, b) = request(&f.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{\"q\":\"is:land\",\"names\":[\"Island\",\"Bolt\"]}")).await;
+    *f.scry.search.lock().unwrap() =
+        json!({"data": [{"name": "Island"}], "has_more": false, "total_cards": 1});
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{\"q\":\"is:land\",\"names\":[\"Island\",\"Bolt\"]}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json_body(&b), json!({"names": ["Island"]}));
     assert_eq!(f.scry.hits_for("GET /cards/search").len(), 1);
     // Tokenizer-provable syntax errors: analyze()'s QuerySyntaxError text.
-    let (s, _, b) = request(&f.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{\"q\":\"(is:land\",\"names\":[\"a\"]}")).await;
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{\"q\":\"(is:land\",\"names\":[\"a\"]}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&b), json!({"error": "Unbalanced parenthesis"}));
-    let (s, _, b) = request(&f.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{\"q\":\"o:\\\"draw\",\"names\":[\"a\"]}")).await;
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{\"q\":\"o:\\\"draw\",\"names\":[\"a\"]}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&b), json!({"error": "Unterminated quoted phrase \u{2014} close it with \""}));
+    assert_eq!(
+        json_body(&b),
+        json!({"error": "Unterminated quoted phrase \u{2014} close it with \""})
+    );
     // Malformed JSON → the global error handler's 500.
-    let (s, _, b) = request(&f.router, "POST", "/api/cards/highlight", &MEMBER_JSON, Some("{oops")).await;
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{oops"),
+    )
+    .await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(json_body(&b), json!({"error": "Internal server error"}));
 }

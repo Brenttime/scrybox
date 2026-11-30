@@ -12,12 +12,18 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 fn fx(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scan_ocr").join(name)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/scan_ocr")
+        .join(name)
 }
 
 fn load(name: &str) -> Rgb {
     let i = image::open(fx(name)).unwrap().to_rgb8();
-    Rgb { w: i.width() as usize, h: i.height() as usize, px: i.into_raw() }
+    Rgb {
+        w: i.width() as usize,
+        h: i.height() as usize,
+        px: i.into_raw(),
+    }
 }
 
 #[test]
@@ -30,20 +36,39 @@ fn autocontrast_lanczos_and_cv_resize_are_byte_identical() {
         let l = a.resize_lanczos(tw, th);
         assert_eq!(l, load(&format!("lanczos_{th}.png")), "LANCZOS {th}");
         let rw = (48.0 * l.w as f64 / l.h as f64).ceil() as usize;
-        assert_eq!(cvresize::resize_linear(&l, rw, 48), load(&format!("cv_{th}.png")), "cv2.resize {th}");
+        assert_eq!(
+            cvresize::resize_linear(&l, rw, 48),
+            load(&format!("cv_{th}.png")),
+            "cv2.resize {th}"
+        );
     }
 }
 
 #[test]
 fn find_card_by_ocr_matches_python() {
-    let gold: serde_json::Value = serde_json::from_slice(&std::fs::read(fx("names.json")).unwrap()).unwrap();
-    let names = gold["names"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
-    let excl: HashSet<String> = gold["excluded"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+    let gold: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fx("names.json")).unwrap()).unwrap();
+    let names = gold["names"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    let excl: HashSet<String> = gold["excluded"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
     let oracle = Oracle::from_names(names, excl);
     for case in gold["cases"].as_array().unwrap() {
         let query = case[0].as_str().unwrap();
         let (name, score) = oracle.find_card_by_ocr(query, 0.90);
         assert_eq!(name.as_deref(), case[1].as_str(), "name for {query:?}");
-        assert_eq!(format!("{score:?}"), case[2].as_str().unwrap(), "score for {query:?}");
+        assert_eq!(
+            format!("{score:?}"),
+            case[2].as_str().unwrap(),
+            "score for {query:?}"
+        );
     }
 }

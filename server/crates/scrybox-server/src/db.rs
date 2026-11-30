@@ -19,8 +19,8 @@ use std::{
     },
 };
 
-use rusqlite::Connection;
 use crate::poison::LockExt;
+use rusqlite::Connection;
 
 /// Per-pool SQLite tuning (Gate D final-phase DB tuning).
 ///
@@ -63,8 +63,15 @@ impl PoolConfig {
     /// (global, split across `live_max` connections), `SCRYBOX_DB_MMAP_MB` (per conn),
     /// `SCRYBOX_DB_LIVE_MAX` (live checkout cap, default 2*max).
     pub fn from_env(default_max: usize) -> Self {
-        let env_i64 = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<i64>().ok()).filter(|v| *v > 0);
-        let max = env_i64("SCRYBOX_DB_POOL_MAX").unwrap_or(default_max as i64).max(1) as usize;
+        let env_i64 = |k: &str| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok())
+                .filter(|v| *v > 0)
+        };
+        let max = env_i64("SCRYBOX_DB_POOL_MAX")
+            .unwrap_or(default_max as i64)
+            .max(1) as usize;
         let live_max = env_i64("SCRYBOX_DB_LIVE_MAX")
             .unwrap_or(max as i64 * 2)
             .max(max as i64)
@@ -78,20 +85,25 @@ impl PoolConfig {
         // sub-page caches anyway, and wide pools are an operator choice.
         let budget_mb = env_i64("SCRYBOX_DB_CACHE_BUDGET_MB").unwrap_or(16);
         let cache_kb = (budget_mb * 1024 / live_max as i64).max(2048); // never below 2 MB/conn
-        // SCRYBOX_DB_MMAP_MB accepts 0 (mmap OFF). The shared env_i64 above
-        // filters `> 0`, which silently turned `0` into the default — a
-        // deliberate "disable mmap" setting was a no-op (review/MEMORY.md #3).
-        // 0 is a legal value here only: each pooled connection maps its own
-        // window of the same file, so N × 32 MB windows dominated RssFile
-        // (111 MB measured); MMAP_MB=1 cut it to 17 MB with no measured
-        // speed loss. Default 4 MB (owner-ruling bound 0-4 MB).
+                                                                       // SCRYBOX_DB_MMAP_MB accepts 0 (mmap OFF). The shared env_i64 above
+                                                                       // filters `> 0`, which silently turned `0` into the default — a
+                                                                       // deliberate "disable mmap" setting was a no-op (review/MEMORY.md #3).
+                                                                       // 0 is a legal value here only: each pooled connection maps its own
+                                                                       // window of the same file, so N × 32 MB windows dominated RssFile
+                                                                       // (111 MB measured); MMAP_MB=1 cut it to 17 MB with no measured
+                                                                       // speed loss. Default 4 MB (owner-ruling bound 0-4 MB).
         let mmap_mb = std::env::var("SCRYBOX_DB_MMAP_MB")
             .ok()
             .and_then(|v| v.trim().parse::<i64>().ok())
             .filter(|v| *v >= 0)
             .unwrap_or(4);
         let mmap_kb = mmap_mb * 1024;
-        Self { max, cache_kb, mmap_kb, live_max }
+        Self {
+            max,
+            cache_kb,
+            mmap_kb,
+            live_max,
+        }
     }
 }
 
@@ -159,9 +171,7 @@ pub struct DbPool {
     /// query durations. Same shape as the `search_history` park-test's
     /// release-on-notify hold.
     #[cfg(test)]
-    after_checkout_hook: std::sync::RwLock<
-        Option<Arc<dyn Fn() + Send + Sync + 'static>>,
-    >,
+    after_checkout_hook: std::sync::RwLock<Option<Arc<dyn Fn() + Send + Sync + 'static>>>,
 }
 
 struct PoolState {
@@ -172,7 +182,15 @@ struct PoolState {
 impl DbPool {
     pub fn open(path: impl Into<PathBuf>, max: usize) -> rusqlite::Result<Self> {
         let max = max.max(1);
-        Self::open_with(path, PoolConfig { max, cache_kb: 65_536, mmap_kb: 262_144, live_max: max * 2 })
+        Self::open_with(
+            path,
+            PoolConfig {
+                max,
+                cache_kb: 65_536,
+                mmap_kb: 262_144,
+                live_max: max * 2,
+            },
+        )
     }
 
     pub fn open_with(path: impl Into<PathBuf>, cfg: PoolConfig) -> rusqlite::Result<Self> {
@@ -196,7 +214,10 @@ impl DbPool {
             (live_max.saturating_sub(BUILD_GATE_RESERVE) / STATS_BUILD_LEGS).max(1);
         Ok(Self {
             path,
-            state: Mutex::new(PoolState { idle: Vec::new(), live: 0 }),
+            state: Mutex::new(PoolState {
+                idle: Vec::new(),
+                live: 0,
+            }),
             live_cv: std::sync::Condvar::new(),
             max,
             live_max,
@@ -222,18 +243,16 @@ impl DbPool {
         // cascades are explicit in Rust write paths; optimize/analysis_limit are writer-side planner hints),
         // with the page-cache/mmap sizes taken from the pool budget instead
         // of Node's single-connection values.
-        conn.execute_batch(
-            &format!(
-                "PRAGMA journal_mode = WAL;
+        conn.execute_batch(&format!(
+            "PRAGMA journal_mode = WAL;
              PRAGMA busy_timeout = 5000;
              PRAGMA synchronous = NORMAL;
              PRAGMA cache_size = -{};
              PRAGMA mmap_size = {};
              PRAGMA temp_store = MEMORY;",
-                cfg.cache_kb,
-                cfg.mmap_kb * 1024
-            ),
-        )?;
+            cfg.cache_kb,
+            cfg.mmap_kb * 1024
+        ))?;
         Ok(conn)
     }
 
@@ -249,16 +268,16 @@ impl DbPool {
         if let Some(hook) = &*self.after_checkout_hook.guard() {
             hook();
         }
-        Ok(PooledConn { pool: self, conn: Some(conn) })
+        Ok(PooledConn {
+            pool: self,
+            conn: Some(conn),
+        })
     }
 
     /// Install (or clear with `None`) the test-only post-checkout hook; see
     /// the `after_checkout_hook` field. Test binaries only.
     #[cfg(test)]
-    pub fn set_after_checkout_hook(
-        &self,
-        hook: Option<Arc<dyn Fn() + Send + Sync + 'static>>,
-    ) {
+    pub fn set_after_checkout_hook(&self, hook: Option<Arc<dyn Fn() + Send + Sync + 'static>>) {
         *self.after_checkout_hook.write().unwrap() = hook;
     }
 
@@ -292,7 +311,10 @@ impl DbPool {
             // Recovered (not panicked) on a poisoned mutex: the panic that
             // poisoned it may have skipped its live_cv.notify, so re-check
             // the predicate here rather than trusting a "wake".
-            st = self.live_cv.wait(st).unwrap_or_else(PoisonError::into_inner);
+            st = self
+                .live_cv
+                .wait(st)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
@@ -316,14 +338,20 @@ impl DbPool {
         let mut st = self.state.guard();
         if let Some(c) = st.idle.pop() {
             st.live += 1;
-            return Ok(Some(PooledConn { pool: self, conn: Some(c) }));
+            return Ok(Some(PooledConn {
+                pool: self,
+                conn: Some(c),
+            }));
         }
         if st.live < self.live_max {
             st.live += 1;
             drop(st);
             let opened = Self::connect(&self.path, self.cfg);
             match opened {
-                Ok(c) => Ok(Some(PooledConn { pool: self, conn: Some(c) })),
+                Ok(c) => Ok(Some(PooledConn {
+                    pool: self,
+                    conn: Some(c),
+                })),
                 Err(e) => {
                     self.state.guard().live -= 1;
                     self.live_cv.notify_all();
@@ -339,7 +367,10 @@ impl DbPool {
     /// checkout across threads (or into `spawn_blocking`): the borrowed
     /// [`PooledConn`] cannot outlive the pool reference.
     pub fn get_owned(self: &Arc<Self>) -> rusqlite::Result<OwnedConn> {
-        Ok(OwnedConn { pool: Arc::clone(self), conn: Some(self.get_conn()?) })
+        Ok(OwnedConn {
+            pool: Arc::clone(self),
+            conn: Some(self.get_conn()?),
+        })
     }
 
     /// Async-safe checkout for code running ON a tokio runtime worker
@@ -350,17 +381,25 @@ impl DbPool {
     /// `get()` (open / wait-for-permit) runs on the blocking pool.
     pub async fn get_async(self: &Arc<Self>) -> rusqlite::Result<OwnedConn> {
         if let Some(c) = self.take_idle() {
-            return Ok(OwnedConn { pool: Arc::clone(self), conn: Some(c) });
+            return Ok(OwnedConn {
+                pool: Arc::clone(self),
+                conn: Some(c),
+            });
         }
         self.blocking_fallbacks.fetch_add(1, Ordering::Relaxed);
         let pool = Arc::clone(self);
         let conn = tokio::task::spawn_blocking(move || pool.get_conn())
             .await
-            .map_err(|e| rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERNAL),
-                Some(format!("db pool blocking hop: {e}")),
-            ))??;
-        Ok(OwnedConn { pool: Arc::clone(self), conn: Some(conn) })
+            .map_err(|e| {
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERNAL),
+                    Some(format!("db pool blocking hop: {e}")),
+                )
+            })??;
+        Ok(OwnedConn {
+            pool: Arc::clone(self),
+            conn: Some(conn),
+        })
     }
 
     /// White-box: how many `get_async()` calls found no idle connection and
@@ -386,7 +425,10 @@ impl DbPool {
         loop {
             if *held < self.build_gate_capacity {
                 *held += 1;
-                return BuildGateGuard { pool: self, held: true };
+                return BuildGateGuard {
+                    pool: self,
+                    held: true,
+                };
             }
             held = self
                 .build_gate_cv
@@ -483,7 +525,12 @@ impl DbPool {
     pub fn scratch(&self) -> rusqlite::Result<DbPool> {
         Self::open_with(
             &self.path,
-            PoolConfig { max: 1, cache_kb: self.cfg.cache_kb, mmap_kb: 0, live_max: 1 },
+            PoolConfig {
+                max: 1,
+                cache_kb: self.cfg.cache_kb,
+                mmap_kb: 0,
+                live_max: 1,
+            },
         )
     }
 }
@@ -538,7 +585,9 @@ impl Drop for OwnedConn {
 /// in WAL mode it sees every commit Node has made.
 pub fn current_revision(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     // table missing: behave like Node's `if (!row) return null`
-    let Ok(mut stmt) = conn.prepare_cached("SELECT revision FROM collection_read_revision WHERE id = 1") else {
+    let Ok(mut stmt) =
+        conn.prepare_cached("SELECT revision FROM collection_read_revision WHERE id = 1")
+    else {
         return Ok(None);
     };
     let mut rows = stmt.query([])?;
@@ -553,7 +602,8 @@ pub fn current_revision(conn: &Connection) -> rusqlite::Result<Option<i64>> {
 /// does not exist.
 pub fn current_deck_revision(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     // table missing: behave like Node's `if (!row) return null`
-    let Ok(mut stmt) = conn.prepare_cached("SELECT revision FROM deck_list_revision WHERE id = 1") else {
+    let Ok(mut stmt) = conn.prepare_cached("SELECT revision FROM deck_list_revision WHERE id = 1")
+    else {
         return Ok(None);
     };
     let mut rows = stmt.query([])?;
@@ -565,7 +615,8 @@ mod tests {
     use super::*;
 
     fn temp_db(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("scrybox-dbtest-{}-{}", std::process::id(), tag));
+        let dir =
+            std::env::temp_dir().join(format!("scrybox-dbtest-{}-{}", std::process::id(), tag));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("t.db");
         // DbPool opens READ_WRITE without CREATE — the file must exist.
@@ -574,7 +625,8 @@ mod tests {
     }
 
     fn pragmas(conn: &Connection, name: &str) -> i64 {
-        conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0)).unwrap()
+        conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, i64>(0))
+            .unwrap()
     }
 
     #[test]
@@ -583,13 +635,26 @@ mod tests {
         // window (that's the whole RSS point) and must keep the serving
         // pool's per-conn page-cache budget so boot scans stay fast.
         let p = temp_db("scratch");
-        let pool = DbPool::open_with(&p, PoolConfig { max: 4, cache_kb: 8192, mmap_kb: 32768, live_max: 8 }).unwrap();
+        let pool = DbPool::open_with(
+            &p,
+            PoolConfig {
+                max: 4,
+                cache_kb: 8192,
+                mmap_kb: 32768,
+                live_max: 8,
+            },
+        )
+        .unwrap();
         let scratch = pool.scratch().unwrap();
         let conn = scratch.get().unwrap();
         assert_eq!(pragmas(&conn, "mmap_size"), 0);
         assert_eq!(pragmas(&conn, "cache_size"), -8192);
         // Same DB, readable through the twin.
-        assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        assert_eq!(
+            conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
         drop(conn);
         // Serving pool untouched.
         let serving = pool.get().unwrap();
@@ -599,7 +664,16 @@ mod tests {
     #[test]
     fn pool_applies_global_budget_split_across_connections() {
         let p = temp_db("budget");
-        let pool = DbPool::open_with(&p, PoolConfig { max: 8, cache_kb: 8192, mmap_kb: 32768, live_max: 16 }).unwrap();
+        let pool = DbPool::open_with(
+            &p,
+            PoolConfig {
+                max: 8,
+                cache_kb: 8192,
+                mmap_kb: 32768,
+                live_max: 16,
+            },
+        )
+        .unwrap();
         let conn = pool.get().unwrap();
         // Negative cache_size PRAGMA reads back as the negative KiB budget.
         assert_eq!(pragmas(&conn, "cache_size"), -8192);
@@ -666,7 +740,12 @@ mod tests {
 
     /// Leg 2: with the knobs cleared, the documented defaults apply.
     fn assert_defaults_after_env_cleanup() {
-        for k in ["SCRYBOX_DB_POOL_MAX", "SCRYBOX_DB_CACHE_BUDGET_MB", "SCRYBOX_DB_MMAP_MB", "SCRYBOX_DB_LIVE_MAX"] {
+        for k in [
+            "SCRYBOX_DB_POOL_MAX",
+            "SCRYBOX_DB_CACHE_BUDGET_MB",
+            "SCRYBOX_DB_MMAP_MB",
+            "SCRYBOX_DB_LIVE_MAX",
+        ] {
             std::env::remove_var(k);
         }
         // Defaults: budget 16 MB (MEMORY.md #7, split across live_max),
@@ -689,7 +768,10 @@ mod tests {
     fn assert_mmap_zero_disables_mmap_end_to_end() {
         std::env::set_var("SCRYBOX_DB_MMAP_MB", "0");
         let c = PoolConfig::from_env(4);
-        assert_eq!(c.mmap_kb, 0, "MMAP_MB=0 must produce mmap_kb 0, not the default");
+        assert_eq!(
+            c.mmap_kb, 0,
+            "MMAP_MB=0 must produce mmap_kb 0, not the default"
+        );
         // The PRAGMA actually lands at 0 on a real pooled connection.
         let p = temp_db("mmap0");
         let pool = DbPool::open_with(&p, c).unwrap();
@@ -738,7 +820,11 @@ mod tests {
         std::env::set_var("SCRYBOX_DB_CACHE_BUDGET_MB", "16");
         let c = PoolConfig::from_env(4);
         assert_eq!(c.live_max, 8);
-        assert_eq!(c.cache_kb * c.live_max as i64, 16 * 1024, "full burst must equal the global budget");
+        assert_eq!(
+            c.cache_kb * c.live_max as i64,
+            16 * 1024,
+            "full burst must equal the global budget"
+        );
         std::env::set_var("SCRYBOX_DB_CACHE_BUDGET_MB", "64");
         let c = PoolConfig::from_env(4);
         assert_eq!(c.cache_kb * c.live_max as i64, 64 * 1024);
@@ -753,7 +839,16 @@ mod tests {
 
     fn capped_pool(tag: &str, max: usize, live_max: usize) -> (PathBuf, DbPool) {
         let p = temp_db(tag);
-        let pool = DbPool::open_with(&p, PoolConfig { max, cache_kb: 2048, mmap_kb: 0, live_max }).unwrap();
+        let pool = DbPool::open_with(
+            &p,
+            PoolConfig {
+                max,
+                cache_kb: 2048,
+                mmap_kb: 0,
+                live_max,
+            },
+        )
+        .unwrap();
         (p, pool)
     }
 
@@ -779,7 +874,8 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(150));
             });
             assert!(
-                rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
+                rx.recv_timeout(std::time::Duration::from_millis(300))
+                    .is_err(),
                 "H3: get() opened a connection past live_max instead of waiting"
             );
             drop(a);
@@ -843,13 +939,22 @@ mod tests {
         // Positive control: with nothing live, warm fills the idle target.
         let pool = DbPool::open_with(
             p,
-            PoolConfig { max: 4, cache_kb: 2048, mmap_kb: 0, live_max: 8 },
+            PoolConfig {
+                max: 4,
+                cache_kb: 2048,
+                mmap_kb: 0,
+                live_max: 8,
+            },
         )
         .unwrap();
         pool.warm(4);
         assert_eq!(pool.open_count(), 4);
         let _c = pool.get().unwrap();
-        assert_eq!(pool.open_count(), 4, "hit-path checkout must reuse an idle conn");
+        assert_eq!(
+            pool.open_count(),
+            4,
+            "hit-path checkout must reuse an idle conn"
+        );
     }
 
     // ---- M5: async checkout on runtime workers (REVIEW-concurrency M5) ----
@@ -862,24 +967,42 @@ mod tests {
         let (_p, pool) = capped_pool("async-idle", 2, 4);
         let pool = Arc::new(pool);
         pool.warm(1);
-        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
 
         let p1 = Arc::clone(&pool);
         let a = rt.block_on(async move { p1.get_async().await.unwrap() });
-        assert_eq!(pool.blocking_fallbacks(), 0, "idle checkout must not hop to the blocking pool");
+        assert_eq!(
+            pool.blocking_fallbacks(),
+            0,
+            "idle checkout must not hop to the blocking pool"
+        );
         assert_eq!(pool.live_count(), 1);
 
         // `a` still held: idle is empty, so this checkout must HOP.
         let p2 = Arc::clone(&pool);
         let b = rt.block_on(async move { p2.get_async().await.unwrap() });
-        assert_eq!(pool.blocking_fallbacks(), 1, "no-idle checkout must hop to the blocking pool");
-        assert_eq!(pool.open_count(), 2, "the fresh connection was opened off-worker");
+        assert_eq!(
+            pool.blocking_fallbacks(),
+            1,
+            "no-idle checkout must hop to the blocking pool"
+        );
+        assert_eq!(
+            pool.open_count(),
+            2,
+            "the fresh connection was opened off-worker"
+        );
 
         drop((a, b));
         // Returned connections are idle: async checkouts go inline again.
         let p3 = Arc::clone(&pool);
         let c = rt.block_on(async move { p3.get_async().await.unwrap() });
-        assert_eq!(pool.blocking_fallbacks(), 1, "idle checkout after a return must not hop");
+        assert_eq!(
+            pool.blocking_fallbacks(),
+            1,
+            "idle checkout after a return must not hop"
+        );
         drop(c);
         assert_eq!(pool.live_count(), 0);
     }
@@ -925,10 +1048,17 @@ mod tests {
             "M5: the runtime worker was parked by an inline checkout at the live cap"
         );
         let got = rt.block_on(waiter).unwrap().unwrap();
-        assert_eq!(pool.blocking_fallbacks(), 1, "the capped checkout must have used the hop");
+        assert_eq!(
+            pool.blocking_fallbacks(),
+            1,
+            "the capped checkout must have used the hop"
+        );
         drop(got);
         assert_eq!(pool.live_count(), 0);
-        assert!(pool.open_count() <= 1, "async path opened more than live_max connections");
+        assert!(
+            pool.open_count() <= 1,
+            "async path opened more than live_max connections"
+        );
     }
 
     // --- REVIEW-errors-maint M2: the pool's state mutex must survive a
@@ -955,7 +1085,9 @@ mod tests {
         let (_p, pool) = capped_pool("poison", 1, 2);
         poison_pool_state(&pool);
         // Pre-fix the next lines panicked with "mutex is poisoned".
-        let c = pool.get().expect("M2: get() must survive a poisoned state mutex");
+        let c = pool
+            .get()
+            .expect("M2: get() must survive a poisoned state mutex");
         assert_eq!(pool.live_count(), 1, "live accounting must keep working");
         let t = pool
             .try_get()
@@ -989,11 +1121,18 @@ mod tests {
         let (p, pool) = capped_pool("poison3", 1, 1); // eager connect ok
         poison_pool_state(&pool);
         std::fs::remove_file(&p).unwrap(); // every NEW connect now fails;
-        // the idle list is empty (open_with opens lazily per checkout), so
-        // try_get takes the connect path under the poisoned mutex.
+                                           // the idle list is empty (open_with opens lazily per checkout), so
+                                           // try_get takes the connect path under the poisoned mutex.
         let r = pool.try_get();
-        assert!(r.is_err(), "connect failure must surface as Err, not a poison panic");
-        assert_eq!(pool.live_count(), 0, "the rollback path ran under the poisoned mutex");
+        assert!(
+            r.is_err(),
+            "connect failure must surface as Err, not a poison panic"
+        );
+        assert_eq!(
+            pool.live_count(),
+            0,
+            "the rollback path ran under the poisoned mutex"
+        );
     }
 
     // ---- Build gate (iter-83 ALL_mixed connection-starvation freeze) ------
@@ -1006,9 +1145,17 @@ mod tests {
         // least one full build's worth of slots stays free for the RMW/
         // auth/probe handlers that queue on the live Condvar.
         let (_p, pool) = capped_pool("gate-size", 4, 8);
-        assert_eq!(pool.build_gate_capacity(), 1, "live_max=8 -> one build, 4 slots reserved");
+        assert_eq!(
+            pool.build_gate_capacity(),
+            1,
+            "live_max=8 -> one build, 4 slots reserved"
+        );
         let (_p, pool) = capped_pool("gate-size16", 8, 16);
-        assert_eq!(pool.build_gate_capacity(), 3, "live_max=16 -> 3 builds (12 held), 4 free");
+        assert_eq!(
+            pool.build_gate_capacity(),
+            3,
+            "live_max=16 -> 3 builds (12 held), 4 free"
+        );
         // Sub-reserve pools (the scratch twin: live_max=1) must still allow
         // ONE build — its legs serialize on the cap and each leg RETURNS
         // its conn when done, so a lone build can never self-deadlock.
@@ -1031,7 +1178,8 @@ mod tests {
             tx.send(()).expect("test receiver still open");
         });
         assert!(
-            rx.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
+            rx.recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
             "second build passed the gate beyond capacity"
         );
         drop(a);
