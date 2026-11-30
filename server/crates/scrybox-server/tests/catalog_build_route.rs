@@ -1,5 +1,5 @@
-//! Lane B unit 6c: native catalog build controls + modelAssets admin routes
-//! (RUST_ROUTES=catalog_build). Auth ladder, list/progress shapes, build
+//! Lane B unit 6c: native catalog build controls + `modelAssets` admin routes
+//! (`RUST_ROUTES=catalog_build`). Auth ladder, list/progress shapes, build
 //! lifecycle smoke (start → done → last), stop-when-idle, unknown-game 409,
 //! body-parser forwards, models status/download, kill-switch proxying.
 #![expect(
@@ -73,16 +73,12 @@ fn write_shared(dir: &std::path::Path) -> std::path::PathBuf {
     shared
 }
 
-async fn router_for(
-    dir: &std::path::Path,
-    routes: &[&str],
-    upstream: &str,
-) -> Router {
+fn router_for(dir: &std::path::Path, routes: &[&str], upstream: &str) -> Router {
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(dir.join("db.sqlite")),
         sidecar_url: None,
     };
@@ -118,23 +114,39 @@ async fn body_val(res: axum::response::Response) -> Value {
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
+/// The `x-node` marker the fake node stamps on proxied responses, or a
+/// diagnostic naming the status when the header is absent (the response stayed
+/// local — the caller's assertion then fails with a readable left side).
+fn x_node_header(res: &axum::response::Response) -> String {
+    res.headers().get("x-node").map_or_else(
+        || format!("<no x-node, status {}>", res.status().as_u16()),
+        |v| v.to_str().unwrap().to_string(),
+    )
+}
+
 async fn admin_ladder(r: Router, uri: &str) {
     let res = r.clone().oneshot(get_uri(uri, None)).await.unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(body_val(res).await, json!({"error": "Access denied. No token provided."}));
-    let res = r.clone().oneshot(get_uri(uri, Some("Bearer nope"))).await.unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    let res = r.clone().oneshot(get_uri(uri, Some("Bearer tok-api"))).await.unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}: no token");
     assert_eq!(
         body_val(res).await,
-        json!({"error": "API keys cannot access admin endpoints. Use a login session."})
+        json!({"error": "Access denied. No token provided."}),
+        "{uri}: no-token body"
+    );
+    let res = r.clone().oneshot(get_uri(uri, Some("Bearer nope"))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}: bad token");
+    let res = r.clone().oneshot(get_uri(uri, Some("Bearer tok-api"))).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN, "{uri}: api key on admin");
+    assert_eq!(
+        body_val(res).await,
+        json!({"error": "API keys cannot access admin endpoints. Use a login session."}),
+        "{uri}: api-key body"
     );
     let res = r.clone().oneshot(get_uri(uri, Some("Bearer tok-member"))).await.unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    assert_eq!(res.status(), StatusCode::FORBIDDEN, "{uri}: member on admin");
     assert_eq!(
         body_val(res).await,
-        json!({"error": "Access denied. Administrator privileges required."})
+        json!({"error": "Access denied. Administrator privileges required."}),
+        "{uri}: member body"
     );
 }
 
@@ -143,20 +155,20 @@ async fn catalogs_auth_ladder_and_list_shape() {
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
-    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}")).await;
+    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
     admin_ladder(r.clone(), "/api/admin/catalogs").await;
 
     let res = r.clone().oneshot(get_uri("/api/admin/catalogs", SESS)).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let v = body_val(res).await;
-    let keys: Vec<&str> = v.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(keys, ["catalogs", "progress", "last"]);
     assert!(v["catalogs"].is_array());
 
     let res = r.clone().oneshot(get_uri("/api/admin/catalogs/progress", SESS)).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let v = body_val(res).await;
-    let keys: Vec<&str> = v.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(keys, ["progress", "last"]);
 }
 
@@ -165,7 +177,7 @@ async fn build_unknown_game_is_409_and_stop_idle_is_false() {
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
-    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}")).await;
+    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
 
     // Wait out any job another test may have left running (process-global).
     for _ in 0..100 {
@@ -189,7 +201,7 @@ async fn build_unknown_game_is_409_and_stop_idle_is_false() {
     let res = r.oneshot(post_json("/api/admin/catalogs/stop", SESS, "{}")).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let v = body_val(res).await;
-    let keys: Vec<&str> = v.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(keys, ["stopped", "progress"]);
     assert_eq!(v["stopped"], false);
 }
@@ -199,7 +211,7 @@ async fn build_smoke_runs_to_done_and_last() {
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
-    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}")).await;
+    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
 
     // Serialize on the process-global job slot.
     let started = loop {
@@ -221,7 +233,7 @@ async fn build_smoke_runs_to_done_and_last() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     };
-    let keys: Vec<&str> = started.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let keys: Vec<&str> = started.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(
         keys,
         ["game", "lang", "sets", "phase", "done", "total", "message", "startedAt", "cancelled"]
@@ -253,13 +265,13 @@ async fn build_bad_json_forwards_to_node() {
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
-    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}")).await;
+    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
     let res = r
         .oneshot(post_json("/api/admin/catalogs/build", SESS, "{oops"))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(res.headers().get("x-node").map(|v| v.to_str().unwrap().to_string()).unwrap_or_else(|| format!("<no x-node, status {}>", res.status().as_u16())), "1");
+    assert_eq!(x_node_header(&res), "1");
 }
 
 #[tokio::test]
@@ -267,14 +279,14 @@ async fn unknown_subpath_falls_through_to_node() {
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
-    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}")).await;
+    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
     let res = r
         .clone()
         .oneshot(get_uri("/api/admin/catalogs/nope", SESS))
         .await
         .unwrap();
     // Not a mounted route — the catch-all proxy owns it.
-    assert_eq!(res.headers().get("x-node").map(|v| v.to_str().unwrap().to_string()).unwrap_or_else(|| format!("<no x-node, status {}>", res.status().as_u16())), "1");
+    assert_eq!(x_node_header(&res), "1");
 }
 
 #[tokio::test]
@@ -282,13 +294,13 @@ async fn models_status_shape_and_download_409() {
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
-    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}")).await;
+    let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
     admin_ladder(r.clone(), "/api/admin/models").await;
 
     let res = r.clone().oneshot(get_uri("/api/admin/models", SESS)).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
     let v = body_val(res).await;
-    let keys: Vec<&str> = v.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+    let keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(keys, ["dir", "license", "models", "catalogs", "progress", "last"]);
     assert_eq!(v["dir"], dir.path().join("models").to_string_lossy().to_string());
     assert!(v["models"].is_array() && !v["models"].as_array().unwrap().is_empty());
@@ -307,7 +319,7 @@ async fn models_status_shape_and_download_409() {
         .oneshot(post_json("/api/admin/models", SESS, "{}"))
         .await
         .unwrap();
-    assert_eq!(res.headers().get("x-node").map(|v| v.to_str().unwrap().to_string()).unwrap_or_else(|| format!("<no x-node, status {}>", res.status().as_u16())), "1");
+    assert_eq!(x_node_header(&res), "1");
 }
 
 #[tokio::test]
@@ -315,7 +327,7 @@ async fn kill_switch_off_proxies_everything() {
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
-    let r = router_for(dir.path(), &[], &format!("http://{node}")).await;
+    let r = router_for(dir.path(), &[], &format!("http://{node}"));
     for uri in ["/api/admin/catalogs", "/api/admin/catalogs/progress", "/api/admin/models"] {
         let res = r.clone().oneshot(get_uri(uri, SESS)).await.unwrap();
         assert_eq!(res.headers().get("x-node").unwrap(), "1", "{uri} should proxy");
@@ -324,5 +336,5 @@ async fn kill_switch_off_proxies_everything() {
         .oneshot(post_json("/api/admin/catalogs/build", SESS, "{}"))
         .await
         .unwrap();
-    assert_eq!(res.headers().get("x-node").map(|v| v.to_str().unwrap().to_string()).unwrap_or_else(|| format!("<no x-node, status {}>", res.status().as_u16())), "1");
+    assert_eq!(x_node_header(&res), "1");
 }
