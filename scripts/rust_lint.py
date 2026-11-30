@@ -80,8 +80,29 @@ def code_part(line: str) -> str:
     return strip_strings(line).split("//", 1)[0]
 
 
+def statement_start(lines: list[str], idx: int) -> int:
+    """First line of the statement containing `idx`.
+
+    rustfmt splits long method chains, so `.expect(..)` often sits several
+    lines below the `// INFALLIBLE:` comment that justifies the statement.
+    Walk back while the previous code line does not end a statement/block.
+    """
+    j = idx
+    depth = 0  # unmatched closers seen so far, walking upward
+    while j > 0 and idx - j < 60:
+        code = code_part(lines[j])
+        depth += sum(code.count(c) for c in ")]") - sum(code.count(c) for c in "([")
+        prev = code_part(lines[j - 1]).rstrip()
+        if depth <= 0 and not lines[j].lstrip().startswith("."):
+            if not prev or prev.endswith((";", "{", "}")):
+                break
+        j -= 1
+    return j
+
+
 def has_marker(lines: list[str], idx: int, marker: str) -> bool:
-    window = lines[max(0, idx - LOOKBACK) : idx + 1]
+    start = statement_start(lines, idx)
+    window = lines[max(0, start - LOOKBACK) : idx + 1]
     return any(marker in w for w in window)
 
 
