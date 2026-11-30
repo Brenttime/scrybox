@@ -110,14 +110,27 @@ export function transformDegrees(matrix) {
   return (Math.atan2(b, a) * 180) / Math.PI;
 }
 
+const COLOR_CODES = { WHITE: 'W', BLUE: 'U', BLACK: 'B', RED: 'R', GREEN: 'G' };
+const WUBRG = 'WUBRG';
+
+// Colour identity as WUBRG letters. /api/search sends full names (['Blue']);
+// other sources send letters ('w,u' / ['W']). Names must be mapped first:
+// stripping non-WUBRG letters from "BLUE" would yield B + U.
 export function identityLetters(identity) {
-  return String(identity || '').toUpperCase().replace(/[^WUBRG]/g, '').split('').filter(Boolean);
+  const parts = Array.isArray(identity) ? identity : String(identity || '').split(/[\s,]+/);
+  const letters = new Set();
+  for (const part of parts) {
+    const word = String(part || '').trim().toUpperCase();
+    if (COLOR_CODES[word]) letters.add(COLOR_CODES[word]);
+    else for (const ch of word) if (WUBRG.includes(ch)) letters.add(ch);
+  }
+  return [...WUBRG].filter(c => letters.has(c));
 }
 
 const IDENTITY_FILL = { W: '#e9dfb8', U: '#3a7bc8', B: '#5b5560', R: '#c8453a', G: '#3c8c55' };
 export function sliceColor(identity, i) {
-  const ids = String(identity || '').toUpperCase().replace(/[^WUBRG]/g, '');
-  if (ids.length === 1) return IDENTITY_FILL[ids];
+  const ids = identityLetters(identity);
+  if (ids.length === 1) return IDENTITY_FILL[ids[0]];
   if (ids.length > 1) return '#c9a43a';
   return i % 2 ? '#8a8f98' : '#a3a8b0';
 }

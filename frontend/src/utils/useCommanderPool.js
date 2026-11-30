@@ -37,8 +37,7 @@ function useSetFamilies() {
 function selectionOf(pickedFamilies) {
   return {
     codes: [...new Set(pickedFamilies.flatMap(f => f.codes))],
-    rootCodes: pickedFamilies.map(f => f.code),
-    fallbackDates: pickedFamilies.map(f => f.released).filter(Boolean),
+    roots: pickedFamilies.map(f => ({ code: f.code, released: f.released })),
   };
 }
 
@@ -46,7 +45,7 @@ function useLoadedPool(selection, errorText) {
   const [cards, setCards] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const key = `${selection.codes.join(',')}|${selection.fallbackDates.join(',')}`;
+  const key = `${selection.codes.join(',')}|${selection.roots.map(r => `${r.code}@${r.released || ''}`).join(',')}`;
   useEffect(() => {
     const ctl = new AbortController();
     setLoading(true);

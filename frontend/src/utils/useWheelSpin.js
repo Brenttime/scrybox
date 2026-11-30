@@ -33,7 +33,14 @@ export function useWheelSpin(slices) {
   const [winner, setWinner] = useState(null);
   const [ticker, setTicker] = useTicker(spinning, slices, dialRef);
 
-  useEffect(() => { setWinner(null); setTicker(''); }, [slices, setTicker]);
+  // A new pool (sets changed mid-spin) cancels the pending landing, which
+  // still points into the old slices.
+  useEffect(() => {
+    clearTimeout(timer.current);
+    setSpinning(false);
+    setWinner(null);
+    setTicker('');
+  }, [slices, setTicker]);
   useEffect(() => () => clearTimeout(timer.current), []);
 
   const spin = () => {

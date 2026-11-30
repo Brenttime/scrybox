@@ -35,14 +35,19 @@ export async function fetchSearchPages(query, signal) {
 
 // The List (plst) cards a product ships with carry the product's card release
 // date, which can disagree with the set index, so read it from the cards.
-export function listDates(rows, rootCodes, fallbackDates) {
-  const roots = new Set(rootCodes);
-  const fromCards = rows
-    .filter(row => roots.has(String(row.set_id || '').toLowerCase()))
-    .map(row => row.released_at)
-    .filter(Boolean);
-  const dates = new Set(fromCards);
-  return dates.size ? [...dates] : [...new Set(fallbackDates)];
+// Resolved per root: a root with no dated cards of its own falls back to its
+// own index date even when another picked root has dated cards.
+export function listDates(rows, roots) {
+  const dates = new Set();
+  for (const { code, released } of roots) {
+    const own = rows
+      .filter(row => String(row.set_id || '').toLowerCase() === code)
+      .map(row => row.released_at)
+      .filter(Boolean);
+    if (own.length) own.forEach(d => dates.add(d));
+    else if (released) dates.add(released);
+  }
+  return [...dates];
 }
 
 export function listQuery(dates) {
@@ -51,15 +56,15 @@ export function listQuery(dates) {
   return `${ALL_COMMANDERS_QUERY} e:plst (${terms}) unique:prints`;
 }
 
-// selection: { codes, rootCodes, fallbackDates }. No codes = every commander.
+// selection: { codes, roots: [{ code, released }] }. No codes = every commander.
 export async function fetchCommanderPool(selection, signal) {
-  const { codes, rootCodes, fallbackDates } = selection;
+  const { codes, roots } = selection;
   if (!codes.length) {
     const everything = await fetchSearchPages(ALL_COMMANDERS_QUERY, signal);
     return dedupeCommanders(everything, []);
   }
   const own = await fetchSearchPages(commanderQuery(codes), signal);
-  const query = listQuery(listDates(own, rootCodes, fallbackDates));
+  const query = listQuery(listDates(own, roots));
   const listed = query ? await fetchSearchPages(query, signal) : [];
   return dedupeCommanders([...own, ...listed], [...codes, 'plst']);
 }

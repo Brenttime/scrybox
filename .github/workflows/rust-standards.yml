@@ -18,3 +18,12 @@ jobs:
           git fetch --depth=1 origin "${{ github.base_ref }}"
           files=$(git diff --name-only --diff-filter=AM "origin/${{ github.base_ref }}" -- 'server/**/*.rs' || true)
           [ -z "$files" ] || rustfmt --edition 2021 --check $files
+  clippy-ratchet:
+    # Full gate: clippy (needs the OpenCV build stage, so it runs in Docker)
+    # ratcheted against the same baseline as the SB rules.
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Clippy + SB rules vs server/lint-baseline.json
+        run: scripts/rust-lint.sh

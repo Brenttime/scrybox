@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { familyCodes, masterSets, filterMasterSets, commanderQuery, dedupeCommanders, pickWinner, landingRotation, sliceAtPointer, transformDegrees, identityLetters, deckNameFor } from './commanderWheel.js';
+import { familyCodes, masterSets, filterMasterSets, commanderQuery, dedupeCommanders, pickWinner, landingRotation, sliceAtPointer, transformDegrees, identityLetters, sliceColor, deckNameFor } from './commanderWheel.js';
 
 const tree = [
   { set_code: 'fin', name: 'Final Fantasy', release_date: '2025-06-13', children: [
@@ -80,4 +80,16 @@ test('transformDegrees reads the live rotation and rejects anything else', () =>
 test('identityLetters keeps WUBRG only', () => {
   assert.deepEqual(identityLetters('w,u b'), ['W', 'U', 'B']);
   assert.deepEqual(identityLetters(null), []);
+});
+
+test('identityLetters maps /api/search colour names to WUBRG', () => {
+  assert.deepEqual(identityLetters(['Blue']), ['U']);
+  assert.deepEqual(identityLetters(['Green']), ['G']);
+  assert.deepEqual(identityLetters(['Green', 'White']), ['W', 'G']);
+  assert.deepEqual(identityLetters(['W', 'U']), ['W', 'U']);
+});
+
+test('sliceColor treats a mono-colour name as mono, not multicolour', () => {
+  assert.equal(sliceColor(['Blue'], 0), '#3a7bc8');
+  assert.equal(sliceColor(['Blue', 'Red'], 0), '#c9a43a');
 });
