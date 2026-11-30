@@ -1067,7 +1067,7 @@ fn scan_image_scene(ctx: &Ctx<'_>, card: &SceneCardScan<'_>) -> Result<Map<Strin
     let mut out = Map::new();
     if card.name.is_empty() || exact.is_none() || deadline {
         let err = scene_retry_error(deadline, unresolved, &footer);
-        scene_retry_payload(card, &marks, &mut footer, &err, &mut out);
+        scene_retry_payload(card, &marks, &mut footer, err, &mut out);
         out.insert("timings".into(), json!({"pick_ms": 0, "prepare_ms": ms_of(marks.ready), "detect_ms": ms_between(marks.detect, marks.ready), "crop_ms": ms_between(marks.crop, marks.detect),
                "ocr_ms": ms_between(marks.ocr, marks.ocr_start), "total_ms": ms(t0)}));
         return Ok(out);
