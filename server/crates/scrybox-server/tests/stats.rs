@@ -1,22 +1,23 @@
 //! Ported `GET /api/stats` tests.
 //!
-//! The expected bodies (expected_stats_user{1,2}.json) are the byte-exact
+//! The expected bodies (`expected_stats_user{1,2}.json`) are the byte-exact
 //! `JSON.stringify` output of the REAL Node handler logic over the same
-//! stats_seed.sql fixture. They were produced by an ad-hoc Node harness
+//! `stats_seed.sql` fixture. They were produced by an ad-hoc Node harness
 //! ("stats-oracle", not checked in) that extracted the SQL template literals
 //! verbatim from backend/src/routes/stats.js — the same extraction
-//! scripts/gen_stats_sql.py performs for the Rust constants — ran them over
+//! `scripts/gen_stats_sql.py` performs for the Rust constants — ran them over
 //! node:sqlite, and called the real utils/priceHelpers.js (applyProxyRarity,
 //! resolveCardPrice, isVintageSet) and utils/deckOwnership.js. The fixture
 //! pins every timestamp far in the past or the future, so the rolling 7d/30d
 //! windows classify identically forever; bench/parity.mjs additionally
 //! re-validates these bodies against the live Node handler every iteration.
-#![expect(
-    clippy::unwrap_used,
-    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
-)]
+// One-line form: the custom linter reads the attribute head line only, so
+// `reason = ".."` must live on the same line as `#![expect(`.
+#![expect(clippy::unwrap_used, reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS: tests may unwrap)")]
 
-use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use axum::{
     body::Body,
@@ -27,7 +28,10 @@ use axum::{
     Router,
 };
 use rusqlite::Connection;
-use scrybox_server::{app, collection::body_etag, AppState, Config};
+use scrybox_server::app;
+use scrybox_server::collection::body_etag;
+use scrybox_server::AppState;
+use scrybox_server::Config;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -77,16 +81,16 @@ async fn spawn_fake_node() -> SocketAddr {
     let r = Router::new().route("/api/health", health).fallback(echo);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
+    tokio::spawn(async move { axum::serve(l, r).await.unwrap(); });
     addr
 }
 
 fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -97,7 +101,7 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)])
     let mut req = Request::builder().method(method).uri(path).body(Body::empty()).unwrap();
     for (k, v) in headers {
         req.headers_mut().insert(
-            header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            HeaderName::from_bytes(k.as_bytes()).unwrap(),
             v.parse().unwrap(),
         );
     }
@@ -131,7 +135,7 @@ async fn request_body(
         .unwrap();
     for (k, v) in headers {
         req.headers_mut().insert(
-            header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            HeaderName::from_bytes(k.as_bytes()).unwrap(),
             v.parse().unwrap(),
         );
     }
@@ -185,7 +189,7 @@ async fn full_body_matches_node_oracle_bytes() {
     // The Express default ETag over the exact Node-produced bytes.
     assert_eq!(h.get(header::ETAG).unwrap().to_str().unwrap(), body_etag(EXPECTED_USER1.trim_end().as_bytes()));
     assert_eq!(
-        String::from_utf8(body.clone()).unwrap(),
+        String::from_utf8(body).unwrap(),
         EXPECTED_USER1.trim_end(),
         "response body must be byte-identical to the Node handler's JSON.stringify output"
     );
@@ -335,6 +339,18 @@ async fn cache_miss_hit_and_304_replay() {
     assert_eq!(h5["x-stats-cache"], "miss");
 }
 
+/// `(collection_snapshot, collection_read_revision, deck_list_revision)`
+/// for the seeded single-row revision tables.
+fn revision_triple(db_path: &std::path::Path) -> (i64, i64, i64) {
+    let snap = |t: &str| -> i64 {
+        Connection::open(db_path)
+            .unwrap()
+            .query_row(&format!("SELECT revision FROM {t} WHERE id = 1"), [], |row| row.get(0))
+            .unwrap()
+    };
+    (snap("collection_snapshot"), snap("collection_read_revision"), snap("deck_list_revision"))
+}
+
 #[tokio::test]
 async fn revision_bumps_invalidate_all_three_counters() {
     let dir = tempfile::tempdir().unwrap();
@@ -368,13 +384,7 @@ async fn revision_bumps_invalidate_all_three_counters() {
     // lands with the data), and a native write that never commits must not
     // bump at all.
     let r2 = router_for(db_path.clone(), &["stats", "collection_writes"], &format!("http://{upstream}"));
-    let snap = |t: &str| -> i64 {
-        Connection::open(&db_path)
-            .unwrap()
-            .query_row(&format!("SELECT revision FROM {t} WHERE id = 1"), [], |row| row.get(0))
-            .unwrap()
-    };
-    let counters = || (snap("collection_snapshot"), snap("collection_read_revision"), snap("deck_list_revision"));
+    let counters = || revision_triple(&db_path);
 
     let (_, h, _) = request(&r2, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "miss");
@@ -625,8 +635,8 @@ async fn proxied_write_bumps_user_generation() {
     // HEAD and never reaches a user for unauth).
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit");
-    let _ = request(&r, "POST", "/api/collection", &[("authorization", "Bearer bogus")]).await;
-    let _ = request(&r, "HEAD", "/api/collection", &auth()).await;
+    request(&r, "POST", "/api/collection", &[("authorization", "Bearer bogus")]).await;
+    request(&r, "HEAD", "/api/collection", &auth()).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit", "unauth/HEAD writes never bump");
@@ -742,7 +752,7 @@ async fn auth_failures_match_node_bodies() {
     let (s, h, v) = request(&r, "POST", "/api/stats", &[("authorization", "Bearer tok-api-stats")]).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h["x-node"], "1", "API-key POST proxied to Node (403 comes from Node)");
-    let _: Value = serde_json::from_slice(&v).unwrap();
+    let _body_is_json: Value = serde_json::from_slice(&v).unwrap();
 }
 
 #[tokio::test]
@@ -800,32 +810,55 @@ async fn concurrent_misses_coalesce_into_one_computation() {
 // served writes never bumped: a client that wrote through Rust and read
 // /api/stats back could get the stale cached body (read-your-writes race).
 
+/// Writer becomes admin so the settings PUT reaches the handler body;
+/// `app_settings` mirrors the real schema (tests/settings.rs twin).
+fn promote_writer_and_mirror_app_settings(db_path: &std::path::Path) {
+    let conn = Connection::open(db_path).unwrap();
+    conn.execute_batch(
+        "UPDATE users SET role = 'admin' WHERE id = 1;
+         CREATE TABLE app_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            public_base_url TEXT DEFAULT '',
+            price_refresh_days INTEGER DEFAULT 1,
+            scan_exclude_tokens INTEGER DEFAULT 0,
+            scan_exclude_art_cards INTEGER DEFAULT 0,
+            scan_exclude_jumpstart INTEGER DEFAULT 0,
+            scan_exclude_promos INTEGER DEFAULT 0,
+            setup_complete INTEGER DEFAULT 0,
+            moxfield_decklist_interval_min INTEGER DEFAULT 60,
+            moxfield_content_interval_min INTEGER DEFAULT 1
+         );
+         INSERT INTO app_settings (id) VALUES (1);",
+    )
+    .unwrap();
+}
+
+/// Poll until the store settles to a hit. A read that wrongly bumps can
+/// never settle — that is the "GET must not bump" assertion in the panic.
+#[expect(clippy::panic, reason = "terminal red-pin of the read-your-writes contract (RUST-STANDARDS tests policy: panicking IS the assertion)")]
+async fn wait_hit(r: &Router, headers: &[(&'static str, &'static str)]) {
+    for _ in 0..400 {
+        let (_, h, _) = request(r, "GET", "/api/stats", headers).await;
+        if h["x-stats-cache"].to_str().unwrap() == "hit" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("stats cache never settled to a hit — reads must not bump the gen");
+}
+
+/// One `/api/stats` read asserting the x-stats-cache header, with the
+/// scenario note surfaced on failure.
+async fn expect_cache_header(r: &Router, headers: &[(&str, &str)], want: &str, note: &str) {
+    let (_, h, _) = request(r, "GET", "/api/stats", headers).await;
+    assert_eq!(h["x-stats-cache"].to_str().unwrap(), want, "{note}");
+}
+
 #[tokio::test]
 async fn native_write_bumps_gen_so_stats_read_your_writes() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = seeded_stats_db(dir.path(), "nativewrite.db");
-    {
-        // Writer becomes admin so the settings PUT reaches the handler body;
-        // app_settings mirrors the real schema (tests/settings.rs twin).
-        let conn = rusqlite::Connection::open(&db_path).unwrap();
-        conn.execute_batch(
-            "UPDATE users SET role = 'admin' WHERE id = 1;
-             CREATE TABLE app_settings (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                public_base_url TEXT DEFAULT '',
-                price_refresh_days INTEGER DEFAULT 1,
-                scan_exclude_tokens INTEGER DEFAULT 0,
-                scan_exclude_art_cards INTEGER DEFAULT 0,
-                scan_exclude_jumpstart INTEGER DEFAULT 0,
-                scan_exclude_promos INTEGER DEFAULT 0,
-                setup_complete INTEGER DEFAULT 0,
-                moxfield_decklist_interval_min INTEGER DEFAULT 60,
-                moxfield_content_interval_min INTEGER DEFAULT 1
-             );
-             INSERT INTO app_settings (id) VALUES (1);",
-        )
-        .unwrap();
-    }
+    promote_writer_and_mirror_app_settings(&db_path);
     let upstream = spawn_fake_node().await;
     let r = router_for(
         db_path,
@@ -833,26 +866,12 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
         &format!("http://{upstream}"),
     );
 
-    let xsc = |h: &HeaderMap| h["x-stats-cache"].to_str().unwrap().to_string();
-
     // After an invalidation the handler serves the SWR stale body ('miss')
-    // and rebuilds the key in the background; poll until the store settles
-    // to a hit. A read that wrongly bumps can never settle — that is the
-    // "GET must not bump" assertion in wait_hit's panic.
-    async fn wait_hit(r: &Router, headers: &[(&'static str, &'static str)]) {
-        for _ in 0..400 {
-            let (_, h, _) = request(r, "GET", "/api/stats", headers).await;
-            if h["x-stats-cache"].to_str().unwrap() == "hit" {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        panic!("stats cache never settled to a hit — reads must not bump the gen");
-    }
-
+    // and rebuilds the key in the background; wait_hit polls until the store
+    // settles to a hit.
     // Warm the cache: miss then hit.
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &auth()).await.1), "miss");
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &auth()).await.1), "hit");
+    expect_cache_header(&r, &auth(), "miss", "cold first read must miss").await;
+    expect_cache_header(&r, &auth(), "hit", "second read must hit").await;
 
     // Native deck create — a real collection-adjacent write. (The schema's
     // deck triggers bump deck_list_revision too, so this leg is not the
@@ -866,11 +885,7 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "deck create must succeed for the probe");
-    assert_eq!(
-        xsc(&request(&r, "GET", "/api/stats", &auth()).await.1),
-        "miss",
-        "REVIEW-writes L1: native non-GET must invalidate the writer's stats cache"
-    );
+    expect_cache_header(&r, &auth(), "miss", "REVIEW-writes L1: native non-GET must invalidate the writer's stats cache").await;
 
     // A plain GET must NOT bump: the refill then replays warm.
     wait_hit(&r, &auth()).await;
@@ -886,11 +901,7 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(
-        xsc(&request(&r, "GET", "/api/stats", &auth()).await.1),
-        "miss",
-        "settings PUT (no revision change) must still bump via invalidateOnWrite"
-    );
+    expect_cache_header(&r, &auth(), "miss", "settings PUT (no revision change) must still bump via invalidateOnWrite").await;
     wait_hit(&r, &auth()).await;
 
     // Node bumps BEFORE requireAdmin: user 2 (member) gets 403 but is still
@@ -899,19 +910,15 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
         vec![("authorization", "Bearer tok-stats-empty")];
     let u2j: Vec<(&'static str, &'static str)> =
         vec![("authorization", "Bearer tok-stats-empty"), ("content-type", "application/json")];
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &u2).await.1), "miss");
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &u2).await.1), "hit");
+    expect_cache_header(&r, &u2, "miss", "user 2 cold first read must miss").await;
+    expect_cache_header(&r, &u2, "hit", "user 2 second read must hit").await;
     let (s403, _, _) = request_body(&r, "PUT", "/api/settings", &u2j, Some("{}")).await;
     assert_eq!(s403, StatusCode::FORBIDDEN);
-    assert_eq!(
-        xsc(&request(&r, "GET", "/api/stats", &u2).await.1),
-        "miss",
-        "role-gated 403 still bumped in Node (bump runs before requireAdmin)"
-    );
+    expect_cache_header(&r, &u2, "miss", "role-gated 403 still bumped in Node (bump runs before requireAdmin)").await;
 
     // Unauthenticated write: no req.user in Node, so nobody bumps —
     // user 1's freshly warm slot survives untouched.
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &auth()).await.1), "hit");
+    expect_cache_header(&r, &auth(), "hit", "user 1 slot warm before unauth write").await;
     let (s401, _, _) = request_body(
         &r,
         "PUT",
@@ -921,7 +928,7 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
     )
     .await;
     assert_eq!(s401, StatusCode::UNAUTHORIZED);
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &auth()).await.1), "hit");
+    expect_cache_header(&r, &auth(), "hit", "unauth write (no req.user) bumps nobody").await;
 }
 
 // --- connection-starvation pins (iter-83, ALL_mixed freeze family) --------
@@ -938,7 +945,26 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
 // fetch_all BEFORE any leg checkout) and the phase-1 async checkout
 // (handler: get_async instead of inline get on the runtime worker).
 
+/// Single-live-slot pool: every checkout beyond `live_max` blocks, which
+/// is what pins the phase-1 probe against parking the worker.
+fn single_live_pool(db_path: &std::path::Path) -> scrybox_server::db::DbPool {
+    scrybox_server::db::DbPool::open_with(
+        db_path,
+        scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
+    )
+    .unwrap()
+}
 
+fn parked_stats_config(db: PathBuf) -> Config {
+    Config {
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        node_upstream: "http://127.0.0.1:9".to_string(),
+        static_dir: None,
+        rust_routes: ["stats".to_string()].into_iter().collect(),
+        db_path: Some(db),
+        sidecar_url: None,
+    }
+}
 
 #[test]
 fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
@@ -964,31 +990,17 @@ fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
 
     let dir = tempfile::tempdir().unwrap();
     let db_path = seeded_stats_db(dir.path(), "park.db");
-    let pool = Arc::new(
-        scrybox_server::db::DbPool::open_with(
-            &db_path,
-            scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
-        )
-        .unwrap(),
-    );
+    let pool = Arc::new(single_live_pool(&db_path));
 
     let (tx, rx) = mpsc::channel::<(u16, Vec<u8>)>();
     let pool_for_rt = Arc::clone(&pool);
-    let db_for_rt = db_path.clone();
+    let db_for_rt = db_path;
 
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move {
-            let cfg = Config {
-                bind: "127.0.0.1:0".parse().unwrap(),
-                node_upstream: "http://127.0.0.1:9".to_string(),
-                static_dir: None,
-                rust_routes: ["stats".to_string()].into_iter().collect(),
-                db_path: Some(db_for_rt),
-                sidecar_url: None,
-            };
-            let mut st = AppState::new(cfg);
-            st.db = Some(pool_for_rt.clone());
+            let mut st = AppState::new(parked_stats_config(db_for_rt));
+            st.db = Some(Arc::clone(&pool_for_rt));
             let r = app(st);
 
             // Occupy the pool's only live slot from a runtime task, and
@@ -1001,7 +1013,9 @@ fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
                 let pool2 = Arc::clone(&pool_for_rt);
                 tokio::spawn(async move {
                     let held = pool2.get().unwrap();
-                    let _ = held_tx.send(());
+                    // Receiver is alive by construction; ignore the send
+                    // result without a non-binding `let _`.
+                    held_tx.send(()).ok();
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                     drop(held);
                 });
@@ -1017,7 +1031,11 @@ fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
             let resp = r.oneshot(req).await.unwrap();
             let status = resp.status().as_u16();
             let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
-            let _ = tx.send((status, bytes));
+            // The main test thread blocks on recv_timeout with this channel's
+            // receiver alive by construction; the send cannot fail before the
+            // response lands, so ignore the result without a non-binding
+            // `let _`.
+            tx.send((status, bytes)).ok();
         });
     });
 
