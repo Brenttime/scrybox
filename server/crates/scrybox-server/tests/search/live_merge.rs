@@ -76,6 +76,21 @@ async fn live_merge_set_number_pinned_skips_broad() {
     assert_eq!(cached_rows, 1, "merge response awaited the cache write");
 }
 
+/// The sidecar-shaped single ja card the broad leg answers with in
+/// `live_merge_internet_ja_lang_search` (F3-TC9 twin input).
+fn ja_black_lotus_search_payload() -> Value {
+    json!({
+        "data": [{
+            "id": "jp123", "oracle_id": "oj", "name": "Black Lotus",
+            "printed_name": "\u{9ed2}\u{304d}\u{8472}", "lang": "ja",
+            "layout": "normal", "rarity": "uncommon", "type_line": "Artifact",
+            "collector_number": "1", "set": "zzj", "set_name": "Zz Japan",
+            "cmc": 0, "colors": [], "color_identity": [],
+        }],
+        "total_cards": 1, "has_more": false,
+    })
+}
+
 #[tokio::test]
 async fn live_merge_internet_ja_lang_search() {
     // F3-TC9 twin: scope=internet skips queryLocal and answers from the
@@ -87,16 +102,7 @@ async fn live_merge_internet_ja_lang_search() {
     let path = seeded_db(dir.path());
     let upstream = format!("http://{}", spawn_fake_node().await);
     let (mock, ms) = mock_scryfall::spawn_mock().await;
-    *ms.search.lock().unwrap() = json!({
-        "data": [{
-            "id": "jp123", "oracle_id": "oj", "name": "Black Lotus",
-            "printed_name": "\u{9ed2}\u{304d}\u{8472}", "lang": "ja",
-            "layout": "normal", "rarity": "uncommon", "type_line": "Artifact",
-            "collector_number": "1", "set": "zzj", "set_name": "Zz Japan",
-            "cmc": 0, "colors": [], "color_identity": [],
-        }],
-        "total_cards": 1, "has_more": false,
-    });
+    *ms.search.lock().unwrap() = ja_black_lotus_search_payload();
     let r = router_for_live(
         path,
         &["search"],

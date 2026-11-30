@@ -1,4 +1,6 @@
-use crate::harness::{auth, get, router_for_idx, router_for_idx_owned, seed_extra, seeded_db};
+use crate::harness::{
+    auth, get, router_for_idx, router_for_idx_owned, search_config, seed_extra, seeded_db,
+};
 use crate::mock_scryfall;
 use crate::stubs::spawn_fake_node;
 use axum::http::header;
@@ -10,10 +12,8 @@ use scrybox_server::name_index;
 use scrybox_server::name_index::NameIndex;
 use scrybox_server::name_index::OwnedCache;
 use scrybox_server::AppState;
-use scrybox_server::Config;
 use serde_json::json;
 use serde_json::Value;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The candidate set must equal — rowid-order and all — what SQLite's
@@ -98,6 +98,29 @@ async fn index_path_body_bytes_equal_plain_path() {
     }
 }
 
+/// Node-style write: seed a new row and bump the read revision via the
+/// same trigger the production write path uses.
+fn insert_cc13_and_bump(path: &std::path::Path) {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(
+        "INSERT INTO card_cache (id, name, supertype, subtypes, types, rarity, set_id,
+                                 set_name, number, language, price_estimated)
+         VALUES ('cc13', 'Newthing', 'Land', '[]', '[]', 'Rare', 'brc', 'Extra', '3', 'English', 0);
+         UPDATE collection_read_revision SET revision = 11 WHERE id = 1;",
+    )
+    .unwrap();
+}
+
+/// Mirror leg of `insert_cc13_and_bump`: the deletion bumps the same counter.
+fn delete_cc13_and_bump(path: &std::path::Path) {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(
+        "DELETE FROM card_cache WHERE id = 'cc13';
+         UPDATE collection_read_revision SET revision = 12 WHERE id = 1;",
+    )
+    .unwrap();
+}
+
 /// A row written after the index exists must be visible once the revision
 /// bumps — i.e. the rebuild actually sees new rows (the DB-copy write-mix
 /// pattern of the honest bench).
@@ -113,14 +136,7 @@ async fn index_serves_rows_written_after_invalidations() {
         .lock()
         .unwrap()
         .insert("GET /cards/search".into(), vec![500]);
-    let cfg = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        node_upstream: upstream.clone(),
-        static_dir: None,
-        rust_routes: ["search".to_string()].into_iter().collect::<BTreeSet<_>>(),
-        db_path: Some(path.clone()),
-        sidecar_url: None,
-    };
+    let cfg = search_config(path.clone(), &["search"], &upstream);
     let mut st = AppState::new(cfg);
     st.stale_refresh = false;
     st.name_index = Arc::new(NameIndex::new());
@@ -138,15 +154,7 @@ async fn index_serves_rows_written_after_invalidations() {
     );
 
     // Node-style write + trigger bump, then the entry must go native.
-    {
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "INSERT INTO card_cache (id, name, supertype, subtypes, types, rarity, set_id,
-                                     set_name, number, language, price_estimated)
-             VALUES ('cc13', 'Newthing', 'Land', '[]', '[]', 'Rare', 'brc', 'Extra', '3', 'English', 0);
-             UPDATE collection_read_revision SET revision = 11 WHERE id = 1;",
-        ).unwrap();
-    }
+    insert_cc13_and_bump(&path);
     let (s, h, b) = get(&r, "/api/search?name=Newthing", &auth()).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(
@@ -159,14 +167,7 @@ async fn index_serves_rows_written_after_invalidations() {
     assert_eq!(cards[0]["id"], json!("cc13"));
 
     // …and a deletion is equally visible (the trigger bumps the same counter).
-    {
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "DELETE FROM card_cache WHERE id = 'cc13';
-             UPDATE collection_read_revision SET revision = 12 WHERE id = 1;",
-        )
-        .unwrap();
-    }
+    delete_cc13_and_bump(&path);
     let (s, h, _) = get(&r, "/api/search?name=Newthing", &auth()).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(

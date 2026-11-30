@@ -13,6 +13,42 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+/// Node's `normalizeCard` key order (the object-literal order, with
+/// `owned_qty` appended last and `finishes` omitted, as Node emits it).
+fn node_card_key_order() -> Vec<&'static str> {
+    vec![
+        "id",
+        "oracle_id",
+        "scryfall_search_eligible",
+        "name",
+        "supertype",
+        "subtypes",
+        "types",
+        "rarity",
+        "set_id",
+        "set_name",
+        "number",
+        "image_url",
+        "price_trend",
+        "price_normal",
+        "price_holofoil",
+        "price_etched",
+        "cmc",
+        "color_identity",
+        "language",
+        "printed_name",
+        "tcgplayer_url",
+        "cardmarket_url",
+        "tcgplayer_product_id",
+        "price_source",
+        "price_currency",
+        "released_at",
+        "oracle_text",
+        "oracle_faces",
+        "owned_qty",
+    ]
+}
+
 /// Zero local rows → native walk: X-Source: scryfall, X-Total-Count from the
 /// broad query, and Node's normalizeCard shape (key order included) with
 /// `owned_qty` appended last.
@@ -46,37 +82,7 @@ async fn sidecar_walk_serves_zero_row_name_with_node_contract() {
             .keys()
             .cloned()
             .collect::<Vec<_>>(),
-        vec![
-            "id",
-            "oracle_id",
-            "scryfall_search_eligible",
-            "name",
-            "supertype",
-            "subtypes",
-            "types",
-            "rarity",
-            "set_id",
-            "set_name",
-            "number",
-            "image_url",
-            "price_trend",
-            "price_normal",
-            "price_holofoil",
-            "price_etched",
-            "cmc",
-            "color_identity",
-            "language",
-            "printed_name",
-            "tcgplayer_url",
-            "cardmarket_url",
-            "tcgplayer_product_id",
-            "price_source",
-            "price_currency",
-            "released_at",
-            "oracle_text",
-            "oracle_faces",
-            "owned_qty",
-        ],
+        node_card_key_order(),
         "normalized key order must match the Node object literal (finishes omitted)"
     );
     assert_eq!(cards[0]["types"], json!(["Green"]));

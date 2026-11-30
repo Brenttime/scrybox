@@ -118,8 +118,11 @@ pub(crate) fn seeded_db(dir: &std::path::Path) -> PathBuf {
     path
 }
 
-pub(crate) fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
-    let cfg = Config {
+/// A `Config` with only the given Rust routes enabled, bind pinned to an
+/// ephemeral port, and the db/upstream legs set — the shared shape every
+/// router helper and hand-built `AppState` starts from.
+pub(crate) fn search_config(db_path: PathBuf, routes: &[&str], upstream: &str) -> Config {
+    Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
@@ -129,7 +132,11 @@ pub(crate) fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> R
             .collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
-    };
+    }
+}
+
+pub(crate) fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
+    let cfg = search_config(db_path, routes, upstream);
     // Keep the suite hermetic: the stale background refresh POSTs to
     // st.scry's base (api.scryfall.com by default). The dedicated refresh
     // case re-enables it against a mock Scry.

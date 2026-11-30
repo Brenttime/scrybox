@@ -6,6 +6,7 @@ use axum::extract::ConnectInfo;
 use axum::extract::Request;
 use axum::http::header;
 use axum::http::StatusCode;
+use axum::Router;
 use serde_json::json;
 use serde_json::Value;
 use tower::ServiceExt;
@@ -342,6 +343,14 @@ async fn post_too_large_body_answers_413() {
     );
 }
 
+/// POST a raw JSON body to `/api/search` and return just the response body
+/// (the parity comparisons in `post_number_and_falsy_coercions` only ever
+/// compare bodies against the GET twin).
+async fn post_search_body(router: &Router, body: &'static str) -> Vec<u8> {
+    let (_, _, b) = post(router, "/api/search", &json_ct(), body).await;
+    b
+}
+
 #[tokio::test]
 async fn post_number_and_falsy_coercions() {
     let dir = tempfile::tempdir().unwrap();
@@ -354,13 +363,7 @@ async fn post_number_and_falsy_coercions() {
 
     // Numbers stringify JS-style before the parseInt digit scan: 2 → page 2,
     // 1.5 → parseInt("1.5") = 1, falsy 0 → ||-default.
-    let (_, _, post_page2) = post(
-        &router,
-        "/api/search",
-        &json_ct(),
-        r#"{"name":"Sol Ring","page":2,"limit":1}"#,
-    )
-    .await;
+    let post_page2 = post_search_body(&router, r#"{"name":"Sol Ring","page":2,"limit":1}"#).await;
     let (_, _, get_page2) = get(
         &router,
         "/api/search?name=Sol%20Ring&page=2&limit=1",
@@ -371,22 +374,14 @@ async fn post_number_and_falsy_coercions() {
         post_page2, get_page2,
         "number page/limit must match the query-string window"
     );
-    let (_, _, post_frac) = post(
-        &router,
-        "/api/search",
-        &json_ct(),
-        r#"{"name":"Sol Ring","page":1.5,"limit":0}"#,
-    )
-    .await;
+    let post_frac = post_search_body(&router, r#"{"name":"Sol Ring","page":1.5,"limit":0}"#).await;
     let (_, _, get_default) = get(&router, "/api/search?name=Sol%20Ring", &auth()).await;
     assert_eq!(post_frac, get_default, "1.5 → 1 and 0 → 60 defaults");
 
     // Falsy body values never open the `if (x)` gates: number:null,
     // set:false, lang:0 all behave exactly like an absent key.
-    let (_, _, post_falsy) = post(
+    let post_falsy = post_search_body(
         &router,
-        "/api/search",
-        &json_ct(),
         r#"{"name":"Sol Ring","number":null,"set":false,"lang":0}"#,
     )
     .await;

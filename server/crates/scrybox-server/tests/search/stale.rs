@@ -1,14 +1,12 @@
-use crate::harness::{auth, get, seeded_db};
+use crate::harness::{auth, get, search_config, seeded_db};
 use crate::mock_scryfall;
 use crate::stubs::spawn_fake_node;
 use axum::http::StatusCode;
 use rusqlite::Connection;
 use scrybox_server::app;
 use scrybox_server::AppState;
-use scrybox_server::Config;
 use serde_json::json;
 use serde_json::Value;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Poll until the fire-and-forget background refresh has cacheCards-written
@@ -31,6 +29,23 @@ async fn refresh_landed(db: &std::path::Path, id: &str) -> bool {
     false
 }
 
+/// F3-TC8 shape: the Sol Ring printings are 4 days old; cc2 (Plains)
+/// is reset to `CURRENT_TIMESTAMP` as the never-collected control
+/// (the fixture stamps every row '2026-01-01', which is >3 days ago).
+fn age_sol_ring_printings(db: &std::path::Path) {
+    let conn = Connection::open(db).unwrap();
+    conn.execute(
+        "UPDATE card_cache SET last_updated = '2020-01-01T00:00:00.000Z' WHERE id IN ('cc1','cc6','cc7')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE card_cache SET last_updated = CURRENT_TIMESTAMP WHERE id = 'cc2'",
+        [],
+    )
+    .unwrap();
+}
+
 /// Node's queryLocal stale leg (scryfallApi.js:756): rows older than
 /// `CACHE_AGE_LIMIT_MS` (3 days) are answered from cache immediately AND
 /// re-fetched fire-and-forget through bulkFetchByIdentifier → cacheCards.
@@ -41,20 +56,7 @@ async fn refresh_landed(db: &std::path::Path, id: &str) -> bool {
 async fn stale_rows_trigger_background_refresh() {
     let dir = tempfile::tempdir().unwrap();
     let db = seeded_db(dir.path());
-    {
-        let conn = Connection::open(&db).unwrap(); // F3-TC8 shape: the Sol Ring printings are 4 days old; cc2 (Plains)
-                                                   // is reset to CURRENT_TIMESTAMP as the never-collected control
-                                                   // (the fixture stamps every row '2026-01-01', which is >3 days ago).
-        conn.execute(
-            "UPDATE card_cache SET last_updated = '2020-01-01T00:00:00.000Z' WHERE id IN ('cc1','cc6','cc7')",
-            [],
-        ).unwrap();
-        conn.execute(
-            "UPDATE card_cache SET last_updated = CURRENT_TIMESTAMP WHERE id = 'cc2'",
-            [],
-        )
-        .unwrap();
-    }
+    age_sol_ring_printings(&db);
 
     let upstream = format!("http://{}", spawn_fake_node().await);
     let (scry_addr, scry) = mock_scryfall::spawn_mock().await;
@@ -64,14 +66,7 @@ async fn stale_rows_trigger_background_refresh() {
         "not_found": []
     }));
 
-    let cfg = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        node_upstream: upstream,
-        static_dir: None,
-        rust_routes: ["search".to_string()].into_iter().collect::<BTreeSet<_>>(),
-        db_path: Some(db.clone()),
-        sidecar_url: None,
-    };
+    let cfg = search_config(db.clone(), &["search"], &upstream);
     let mut st = AppState::new(cfg);
     st.stale_refresh = true;
     st.scry = Arc::new(mock_scryfall::scry_for(scry_addr, 0.0));
