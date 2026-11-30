@@ -255,31 +255,9 @@
  "server/crates/scrybox-server/src/settings.rs": {
   "clippy::fn_params_excessive_bools": 2
  },
- "server/crates/scrybox-server/src/shared.rs": {
-  "clippy::doc_markdown": 2,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::single_match_else": 1
- },
  "server/crates/scrybox-server/src/sidecar.rs": {
   "SB010": 1,
   "clippy::too_many_arguments": 1
- },
- "server/crates/scrybox-server/src/spa.rs": {
-  "SB010": 1,
-  "clippy::doc_markdown": 3,
-  "clippy::map_unwrap_or": 3,
-  "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::string_add": 2
- },
- "server/crates/scrybox-server/src/static_assets.rs": {
-  "clippy::cognitive_complexity": 1,
-  "clippy::doc_markdown": 7,
-  "clippy::manual_let_else": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::result_large_err": 1,
-  "clippy::single_match_else": 1,
-  "clippy::unnecessary_map_or": 1
  },
  "server/crates/scrybox-server/tests/./auth_common.rs": {
   "clippy::too_many_arguments": 1,
