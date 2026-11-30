@@ -550,8 +550,9 @@ async fn unowned_routes_and_non_get_still_proxy_to_node() {
 // single-flight.
 // ---------------------------------------------------------------------------
 
-/// Per-`i % 6` card_cache shape for the bulk INSERT: subtypes, types, rarity,
-/// price_trend, price_normal, price_holofoil, color_identity.
+/// Per-`i % 6` `card_cache` shape for the bulk INSERT: `subtypes`, `types`,
+/// `rarity`, `price_trend`, `price_normal`, `price_holofoil`,
+/// `color_identity`.
 type BulkCardShape<'a> = (
     &'a str,
     &'a str,
@@ -571,7 +572,7 @@ fn seeded_bulk_db(dir: &std::path::Path, name: &str, rows: usize) -> PathBuf {
     let conn = Connection::open(&path).unwrap();
     conn.execute_batch("BEGIN").unwrap();
     for i in 0..300 {
-        let (subtype, types, rarity, pt, pn, ph, ci): BulkCardShape =
+        let (subtype, types, rarity, pt, pn, ph, ci): BulkCardShape<'_> =
             match i % 6 {
                 0 => ("[]", "[\"Artifact\"]", "Common", Some(2.5), Some(3.0), Some(4.5), Some("[]")),
                 1 => ("", "[]", "Uncommon", None, None, None, None),
