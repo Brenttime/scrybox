@@ -23,20 +23,18 @@
 //! (`LOCAL_SCRYFALL` mode skips pacing and would test nothing); production
 //! never sets it.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use http_body_util::BodyExt;
-use hyper::{
-    header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER, USER_AGENT},
-    Method, Request,
-};
+use hyper::header::{ACCEPT, CONTENT_TYPE, RETRY_AFTER, USER_AGENT};
+use hyper::{Method, Request};
 use hyper_util::client::legacy::connect::HttpConnector;
 use serde_json::Value;
+
 use crate::poison::LockExt;
+use crate::util::now_ms;
 
 pub const UPSTREAM_BASE: &str = "https://api.scryfall.com";
 /// axios client timeout in the Node client (scryfallApi.js).
@@ -47,8 +45,6 @@ pub const DEFAULT_COOLDOWN_MS: i64 = 60_000;
 /// string that owns it).
 pub const CARD_ENDPOINTS_KEY: &str = r"^\/cards\/(search|named|random|collection)\b";
 pub const MANIFEST_KEY: &str = r"^\/cards\/manifest\b";
-
-use crate::util::now_ms;
 
 /// Env-derived configuration (mirrors the Node constants).
 #[derive(Clone, Debug)]
@@ -78,11 +74,15 @@ impl ScryEnv {
         }
     }
 
-    /// (2/s-bucket gap, manifest gap, global floor) in ms, scaled by
-    /// `SCRYFALL_GAP_SCALE` — the same scale Node's e2e suite uses.
-    pub fn gaps_ms(&self) -> (u64, u64, u64) {
+    /// Per-bucket pacing gaps in ms, scaled by `SCRYFALL_GAP_SCALE` — the
+    /// same scale Node's e2e suite uses.
+    pub fn gaps_ms(&self) -> Gaps {
         let s = self.gap_scale;
-        ((500.0 * s) as u64, (10_000.0 * s) as u64, (100.0 * s) as u64)
+        Gaps {
+            card_ms: (500.0 * s) as u64,
+            manifest_ms: (10_000.0 * s) as u64,
+            floor_ms: (100.0 * s) as u64,
+        }
     }
 }
 
@@ -102,37 +102,114 @@ pub fn is_card_endpoint_path(path: &str) -> bool {
 }
 
 /// Path portion of an absolute URL (Node `endpointGap` reads path only).
-fn url_path(url: &str) -> String {
+fn url_path(url: &str) -> &str {
     match url.split_once("://") {
         Some((_, rest)) => match rest.find('/') {
             Some(i) => {
                 let p = &rest[i..];
-                p.split('?').next().unwrap_or(p).to_string()
+                p.split('?').next().unwrap_or(p)
             }
-            None => String::new(),
+            None => "",
         },
-        None => url.split('?').next().unwrap_or(url).to_string(),
+        None => url.split('?').next().unwrap_or(url),
     }
 }
 
-/// Which limiter bucket a path falls in, with the scaled gap.
-pub fn endpoint_gap(path: &str, gaps: (u64, u64, u64)) -> (&'static str, u64) {
-    if is_card_endpoint_path(path) {
-        (CARD_ENDPOINTS_KEY, gaps.0)
-    } else if path.starts_with("/cards/manifest") {
-        (MANIFEST_KEY, gaps.1)
-    } else {
-        ("default", 100)
+/// The scaled pacing gaps (ms) for the limiter buckets. Field order matches
+/// the bucket list in the module docs: the 2/s card bucket, the 10/min
+/// manifest bucket, and the global floor any two paced requests share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(clippy::struct_field_names, reason = "the _ms suffix states each gap's unit; these are pacing constants where the unit is the point")]
+pub struct Gaps {
+    /// `/cards/(search|named|random|collection)` — 2/second.
+    pub card_ms: u64,
+    /// `/cards/manifest` — 10/minute.
+    pub manifest_ms: u64,
+    /// Floor between any two paced requests.
+    pub floor_ms: u64,
+}
+
+/// The default (non-bucketed) endpoint gap, unscaled — Node's `endpointGap`
+/// fallback for everything that is neither a card endpoint nor the manifest.
+const DEFAULT_ENDPOINT_GAP_MS: u64 = 100;
+
+/// Which limiter bucket a path falls in. An enum rather than a bare key
+/// string so the bucket→key and bucket→gap mappings live with the variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bucket {
+    CardEndpoints,
+    Manifest,
+    Default,
+}
+
+impl Bucket {
+    /// Limiter-map key — Node's regex source string that owns the bucket.
+    pub fn key(self) -> &'static str {
+        match self {
+            Bucket::CardEndpoints => CARD_ENDPOINTS_KEY,
+            Bucket::Manifest => MANIFEST_KEY,
+            Bucket::Default => "default",
+        }
     }
+
+    /// The gap this bucket must keep between consecutive requests. The
+    /// default bucket is the unscaled Node constant, not the global floor.
+    pub fn gap_ms(self, gaps: Gaps) -> u64 {
+        match self {
+            Bucket::CardEndpoints => gaps.card_ms,
+            Bucket::Manifest => gaps.manifest_ms,
+            Bucket::Default => DEFAULT_ENDPOINT_GAP_MS,
+        }
+    }
+}
+
+/// Which limiter bucket a path falls in.
+pub fn endpoint_bucket(path: &str) -> Bucket {
+    if is_card_endpoint_path(path) {
+        Bucket::CardEndpoints
+    } else if path.starts_with("/cards/manifest") {
+        Bucket::Manifest
+    } else {
+        Bucket::Default
+    }
+}
+
+/// Everything the pure wait computation needs for one paced request,
+/// with the clock injected (the inputs Node's `waitFor` reads from the
+/// queue state at call time).
+#[derive(Clone, Copy, Debug)]
+pub struct PacingSnapshot {
+    pub now: i64,
+    pub last_all: i64,
+    pub last_endpoint: i64,
+    pub cooldown_until: i64,
+    /// Gap this request's bucket must keep, ms.
+    pub gap_ms: u64,
+    /// Global floor between any two paced requests, ms.
+    pub floor_ms: u64,
 }
 
 /// Pure wait computation (Node `waitFor`): the request's endpoint gap, the
 /// global floor, and any active 429 cooldown — whichever is longest.
 /// Exposed for tests with an injected clock.
-// FOLLOW-UP (review round 2): give `wait_ms` a params struct once the
-// out-of-lane positional caller (tests/scryfall_jobs.rs) moves to it, then
-// drop the too_many_arguments expect below.
-#[expect(clippy::too_many_arguments, reason = "tests/scryfall_jobs.rs (outside this lane) calls this positionally as a pure pacing fixture; restructuring to a param struct would change that test's API")]
+pub fn wait_for(snap: &PacingSnapshot) -> i64 {
+    [
+        snap.cooldown_until - snap.now,
+        snap.gap_ms as i64 - (snap.now - snap.last_endpoint),
+        snap.floor_ms as i64 - (snap.now - snap.last_all),
+        0,
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0)
+}
+
+/// Positional compatibility shim over [`wait_for`], kept only because
+/// `tests/scryfall_jobs.rs::limiter_wait_math` (outside this lane) calls
+/// it positionally as a pure pacing fixture. New callers pass a
+/// [`PacingSnapshot`]; once that test moves, delete this shim (the
+/// review-round-2 follow-up).
+#[expect(clippy::too_many_arguments, reason = "tests/scryfall_jobs.rs (outside this lane) calls this positionally as a pure pacing fixture; the params-struct form is wait_for(&PacingSnapshot)")]
 pub fn wait_ms(
     now: i64,
     last_all: i64,
@@ -141,15 +218,14 @@ pub fn wait_ms(
     gap: u64,
     floor: u64,
 ) -> i64 {
-    [
-        cooldown_until - now,
-        gap as i64 - (now - last_endpoint),
-        floor as i64 - (now - last_all),
-        0,
-    ]
-    .into_iter()
-    .max()
-    .unwrap_or(0)
+    wait_for(&PacingSnapshot {
+        now,
+        last_all,
+        last_endpoint,
+        cooldown_until,
+        gap_ms: gap,
+        floor_ms: floor,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -228,6 +304,13 @@ struct LimiterState {
     last_all: i64,
     last_by_endpoint: HashMap<String, i64>,
     cooldown_until: i64,
+}
+
+/// Outcome of `Scry::resolve`: the effective absolute URL for the wire.
+struct Resolved {
+    url: String,
+    /// False when a sidecar swap put the request on a local host (unpaced).
+    paced: bool,
 }
 
 /// Node `noteRateLimit`: a 429 pauses EVERY request for Retry-After
@@ -320,7 +403,7 @@ impl Scry {
     /// Resolve a caller URL + opts to the effective absolute URL that hits
     /// the wire and whether the limiter applies (Node `scryRequest` +
     /// `isLocalScryfallTarget`, evaluated on the EFFECTIVE url).
-    fn resolve(&self, url: &str, opts: &ScryOpts) -> (String, bool) {
+    fn resolve(&self, url: &str, opts: &ScryOpts) -> Resolved {
         if opts.upstream {
             // Node pins baseURL to api.scryfall.com for upstream calls; the
             // base override (tests/harness only) moves that pin too.
@@ -329,7 +412,7 @@ impl Scry {
             } else {
                 format!("{}{}", self.env.base_url, url)
             };
-            return (abs, true);
+            return Resolved { url: abs, paced: true };
         }
         let abs = if url.starts_with("http://") || url.starts_with("https://") {
             self.scry_url(url)
@@ -341,7 +424,7 @@ impl Scry {
         // onto a local host skips it (the queue would freeze local searches
         // behind 60 s upstream cooldowns); anything not swapped keeps it.
         let paced = if self.env.local { !host_is_local(&abs) } else { true };
-        (abs, paced)
+        Resolved { url: abs, paced }
     }
 
     /// GET / POST through the shared queue, returning the parsed JSON body
@@ -362,7 +445,7 @@ impl Scry {
     /// semantics): Ok(None), no retry, and — with `breaker` — repeats of the
     /// same URL inside the TTL never touch the wire again.
     pub async fn get_opt(&self, url: &str, opts: &ScryOpts) -> Result<Option<Value>, ScryError> {
-        let (abs, _) = self.resolve(url, opts);
+        let abs = self.resolve(url, opts).url;
         if opts.breaker {
             let hit = self
                 .inner
@@ -393,16 +476,20 @@ impl Scry {
 
     /// Node `scryGetRetried` / `scryPostRetried`: re-queue on 429 up to
     /// `retries` attempts. The wait itself is the shared cooldown; a retry
-    /// just lines up behind it again.
-    pub async fn get_retried(
+    /// just lines up behind it again. `attempt` is one try (GET or POST);
+    /// the ladder itself is the shared part.
+    async fn retry_on_429<F, Fut>(
         &self,
-        url: &str,
-        opts: &ScryOpts,
         retries: u32,
-    ) -> Result<Option<Value>, ScryError> {
+        mut attempt: F,
+    ) -> Result<Option<Value>, ScryError>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<Option<Value>, ScryError>>,
+    {
         let mut last: Option<ScryError> = None;
         for i in 0..retries {
-            match self.get(url, opts).await {
+            match attempt().await {
                 Ok(v) => return Ok(v),
                 Err(e) => {
                     if e.is_status(429) && i + 1 < retries {
@@ -414,6 +501,15 @@ impl Scry {
             }
         }
         Err(last.unwrap_or_else(|| ScryError::transport("retry loop exited")))
+    }
+
+    pub async fn get_retried(
+        &self,
+        url: &str,
+        opts: &ScryOpts,
+        retries: u32,
+    ) -> Result<Option<Value>, ScryError> {
+        self.retry_on_429(retries, || self.get(url, opts)).await
     }
 
     pub async fn post_retried(
@@ -423,20 +519,8 @@ impl Scry {
         opts: &ScryOpts,
         retries: u32,
     ) -> Result<Option<Value>, ScryError> {
-        let mut last: Option<ScryError> = None;
-        for i in 0..retries {
-            match self.post(url, body.clone(), opts).await {
-                Ok(v) => return Ok(v),
-                Err(e) => {
-                    if e.is_status(429) && i + 1 < retries {
-                        last = Some(e);
-                        continue;
-                    }
-                    return Err(e);
-                }
-            }
-        }
-        Err(last.unwrap_or_else(|| ScryError::transport("retry loop exited")))
+        self.retry_on_429(retries, || self.post(url, body.clone(), opts))
+            .await
     }
 
     async fn request(
@@ -446,9 +530,9 @@ impl Scry {
         body: Option<Value>,
         opts: &ScryOpts,
     ) -> Result<Option<Value>, ScryError> {
-        let (abs, paced) = self.resolve(url, opts);
-        if !paced {
-            return self.send(method, &abs, body).await;
+        let resolved = self.resolve(url, opts);
+        if !resolved.paced {
+            return self.send(method, &resolved.url, body).await;
         }
         // Serialize through the global queue, waiting out the endpoint gap /
         // floor / cooldown before stamping the clocks. The loop rechecks
@@ -457,17 +541,16 @@ impl Scry {
         let mut state = self.inner.queue.lock().await;
         loop {
             let gaps = self.env.gaps_ms();
-            let path = url_path(&abs);
-            let (key, gap) = endpoint_gap(&path, gaps);
+            let bucket = endpoint_bucket(url_path(&resolved.url));
             let now = now_ms();
-            let wait = wait_ms(
+            let wait = wait_for(&PacingSnapshot {
                 now,
-                state.last_all,
-                *state.last_by_endpoint.get(key).unwrap_or(&0),
-                state.cooldown_until,
-                gap,
-                gaps.2,
-            );
+                last_all: state.last_all,
+                last_endpoint: *state.last_by_endpoint.get(bucket.key()).unwrap_or(&0),
+                cooldown_until: state.cooldown_until,
+                gap_ms: bucket.gap_ms(gaps),
+                floor_ms: gaps.floor_ms,
+            });
             if wait <= 0 {
                 break;
             }
@@ -476,10 +559,10 @@ impl Scry {
             state = self.inner.queue.lock().await;
         }
         let now = now_ms();
-        let (key, _) = endpoint_gap(&url_path(&abs), self.env.gaps_ms());
+        let key = endpoint_bucket(url_path(&resolved.url)).key();
         state.last_all = now;
         state.last_by_endpoint.insert(key.to_string(), now);
-        let r = self.send(method.clone(), &abs, body.clone()).await;
+        let r = self.send(method.clone(), &resolved.url, body.clone()).await;
         if let Err(e) = &r {
             if e.is_status(429) {
                 note_rate_limit(&mut state, e.retry_after_secs);
@@ -587,7 +670,7 @@ impl Scry {
     // fulfilled on this toolchain — removing it leaves a gate warning.
     #[expect(clippy::unused_async_trait_impl, reason = "build-server clippy flags this async trait impl without .await; async kept only for the out-of-lane test caller (see unused_async expect above)")]
     pub async fn breaker_hit(&self, url: &str, opts: &ScryOpts) -> bool {
-        let (abs, _) = self.resolve(url, opts);
+        let abs = self.resolve(url, opts).url;
         self.inner
             .breaker
             .guard()
