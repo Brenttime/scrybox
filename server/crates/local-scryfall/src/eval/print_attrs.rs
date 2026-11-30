@@ -39,6 +39,9 @@ struct CnQuery<'a> {
     op: Cmp,
     num: u32,
     full: Option<&'a str>,
+    /// True for the range models whose rows carry the hidden-row gate
+    /// (lower bounds, plus alpha upper bounds); false for Eq/Ne.
+    gated: bool,
 }
 
 impl CnQuery<'_> {
@@ -54,8 +57,8 @@ impl CnQuery<'_> {
     }
 
     /// Own-row predicate; range ops carry the replay's hidden-row gate.
-    fn own_ok(&self, ix: &Index, range: bool, c: &Card) -> bool {
-        if range {
+    fn own_ok(&self, ix: &Index, c: &Card) -> bool {
+        if self.gated {
             !crate::index::is_pool_hidden_set(&ix.strings[c.set as usize])
                 && !crate::index::is_hidden_set_type(&ix.strings[c.set_type as usize])
                 && self.print_ok(ix, c)
@@ -66,8 +69,8 @@ impl CnQuery<'_> {
     }
 
     /// Side (all_cards) printing predicate with the per-model pool gate.
-    fn side_ok(&self, ix: &Index, range: bool, p: &prints::PrintRec) -> bool {
-        let pass = if range {
+    fn side_ok(&self, ix: &Index, p: &prints::PrintRec) -> bool {
+        let pass = if self.gated {
             // w7 replay row gate (see range comment): hidden set
             // codes and hidden set_types are the only exclusions.
             p.flags & (prints::SR_HIDSET | prints::SR_HIDST) == 0
@@ -116,12 +119,31 @@ pub(super) fn eval_collector_number(
     // golden cn>12a 24987 EXACT, cn>=12a 24989 vs 25064 (−0.3%).
     // '=' keeps exact-string semantics (cn=12a). Pool visibility is
     // enforced uniformly by the api layer's id_vis_bits gate.
+    let op = *op;
+    let alpha = full.is_some();
+    let lower = matches!(op, Cmp::Gt | Cmp::Ge);
+    // Parity w7 (borrow A5): LOWER-BOUND ranges (cn>100, cn>=100)
+    // quantify ∃ over DEF ∪ allprints for BOTH numeric and alpha
+    // query values (w6 kept the side leg alpha-only, leaving
+    // cn>100 at 24,624 vs golden 23,492), and every row — default
+    // or side — must pass the replay's hidden-set / hidden-set_type
+    // row gate (OTAG_HIDDEN_SETS ∪ ID_EXTRA_*). Promos DO feed it
+    // (golden cn>100 is:promo = 4,947; the old promo/variation/
+    // token/nonen side gate cost ~1,400 oracles). ALPHA upper
+    // bounds (cn<12a) join the side leg + row gate (golden 3,082:
+    // replay 3,135, page-1 members all present). NUMERIC upper
+    // bounds (cn<100 19,483, cn<=1 452) stay on the w6 default-only
+    // model — the replay did not validate them and gating their
+    // hidden-set low prints regressed cn<100 19,310→18,507.
+    // Eq/Ne keep the w5 twin model untouched (cn=12a 387/cn=1 445).
+    let gated = lower || (alpha && matches!(op, Cmp::Lt | Cmp::Le));
     let q = CnQuery {
-        op: *op,
+        op,
         num: *num,
         full: full.as_deref(),
+        gated,
     };
-    if q.full.is_some() && matches!(q.op, Cmp::Gt | Cmp::Ge) {
+    if alpha && lower {
         // ∀-over-printings: oracle matches only when EVERY printing
         // satisfies the pair comparison. Parity w6a calibration: the
         // upper-bound alpha queries are ∀ upstream (golden cn>12a
@@ -137,27 +159,10 @@ pub(super) fn eval_collector_number(
     // Parity w6a: ∃-over-printings also quantifies over the
     // all_cards side records — variant sub-numbers (12a), bonus
     // sheets and gated prints now exist for the oracle.
-    let alpha = q.full.is_some();
-    // Parity w7 (borrow A5): LOWER-BOUND ranges (cn>100, cn>=100)
-    // quantify ∃ over DEF ∪ allprints for BOTH numeric and alpha
-    // query values (w6 kept the side leg alpha-only, leaving
-    // cn>100 at 24,624 vs golden 23,492), and every row — default
-    // or side — must pass the replay's hidden-set / hidden-set_type
-    // row gate (OTAG_HIDDEN_SETS ∪ ID_EXTRA_*). Promos DO feed it
-    // (golden cn>100 is:promo = 4,947; the old promo/variation/
-    // token/nonen side gate cost ~1,400 oracles). ALPHA upper
-    // bounds (cn<12a) join the side leg + row gate (golden 3,082:
-    // replay 3,135, page-1 members all present). NUMERIC upper
-    // bounds (cn<100 19,483, cn<=1 452) stay on the w6 default-only
-    // model — the replay did not validate them and gating their
-    // hidden-set low prints regressed cn<100 19,310→18,507.
-    // Eq/Ne keep the w5 twin model untouched (cn=12a 387/cn=1 445).
-    let lower = matches!(q.op, Cmp::Gt | Cmp::Ge);
-    let range = lower || (alpha && matches!(q.op, Cmp::Lt | Cmp::Le));
-    let side = ix.side.loaded && (alpha || range);
+    let side = ix.side.loaded && (alpha || gated);
     scan(ix, move |i| {
         let c = &ix.cards[i as usize];
-        let own = q.own_ok(ix, range, c);
+        let own = q.own_ok(ix, c);
         if !side {
             return own;
         }
@@ -170,7 +175,7 @@ pub(super) fn eval_collector_number(
             // side index adds NOTHING for suffixed equality.
             return own;
         }
-        own || prints::recs(ix, i).iter().any(|p| q.side_ok(ix, range, p))
+        own || prints::recs(ix, i).iter().any(|p| q.side_ok(ix, p))
     })
 }
 
