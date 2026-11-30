@@ -1,4 +1,4 @@
-//! TOTORO mono build — local-scryfall self/next_page links are deterministic.
+//! TOTORO mono build — local-scryfall `self`/`next_page` links are deterministic.
 //!
 //! The engine used to echo the request's query params back into the
 //! `self` / `next_page` links by iterating a `HashMap`, so two identical
@@ -12,6 +12,7 @@
 )]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
@@ -44,7 +45,7 @@ async fn page_links_preserve_request_param_order() {
     let q = "q=t%3Aland&unique=prints&order=name&dir=asc&include_extras=false&zz=1&aa=2&limit=1";
     for i in 0..40 {
         // A fresh router each time: a fresh RandomState per request map.
-        let r = local_scryfall::router(state.clone(), static_dir.to_str().unwrap());
+        let r = local_scryfall::router(Arc::clone(&state), static_dir.to_str().unwrap());
         let res = r
             .oneshot(
                 Request::get(format!("/cards/search?{q}"))
@@ -62,7 +63,7 @@ async fn page_links_preserve_request_param_order() {
     }
 
     // offset-style paging keeps order too, with the cursor last.
-    let r = local_scryfall::router(state.clone(), static_dir.to_str().unwrap());
+    let r = local_scryfall::router(Arc::clone(&state), static_dir.to_str().unwrap());
     let res = r
         .oneshot(
             Request::get("/cards/search?zz=1&offset=0&q=t%3Aland&aa=2&limit=1")
