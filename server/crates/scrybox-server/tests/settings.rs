@@ -16,6 +16,7 @@
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
 
+use std::sync::atomic::Ordering;
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 
 use axum::{
@@ -48,7 +49,7 @@ async fn spawn_fake_node() -> SocketAddr {
         )
             .into_response()
     });
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
+    let health = routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -59,7 +60,6 @@ async fn spawn_fake_node() -> SocketAddr {
 /// Mock GitHub releases endpoint. `hits` counts SERVED /ok requests so a
 /// cache hit (still 1) vs a re-fetch is distinguishable.
 async fn spawn_mock_github(hits: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> SocketAddr {
-    use std::sync::atomic::Ordering;
     let ok = routing::get(move || {
         hits.fetch_add(1, Ordering::SeqCst);
         async move {
@@ -133,7 +133,7 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -301,7 +301,7 @@ fn effective_settings_env_and_no_row_folds() {
     assert_eq!(m["scryfall_portal_enabled"], json!(false)); // 'TRUE' !== 'true'
     let mut env2 = env.clone();
     env2.local_web_portal_enabled = Some("true".into());
-    env2.public_base_url = Some("".into()); // set-empty: falsy -> ''
+    env2.public_base_url = Some(String::new()); // set-empty: falsy -> ''
     let m = settings::get_effective_settings_pub(&pool, &env2).unwrap();
     assert_eq!(m["public_base_url"], json!(""));
     assert_eq!(m["scryfall_portal_enabled"], json!(true));
@@ -654,18 +654,17 @@ async fn version_check_gate_and_cache_legs() {
     // check=1 legs run through check_for_update_pub against the mock (the
     // route itself reads process env; no live GitHub in tests).
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let gh = spawn_mock_github(hits.clone()).await;
-    use std::sync::atomic::Ordering;
+    let gh = spawn_mock_github(std::sync::Arc::clone(&hits)).await;
     let env = env_for(&format!("http://{gh}/ok"));
-    let data = settings::check_for_update_pub(&env).await.unwrap();
+    let payload = settings::check_for_update_pub(&env).await.unwrap();
     assert_eq!(
-        data.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+        payload.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
         vec!["latest", "update_available", "release_url", "published_at"]
     );
-    assert_eq!(data["latest"], json!("9.9.9"));
-    assert_eq!(data["update_available"], json!(true));
-    assert_eq!(data["release_url"], json!("https://example.test/releases/tag/v9.9.9"));
-    assert_eq!(data["published_at"], json!("2026-11-01T00:00:00Z"));
+    assert_eq!(payload["latest"], json!("9.9.9"));
+    assert_eq!(payload["update_available"], json!(true));
+    assert_eq!(payload["release_url"], json!("https://example.test/releases/tag/v9.9.9"));
+    assert_eq!(payload["published_at"], json!("2026-11-01T00:00:00Z"));
     // Cached: the second call must not reach the mock again.
     let _again = settings::check_for_update_pub(&env).await.unwrap();
     assert_eq!(hits.load(Ordering::SeqCst), 1);
@@ -673,18 +672,18 @@ async fn version_check_gate_and_cache_legs() {
     // V-prefix + beta suffix: 'V1.0.0-beta' -> '1.0.0-beta' -> parts
     // [1,0,0] not newer than 1.8.5; missing html_url/published_at fall back.
     let env_old = env_for(&format!("http://{gh}/old"));
-    let data = settings::check_for_update_pub(&env_old).await.unwrap();
-    assert_eq!(data["latest"], json!("1.0.0-beta"));
-    assert_eq!(data["update_available"], json!(false));
-    assert_eq!(data["release_url"], json!("https://github.com/Brenttime/scrybox/releases"));
-    assert_eq!(data["published_at"], json!(null));
+    let payload = settings::check_for_update_pub(&env_old).await.unwrap();
+    assert_eq!(payload["latest"], json!("1.0.0-beta"));
+    assert_eq!(payload["update_available"], json!(false));
+    assert_eq!(payload["release_url"], json!("https://github.com/Brenttime/scrybox/releases"));
+    assert_eq!(payload["published_at"], json!(null));
 
     // no tag_name: falsy -> latest '' -> update_available false.
     let env_notag = env_for(&format!("http://{gh}/notag"));
-    let data = settings::check_for_update_pub(&env_notag).await.unwrap();
-    assert_eq!(data["latest"], json!(""));
-    assert_eq!(data["update_available"], json!(false));
-    assert_eq!(data["published_at"], json!(null));
+    let payload = settings::check_for_update_pub(&env_notag).await.unwrap();
+    assert_eq!(payload["latest"], json!(""));
+    assert_eq!(payload["update_available"], json!(false));
+    assert_eq!(payload["published_at"], json!(null));
 
     // failed fetch: Err -> the route answers {...base, check_failed:true}
     // (200, not 502 — settings.js catches into check_failed).

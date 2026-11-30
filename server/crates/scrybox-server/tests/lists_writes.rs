@@ -8,7 +8,7 @@
 //! create (defaults, icon clean, qty stacking, name coercion shapes);
 //! the Scryfall-hydration forward (uncached name -> whole request to Node,
 //! ZERO local rows); update (binding shapes, accent TypeError-500 twin,
-//! changes==0 -> 404); delete (cascade-twin removes list_cards);
+//! changes==0 -> 404); delete (cascade-twin removes `list_cards`);
 //! order (Number-filter survival table, post-filter index, 400 gates);
 //! kill-switch proxying and the never-405 dispatcher.
 #![expect(
@@ -101,7 +101,7 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -171,7 +171,7 @@ fn parse_list_text_matches_node_oracle() {
     for case in fixture["text"].as_array().unwrap() {
         if case["in"].is_null() {
             // parseListText(null): String(text || '') -> '' -> no lines.
-            assert!(scrybox_server::lists_writes::parse_list_text("").is_empty());
+            assert_eq!(scrybox_server::lists_writes::parse_list_text("").as_slice(), []);
             assert_eq!(case["out"].as_array().unwrap().len(), 0);
             continue;
         }
@@ -202,7 +202,14 @@ async fn create_basic_cached_defaults_and_stacking() {
     let dir = tempfile::tempdir().unwrap();
     let db = seeded_db(dir.path(), "create.db");
     let upstream = spawn_fake_node().await;
-    let r = router_for(db.clone(), &["lists_writes"], &format!("http://{upstream}"));
+    let router = router_for(db.clone(), &["lists_writes"], &format!("http://{upstream}"));
+    let conn = open(&db);
+    unmatched_line_reports_but_still_creates(&router, &conn, &upstream).await;
+    all_cached_create_answers_natively(&router, &conn).await;
+    icon_accent_and_name_coercions(&router, &conn).await;
+}
+
+async fn unmatched_line_reports_but_still_creates(router: &Router, conn: &Connection, upstream: &SocketAddr) {
     // 'not-a-real-card-xyz' is uncached. LANE-B unit 7c (603d9e1) replaced
     // the iter-32 whole-request forward with Node's own leg: the batched
     // `/cards/collection` hydration runs natively; a name the resolve cannot
@@ -215,20 +222,21 @@ async fn create_basic_cached_defaults_and_stacking() {
         "name": "  Buylist  ",
         "list_text": "2 Alpha Card\n3 Alpha Card\n1 Beta Card (lrp) 42\nnot-a-real-card-xyz"
     });
-    let (s, h, b) = request(&r, "POST", "/api/lists", &JSON_CT, Some(&body.to_string())).await;
+    let (status, hdrs, bytes) = request(router, "POST", "/api/lists", &JSON_CT, Some(&body.to_string())).await;
     std::env::remove_var("SCRYFALL_BASE_URL");
-    assert_eq!(s, StatusCode::CREATED);
-    assert!(h.get("x-node").is_none(), "hydration-miss no longer forwards (unit 7c)");
-    let j = json_body(&b);
-    assert_eq!(j["matched"], 3, "the three cached lines matched");
-    assert_eq!(j["unmatched"], json!(["not-a-real-card-xyz"]));
-    assert_eq!(j["lines"], 4);
-    let conn = open(&db);
-    let n: i64 = conn
+    assert_eq!(status, StatusCode::CREATED, "unmatched-line create answers natively");
+    assert!(hdrs.get("x-node").is_none(), "hydration-miss no longer forwards (unit 7c)");
+    let created = json_body(&bytes);
+    assert_eq!(created["matched"], 3, "the three cached lines matched");
+    assert_eq!(created["unmatched"], json!(["not-a-real-card-xyz"]), "the uncached line reports as unmatched");
+    assert_eq!(created["lines"], 4, "lines counts every non-blank row");
+    let rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM card_lists WHERE name='Buylist'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(n, 1, "the row is created with the unmatched line reported");
+    assert_eq!(rows, 1, "the row is created with the unmatched line reported");
+}
 
+async fn all_cached_create_answers_natively(router: &Router, conn: &Connection) {
     // All-cached variant answers natively with the Node contract.
     let body = json!({
         "name": " Buylist ",
@@ -236,14 +244,14 @@ async fn create_basic_cached_defaults_and_stacking() {
         "icon": "Bad Icon!",
         "accent_color": "nope"
     });
-    let (s, _h, b) = request(&r, "POST", "/api/lists", &JSON_CT, Some(&body.to_string())).await;
-    assert_eq!(s, StatusCode::CREATED);
-    let j = json_body(&b);
-    assert_eq!(j["message"], "List created");
-    assert_eq!(j["matched"], 3, "matched counts LINES, not distinct cards (Node matched++)");
-    assert_eq!(j["lines"], 3);
-    assert_eq!(j["unmatched"], json!([]));
-    let id = j["id"].as_i64().expect("numeric id");
+    let (status, _hdrs, bytes) = request(router, "POST", "/api/lists", &JSON_CT, Some(&body.to_string())).await;
+    assert_eq!(status, StatusCode::CREATED, "all-cached create answers natively");
+    let created = json_body(&bytes);
+    assert_eq!(created["message"], "List created", "Node's create message");
+    assert_eq!(created["matched"], 3, "matched counts LINES, not distinct cards (Node matched++)");
+    assert_eq!(created["lines"], 3, "lines counts every non-blank row");
+    assert_eq!(created["unmatched"], json!([]), "no unmatched lines when everything is cached");
+    let id = created["id"].as_i64().expect("numeric id");
     let row: (String, String, String, Option<String>) = conn
         .query_row(
             "SELECT name, description, accent_color, icon FROM card_lists WHERE id=?1",
@@ -263,27 +271,29 @@ async fn create_basic_cached_defaults_and_stacking() {
         .query_row("SELECT quantity FROM list_cards WHERE list_id=?1 AND card_id='z-beta'", [id], |r| r.get(0))
         .unwrap();
     assert_eq!(beta, 1, "setRef tail strips '(lrp) 42' off the name");
+}
 
+async fn icon_accent_and_name_coercions(router: &Router, conn: &Connection) {
     // icon kept when it matches ^[a-z0-9-]{1,32}$; explicit accent kept.
     let body = json!({"name": "X", "icon": "good-icon-1", "accent_color": "#abcdef"});
-    let (s, _, b) = request(&r, "POST", "/api/lists", &JSON_CT, Some(&body.to_string())).await;
-    assert_eq!(s, StatusCode::CREATED);
-    let id = json_body(&b)["id"].as_i64().unwrap();
+    let (status, _, bytes) = request(router, "POST", "/api/lists", &JSON_CT, Some(&body.to_string())).await;
+    assert_eq!(status, StatusCode::CREATED, "clean create answers natively");
+    let id = json_body(&bytes)["id"].as_i64().unwrap();
     let (icon, accent): (Option<String>, String) = conn
         .query_row("SELECT icon, accent_color FROM card_lists WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap();
-    assert_eq!(icon.as_deref(), Some("good-icon-1"));
-    assert_eq!(accent, "#abcdef");
+    assert_eq!(icon.as_deref(), Some("good-icon-1"), "icon matches ^[a-z0-9-]{{1,32}}$");
+    assert_eq!(accent, "#abcdef", "explicit accent_color is kept as-is");
 
     // name coercions: 42 -> '42' and {} -> '[object Object]' are truthy
     // non-empty after String() — Node creates the row, not 400.
-    let (s, _, b) = request(&r, "POST", "/api/lists", &JSON_CT, Some("{\"name\":42}")).await;
-    assert_eq!(s, StatusCode::CREATED);
-    let id = json_body(&b)["id"].as_i64().unwrap();
+    let (status, _, bytes) = request(router, "POST", "/api/lists", &JSON_CT, Some("{\"name\":42}")).await;
+    assert_eq!(status, StatusCode::CREATED, "numeric name is truthy — row created");
+    let id = json_body(&bytes)["id"].as_i64().unwrap();
     let name: String = conn
         .query_row("SELECT name FROM card_lists WHERE id=?1", [id], |r| r.get(0))
         .unwrap();
-    assert_eq!(name, "42");
+    assert_eq!(name, "42", "String(42) coercion stored verbatim");
 }
 
 #[tokio::test]

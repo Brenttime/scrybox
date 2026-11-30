@@ -1,4 +1,4 @@
-//! Node-zero (standalone, SCRYBOX_NODE_UPSTREAM empty) fallbacks for the
+//! Node-zero (standalone, `SCRYBOX_NODE_UPSTREAM` empty) fallbacks for the
 //! collection-writes / import-export / settings / admin-users / manabox /
 //! cards-tags handlers. Every case here used to reach `crate::proxy` (or an
 //! export replay) and, with no Node, answered 502 "Upstream unavailable" or
@@ -40,15 +40,25 @@ fn scry_card(id: &str, lang: &str, name: &str) -> Value {
     })
 }
 
-async fn mock_scryfall(hits: Hits, ja_ok: bool) -> String {
-    let h1 = hits.clone();
-    let h2 = hits.clone();
-    let h3 = hits.clone();
+/// Whether the mock Scryfall answers the Japanese `/cards/search` leg
+/// (printing exists) or 404s it (printing missing) — the positive/negative
+/// arms of the ja-printing proxy.
+#[derive(Clone, Copy)]
+enum JaPrinting {
+    Served,
+    NotFound,
+}
+
+async fn mock_scryfall(hits: Hits, ja: JaPrinting) -> String {
+    let ja_ok = matches!(ja, JaPrinting::Served);
+    let h1 = Arc::clone(&hits);
+    let h2 = Arc::clone(&hits);
+    let h3 = Arc::clone(&hits);
     let r = Router::new()
         .route(
             "/cards/{id}",
             get(move |Path(id): Path<String>| {
-                let h = h1.clone();
+                let h = Arc::clone(&h1);
                 async move {
                     h.lock().unwrap().push(format!("/cards/{id}"));
                     if id == KNOWN {
@@ -62,7 +72,7 @@ async fn mock_scryfall(hits: Hits, ja_ok: bool) -> String {
         .route(
             "/cards/{set}/{num}/{lang}",
             get(move |Path((set, num, lang)): Path<(String, String, String)>| {
-                let h = h2.clone();
+                let h = Arc::clone(&h2);
                 async move {
                     h.lock().unwrap().push(format!("/cards/{set}/{num}/{lang}"));
                     if ja_ok {
@@ -76,7 +86,7 @@ async fn mock_scryfall(hits: Hits, ja_ok: bool) -> String {
         .route(
             "/cards/collection",
             post(move |body: axum::Json<Value>| {
-                let h = h3.clone();
+                let h = Arc::clone(&h3);
                 async move {
                     h.lock().unwrap().push(format!("POST /cards/collection {}", body.0));
                     axum::Json(json!({"object":"list","not_found":[],"data":[]})).into_response()
@@ -96,7 +106,7 @@ struct H {
     _dir: tempfile::TempDir,
 }
 
-async fn harness_with(ja_ok: bool) -> H {
+async fn harness_with(ja: JaPrinting) -> H {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("t.db");
     let conn = Connection::open(&db).unwrap();
@@ -114,7 +124,7 @@ async fn harness_with(ja_ok: bool) -> H {
     .unwrap();
     drop(conn);
     let hits: Hits = Arc::new(Mutex::new(Vec::new()));
-    let base = mock_scryfall(hits.clone(), ja_ok).await;
+    let base = mock_scryfall(Arc::clone(&hits), ja).await;
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: String::new(),
@@ -134,7 +144,7 @@ async fn harness_with(ja_ok: bool) -> H {
 }
 
 async fn harness() -> H {
-    harness_with(true).await
+    harness_with(JaPrinting::Served).await
 }
 
 async fn call(r: &Router, method: &str, uri: &str, token: Option<&str>, body: Option<&str>) -> (StatusCode, axum::http::HeaderMap, String) {
@@ -148,7 +158,8 @@ async fn call(r: &Router, method: &str, uri: &str, token: Option<&str>, body: Op
     if body.is_some() {
         b = b.header("content-type", "application/json");
     }
-    let req = b.body(body.map(|s| Body::from(s.to_string())).unwrap_or_else(Body::empty)).unwrap();
+    let body = body.map_or_else(Body::empty, |s| Body::from(s.to_string()));
+    let req = b.body(body).unwrap();
     let res = r.clone().oneshot(req).await.unwrap();
     let st = res.status();
     let h = res.headers().clone();
@@ -195,7 +206,7 @@ async fn add_localized_miss_fetches_printing_in_language() {
 
 #[tokio::test]
 async fn add_localized_miss_without_printing_keeps_picked_row() {
-    let h = harness_with(false).await;
+    let h = harness_with(JaPrinting::NotFound).await;
     let (st, _, b) = call(&h.router, "POST", "/api/collection", Some("sess-1"), Some(r#"{"card_id":"mtg-cached-en","language":"Japanese"}"#)).await;
     assert_eq!(st, StatusCode::OK, "{b}");
     let got: String = Connection::open(&h.db).unwrap()
