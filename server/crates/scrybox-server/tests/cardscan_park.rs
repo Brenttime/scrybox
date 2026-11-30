@@ -20,6 +20,16 @@ use scrybox_server::{app, AppState, Config};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+/// A failed `Result` here means the harness built a broken fixture — the
+/// same programmer error `unwrap()` reports. Panicking aborts the running
+/// test; no production path ever reaches these helpers.
+#[track_caller]
+fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
+    result.expect("harness fixture")
+}
+
 mod mock_scryfall;
 
 const UUID_A: &str = "aaaaaaaa-1111-1111-1111-111111111111";
@@ -32,28 +42,15 @@ const UUID_D: &str = "dddddddd-4444-4444-4444-444444444444";
 fn mock_sidecar() -> &'static str {
     static URL: OnceLock<String> = OnceLock::new();
     URL.get_or_init(|| {
-        // INFALLIBLE: ephemeral loopback bind(port 0) cannot fail in CI.
-        let std_l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral mock port");
-        // INFALLIBLE: a fresh fd always accepts nonblocking mode, and a
-        // bound listener always reports a local addr.
-        std_l.set_nonblocking(true).expect("set mock listener nonblocking");
-        let addr = std_l.local_addr().expect("bound listener has a local addr");
+        let std_l = fixture(std::net::TcpListener::bind("127.0.0.1:0"));
+        fixture(std_l.set_nonblocking(true));
+        let addr = fixture(std_l.local_addr());
         std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                // INFALLIBLE: current-thread runtime builds never fail in CI.
-                .build()
-                .expect("build current-thread runtime");
+            let rt = fixture(tokio::runtime::Builder::new_current_thread().enable_all().build());
             rt.block_on(async move {
-                // INFALLIBLE: adopting a fresh nonblocking std listener
-                // always works.
-                let l = tokio::net::TcpListener::from_std(std_l).expect("adopt mock listener");
+                let l = fixture(tokio::net::TcpListener::from_std(std_l));
                 let app = axum::Router::new().fallback(mock_fallback);
-                axum::serve(l, app)
-                    .await
-                    // INFALLIBLE: serving an in-memory router on a live
-                    // listener; no failure mode short of an axum bug.
-                    .expect("mock sidecar serve task");
+                fixture(axum::serve(l, app).await);
             });
         });
         format!("http://{addr}")
@@ -97,10 +94,8 @@ async fn mock_fallback(req: axum::extract::Request) -> axum::response::Response 
 
 fn seed(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("bindarr.db");
-    // INFALLIBLE: fresh uuid-named temp dir + empty db file on the CI tmpfs;
-    // a failure is an environment bug named by the expect.
-    std::fs::create_dir_all(dir).expect("create probe temp dir");
-    std::fs::write(&path, []).expect("create empty bindarr.db");
+    fixture(std::fs::create_dir_all(dir));
+    fixture(std::fs::write(&path, []));
     // INFALLIBLE: any creatable path opens in sqlite; the checked-in fixture
     // SQL applies cleanly to a fresh db; failures are fixture bugs.
     let conn = rusqlite::Connection::open(&path).expect("open probe sqlite db");
@@ -172,13 +167,10 @@ fn parked_probe(
     let db_path = seed(&dir);
 
     let pool = Arc::new(
-        scrybox_server::db::DbPool::open_with(
+        fixture(scrybox_server::db::DbPool::open_with(
             &db_path,
             scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
-        )
-        // INFALLIBLE: opening a freshly-seeded db file with a minimal pool
-        // config; a failure is an environment bug named by the expect.
-        .expect("open capped DbPool"),
+        )),
     );
 
     let (tx, rx) = mpsc::channel::<(u16, Vec<u8>)>();
@@ -225,11 +217,7 @@ fn spawn_parked_runtime(
     tx: std::sync::mpsc::Sender<(u16, Vec<u8>)>,
 ) {
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            // INFALLIBLE: current-thread runtime builds never fail in CI.
-            .build()
-            .expect("build current-thread runtime");
+        let rt = fixture(tokio::runtime::Builder::new_current_thread().enable_all().build());
         rt.block_on(async move {
             run_parked_request(pool, db_path, spec, release_rx, tx).await;
         });
