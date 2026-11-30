@@ -13,7 +13,6 @@
 //! re-validates these bodies against the live Node handler every iteration.
 // One-line form: the custom linter reads the attribute head line only, so
 // `reason = ".."` must live on the same line as `#![expect(`.
-#![expect(clippy::unwrap_used, reason = "integration test crate: unwrap on fixed harness fixtures (RUST-STANDARDS: tests may unwrap)")]
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
