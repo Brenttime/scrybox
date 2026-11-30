@@ -62,14 +62,14 @@ fn now_ms() -> i64 {
         .map_or(0, |d| ((d.as_nanos() + 500_000) / 1_000_000) as i64)
 }
 
-/// `listBackups()`: readdir *.bak, stat, sort by created_at desc (JS
+/// `listBackups()`: readdir *.bak, stat, sort by `created_at` desc (JS
 /// localeCompare on ISO strings == code-point order for this alphabet).
 pub fn list_backups(dir: &Path) -> Vec<BackupMeta> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut out: Vec<BackupMeta> = entries
-        .filter_map(|e| e.ok())
+        .filter_map(Result::ok)
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
             #[expect(clippy::case_sensitive_file_extension_comparisons, reason = "string-suffix match mirrors Node's endsWith('.bak') exactly, including a file literally named '.bak'")]
@@ -155,42 +155,61 @@ fn prune_old_backups(dir: &Path) {
 /// `startAutoBackup()` twin: interval from `BACKUP_INTERVAL_HOURS` (default
 /// 24, `parseFloat` semantics; 0/NaN/negative disables). Returns false when off.
 pub fn spawn_auto_backup(st: &AppState) -> bool {
-    let hours: f64 = match std::env::var("BACKUP_INTERVAL_HOURS") {
-        Err(_) => 24.0,
-        Ok(v) => js_parse_float_env(&v),
-    };
-    // !(hours > 0.0) originally: NaN must also disable, so keep both limbs.
-    if hours.is_nan() || hours <= 0.0 {
+    let Some(hours) = auto_backup_interval_hours() else {
         tracing::info!("Auto-backup disabled (BACKUP_INTERVAL_HOURS=0).");
         return false;
-    }
+    };
     tracing::info!("Auto-backup enabled: every {hours}h, keeping newest {}.", keep_last());
     let st = st.clone();
     let Some(db_path) = st.cfg.db_path.clone() else {
         tracing::warn!("Auto-backup enabled but SCRYBOX_DB_PATH missing; timer not started");
         return false;
     };
-    tokio::spawn(async move {
-        // BACKUP_INTERVAL_HOURS=Infinity: Node's setInterval(Infinity) simply
-        // never fires; cap instead of panicking Duration::from_secs_f64.
-        let every = std::time::Duration::from_secs_f64((hours * 3600.0).min(1e15));
-        loop {
-            tokio::time::sleep(every).await;
-            run_auto_backup_round(&st, &db_path).await;
-        }
-    });
+    tokio::spawn(auto_backup_timer(st, db_path, hours));
     true
+}
+
+/// `parseFloat` interval in hours from `BACKUP_INTERVAL_HOURS`; `None` when
+/// the timer is disabled (0, NaN, or negative — `!(hours > 0.0)` originally,
+/// NaN must also disable, so the comparison is kept explicit via the limbs).
+fn auto_backup_interval_hours() -> Option<f64> {
+    let hours = match std::env::var("BACKUP_INTERVAL_HOURS") {
+        Err(_) => 24.0,
+        Ok(v) => js_parse_float_env(&v),
+    };
+    if hours.is_nan() || hours <= 0.0 {
+        return None;
+    }
+    Some(hours)
+}
+
+/// The `setInterval` twin: one round per `hours` until the process ends.
+async fn auto_backup_timer(st: AppState, db_path: PathBuf, hours: f64) {
+    // BACKUP_INTERVAL_HOURS=Infinity: Node's setInterval(Infinity) simply
+    // never fires; cap instead of panicking Duration::from_secs_f64.
+    let every = std::time::Duration::from_secs_f64((hours * 3600.0).min(1e15));
+    loop {
+        tokio::time::sleep(every).await;
+        run_auto_backup_round(&st, &db_path).await;
+    }
 }
 
 /// One timer tick: create a backup on the blocking pool and log the outcome.
 async fn run_auto_backup_round(st: &AppState, db_path: &Path) {
     let st2 = st.clone();
     let path = db_path.to_path_buf();
-    match tokio::task::spawn_blocking(move || auto_backup_tick(&st2, &path)).await {
-        Ok(Ok(file)) => tracing::info!("Auto-backup created: {file}"),
-        Ok(Err(e)) => tracing::error!("Auto-backup failed: {e}"),
+    match join_auto_backup_tick(st2, path).await {
+        Ok(file) => tracing::info!("Auto-backup created: {file}"),
         Err(e) => tracing::error!("Auto-backup failed: {e}"),
     }
+}
+
+/// spawn_blocking + join: a `JoinError` surfaces on the same
+/// "Auto-backup failed" channel as a failed tick (same Display text).
+async fn join_auto_backup_tick(st: AppState, path: PathBuf) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || auto_backup_tick(&st, &path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 fn auto_backup_tick(st: &AppState, db_path: &Path) -> Result<String, String> {
@@ -200,7 +219,7 @@ fn auto_backup_tick(st: &AppState, db_path: &Path) -> Result<String, String> {
     create_backup(db_path, &conn).map(|meta| meta.file)
 }
 
-/// `parseFloat` on a raw env string: JS trims ECMAScript WhiteSpace (same
+/// `parseFloat` on a raw env string: JS trims `ECMAScript WhiteSpace` (same
 /// set as `mfx_payload`'s `js_parse_int`), matches `'NaN'`/`'Infinity'`
 /// CASE-SENSITIVELY
 /// after an optional sign ('infinity' is NaN), then takes the longest
@@ -329,25 +348,46 @@ pub async fn handle_backups_collection(State(st): State<AppState>, req: Request)
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
     };
-    // statsCache.invalidateOnWrite twin: Node bumps before requireAdmin.
-    if !is_get {
-        crate::stats::on_native_write(&st, user.id);
-    }
-    if let Some(res) = admin_gate(&user) {
+    if let Some(res) = gated_admin_response(&st, &user, is_get) {
         return res;
     }
     if is_get {
         return backups_index_response(&backup_dir(&db_path));
     }
-    // POST createBackup
+    create_backup_response(&st, db, &db_path, &headers)
+}
+
+/// Authenticated-then-administered leg shared by both methods: bumps the
+/// stats cache for writes (Node's `invalidateOnWrite` twin runs BEFORE
+/// `requireAdmin`), then applies the admin gate. `Some(response)`
+/// short-circuits the handler.
+fn gated_admin_response(
+    st: &AppState,
+    user: &crate::auth::AuthUser,
+    is_get: bool,
+) -> Option<Response> {
+    if !is_get {
+        crate::stats::on_native_write(st, user.id);
+    }
+    admin_gate(user)
+}
+
+/// POST createBackup leg: pool checkout, `create_backup`, and the Node-shaped
+/// 201/500 bodies (including the `on_proxied_write` stats bump).
+fn create_backup_response(
+    st: &AppState,
+    db: &crate::db::DbPool,
+    db_path: &Path,
+    headers: &axum::http::HeaderMap,
+) -> Response {
     let Ok(conn) = db.get() else {
         tracing::error!("BACKUP ERROR: pool exhaustion");
         return backup_failed("pool exhaustion");
     };
-    match create_backup(&db_path, &conn) {
+    match create_backup(db_path, &conn) {
         Ok(meta) => {
             let resp = json_response(StatusCode::CREATED, &backup_meta_json(&meta));
-            crate::stats::on_proxied_write(&st, &Method::POST, "/api/admin/backups", &headers);
+            crate::stats::on_proxied_write(st, &Method::POST, "/api/admin/backups", headers);
             resp
         }
         Err(e) => {
