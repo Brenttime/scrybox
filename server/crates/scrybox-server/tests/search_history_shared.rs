@@ -181,12 +181,12 @@ async fn kill_switch_proxies_everything_untouched() {
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_db(dir.path(), "ks.db"), &[], &format!("http://{upstream}"));
     let (status, headers, body) = request(&r, "GET", "/api/search-history", &AUTH, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
-    assert_eq!(json_body(&body)["pq"], "/api/search-history");
+    assert_eq!(status, StatusCode::OK, "kill-switch proxied request must answer 200");
+    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1", "must proxy to Node");
+    assert_eq!(json_body(&body)["pq"], "/api/search-history", "proxy must forward the exact path");
     let (status, headers, _) = request(&r, "GET", "/api/shared/tok-public", &[], None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
+    assert_eq!(status, StatusCode::OK, "kill-switch proxied request must answer 200");
+    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1", "must proxy to Node");
 }
 
 #[tokio::test]
@@ -197,14 +197,14 @@ async fn auth_gate_and_parse_order() {
 
     // No token -> 401 body from middleware/auth.js twin.
     let (status, _, body) = request(&r, "GET", "/api/search-history", &[], None).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert_eq!(json_body(&body), json!({ "error": "Access denied. No token provided." }));
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "missing token must be 401");
+    assert_eq!(json_body(&body), json!({ "error": "Access denied. No token provided." }), "401 body must match the auth middleware twin");
 
     // Malformed JSON POST WITHOUT a token still answers 500 (body-parser
     // threw above the gate) — proves the parse/auth order.
     let (status, _, body) = request(&r, "POST", "/api/search-history", &[("content-type", "application/json")], Some("{oops")).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(json_body(&body), json!({ "error": "Internal server error" }));
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "malformed JSON must answer 500 before the auth gate");
+    assert_eq!(json_body(&body), json!({ "error": "Internal server error" }), "500 body must be the generic error");
 
     // API key (GET-only credential) on POST -> 403.
     let (status, _, body) = request(
@@ -215,17 +215,17 @@ async fn auth_gate_and_parse_order() {
         Some("{\"q\":\"x\"}"),
     )
     .await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(json_body(&body), json!({ "error": "API keys are read-only. Use a login session for this request." }));
+    assert_eq!(status, StatusCode::FORBIDDEN, "API key on POST must be rejected");
+    assert_eq!(json_body(&body), json!({ "error": "API keys are read-only. Use a login session for this request." }), "read-only key message must match");
 
     // Trailing slash is NOT owned -> proxied (Express loose-match policy).
     let (status, headers, _) = request(&r, "GET", "/api/search-history/", &AUTH, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
+    assert_eq!(status, StatusCode::OK, "kill-switch proxied request must answer 200");
+    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1", "must proxy to Node");
 
     // PUT is not routed -> proxied.
     let (_status, headers, _) = request(&r, "PUT", "/api/search-history", &AUTH, None).await;
-    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
+    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1", "must proxy to Node");
 }
 
 /// The persisted blob must be raw deflate (no zlib header) holding the
@@ -242,8 +242,8 @@ fn assert_persisted_blob_is_raw_deflate(db: &Path) {
 /// (Node answers the full 200 — verified against fresh@0.5.2 regex).
 async fn assert_get_mirrors_post_with_etag_replay(r: &Router) {
     let (status, headers, body) = request(r, "GET", "/api/search-history", &AUTH, None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(String::from_utf8_lossy(&body), r#"[{"q":"emoji 🧪","at":1760000002000},{"q":"spaced","at":1760000001000},{"q":"delta force","at":1760000000000}]"#);
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
+    assert_eq!(String::from_utf8_lossy(&body), r#"[{"q":"emoji 🧪","at":1760000002000},{"q":"spaced","at":1760000001000},{"q":"delta force","at":1760000000000}]"#, "merged response must be the deduped, trimmed, desc-sorted history");
     let tag = etag_header(&headers);
     let (status, _, body) = request(
         r,
@@ -253,8 +253,8 @@ async fn assert_get_mirrors_post_with_etag_replay(r: &Router) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_MODIFIED);
-    assert_eq!(body.len(), 0);
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "matching ETag must replay as 304");
+    assert_eq!(body.len(), 0, "304 replay must carry no body");
     let (status, _, body) = request(
         r,
         "GET",
@@ -267,23 +267,23 @@ async fn assert_get_mirrors_post_with_etag_replay(r: &Router) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_ne!(body.len(), 0);
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
+    assert_ne!(body.len(), 0, "no-cache must answer the full 200 body");
 }
 
 /// DELETE one entry, then clear via `{}` body, then clear via no body.
 async fn assert_delete_then_clear(r: &Router) {
     let (status, _, body) = request(r, "DELETE", "/api/search-history", &JSON_CT, Some("{\"q\":\"spaced\"}")).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
     let remaining: Vec<Value> = fixture(serde_json::from_slice(&body));
-    assert_eq!(remaining.iter().filter(|entry| entry["q"] == "spaced").count(), 0);
-    assert_eq!(remaining.len(), 2);
+    assert_eq!(remaining.iter().filter(|entry| entry["q"] == "spaced").count(), 0, "deleted entry must be gone");
+    assert_eq!(remaining.len(), 2, "DELETE must drop exactly one entry");
     let (status, _, body) = request(r, "DELETE", "/api/search-history", &JSON_CT, Some("{}")).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(&body[..], b"[]");
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
+    assert_eq!(&body[..], b"[]", "clear must answer the empty array");
     let (status, _, body) = request(r, "DELETE", "/api/search-history", &AUTH, None).await; // no body -> {} -> clear
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(&body[..], b"[]");
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
+    assert_eq!(&body[..], b"[]", "clear must answer the empty array");
 }
 
 #[tokio::test]
@@ -295,8 +295,8 @@ async fn post_merge_persists_and_replays_via_get() {
 
     // 400: nothing survives cleaning.
     let (status, _, body) = request(&r, "POST", "/api/search-history", &JSON_CT, Some("{\"items\":[{\"q\":\"  \"},{}]}")).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&body), json!({ "error": "q is required" }));
+    assert_eq!(status, StatusCode::BAD_REQUEST, "empty-after-cleaning items must be 400");
+    assert_eq!(json_body(&body), json!({ "error": "q is required" }), "400 body must name the missing field");
 
     // Deterministic import: dedupe max-at wins, trim, empty filtered,
     // string at via Number(), stable sort desc.
@@ -308,10 +308,10 @@ async fn post_merge_persists_and_replays_via_get() {
         {"q":"emoji 🧪","at":"1760000002500"}
     ]});
     let (status, headers, body) = request(&r, "POST", "/api/search-history", &JSON_CT, Some(&items.to_string())).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(String::from_utf8_lossy(&body), r#"[{"q":"emoji 🧪","at":1760000002000},{"q":"spaced","at":1760000001000},{"q":"delta force","at":1760000000000}]"#);
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
+    assert_eq!(String::from_utf8_lossy(&body), r#"[{"q":"emoji 🧪","at":1760000002000},{"q":"spaced","at":1760000001000},{"q":"delta force","at":1760000000000}]"#, "merged response must be the deduped, trimmed, desc-sorted history");
     // Express default body ETag on the write response.
-    assert_eq!(etag_header(&headers), body_etag(&body));
+    assert_eq!(etag_header(&headers), body_etag(&body), "Express default body ETag on the write response");
 
     assert_persisted_blob_is_raw_deflate(&db);
     assert_get_mirrors_post_with_etag_replay(&r).await;
@@ -319,10 +319,10 @@ async fn post_merge_persists_and_replays_via_get() {
     // A second add merges through the persisted blob (dedupe keeps the
     // newer at; sort stays descending).
     let (status, _, body) = request(&r, "POST", "/api/search-history", &JSON_CT, Some("{\"q\":\" delta force \"}")).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
     let merged: Vec<Value> = fixture(serde_json::from_slice(&body));
-    assert_eq!(merged[0]["q"], "delta force"); // moved to top (at = now)
-    assert_eq!(merged.len(), 3);
+    assert_eq!(merged[0]["q"], "delta force", "re-added entry moves to top"); // moved to top (at = now)
+    assert_eq!(merged.len(), 3, "re-add must dedupe, not duplicate");
 
     assert_delete_then_clear(&r).await;
 }
@@ -333,43 +333,47 @@ fn assert_public_collection_shape(v: &Value) {
     // Key order on a formatted row: SELECT order, base_rarity appended at
     // apply time, color_identity last; price_trend overwritten in place.
     let keys: Vec<&String> = given(v["collection"][0].as_object()).keys().collect();
-    assert_eq!(keys, vec![
+    assert_eq!(
+        keys,
+        vec![
             "entry_id", "card_id", "quantity", "condition", "printing", "language", "added_at",
             "is_trade", "is_proxy", "name", "printed_name", "supertype", "subtypes", "types",
             "rarity", "set_id", "set_name", "number", "image_url", "price_trend", "price_normal",
             "price_holofoil", "price_estimated", "base_rarity", "color_identity"
-        ]);
-    assert_eq!(v["collection"][0]["price_trend"], 3.91); // Holofoil branch
-    assert_eq!(v["collection"][1]["printing"], "Normal");
-    assert_eq!(v["collection"][2]["rarity"], "Proxy"); // proxy copy
-    assert_eq!(v["collection"][2]["base_rarity"], "Common");
-    assert_eq!(v["collection"][2]["price_trend"], 0); // proxy worth nothing
-    assert_eq!(v["collection"][3]["price_trend"], 0); // all-null prices
-    assert_eq!(v["collection"][0]["subtypes"], json!(["Bird"]));
-    assert_eq!(v["collection"][0]["color_identity"], json!([]));
+        ],
+        "formatted row key order must match the Node route"
+    );
+    assert_eq!(v["collection"][0]["price_trend"], 3.91, "Holofoil branch");
+    assert_eq!(v["collection"][1]["printing"], "Normal", "row 1 keeps its printing");
+    assert_eq!(v["collection"][2]["rarity"], "Proxy", "proxy copy");
+    assert_eq!(v["collection"][2]["base_rarity"], "Common", "proxy keeps the base rarity");
+    assert_eq!(v["collection"][2]["price_trend"], 0, "proxy worth nothing");
+    assert_eq!(v["collection"][3]["price_trend"], 0, "all-null prices");
+    assert_eq!(v["collection"][0]["subtypes"], json!(["Bird"]), "subtypes decode to a JSON array");
+    assert_eq!(v["collection"][0]["color_identity"], json!([]), "missing color_identity decodes to []");
 }
 
 /// Stats fold over rows in `added_at` DESC order, insertion-ordered keys.
 fn assert_public_stats_shape(v: &Value) {
     // totalCards 2+1+3+4=10; value 2*3.91 + 1*0.12 + 3*0 + 4*0 = 7.94.
     let stats = &v["stats"];
-    assert_eq!(stats["summary"]["totalCards"], 10);
-    assert_eq!(stats["summary"]["uniqueCards"], 4);
-    assert_eq!(stats["summary"]["totalValue"], 7.94);
-    assert_eq!(stats["summary"]["estimatedCards"], 0);
-    assert_eq!(stats["types"][0], json!({"name":"Creature","value":6})); // bird 2 + cat 1+3
-    assert_eq!(stats["types"][1], json!({"name":"Bird","value":2}));
-    assert_eq!(stats["types"][2], json!({"name":"Cat","value":4})); // 1+3
-    assert_eq!(stats["types"][3], json!({"name":"Colorless","value":4})); // null types row
-    assert_eq!(stats["rarities"][0], json!({"name":"Rare","value":2}));
-    assert_eq!(stats["rarities"][1], json!({"name":"Common","value":1}));
-    assert_eq!(stats["rarities"][2], json!({"name":"Proxy","value":3}));
-    assert_eq!(stats["rarities"][3], json!({"name":"Unknown","value":4})); // null rarity
+    assert_eq!(stats["summary"]["totalCards"], 10, "2+1+3+4 copies");
+    assert_eq!(stats["summary"]["uniqueCards"], 4, "distinct card ids");
+    assert_eq!(stats["summary"]["totalValue"], 7.94, "qty-weighted price fold");
+    assert_eq!(stats["summary"]["estimatedCards"], 0, "no estimated-price rows");
+    assert_eq!(stats["types"][0], json!({"name":"Creature","value":6}), "bird 2 + cat 1+3");
+    assert_eq!(stats["types"][1], json!({"name":"Bird","value":2}), "bird subtype");
+    assert_eq!(stats["types"][2], json!({"name":"Cat","value":4}), "cat 1+3");
+    assert_eq!(stats["types"][3], json!({"name":"Colorless","value":4}), "null types row");
+    assert_eq!(stats["rarities"][0], json!({"name":"Rare","value":2}), "rare bucket");
+    assert_eq!(stats["rarities"][1], json!({"name":"Common","value":1}), "common bucket (non-proxy row)");
+    assert_eq!(stats["rarities"][2], json!({"name":"Proxy","value":3}), "proxy bucket");
+    assert_eq!(stats["rarities"][3], json!({"name":"Unknown","value":4}), "null rarity");
     // sets sorted by RAW value desc: who(7.82) dmu(0.12) null(0).
-    assert_eq!(stats["sets"][0]["id"], "who");
-    assert_eq!(stats["sets"][0]["value"], 7.82);
-    assert_eq!(stats["sets"][1]["id"], "dmu");
-    assert_eq!(stats["sets"][2]["id"], "null"); // JS key for null set_id
+    assert_eq!(stats["sets"][0]["id"], "who", "who is the top-value set");
+    assert_eq!(stats["sets"][0]["value"], 7.82, "raw set value");
+    assert_eq!(stats["sets"][1]["id"], "dmu", "dmu sorts second");
+    assert_eq!(stats["sets"][2]["id"], "null", "JS key for null set_id");
 }
 
 /// 304 replay of the route's own body `ETag` plus the `fresh@0.5.2`
@@ -377,11 +381,11 @@ fn assert_public_stats_shape(v: &Value) {
 /// lowercase no-cache does).
 async fn assert_etag_replay_matrix(r: &Router) {
     let (status, headers, _) = request(r, "GET", "/api/shared/tok-empty", &[], None).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
     let tag_str = etag_header(&headers);
     let (status, _, body) = request(r, "GET", "/api/shared/tok-empty", &[("if-none-match", tag_str.as_str())], None).await;
-    assert_eq!(status, StatusCode::NOT_MODIFIED);
-    assert_eq!(body.len(), 0);
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "matching ETag must replay as 304");
+    assert_eq!(body.len(), 0, "304 replay must carry no body");
     // no-cache on the request kills the 304 (npm-fresh parity, live-pinned).
     let (status, _, _) = request(
         r,
@@ -393,7 +397,7 @@ async fn assert_etag_replay_matrix(r: &Router) {
     .await;
     // Live-pinned vs Node :3312: NO-CACHE -> 304 (fresh@0.5.2 regex is
     // case-sensitive, so the directive does NOT disable the ETag replay).
-    assert_eq!(status, StatusCode::NOT_MODIFIED); // case-sensitive: NO-CACHE does NOT match
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "matching ETag must replay as 304"); // case-sensitive: NO-CACHE does NOT match
     let (status, _, _) = request(
         r,
         "GET",
@@ -402,7 +406,7 @@ async fn assert_etag_replay_matrix(r: &Router) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_MODIFIED); // no-store is NOT the fresh directive
+    assert_eq!(status, StatusCode::NOT_MODIFIED, "matching ETag must replay as 304"); // no-store is NOT the fresh directive
     let (status, _, _) = request(
         r,
         "GET",
@@ -411,7 +415,7 @@ async fn assert_etag_replay_matrix(r: &Router) {
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
 }
 
 #[tokio::test]
@@ -422,48 +426,48 @@ async fn shared_public_read() {
 
     // Unknown token -> 404; disabled share -> 404. No session needed.
     let (status, _, body) = request(&r, "GET", "/api/shared/nope", &[], None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(json_body(&body), json!({ "error": "This card collection is private or does not exist." }));
+    assert_eq!(status, StatusCode::NOT_FOUND, "unknown token must be 404");
+    assert_eq!(json_body(&body), json!({ "error": "This card collection is private or does not exist." }), "404 body must match the shared route");
     let (status, _, _) = request(&r, "GET", "/api/shared/tok-off", &[], None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::NOT_FOUND, "disabled share must be 404");
 
     let (status, headers, body) = request(&r, "GET", "/api/shared/tok-public", &[], None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(etag_header(&headers), body_etag(&body));
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
+    assert_eq!(etag_header(&headers), body_etag(&body), "Express default body ETag on the write response");
     let payload = json_body(&body);
-    assert_eq!(payload["owner"], "u1");
+    assert_eq!(payload["owner"], "u1", "shared payload must name the owner");
 
     assert_public_collection_shape(&payload);
     assert_public_stats_shape(&payload);
 
     // Trade filter: only the is_trade=1 row; entry_id keeps position.
     let (status, _, body) = request(&r, "GET", "/api/shared/tok-public?list=trade", &[], None).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
     let trade_view = json_body(&body);
-    assert_eq!(given(trade_view["collection"].as_array()).len(), 1);
-    assert_eq!(trade_view["collection"][0]["card_id"], "c-norm");
-    assert_eq!(trade_view["stats"]["summary"]["totalCards"], 1);
+    assert_eq!(given(trade_view["collection"].as_array()).len(), 1, "trade filter keeps only is_trade=1");
+    assert_eq!(trade_view["collection"][0]["card_id"], "c-norm", "the trade row is c-norm");
+    assert_eq!(trade_view["stats"]["summary"]["totalCards"], 1, "trade stats fold the filtered rows");
 
     // Repeated list= is an ARRAY in qs -> collection branch.
     let (_status, _, body) = request(&r, "GET", "/api/shared/tok-public?list=trade&list=trade", &[], None).await;
-    assert_eq!(given(json_body(&body)["collection"].as_array()).len(), 4);
+    assert_eq!(given(json_body(&body)["collection"].as_array()).len(), 4, "array list= falls through to the full collection");
 
     // Percent-decoded token miss -> 404; invalid escape -> routing throw 500.
     let (status, _, _) = request(&r, "GET", "/api/shared/abc%2Fdef", &[], None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::NOT_FOUND, "percent-decoded token miss must be 404");
     let (status, _, body) = request(&r, "GET", "/api/shared/a%ZZb", &[], None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(json_body(&body), json!({ "error": "Internal server error" }));
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "invalid escape must throw the routing 500");
+    assert_eq!(json_body(&body), json!({ "error": "Internal server error" }), "routing throw answers the generic 500 body");
 
     // Empty-collection owner shape.
     let (status, _, body) = request(&r, "GET", "/api/shared/tok-empty", &[], None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(json_body(&body)["collection"], json!([]));
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
+    assert_eq!(json_body(&body)["collection"], json!([]), "empty-collection owner shape");
 
     // HEAD and other methods are not owned -> proxied untouched.
     let (status, headers, _) = request(&r, "HEAD", "/api/shared/tok-public", &[], None).await;
-    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1", "must proxy to Node");
+    assert_eq!(status, StatusCode::OK, "route must answer 200");
 
     assert_etag_replay_matrix(&r).await;
 }
@@ -479,8 +483,8 @@ async fn shared_bad_array_column_is_500_with_route_body() {
     }
     let r = router_for(db, &["shared"], &format!("http://{upstream}"));
     let (status, _, body) = request(&r, "GET", "/api/shared/tok-public", &[], None).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(json_body(&body), json!({ "error": "Failed to retrieve shared collection" }));
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "broken column must answer the route 500");
+    assert_eq!(json_body(&body), json!({ "error": "Failed to retrieve shared collection" }), "route catch body must match the Node route");
 }
 
 #[tokio::test]
@@ -490,8 +494,8 @@ async fn oversized_body_answers_the_413_shape() {
     let r = router_for(seeded_db(dir.path(), "big.db"), &["search_history"], &format!("http://{upstream}"));
     let big = format!("{{\"q\":\"{}\"}}", "x".repeat(1024 * 1024 + 16));
     let (status, _, body) = request(&r, "POST", "/api/search-history", &JSON_CT, Some(&big)).await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(json_body(&body), json!({ "error": "Upload too large. Try exporting/importing in smaller batches." }));
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "oversized body must be 413");
+    assert_eq!(json_body(&body), json!({ "error": "Upload too large. Try exporting/importing in smaller batches." }), "413 body must match the Node limiter");
 }
 
 // ---------------------------------------------------------------------------
@@ -607,10 +611,10 @@ fn post_search_history_does_not_park_the_runtime_worker_at_the_live_cap() {
     // INFALLIBLE: a timeout here means the handler parked the worker on
     // the live cap — the exact regression this pin kills (red test, no prod).
     let (status, body) = fixture(rx.recv_timeout(std::time::Duration::from_secs(10)));
-    assert_eq!(status, 200);
+    assert_eq!(status, 200, "parked POST must eventually answer 200");
     let payload = json_body(&body);
     assert_eq!(payload.as_array().map(Vec::len), Some(1), "response must be the merged history array: {payload}");
-    assert_eq!(payload[0]["q"], "park probe");
+    assert_eq!(payload[0]["q"], "park probe", "parked POST must persist the probe entry");
     assert!(payload[0]["at"].is_i64(), "at must be the integer ms stamp, got {payload}");
     assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
 }
