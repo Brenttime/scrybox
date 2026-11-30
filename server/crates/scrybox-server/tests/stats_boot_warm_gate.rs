@@ -8,6 +8,9 @@
 //! pre-builds for users who REQUESTED stats (`seen`), and
 //! `hist_store`/sub-route caches are untouched by these paths, so the store
 //! growing is exclusively the boot warm.
+// One-line form: the custom linter reads the attribute head line only, so
+// `reason = ".."` must live on the same line as `#![expect(`.
+#![expect(clippy::unwrap_used, reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS: tests may unwrap)")]
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -26,16 +29,6 @@ use scrybox_server::stats::BootWarmMode;
 use scrybox_server::AppState;
 use scrybox_server::Config;
 use tower::ServiceExt;
-
-/// A failed `Result` here means the harness built a broken fixture — the same
-/// programmer error `unwrap()` reports. Panicking aborts the running test;
-/// no production path ever reaches these helpers.
-#[track_caller]
-fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    // INFALLIBLE: reached only from test-harness code; a panic here is the
-    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
-    result.expect("boot-warm-gate fixture")
-}
 
 /// Env is process-global and cargo runs test fns in parallel threads — the
 /// `scan_match_route.rs` convention: hold this across set + call + remove.
@@ -58,18 +51,20 @@ fn env_guard() -> MutexGuard<'static, ()> {
 
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
-    let conn = fixture(Connection::open(&path));
-    fixture(conn.execute_batch(
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS collection_snapshot (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
-    ));
-    fixture(conn.execute_batch(include_str!("schema_fixture.sql")));
-    fixture(conn.execute_batch(include_str!("stats_seed.sql")));
-    fixture(conn.execute_batch(
+    )
+    .unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("stats_seed.sql")).unwrap();
+    conn.execute_batch(
         "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
          INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);
          INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0);",
-    ));
+    )
+    .unwrap();
     path
 }
 
@@ -88,8 +83,8 @@ fn state_for(db_path: PathBuf) -> AppState {
 }
 
 async fn get(st: &AppState, path: &str) -> StatusCode {
-    let req = fixture(Request::builder().method("GET").uri(path).body(Body::empty()));
-    fixture(app(st.clone()).oneshot(req).await).status()
+    let req = Request::builder().method("GET").uri(path).body(Body::empty()).unwrap();
+    app(st.clone()).oneshot(req).await.unwrap().status()
 }
 
 async fn wait_store_len(cache: &scrybox_server::stats::StatsCache, want: usize, budget_ms: u64) -> bool {
@@ -110,7 +105,7 @@ async fn boot_warm_defers_until_first_real_request() {
     let _g = env_guard();
     std::env::remove_var("SCRYBOX_STATS_PREWARM");
     assert_eq!(boot_warm_mode(), BootWarmMode::Traffic);
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let st = state_for(seeded_db(dir.path(), "gate-traffic.db"));
     let cache = Arc::clone(&st.stats_cache);
 
@@ -155,7 +150,7 @@ async fn boot_warm_defers_until_first_real_request() {
 async fn boot_warm_boot_mode_warms_without_traffic() {
     let _g = env_guard();
     std::env::set_var("SCRYBOX_STATS_PREWARM", "boot");
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let st = state_for(seeded_db(dir.path(), "gate-eager.db"));
     let cache = Arc::clone(&st.stats_cache);
 
@@ -174,7 +169,7 @@ async fn boot_warm_boot_mode_warms_without_traffic() {
 async fn boot_warm_off_mode_never_warms() {
     let _g = env_guard();
     std::env::set_var("SCRYBOX_STATS_PREWARM", "0");
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let st = state_for(seeded_db(dir.path(), "gate-off.db"));
     let cache = Arc::clone(&st.stats_cache);
 
