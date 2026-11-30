@@ -841,24 +841,6 @@
   "clippy::redundant_closure_for_method_calls": 1,
   "clippy::too_many_lines": 1
  },
- "server/crates/scrybox-server/tests/search.rs": {
-  "clippy::assert_is_empty": 4,
-  "clippy::await_holding_lock": 3,
-  "clippy::clone_on_ref_ptr": 2,
-  "clippy::disallowed_names": 1,
-  "clippy::doc_markdown": 19,
-  "clippy::if_same_then_else": 2,
-  "clippy::implicit_clone": 2,
-  "clippy::many_single_char_names": 3,
-  "clippy::redundant_closure_for_method_calls": 6,
-  "clippy::stable_sort_primitive": 1,
-  "clippy::too_many_arguments": 2,
-  "clippy::too_many_lines": 2,
-  "dead_code": 1,
-  "let_underscore_drop": 1,
-  "unused_qualifications": 8,
-  "unused_variables": 1
- },
  "server/crates/scrybox-server/tests/search_history_shared.rs": {
   "clippy::missing_assert_message": 45
  },
