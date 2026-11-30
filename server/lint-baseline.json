@@ -117,20 +117,6 @@
  "server/crates/scrybox-server/src/poison.rs": {
   "SB017": 3
  },
- "server/crates/scrybox-server/src/scan_engine/nightly.rs": {
-  "SB008": 1
- },
- "server/crates/scrybox-server/src/scan_engine/printings.rs": {
-  "clippy::cast_lossless": 1,
-  "clippy::doc_markdown": 2,
-  "clippy::excessive_nesting": 3,
-  "clippy::ignored_unit_patterns": 1,
-  "clippy::map_unwrap_or": 5,
-  "clippy::partial_pub_fields": 2,
-  "clippy::redundant_closure_for_method_calls": 8,
-  "clippy::single_match_else": 1,
-  "clippy::unwrap_in_result": 1
- },
  "server/crates/scrybox-server/src/scan_engine/scene.rs": {
   "SB008": 2,
   "SB010": 2,
