@@ -39,7 +39,7 @@ fn assert_registration_success_payload(v: &Value) {
     let ukeys: Vec<&str> =
         v["user"].as_object().expect("JSON object user").keys().map(String::as_str).collect();
     assert_eq!(ukeys, ["username", "role", "share_token", "share_enabled"], "user payload keys");
-    assert_eq!(v["user"]["username"], "newuser", "trimmed + lowercased username"); // trimmed + lowercased
+    assert_eq!(v["user"]["username"], "newuser", "trimmed + lowercased username");
     assert_eq!(v["user"]["role"], "member", "default role");
     assert_eq!(v["user"]["share_enabled"], 0, "share disabled by default");
     let st = v["user"]["share_token"].as_str().expect("string share_token");
@@ -88,16 +88,16 @@ async fn register_success_flow() {
     let (status, headers, body) =
         post_register(&r, "{\"username\":\" NewUser \",\"password\":\"goodpass123\"}").await;
     assert_eq!(status, StatusCode::CREATED);
-    assert!(headers["etag"].to_str().unwrap().starts_with("W/\""));
-    let v: Value = serde_json::from_str(&body).unwrap();
+    assert!(headers["etag"].to_str().expect("etag is valid UTF-8").starts_with("W/\""));
+    let v: Value = serde_json::from_str(&body).expect("register body is JSON");
     assert_registration_success_payload(&v);
-    let token = v["token"].as_str().unwrap();
+    let token = v["token"].as_str().expect("string token");
 
     // the returned session immediately authenticates
     let (status, _, body) =
         request(&r, peer(), "GET", "/api/auth/me", &auth_common::bearer(token), None).await;
     assert_eq!(status, StatusCode::OK);
-    let me: Value = serde_json::from_str(&body).unwrap();
+    let me: Value = serde_json::from_str(&body).expect("me body is JSON");
     assert_eq!(me["user"]["username"], "newuser");
     assert_eq!(me["user"]["role"], "member");
     assert_eq!(me["user"]["api_key"], "");
