@@ -21,7 +21,7 @@ use crate::db::DbPool;
 use crate::{auth, ip_limit, AppState};
 
 use super::live::{
-    live_sentinel_response, serve_raw_q_standalone, standalone_raw_q_plan, standalone_search,
+    live_sentinel_response, serve_raw_q_standalone, standalone_raw_q_plan, standalone_search, SearchVerb, StandaloneReq,
     InternalSearch,
 };
 use super::plan::{parse_big_json, plan, plan_post, plan_standalone, BigBody, Plan, SearchQuery};
@@ -302,16 +302,16 @@ async fn proxy_leg(r: SearchReq) -> Response {
         // Node-free: canonicalize Node's merged `query` (POST body over
         // query string, qs arrays for repeated keys) and answer the prints /
         // image / POST-q legs natively.
-        let res = standalone_search(
-            &r.st,
-            &r.pool,
-            r.user_id,
-            r.is_post,
-            r.raw_query.as_deref(),
-            r.body_map.as_ref(),
-            &r.headers,
-            r.cc,
-        )
+        let res = standalone_search(StandaloneReq {
+            st: &r.st,
+            pool: &r.pool,
+            user_id: r.user_id,
+            verb: if r.is_post { SearchVerb::Post } else { SearchVerb::Get },
+            raw_query: r.raw_query.as_deref(),
+            body: r.body_map.as_ref(),
+            headers: &r.headers,
+            cc: r.cc,
+        })
         .await;
         return r.rate.apply(res);
     }

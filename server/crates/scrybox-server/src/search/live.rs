@@ -668,17 +668,29 @@ fn header_string(headers: &HeaderMap, name: header::HeaderName) -> Option<String
 /// The merged query is reduced to the canonical single-valued GET query
 /// Node's code effectively reads, which the native GET planner then
 /// answers through an internal re-dispatch; prints and image wrap it.
-#[expect(clippy::too_many_arguments, reason = "external constraint: the only caller, search/handler.rs, is outside this change's file allowlist and calls positionally; the body works on StandaloneArgs/ReplyHeaders")]
-pub(super) async fn standalone_search(
-    st: &AppState,
-    pool: &Arc<DbPool>,
-    user_id: i64,
-    is_post: bool,
-    raw_query: Option<&str>,
-    body: Option<&Map<String, Value>>,
-    headers: &HeaderMap,
-    cc: ConnectInfo<std::net::SocketAddr>,
-) -> Response {
+/// Whether the standalone search came in as a POST (body merged over the
+/// query string; conditional GET headers ignored) or a GET.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SearchVerb {
+    Get,
+    Post,
+}
+
+/// One standalone search request, as handed over by `search/handler`.
+pub(super) struct StandaloneReq<'a> {
+    pub st: &'a AppState,
+    pub pool: &'a Arc<DbPool>,
+    pub user_id: i64,
+    pub verb: SearchVerb,
+    pub raw_query: Option<&'a str>,
+    pub body: Option<&'a Map<String, Value>>,
+    pub headers: &'a HeaderMap,
+    pub cc: ConnectInfo<std::net::SocketAddr>,
+}
+
+pub(super) async fn standalone_search(req: StandaloneReq<'_>) -> Response {
+    let StandaloneReq { st, pool, user_id, verb, raw_query, body, headers, cc } = req;
+    let is_post = verb == SearchVerb::Post;
     let m = merged_query(raw_query, body);
     let q = str_of(&m, "q").unwrap_or_default();
     let scope = str_of(&m, "scope");
