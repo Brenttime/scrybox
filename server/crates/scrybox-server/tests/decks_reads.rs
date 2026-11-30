@@ -6,7 +6,7 @@
 //! parse-before-auth order, the deck-list cache header + revision
 //! invalidation, the Express body-ETag/304 path (incl. the no-cache gate),
 //! the minimum-value/ownership/commander maths on the list, the detail
-//! shape (owned-printing swap incl. deck_list_card_id key order,
+//! shape (owned-printing swap incl. `deck_list_card_id` key order,
 //! current/cheapest prices, maybeboard), the 404/422 error paths, and the
 //! coverage rows (locked exclusion, basic-land flag, missing-desc sort).
 #![expect(
@@ -14,7 +14,7 @@
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
 
-use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
+use std::{collections::BTreeSet, io::Read, net::SocketAddr, path::PathBuf};
 
 use axum::{
     body::Body,
@@ -108,7 +108,7 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -183,7 +183,7 @@ async fn bad_json_body_500s_before_auth() {
 // GET /api/decks
 // ---------------------------------------------------------------------------
 
-fn deck_by_id<'a>(list: &'a [Value], id: i64) -> &'a Value {
+fn deck_by_id(list: &[Value], id: i64) -> &Value {
     list.iter().find(|d| d["id"] == json!(id)).unwrap_or_else(|| panic!("deck {id} missing"))
 }
 
@@ -280,7 +280,7 @@ async fn list_etag_304_and_no_cache_gate() {
     let with_tag = [("authorization", "Bearer sess-1"), ("if-none-match", tag.as_str())];
     let (s, h, b) = request(&r, "GET", "/api/decks", &with_tag, None).await;
     assert_eq!(s, StatusCode::NOT_MODIFIED);
-    assert!(b.is_empty());
+    assert_eq!(b, Vec::<u8>::new());
     assert_eq!(h.get(header::ETAG).unwrap(), tag.as_str());
     assert!(h.get(header::CONTENT_TYPE).is_none());
     assert_eq!(h.get("x-deck-list-cache").unwrap(), "hit");
@@ -293,7 +293,7 @@ async fn list_etag_304_and_no_cache_gate() {
     ];
     let (s, _, b) = request(&r, "GET", "/api/decks", &nc, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert!(!b.is_empty());
+    assert_ne!(b, Vec::<u8>::new());
 }
 
 #[tokio::test]
@@ -302,20 +302,19 @@ async fn list_gzip_when_accepted() {
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_db(dir.path(), "gz.db"), &["decks_reads"], &format!("http://{upstream}"));
     let gz = [("authorization", "Bearer sess-1"), ("accept-encoding", "gzip")];
-    let (s, h, b) = request(&r, "GET", "/api/decks", &gz, None).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get(header::CONTENT_ENCODING).unwrap(), "gzip");
+    let (status, headers, body) = request(&r, "GET", "/api/decks", &gz, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::CONTENT_ENCODING).unwrap(), "gzip");
     // unit-5a security-header stack: the COEP middleware adds Vary User-Agent
     // and cors adds Origin ahead of compression's Accept-Encoding — oracle
     // is the Node instance (curl -D shows "User-Agent, Origin,
     // Accept-Encoding"). Header order/value parity is owned by
     // secheaders.rs tests; here we pin the compression leg only.
-    assert_eq!(h.get(header::VARY).unwrap(), "User-Agent, Origin, Accept-Encoding");
+    assert_eq!(headers.get(header::VARY).unwrap(), "User-Agent, Origin, Accept-Encoding");
     // body must be real gzip: decode and compare to the identity response.
-    let mut d = flate2::read::GzDecoder::new(&b[..]);
-    use std::io::Read;
+    let mut decoder = flate2::read::GzDecoder::new(&body[..]);
     let mut plain = Vec::new();
-    d.read_to_end(&mut plain).unwrap();
+    decoder.read_to_end(&mut plain).unwrap();
     let (_, _, raw) = request(&r, "GET", "/api/decks", &AUTH, None).await;
     assert_eq!(plain, raw);
 }
@@ -329,19 +328,19 @@ async fn detail_shape_prices_and_printing_swap() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(seeded_db(dir.path(), "detail.db"), &["decks_reads"], &format!("http://{upstream}"));
-    let (s, h, b) = request(&r, "GET", "/api/decks/101", &AUTH, None).await;
-    assert_eq!(s, StatusCode::OK);
-    assert!(h.get(header::ETAG).is_some());
-    let d = json_body(&b);
-    assert_eq!(d["name"], json!("Commander Deck"));
-    assert_eq!(d["minimum_value"], json!(0.7));
+    let (status, headers, body) = request(&r, "GET", "/api/decks/101", &AUTH, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get(header::ETAG).is_some());
+    let doc = json_body(&body);
+    assert_eq!(doc["name"], json!("Commander Deck"));
+    assert_eq!(doc["minimum_value"], json!(0.7));
     // pinned: current-printing values are priced on the DISPLAY printings —
     // vial swapped to owned a-vial-2 -> etali 1x1.0 + vial 4x0.05 = 1.2.
-    assert_eq!(d["current_printing_value"], json!(1.2));
-    assert_eq!(d["current_unpriced_cards"], json!(0));
-    assert_eq!(d["current_estimated_cards"], json!(0));
+    assert_eq!(doc["current_printing_value"], json!(1.2));
+    assert_eq!(doc["current_unpriced_cards"], json!(0));
+    assert_eq!(doc["current_estimated_cards"], json!(0));
 
-    let cards = d["cards"].as_array().unwrap();
+    let cards = doc["cards"].as_array().unwrap();
     assert_eq!(cards.len(), 2);
     // ORDER BY cc.name (SQL): Aether Vial first.
     assert_eq!(cards[0]["name"], json!("Aether Vial"));
@@ -374,7 +373,7 @@ async fn detail_shape_prices_and_printing_swap() {
     assert_eq!(cards[1]["color_identity"], json!(["R", "G"]));
     assert_eq!(cards[1]["subtypes"], json!(["Legendary", "Creature", "Dragon"]));
 
-    let maybe = d["maybeboard"].as_array().unwrap();
+    let maybe = doc["maybeboard"].as_array().unwrap();
     assert_eq!(maybe.len(), 1);
     assert_eq!(maybe[0]["id"], json!("z-etali-b"));
     assert_eq!(maybe[0]["current_price"], json!(0.5));
