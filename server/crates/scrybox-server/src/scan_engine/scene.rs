@@ -11,6 +11,7 @@ use crate::scan_ocr::pil::Rgb;
 use crate::scan_ocr::{self, Title};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 pub const AUTO_SHARP_FLOOR: f64 = 30.0;
@@ -315,7 +316,7 @@ fn py_str(v: &Value) -> String {
 }
 
 fn strip(img: &Rgb, v: FooterVariant) -> Option<Rgb> {
-    scan_ocr::title_strip(img, v.0, v.1, v.2, v.3, v.4)
+    scan_ocr::title_strip_in(img, &scan_ocr::TitleStrip { x0: v.0, x1: v.1, y0: v.2, y1: v.3, target_h: v.4 })
 }
 
 fn rows(k: &str, d: &str) -> Vec<f64> {
@@ -940,20 +941,35 @@ fn scene_retry_error(cause: RetryCause, footer: &Evidence) -> &'static str {
     }
 }
 
+/// Inputs of the retry payload of `scan_image_scene` (params struct for
+/// `scene_retry_payload`, SB010). The card's owned scan fields have already
+/// been moved into printing resolution by this point, so the retry step only
+/// needs the small raw fields.
+struct SceneRetry<'a> {
+    image: &'a Rgb,
+    name: &'a str,
+    raw_title: Option<&'a str>,
+    score: f64,
+    marks: StageMarks,
+    footer: &'a mut Evidence,
+    err: &'static str,
+}
+
 /// The retry payload for a card that failed to match: error wording, keys
 /// and key order identical to the Python `scan_image` early return.
-fn scene_retry_payload(card: &SceneCardScan<'_>, marks: &StageMarks, footer: &mut Evidence, err: &str, out: &mut Map<String, Value>) {
+fn scene_retry_payload(req: SceneRetry<'_>, out: &mut Map<String, Value>) {
+    let SceneRetry { image, name, raw_title, score, marks, footer, err } = req;
     out.insert("ok".into(), json!(false));
     out.insert("retry".into(), json!(true));
     out.insert("error".into(), json!(err));
     out.insert("printing_exact".into(), json!(false));
     out.insert("footer_ocr".into(), Value::Object(std::mem::take(footer)));
-    out.insert("ocr".into(), json!(card.raw_title));
-    out.insert("title".into(), json!(card.name));
-    out.insert("title_score".into(), json!(py_round(card.score, 3)));
+    out.insert("ocr".into(), json!(raw_title));
+    out.insert("title".into(), json!(name));
+    out.insert("title_score".into(), json!(py_round(score, 3)));
     out.insert("ocr_backend".into(), json!(OCR_BACKEND));
     out.insert("ocr_profile".into(), Value::Null);
-    out.insert("box".into(), json!([0, 0, card.image.w as i64, card.image.h as i64]));
+    out.insert("box".into(), json!([0, 0, image.w as i64, image.h as i64]));
     out.insert("sharpness".into(), json!(py_round(marks.sharpness, 2)));
 }
 
@@ -970,7 +986,6 @@ struct SceneMatched<'a> {
     bx: [i64; 4],
     skew: f64,
     rectified: bool,
-    sharpness: f64,
     marks: StageMarks,
     t0: Instant,
 }
@@ -980,10 +995,9 @@ struct SceneMatched<'a> {
 /// the response (Python key order preserved).
 ///
 /// # Errors
-/// The history lock is poisoned, or the accepted card lacks the fields a
-/// physical printing must carry.
+/// The accepted card lacks the fields a physical printing must carry.
 fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneMatched<'_>) -> Result<Map<String, Value>, String> {
-    let SceneMatched { exact: card, footer, name, raw_title, score, matched_via, bx, skew, rectified, sharpness, marks, t0 } = req;
+    let SceneMatched { exact: card, footer, name, raw_title, score, matched_via, bx, skew, rectified, marks, t0 } = req;
     let canonical = card.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(name).to_string();
     let printed = [card.get("flavor_name"), card.get("printed_name")].into_iter().flatten().find(|v| truthy(v)).cloned().unwrap_or(Value::Null);
     let visible = match printed.as_str() {
@@ -1002,7 +1016,9 @@ fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneM
         collector_number: &g0("num"),
     };
     let rec = {
-        let mut history = ctx.history.lock().map_err(|poison| format!("scan history lock poisoned: {poison}"))?;
+        // Recovery is intentional: history is in-memory only and never read
+        // back, so a stale guard is safe to use after a recording panic.
+        let mut history = ctx.history.lock().unwrap_or_else(PoisonError::into_inner);
         history.record(&accepted)
     };
     let Some((entry, is_new)) = rec else {
@@ -1026,7 +1042,7 @@ fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneM
     out.insert("orientation".into(), json!(0));
     out.insert("skew".into(), json!(py_round(skew, 2)));
     out.insert("rectified".into(), json!(rectified));
-    out.insert("sharpness".into(), json!(py_round(sharpness, 2)));
+    out.insert("sharpness".into(), json!(py_round(marks.sharpness, 2)));
     out.insert(
         "timings".into(),
         json!({"pick_ms": 0, "prepare_ms": ms_of(marks.ready), "detect_ms": ms_between(marks.detect, marks.ready), "crop_ms": ms_between(marks.crop, marks.detect),
@@ -1037,29 +1053,32 @@ fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneM
 }
 
 /// `scan_image(image, source="scene-batch", box_hint=(0,0,w,h), title_hint=..)`.
-fn scan_image_scene(ctx: &Ctx<'_>, card: &SceneCardScan<'_>) -> Result<Map<String, Value>, String> {
+///
+/// Takes the prepared card by value: the batch caller builds a temporary per
+/// card, and printing resolution consumes `hint`/`evidence`, so the fields are
+/// moved out up front rather than cloned for the retry step.
+fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String, Value>, String> {
+    let SceneCardScan { image, name, raw_title, score, hint, evidence, checked } = card;
     let t0 = Instant::now();
-    let bx = [0, 0, card.image.w as i64, card.image.h as i64];
+    let bx = [0, 0, image.w as i64, image.h as i64];
     let t_ready = t0.elapsed();
     let t_detect = t0.elapsed();
-    let gray = Gray::pil_of(card.image);
+    let gray = Gray::pil_of(image);
     let sharpness = detect::box_sharpness(&gray);
     let skew = detect::estimate_card_skew(&gray);
     let t_crop = t0.elapsed();
-    let (rect_img, rectified) = detect::rectify_rotated_card(card.image, skew);
-    let ocr_crop = rect_img.as_ref().unwrap_or(card.image);
+    let (rect_img, rectified) = detect::rectify_rotated_card(image, skew);
+    let ocr_crop = rect_img.as_ref().unwrap_or(image);
     let t_ocr_start = t0.elapsed();
-    let oracle_card = !card.name.is_empty() && ctx.oracle.names.contains(card.name);
+    let oracle_card = !name.is_empty() && ctx.oracle.names.contains(name);
     let (exact, mut footer) = resolve_scene_printing(ctx, ScenePrintingResolution {
-        checked: card.checked,
+        checked,
         oracle_card,
-        name: card.name,
-        raw_title: card.raw_title,
+        name,
+        raw_title,
         ocr_crop,
-        // Cloned: `resolve_scene_printing` consumes these while `card` is
-        // borrowed again below by `scene_retry_payload`.
-        hint: card.hint.clone(),
-        evidence: card.evidence.clone(),
+        hint,
+        evidence,
     })?;
     let printing_exact = exact.is_some();
     let unresolved = oracle_card && exact.is_none();
@@ -1075,16 +1094,15 @@ fn scan_image_scene(ctx: &Ctx<'_>, card: &SceneCardScan<'_>) -> Result<Map<Strin
     };
     let deadline = t0.elapsed().as_secs_f64() > SCAN_DEADLINE_S;
     let mut out = Map::new();
-    if card.name.is_empty() || exact.is_none() || deadline {
+    let matched = if name.is_empty() || deadline { None } else { exact };
+    let Some(exact) = matched else {
         let err = scene_retry_error(RetryCause { deadline, unresolved }, &footer);
-        scene_retry_payload(card, &marks, &mut footer, err, &mut out);
+        scene_retry_payload(SceneRetry { image, name, raw_title, score, marks, footer: &mut footer, err }, &mut out);
         out.insert("timings".into(), json!({"pick_ms": 0, "prepare_ms": ms_of(marks.ready), "detect_ms": ms_between(marks.detect, marks.ready), "crop_ms": ms_between(marks.crop, marks.detect),
                "ocr_ms": ms_between(marks.ocr, marks.ocr_start), "total_ms": ms(t0)}));
         return Ok(out);
-    }
-    // INFALLIBLE: exact.is_none() returned early above.
-    let exact = exact.expect("exact resolved");
-    scene_matched_payload(ctx, out, SceneMatched { exact, footer, name: card.name, raw_title: card.raw_title, score: card.score, matched_via, bx, skew, rectified, sharpness, marks, t0 })
+    };
+    scene_matched_payload(ctx, out, SceneMatched { exact, footer, name, raw_title, score, matched_via, bx, skew, rectified, marks, t0 })
 }
 
 /// `_scan_prepared_scene(prepared, numbers, started)`.
@@ -1115,7 +1133,7 @@ pub fn scan_prepared_scene(ctx: &Ctx<'_>, mut prepared: Vec<Rgb>, numbers: &[i64
         } else {
             PrintingChecked::Pending
         };
-        let mut r = scan_image_scene(ctx, &SceneCardScan {
+        let mut r = scan_image_scene(ctx, SceneCardScan {
             image,
             name,
             raw_title: t.raw.as_deref(),
