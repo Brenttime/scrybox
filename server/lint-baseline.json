@@ -82,18 +82,6 @@
  "server/crates/scrybox-server/src/cvscan/match_pipeline.rs": {
   "SB010": 1
  },
- "server/crates/scrybox-server/src/marketplace/handlers.rs": {
-  "clippy::cognitive_complexity": 1,
-  "clippy::doc_markdown": 6,
-  "clippy::needless_pass_by_value": 5,
-  "clippy::result_large_err": 2
- },
- "server/crates/scrybox-server/src/marketplace/mod.rs": {
-  "clippy::doc_lazy_continuation": 1
- },
- "server/crates/scrybox-server/src/marketplace/orders.rs": {
-  "clippy::doc_markdown": 11
- },
  "server/crates/scrybox-server/src/moxfield.rs": {
   "SB008": 7,
   "SB009": 1,
