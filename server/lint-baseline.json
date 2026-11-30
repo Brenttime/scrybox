@@ -118,23 +118,7 @@
   "SB017": 3
  },
  "server/crates/scrybox-server/src/scan_engine/scene.rs": {
-  "SB008": 2,
-  "SB010": 2,
-  "SB011": 2,
-  "SB017": 1,
-  "clippy::cast_lossless": 2,
-  "clippy::doc_markdown": 2,
-  "clippy::fn_params_excessive_bools": 2,
-  "clippy::many_single_char_names": 3,
-  "clippy::map_unwrap_or": 2,
-  "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 4,
-  "clippy::too_many_arguments": 1,
-  "clippy::too_many_lines": 2,
-  "clippy::unchecked_time_subtraction": 8,
-  "clippy::unnested_or_patterns": 1,
-  "elided_lifetimes_in_paths": 4,
-  "unused_qualifications": 1
+  "SB017": 1
  },
  "server/crates/scrybox-server/src/scan_ocr/mod.rs": {
   "SB010": 1
