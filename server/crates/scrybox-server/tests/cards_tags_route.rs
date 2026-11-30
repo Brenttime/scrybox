@@ -2,6 +2,7 @@
 //! closure-fold shape of /oracle-tags (direct + inherited, via lists),
 //! role-tags grouping/validation, tag-stats noise filter + ranking, and the
 //! getOracleText cached/fetch legs incl. rules-text-only backfill.
+#![expect(clippy::panic, reason = "integration test crate: panic is the assertion for a missing harness fixture (RUST-STANDARDS tests policy)")]
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -25,19 +26,45 @@ use scrybox_server::scryfall::ScryEnv;
 use scrybox_server::AppState;
 use scrybox_server::Config;
 
+/// A failed `Result` here means the harness built a broken fixture — the
+/// same programmer error `unwrap()` reports. Panicking aborts the running
+/// test; no production path ever reaches these helpers.
+#[track_caller]
+fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
+    result.expect("harness fixture")
+}
+
+/// Lock one of the fetch-mock's in-process mutexes. The mock handler only
+/// pushes/clones plain data while holding them, so a poison here means a
+/// sibling test panicked mid-handler — the recorded values are still valid
+/// state, so keep going instead of cascading red (same rationale as
+/// `cardscan_route`'s poison-tolerant hits lock).
+#[track_caller]
+fn mock_state<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Find a tag-stats entry by slug. A miss means the harness's own seeded
+/// fixture row vanished — the same programmer error `unwrap()` reports.
+#[track_caller]
+fn find_tag<'a>(tags: &'a [Value], slug: &str) -> &'a Value {
+    // INFALLIBLE: reached only from test-harness code after seeding this
+    // exact slug; a panic here is the harness reporting a broken fixture.
+    let miss = || panic!("tag '{slug}' missing from {tags:?}");
+    tags.iter().find(|t| t["slug"] == json!(slug)).unwrap_or_else(miss)
+}
+
 async fn spawn_fake_node() -> SocketAddr {
     let echo = axum::routing::any(fake_node_echo);
     let health =
         axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    // INFALLIBLE: ephemeral loopback bind(port 0) cannot fail in CI.
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind fake-node port");
-    // INFALLIBLE: a bound listener always reports a local addr.
-    let addr = l.local_addr().expect("bound listener has a local addr");
+    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
+    let addr = fixture(l.local_addr());
     tokio::spawn(async move {
-        // INFALLIBLE: serving an in-memory router on a live listener has no
-        // failure mode short of an axum bug; task is detached.
-        axum::serve(l, r).await.expect("fake-node serve task");
+        fixture(axum::serve(l, r).await);
     });
     addr
 }
@@ -222,8 +249,7 @@ const C3: &str = "mtg-cccc3333-3333-3333-3333-333333333333";
 
 #[tokio::test]
 async fn oracle_tags_direct_inherited_and_via() {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     drop(conn);
@@ -273,8 +299,7 @@ async fn oracle_tags_direct_inherited_and_via() {
 
 #[tokio::test]
 async fn oracle_tags_no_gen_no_oracle_and_fallback() {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     exec(&conn, "UPDATE card_cache SET oracle_id=NULL WHERE id LIKE 'mtg-cccc%'");
@@ -299,8 +324,7 @@ async fn oracle_tags_no_gen_no_oracle_and_fallback() {
     assert_eq!(v, json!({"ready":true,"oracle_id":null,"tags":[],"inherited":[]}));
 
     // Inactive-only generation -> ready:false.
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir2 = tempfile::tempdir().expect("create tempdir for second test db");
+    let dir2 = fixture(tempfile::tempdir());
     let conn2 = seeded_db(dir2.path(), "ct.db");
     seed_tag_data(&conn2);
     exec(&conn2, "UPDATE oracle_tag_generations SET active = 0");
@@ -313,8 +337,7 @@ async fn oracle_tags_no_gen_no_oracle_and_fallback() {
 
 #[tokio::test]
 async fn oracle_tags_auth_gate_and_proxy() {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     drop(conn);
@@ -352,8 +375,7 @@ async fn oracle_tags_auth_gate_and_proxy() {
 
 #[tokio::test]
 async fn role_tags_groups_by_card() {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     drop(conn);
@@ -385,8 +407,7 @@ async fn role_tags_groups_by_card() {
 
 #[tokio::test]
 async fn role_tags_validation_and_ready_false() {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     drop(conn);
@@ -434,8 +455,7 @@ async fn role_tags_validation_and_ready_false() {
     );
 
     // No active generation -> {ready:false, tags:{}}.
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir2 = tempfile::tempdir().expect("create tempdir for second test db");
+    let dir2 = fixture(tempfile::tempdir());
     let conn2 = seeded_db(dir2.path(), "ct.db");
     seed_tag_data(&conn2);
     exec(&conn2, "DELETE FROM oracle_tag_generations");
@@ -452,8 +472,7 @@ async fn role_tags_validation_and_ready_false() {
 
 #[tokio::test]
 async fn tag_stats_filters_ranks_and_caps() {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     drop(conn);
@@ -491,8 +510,7 @@ async fn tag_stats_filters_ranks_and_caps() {
 
 #[tokio::test]
 async fn tag_stats_null_label_falls_back_to_slug() {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let conn = seeded_db(dir.path(), "ct.db");
     seed_tag_data(&conn);
     // A shared, non-noise tag with NULL label: only land-type has NULL label
@@ -506,12 +524,7 @@ async fn tag_stats_null_label_falls_back_to_slug() {
     let v = rep.json();
     // INFALLIBLE: the route always answers tag-stats with an array body.
     let tags = v["tags"].as_array().expect("tags is a JSON array");
-    assert!(
-        tags.iter().any(|t| t["slug"] == json!("land-fallback")),
-        "land-fallback tag missing: {tags:?}"
-    );
-    // INFALLIBLE: presence asserted just above.
-    let lf = tags.iter().find(|t| t["slug"] == json!("land-fallback")).expect("land-fallback tag present");
+    let lf = find_tag(tags, "land-fallback");
     assert_eq!(lf["label"], json!("land-fallback"), "label || slug parity");
 }
 
@@ -521,8 +534,7 @@ async fn tag_stats_null_label_falls_back_to_slug() {
 
 #[tokio::test]
 async fn oracle_cached_row_paths() {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     seed_oracle_rows(dir.path());
     let node = spawn_fake_node().await;
     let router = router_for(dir.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
@@ -551,8 +563,7 @@ fn seed_oracle_rows(dir: &std::path::Path) {
 
 #[tokio::test]
 async fn oracle_empty_shape_404_and_auth_gate() {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     seed_oracle_rows(dir.path());
     let node = spawn_fake_node().await;
     let router = router_for(dir.path().join("ct.db"), &["cards_tags"], &format!("http://{node}"));
@@ -586,14 +597,9 @@ async fn card_mock_reply(
     req: Request,
 ) -> Response {
     let path = req.uri().path().to_string();
-    // INFALLIBLE: the mock only pushes/clones plain data under these locks,
-    // so no panic can occur while a guard is live and they are never
-    // poisoned.
-    hits.lock().expect("mock hits mutex never poisoned").push(format!("{} {path}", req.method()));
-    // INFALLIBLE: same lock discipline as the hits lock above.
-    let code = st.lock().expect("mock status mutex never poisoned").unwrap_or(200);
-    // INFALLIBLE: same lock discipline as the hits lock above.
-    let body = cd.lock().expect("mock card mutex never poisoned").clone();
+    mock_state(&hits).push(format!("{} {path}", req.method()));
+    let code = mock_state(&st).unwrap_or(200);
+    let body = mock_state(&cd).clone();
     // INFALLIBLE: the pins pass 200/404/500 (or None -> 200) as mock codes.
     let status = StatusCode::from_u16(code).expect("pinned mock status is a valid http code");
     match body {
@@ -613,14 +619,10 @@ async fn spawn_card_mock(card: Option<Value>, status: Option<u16>) -> FetchMock 
         let cd = Arc::clone(&cd);
         card_mock_reply(hits, st, cd, req)
     });
-    // INFALLIBLE: ephemeral loopback bind(port 0) cannot fail in CI.
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind card-mock port");
-    // INFALLIBLE: a bound listener always reports a local addr.
-    let addr = l.local_addr().expect("bound listener has a local addr");
+    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
+    let addr = fixture(l.local_addr());
     tokio::spawn(async move {
-        // INFALLIBLE: serving an in-memory router on a live listener has no
-        // failure mode short of an axum bug; task is detached.
-        axum::serve(l, router).await.expect("card-mock serve task");
+        fixture(axum::serve(l, router).await);
     });
     FetchMock { addr, hits: hits_report }
 }
@@ -639,8 +641,7 @@ async fn oracle_get(dir: &std::path::Path, node: &SocketAddr, mock_addr: SocketA
 
 #[tokio::test]
 async fn oracle_legacy_row_fetch_backfills_rules_columns() {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let conn = seeded_db(dir.path(), "ct.db");
     exec(
         &conn,
@@ -674,8 +675,7 @@ async fn oracle_legacy_row_fetch_backfills_rules_columns() {
     assert_eq!(faces[1]["oracle_text"], json!("second"));
 
     // Wire: exactly one GET to /cards/<uuid>.
-    // INFALLIBLE: the mock handler only pushes Strings under the lock.
-    let hits = mock.hits.lock().expect("mock hits mutex never poisoned").clone();
+    let hits = mock_state(&mock.hits).clone();
     assert_eq!(hits, vec!["GET /cards/99999999-9999-9999-9999-999999999999"]);
 
     // Rules-text-only backfill; prices untouched.
@@ -697,8 +697,7 @@ async fn oracle_legacy_row_fetch_backfills_rules_columns() {
 
 #[tokio::test]
 async fn oracle_fetch_404_and_error_ladder() {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let conn = seeded_db(dir.path(), "ct.db");
     exec(
         &conn,
