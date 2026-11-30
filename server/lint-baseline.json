@@ -543,35 +543,6 @@
   "clippy::redundant_closure_for_method_calls": 2,
   "unused_must_use": 1
  },
- "server/crates/scrybox-server/src/secheaders.rs": {
-  "SB008": 1,
-  "SB010": 1,
-  "SB011": 1,
-  "clippy::cognitive_complexity": 1,
-  "clippy::doc_markdown": 14,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::redundant_closure_for_method_calls": 4,
-  "clippy::too_many_arguments": 1,
-  "clippy::too_many_lines": 2
- },
- "server/crates/scrybox-server/src/secret_lair.rs": {
-  "SB008": 3,
-  "SB011": 1,
-  "clippy::cognitive_complexity": 3,
-  "clippy::comparison_to_empty": 1,
-  "clippy::doc_markdown": 9,
-  "clippy::excessive_nesting": 1,
-  "clippy::explicit_iter_loop": 3,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::items_after_statements": 2,
-  "clippy::large_enum_variant": 1,
-  "clippy::manual_clamp": 2,
-  "clippy::map_unwrap_or": 1,
-  "clippy::single_match_else": 1,
-  "clippy::too_many_lines": 3,
-  "clippy::type_complexity": 1,
-  "clippy::unnested_or_patterns": 2
- },
  "server/crates/scrybox-server/src/settings.rs": {
   "clippy::default_trait_access": 2,
   "clippy::doc_link_with_quotes": 1,
