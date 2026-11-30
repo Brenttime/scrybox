@@ -393,15 +393,10 @@
  "server/crates/scrybox-server/tests/moxfield_sync.rs": {
   "clippy::too_many_lines": 1
  },
- "server/crates/scrybox-server/tests/oidc_e2e.rs": {
-  "clippy::missing_assert_message": 22
- },
  "server/crates/scrybox-server/tests/search_history_shared.rs": {
-  "clippy::missing_assert_message": 45
+  "clippy::missing_assert_message": 1
  },
  "server/crates/scrybox-server/tests/secret_lair.rs": {
-  "clippy::doc_markdown": 5,
-  "clippy::many_single_char_names": 1,
-  "clippy::needless_pass_by_value": 1
+  "clippy::doc_markdown": 5
  }
 }
