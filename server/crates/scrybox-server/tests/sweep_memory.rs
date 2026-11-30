@@ -5,21 +5,20 @@
 //! before writing anything — the named suspect for the 1.4-1.7 GB `VmHWM`
 //! seen during the `boot_catchup` sweep on the live instance (~25.5k
 //! owned/deck printings). This test forces a sweep over a 20k-row synthetic
-//! collection (realistic card payloads: oracle text, faces, prices) against
-//! the scripted mock and asserts the process peak (`VmHWM`) grew by less than
-//! a fixed budget while the sweep ran. The mock's scripted batches are built
-//! BEFORE the baseline sample so the mock's own retention cannot pollute the
-//! delta.
-//!
-//! The sweep is measured across a 20k-row synthetic collection; every 5th
-//! card is a two-face double so the `oracle_faces` tree is exercised too.
+//! collection (realistic card payloads: oracle text, faces, images, prices)
+//! against the scripted mock and asserts the process peak (`VmHWM`) grew by
+//! less than a fixed budget while the sweep ran. The mock's scripted batches
+//! are built BEFORE the baseline sample so the mock's own retention cannot
+//! pollute the delta.
+// One-line form: the custom linter reads the attribute head line only, so
+// `reason = ".."` must live on the same line as `#![expect(`.
+#![expect(clippy::unwrap_used, reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy)")]
+
 #[path = "mock_scryfall.rs"]
 mod mock_scryfall;
 
 use std::io::Write as _;
 use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::MutexGuard;
 
 use rusqlite::params;
 use rusqlite::Connection;
@@ -32,54 +31,27 @@ use scrybox_server::scry_jobs::update_collection_prices;
 
 const N: usize = 20_000;
 
-/// A failed `Result` here means the harness built a broken fixture — the same
-/// programmer error `unwrap()` reports. Panicking aborts the running test;
-/// no production path ever reaches these helpers.
-#[track_caller]
-fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    // INFALLIBLE: reached only from test-harness code; a panic here is the
-    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
-    result.expect("sweep-memory fixture")
-}
-
-/// An absent `Option` here means the harness asserted against a shape it just
-/// asked the server to produce — the same programmer error `unwrap()`.
-#[track_caller]
-fn given<T>(option: Option<T>) -> T {
-    // INFALLIBLE: reached only from test-harness code; a panic here is the
-    // harness asserting against a shape it just asked the server to produce.
-    option.expect("sweep-memory expectation")
-}
-
-/// Lock one of the mock's in-process mutexes. These mutexes guard scripted
-/// stub state only; nothing user-controlled runs while they are held.
-#[track_caller]
-fn shared<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // INFALLIBLE: these mutexes guard in-process stub state only; nothing
-    // user-controlled runs while they are held, so they can never be poisoned.
-    mutex.lock().expect("sweep-memory mock lock")
-}
-
 fn seeded_db(dir: &std::path::Path, name: &str) -> Connection {
     let path = dir.join(name);
-    let conn = fixture(Connection::open(&path));
-    fixture(conn.execute_batch(
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS collection_snapshot (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS deck_list_revision (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
-    ));
-    fixture(conn.execute_batch(include_str!("schema_fixture.sql")));
-    fixture(conn.execute_batch(include_str!("scry_schema.sql")));
+    )
+    .unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("scry_schema.sql")).unwrap();
     conn
 }
 
 /// One field of `/proc/self/status` parsed as kB (`field` keeps its colon,
 /// e.g. ``VmHWM:``).
 fn proc_status_kb(field: &str) -> u64 {
-    let status = fixture(std::fs::read_to_string("/proc/self/status"));
-    let line = given(status.lines().find(|l| l.starts_with(field)));
-    let value = given(line.split_whitespace().nth(1));
-    fixture(value.parse::<u64>())
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find(|l| l.starts_with(field)).unwrap();
+    let value = line.split_whitespace().nth(1).unwrap();
+    value.parse::<u64>().unwrap()
 }
 
 /// Process peak RSS in kB (`VmHWM`), the same measure the restart/live probes
@@ -94,33 +66,35 @@ fn vmrss_kb() -> u64 {
 /// Seed the 20k owned printings — the sweep row count matches the live
 /// instance's boot sweep order of magnitude (25.5k).
 fn seed_owned_collection(conn: &Connection) {
-    fixture(conn.execute("INSERT INTO users (id, username, password_hash, role, share_token) VALUES (1,'u','x','admin','share-u')", []));
-    fixture(conn.execute_batch("BEGIN"));
+    conn.execute("INSERT INTO users (id, username, password_hash, role, share_token) VALUES (1,'u','x','admin','share-u')", []).unwrap();
+    conn.execute_batch("BEGIN").unwrap();
     for i in 0..N {
         let id = format!("mtg-card-{i}");
-        fixture(conn.execute(
+        conn.execute(
             "INSERT INTO card_cache (id, name, supertype, subtypes, types, rarity, set_id, set_name, number, price_trend, price_normal, language, oracle_id)
              VALUES (?1, ?2, 'Card', '[]', '[\"Creature\"]', 'Common', ?3, 'Set', ?4, NULL, NULL, 'English', ?5)",
             params![id, format!("Card The Wandering {i}"), format!("st{i}"), i.to_string(), format!("or-{i}")],
-        ));
-        fixture(conn.execute(
+        )
+        .unwrap();
+        conn.execute(
             "INSERT INTO collection (card_id, quantity, user_id) VALUES (?1, 1, 1)",
             params![id],
-        ));
+        )
+        .unwrap();
     }
-    fixture(conn.execute_batch("COMMIT"));
+    conn.execute_batch("COMMIT").unwrap();
 }
 
 /// Identifier-driven mock: every POST `/cards/collection` answers from the
 /// request's own identifiers, so the chunk order `sweep_rows` picks (SQL
 /// order, not insertion order) cannot skew the pairing.
 fn script_mock(mock: &Arc<MockState>) {
-    *shared(&mock.collection_generator) = Some(Arc::new(|id: &Value| {
+    *mock.collection_generator.lock().unwrap() = Some(Arc::new(|id: &Value| {
         let set = id.get("set").and_then(|v| v.as_str()).unwrap_or("st0");
         let i: usize = set.get(2..).and_then(|s| s.parse().ok()).unwrap_or(0);
         big_raw(i)
     }));
-    *shared(&mock.search) = json!({ "data": [], "has_more": false });
+    *mock.search.lock().unwrap() = json!({ "data": [], "has_more": false });
 }
 
 /// The shared oracle text both payload shapes carry (sized like real
@@ -226,7 +200,7 @@ fn report_sweep_memory(n: usize, before_rss: u64, before_hwm: u64, after_hwm: u6
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sweep_peak_rss_stays_in_budget() {
     let (addr, mock) = spawn_mock().await;
-    let dir = fixture(tempfile::tempdir());
+    let dir = tempfile::tempdir().unwrap();
     let conn = seeded_db(dir.path(), "mem.db");
 
     seed_owned_collection(&conn);
@@ -238,7 +212,7 @@ async fn sweep_peak_rss_stays_in_budget() {
     let before_rss = vmrss_kb();
 
     let scry = scry_for(addr, 0.001);
-    let out = fixture(update_collection_prices(&conn, &scry, true).await);
+    let out = update_collection_prices(&conn, &scry, true).await.unwrap();
     assert!(out.swept);
     assert_eq!(out.priced, N, "every card priced");
 
@@ -248,14 +222,14 @@ async fn sweep_peak_rss_stays_in_budget() {
 
     // Final-state checks: the compact representation must write exactly what
     // the old Value-tree accumulation wrote.
-    let priced: i64 = fixture(conn.query_row("SELECT COUNT(*) FROM card_cache WHERE price_trend IS NOT NULL", [], |r| r.get(0)));
+    let priced: i64 = conn.query_row("SELECT COUNT(*) FROM card_cache WHERE price_trend IS NOT NULL", [], |r| r.get(0)).unwrap();
     assert_eq!(priced as usize, N, "card_cache fully priced");
-    let ph: i64 = fixture(conn.query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0)));
+    let ph: i64 = conn.query_row("SELECT COUNT(*) FROM price_history", [], |r| r.get(0)).unwrap();
     assert_eq!(ph as usize, N, "price_history movement rows");
-    let img: Option<String> = fixture(conn.query_row("SELECT image_url FROM card_cache WHERE id = 'mtg-card-1'", [], |r| r.get(0)));
+    let img: Option<String> = conn.query_row("SELECT image_url FROM card_cache WHERE id = 'mtg-card-1'", [], |r| r.get(0)).unwrap();
     assert_eq!(img.as_deref(), Some("https://cards.example/1.png"));
-    let faces: Option<String> = fixture(conn.query_row("SELECT oracle_faces FROM card_cache WHERE id = 'mtg-card-5'", [], |r| r.get(0)));
-    assert!(given(faces).contains("The Spark of 5"), "oracle_faces persisted");
+    let faces: Option<String> = conn.query_row("SELECT oracle_faces FROM card_cache WHERE id = 'mtg-card-5'", [], |r| r.get(0)).unwrap();
+    assert!(faces.unwrap().contains("The Spark of 5"), "oracle_faces persisted");
 
     // Budget: streaming must keep the sweep's whole working set (parsed
     // responses + pre-bound rows for every card) under 200 MB. The legacy
