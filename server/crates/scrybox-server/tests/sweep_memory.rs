@@ -73,7 +73,7 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> Connection {
     conn
 }
 
-/// One field of /proc/self/status parsed as kB (`field` keeps its colon,
+/// One field of `/proc/self/status` parsed as kB (`field` keeps its colon,
 /// e.g. "VmHWM:").
 fn proc_status_kb(field: &str) -> u64 {
     let status = fixture(std::fs::read_to_string("/proc/self/status"));
@@ -111,7 +111,7 @@ fn seed_owned_collection(conn: &Connection) {
     fixture(conn.execute_batch("COMMIT"));
 }
 
-/// Identifier-driven mock: every POST /cards/collection answers from the
+/// Identifier-driven mock: every POST `/cards/collection` answers from the
 /// request's own identifiers, so the chunk order sweep_rows picks (SQL
 /// order, not insertion order) cannot skew the pairing.
 fn script_mock(mock: &Arc<MockState>) {
@@ -123,75 +123,92 @@ fn script_mock(mock: &Arc<MockState>) {
     *shared(&mock.search) = json!({ "data": [], "has_more": false });
 }
 
+/// The shared oracle text both payload shapes carry (sized like real
+/// `/cards/collection` payloads).
+const SWEEP_ORACLE_TEXT: &str = "Flying, vigilance. Whenever this creature attacks, create a 1/1 white Soldier creature token. Then if you control three or more other Creatures, target creature gets +2/+2 until end of turn and you draw a card. Splice onto Arcane";
+
 /// A realistic Scryfall card object (sized like the real /cards/collection
 /// payloads: oracle text, image URI set, prices; every 5th card is a two-face
 /// double so the `oracle_faces` tree is exercised too).
 fn big_raw(i: usize) -> Value {
-    let name = format!("Card The Wandering {i}");
-    let text = "Flying, vigilance. Whenever this creature attacks, create a 1/1 white Soldier creature token. Then if you control three or more other Creatures, target creature gets +2/+2 until end of turn and you draw a card. Splice onto Arcane";
-    let set = format!("st{i}");
     if i.is_multiple_of(5) {
-        json!({
-            "id": format!("card-{i}"),
-            "name": name,
-            "set": set,
-            "set_name": format!("Set {i}"),
-            "collector_number": i.to_string(),
-            "lang": "en",
-            "layout": "double_faced_token",
-            "rarity": "uncommon",
-            "type_line": format!("Creature — Human {name} // Creature — Spirit"),
-            "colors": ["W", "U"],
-            "color_identity": ["W", "U"],
-            "cmc": 4.0,
-            "mana_cost": "{{1}}{{W}}{{U}}",
-            "card_faces": [
-                { "name": name, "mana_cost": "{{1}}{{W}}", "type_line": "Creature — Human",
-                  "oracle_text": text,
-                  "image_uris": { "normal": format!("https://cards.example/{i}.png"),
-                                  "large": format!("https://cards.example/{i}-large.png"),
-                                  "small": format!("https://cards.example/{i}-small.png"),
-                                  "png": format!("https://cards.example/{i}.png"),
-                                  "art_crop": format!("https://cards.example/{i}-art.png") } },
-                { "name": format!("The Spark of {i}"), "mana_cost": "", "type_line": "Creature — Spirit",
-                  "oracle_text": text,
-                  "image_uris": { "normal": format!("https://cards.example/{i}b.png") } }
-            ],
-            "prices": { "usd": (1.0 + (i % 100) as f64 / 100.0).to_string(), "usd_foil": null, "usd_etched": null },
-            "purchase_uris": { "tcgplayer": format!("https://tcgplayer.example/{i}"), "cardmarket": format!("https://cardmarket.example/{i}") },
-            "identifiers": { "mtgo_id": i },
-            "related_uris": { "gatherer": format!("https://gatherer.example/{i}") },
-            "printings": ["stx", "ima", "uma", "m11", "znr"],
-        })
+        double_faced_raw(i)
     } else {
-        json!({
-            "id": format!("card-{i}"),
-            "name": name,
-            "set": set,
-            "set_name": format!("Set {i}"),
-            "collector_number": i.to_string(),
-            "lang": "en",
-            "layout": "normal",
-            "rarity": "common",
-            "type_line": format!("Creature — Human {name}"),
-            "colors": ["W"],
-            "color_identity": ["W"],
-            "cmc": 2.0,
-            "mana_cost": "{{1}}{{W}}",
-            "oracle_text": text,
-            "flavor_text": "~ \"Footsteps echo where it walks, though none are there to hear them.\"",
-            "image_uris": { "normal": format!("https://cards.example/{i}.png"),
-                            "large": format!("https://cards.example/{i}-large.png"),
-                            "small": format!("https://cards.example/{i}-small.png"),
-                            "png": format!("https://cards.example/{i}.png"),
-                            "art_crop": format!("https://cards.example/{i}-art.png") },
-            "prices": { "usd": (1.0 + (i % 100) as f64 / 100.0).to_string(), "usd_foil": null, "usd_etched": null },
-            "purchase_uris": { "tcgplayer": format!("https://tcgplayer.example/{i}"), "cardmarket": format!("https://cardmarket.example/{i}") },
-            "identifiers": { "mtgo_id": i },
-            "related_uris": { "gatherer": format!("https://gatherer.example/{i}") },
-            "printings": ["stx", "ima", "uma", "m11", "znr"],
-        })
+        plain_raw(i)
     }
+}
+
+/// Two-face double payload — the shape that drives the `oracle_faces` tree.
+fn double_faced_raw(i: usize) -> Value {
+    let name = format!("Card The Wandering {i}");
+    let text = SWEEP_ORACLE_TEXT;
+    let set = format!("st{i}");
+    json!({
+        "id": format!("card-{i}"),
+        "name": name,
+        "set": set,
+        "set_name": format!("Set {i}"),
+        "collector_number": i.to_string(),
+        "lang": "en",
+        "layout": "double_faced_token",
+        "rarity": "uncommon",
+        "type_line": format!("Creature — Human {name} // Creature — Spirit"),
+        "colors": ["W", "U"],
+        "color_identity": ["W", "U"],
+        "cmc": 4.0,
+        "mana_cost": "{{1}}{{W}}{{U}}",
+        "card_faces": [
+            { "name": name, "mana_cost": "{{1}}{{W}}", "type_line": "Creature — Human",
+              "oracle_text": text,
+              "image_uris": { "normal": format!("https://cards.example/{i}.png"),
+                              "large": format!("https://cards.example/{i}-large.png"),
+                              "small": format!("https://cards.example/{i}-small.png"),
+                              "png": format!("https://cards.example/{i}.png"),
+                              "art_crop": format!("https://cards.example/{i}-art.png") } },
+            { "name": format!("The Spark of {i}"), "mana_cost": "", "type_line": "Creature — Spirit",
+              "oracle_text": text,
+              "image_uris": { "normal": format!("https://cards.example/{i}b.png") } }
+        ],
+        "prices": { "usd": (1.0 + (i % 100) as f64 / 100.0).to_string(), "usd_foil": null, "usd_etched": null },
+        "purchase_uris": { "tcgplayer": format!("https://tcgplayer.example/{i}"), "cardmarket": format!("https://cardmarket.example/{i}") },
+        "identifiers": { "mtgo_id": i },
+        "related_uris": { "gatherer": format!("https://gatherer.example/{i}") },
+        "printings": ["stx", "ima", "uma", "m11", "znr"],
+    })
+}
+
+/// Single-face payload — the common case of the sweep.
+fn plain_raw(i: usize) -> Value {
+    let name = format!("Card The Wandering {i}");
+    let text = SWEEP_ORACLE_TEXT;
+    let set = format!("st{i}");
+    json!({
+        "id": format!("card-{i}"),
+        "name": name,
+        "set": set,
+        "set_name": format!("Set {i}"),
+        "collector_number": i.to_string(),
+        "lang": "en",
+        "layout": "normal",
+        "rarity": "common",
+        "type_line": format!("Creature — Human {name}"),
+        "colors": ["W"],
+        "color_identity": ["W"],
+        "cmc": 2.0,
+        "mana_cost": "{{1}}{{W}}",
+        "oracle_text": text,
+        "flavor_text": "~ \"Footsteps echo where it walks, though none are there to hear them.\"",
+        "image_uris": { "normal": format!("https://cards.example/{i}.png"),
+                        "large": format!("https://cards.example/{i}-large.png"),
+                        "small": format!("https://cards.example/{i}-small.png"),
+                        "png": format!("https://cards.example/{i}.png"),
+                        "art_crop": format!("https://cards.example/{i}-art.png") },
+        "prices": { "usd": (1.0 + (i % 100) as f64 / 100.0).to_string(), "usd_foil": null, "usd_etched": null },
+        "purchase_uris": { "tcgplayer": format!("https://tcgplayer.example/{i}"), "cardmarket": format!("https://cardmarket.example/{i}") },
+        "identifiers": { "mtgo_id": i },
+        "related_uris": { "gatherer": format!("https://gatherer.example/{i}") },
+        "printings": ["stx", "ima", "uma", "m11", "znr"],
+    })
 }
 
 /// The measured numbers reach `cargo test` output the same way the old
@@ -201,10 +218,9 @@ fn report_sweep_memory(n: usize, before_rss: u64, before_hwm: u64, after_hwm: u6
     let report = format!(
         "SWEEP-MEMORY n={n} rss_before={before_rss}kB hwm_before={before_hwm}kB hwm_after={after_hwm}kB delta={delta_mb}MB\n"
     );
-    let write_result = std::io::stderr().write_all(report.as_bytes());
     // The measurement line is a diagnostic only; stderr being unwritable
     // (e.g. closed pipe under CI capture) must not fail the regression test.
-    let _ignore_write = write_result;
+    let _stderr_write = std::io::stderr().write_all(report.as_bytes());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

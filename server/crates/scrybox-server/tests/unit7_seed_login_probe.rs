@@ -54,13 +54,13 @@ fn stored_owner_hash() -> String {
     stored
 }
 
-type HttpClient = hyper_util::client::legacy::Client<hyper_util::rt::TokioExecutor, axum::body::Body>;
+type HttpClient = hyper_util::client::legacy::Client<hyper_util::client::legacy::connect::HttpConnector, axum::body::Body>;
 
 /// One real-HTTP round trip through the standalone app, fully decomposed.
 async fn send(client: &HttpClient, request: Request<axum::body::Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
     let response = fixture(client.request(request).await);
     let (parts, body) = response.into_parts();
-    (parts.status, parts.headers, given(fixture(axum::body::to_bytes(body, usize::MAX))).to_vec())
+    (parts.status, parts.headers, given(fixture(axum::body::to_bytes(body, usize::MAX).await)).to_vec())
 }
 
 #[tokio::test]
