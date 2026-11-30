@@ -541,30 +541,6 @@
   "clippy::many_single_char_names": 2,
   "clippy::redundant_closure_for_method_calls": 1
  },
- "server/crates/scrybox-server/tests/collection_writes.rs": {
-  "clippy::assert_is_empty": 1,
-  "clippy::doc_markdown": 1,
-  "clippy::needless_question_mark": 1,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::too_many_arguments": 1,
-  "clippy::useless_format": 1
- },
- "server/crates/scrybox-server/tests/decks_combos.rs": {
-  "clippy::assert_is_empty": 4,
-  "clippy::doc_markdown": 2,
-  "clippy::inconsistent_digit_grouping": 1,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::type_complexity": 3
- },
- "server/crates/scrybox-server/tests/decks_reads.rs": {
-  "clippy::assert_is_empty": 2,
-  "clippy::doc_markdown": 1,
-  "clippy::items_after_statements": 1,
-  "clippy::many_single_char_names": 2,
-  "clippy::needless_lifetimes": 1,
-  "clippy::redundant_closure_for_method_calls": 1
- },
  "server/crates/scrybox-server/tests/lists_reads.rs": {
   "clippy::assert_is_empty": 3,
   "clippy::doc_markdown": 2,
