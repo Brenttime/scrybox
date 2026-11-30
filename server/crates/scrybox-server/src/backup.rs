@@ -374,7 +374,7 @@ pub async fn handle_backups_collection(State(st): State<AppState>, req: Request)
 }
 
 /// Which of the two handled methods arrived (enum over bool,
-/// clippy::fn_params_excessive_bools): List = GET index, Create = POST.
+/// `clippy::fn_params_excessive_bools`): List = GET index, Create = POST.
 #[derive(Clone, Copy)]
 enum BackupMethod {
     List,
