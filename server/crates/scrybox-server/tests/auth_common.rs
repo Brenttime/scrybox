@@ -2,7 +2,7 @@
 //!
 //! Every test crate that includes this file uses only a subset of the
 //! helpers, so `dead_code` fires per-target; the harness self-check below
-//! references all of them (same trick as mock_scryfall.rs) to keep every
+//! references all of them (same trick as `mock_scryfall.rs`) to keep every
 //! include site's analysis honest. Unwraps here are test-harness policy: a
 //! panic with the failing builder/IO call in the backtrace is the right
 //! report for a broken fixture.
@@ -41,13 +41,13 @@ pub fn build_router(routes: &[&str]) -> (axum::Router, Arc<scrybox_server::db::D
     let st = AppState::new(cfg);
     let pool = st.db.clone().unwrap();
     pool.get().unwrap().execute_batch(schema_fixture()).unwrap();
-    (scrybox_server::app(st.clone()), pool)
+    (scrybox_server::app(st), pool)
 }
 
 /// One round-trip through the router. Six parameters is the shared harness
-/// API — every consumer in tests/ (auth, auth_register, auth_users,
-/// marketplace, limited, seed_cards, oidc_e2e) calls it positionally, and
-/// those files are outside this lane, so the signature is pinned.
+/// API — every consumer in `tests/` (`auth`, `auth_register`, `auth_users`,
+/// `marketplace`, `limited`, `seed_cards`, `oidc_e2e`) calls it positionally,
+/// and those files are outside this lane, so the signature is pinned.
 #[expect(
     clippy::too_many_arguments,
     reason = "shared request-helper signature pinned by seven consumer test crates outside this lane"

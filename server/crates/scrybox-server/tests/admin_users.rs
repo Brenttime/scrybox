@@ -408,10 +408,14 @@ async fn put_badjson_noauth_500_and_delete_noauth_401() {
     assert_eq!(body, json!({"error": "Access denied. No token provided."}).to_string());
 }
 
+/// Boxed `Send` handler future (shared by _surface and its harness probe).
+type BoxedResponseFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = axum::response::Response> + Send>>;
+
 // Keeps the module import used and type-checks the public handler surface
 // (the future must be Send for the hyper server to spawn it). Referenced
 // by harness_surface_stays_alive so no allow/expect suppression is needed.
-fn _surface(x: axum::extract::Request, st: AppState) -> std::pin::Pin<Box<dyn std::future::Future<Output = axum::response::Response> + Send>> {
+fn _surface(x: axum::extract::Request, st: AppState) -> BoxedResponseFuture {
     Box::pin(admin_users::route_user(
         axum::extract::State(st),
         axum::extract::Path("1".to_string()),
@@ -421,8 +425,9 @@ fn _surface(x: axum::extract::Request, st: AppState) -> std::pin::Pin<Box<dyn st
 
 #[test]
 fn harness_surface_stays_alive() {
-    // Take the handler surface as a value: keeps _surface (and the
-    // admin_users import + its Send-future bound) referenced without an
+    // Referencing the handler surface as a value keeps _surface (and the
+    // admin_users import + its Send-future bound) alive without an
     // allow/expect suppression.
-    let _f = _surface;
+    let surface: fn(axum::extract::Request, AppState) -> BoxedResponseFuture = _surface;
+    assert!(std::ptr::fn_addr_eq(surface, surface));
 }

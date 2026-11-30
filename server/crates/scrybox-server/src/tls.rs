@@ -8,7 +8,7 @@
 //! * Self-signed shape (selfSignedCert): CN=scrybox, 397-day validity
 //!   (Safari refuses >398 d), EC prime256v1, basicConstraints CA:false,
 //!   keyUsage digitalSignature+keyEncipherment (a0), extKeyUsage
-//!   `serverAuth`, SAN `DNS:localhost` + IP 127.0.0.1 + ::1 + every
+//!   `serverAuth`, SAN `DNS:localhost` + IP `127.0.0.1` + `::1` + every
 //!   non-internal host address (`os.networkInterfaces()` loop -> `if-addrs`).
 //!   Serial: 8 random bytes. Verified FIELD-for-FIELD against the
 //!   container's Node-generated cert (`openssl x509 -text`, re-pinned this
@@ -65,6 +65,7 @@ pub fn load_or_create_cert(db_path: Option<&Path>) -> Result<(Vec<u8>, Vec<u8>),
     if key_file.exists() && cert_file.exists() {
         match reuse_self_signed(&key_file, &cert_file) {
             Ok(pair) => return Ok(pair),
+            Err(Reuse::ReadFailed(msg)) => return Err(msg),
             // Expired cert: Node rmSync's the key and falls through to
             // regeneration; log the unlink failure like the old inline code.
             Err(Reuse::UnlinkFailed(err)) => {
@@ -100,6 +101,8 @@ fn load_operator_pair() -> Result<(Vec<u8>, Vec<u8>), String> {
 
 /// Outcome of the self-signed reuse ladder (why a regeneration is needed).
 enum Reuse {
+    /// Stored key/cert unreadable — carries the Node-shaped failure string.
+    ReadFailed(String),
     /// Cert is expired; the stale key unlink failed — the caller logs it.
     UnlinkFailed(std::io::Error),
     /// Cert is expired or unparseable; regenerate.
@@ -109,8 +112,10 @@ enum Reuse {
 /// Read the stored self-signed pair; a parse failure or expiry means
 /// regenerate (Node's `notAfter <= now` rule, mirrored by [`cert_expired`]).
 fn reuse_self_signed(key_file: &Path, cert_file: &Path) -> Result<(Vec<u8>, Vec<u8>), Reuse> {
-    let key = std::fs::read(key_file).map_err(|e| format!("TLS key read failed: {e}"))?;
-    let cert = std::fs::read(cert_file).map_err(|e| format!("TLS certificate read failed: {e}"))?;
+    let key = std::fs::read(key_file)
+        .map_err(|e| Reuse::ReadFailed(format!("TLS key read failed: {e}")))?;
+    let cert = std::fs::read(cert_file)
+        .map_err(|e| Reuse::ReadFailed(format!("TLS certificate read failed: {e}")))?;
     if !cert_expired(&cert) {
         return Ok((key, cert));
     }
@@ -175,7 +180,7 @@ fn pem_to_der(bytes: &[u8]) -> Result<Vec<u8>, String> {
 /// (selfsigned keySize:2048/algorithm:sha256 — live-pinned against
 /// `openssl x509 -text` of the container's cert THIS iter), CA:false,
 /// `digitalSignature`+`keyEncipherment`, EKU `serverAuth`, SAN localhost +
-/// 127.0.0.1 + ::1 + host addrs.
+/// `127.0.0.1` + `::1` + host addrs.
 #[expect(clippy::unwrap_in_result, reason = "the const-DNS-name try_into below is marked INFALLIBLE; a multi-line attr hides the reason from the SB005 linter")]
 fn generate_cert() -> Result<(Vec<u8>, Vec<u8>), String> {
     use rcgen::{
