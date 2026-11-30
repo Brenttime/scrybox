@@ -2569,6 +2569,12 @@ a.dash-art { color: inherit; text-decoration: none; }
 .pc-track::-webkit-scrollbar { display: none; }
 .pc-slide { flex: 0 0 var(--pc-w); scroll-snap-align: center; background: none; border: 0; padding: 0; cursor: pointer; border-radius: 4.5%/3.3%; transform: scale(.86) translateZ(0); opacity: .5; transition: transform .18s ease-out, opacity .18s ease-out; will-change: transform; contain: layout paint; }
 .pc-slide.is-active { transform: scale(1) translateZ(0); opacity: 1; }
+/* Neighbours shrink toward the centre card and slide in so their edges peek
+   in from the sides even when the centre card fills a phone's width. */
+.pc-slide.is-after { transform-origin: left center; transform: translateX(-12px) scale(.86) translateZ(0); }
+.pc-slide.is-before { transform-origin: right center; transform: translateX(12px) scale(.86) translateZ(0); }
+.pc-hint { position: absolute; left: 50%; bottom: max(env(safe-area-inset-bottom), 6px); translate: -50% 0; white-space: nowrap; display: inline-flex; align-items: center; gap: .35rem; padding: .35rem .8rem; border-radius: 999px; font-size: .8rem; font-weight: 600; color: #fff; background: rgba(255,255,255,.12); animation: pc-hint-in .3s ease-out, pc-hint-nudge 1.6s ease-in-out .3s infinite; }
+@media (pointer: fine) { .pc-hint { display: none; } }
 .pc-slide img, .pc-ph { width: 100%; aspect-ratio: .718; display: block; border-radius: 4.5%/3.3%; }
 .pc-slide.is-active img { box-shadow: 0 10px 28px rgba(0,0,0,.55); }
 .pc-slide.is-current img { outline: 2px solid var(--accent-yellow); outline-offset: 3px; }
@@ -2581,7 +2587,7 @@ a.dash-art { color: inherit; text-decoration: none; }
 .pc-set { color: var(--text-strong); font-weight: 700; font-size: 1rem; }
 .pc-meta { color: var(--text-secondary); font-size: .8rem; }
 .pc-use { margin-top: .5rem; min-width: 200px; padding: .7rem 1.2rem; font-weight: 700; }
-@media (prefers-reduced-motion: reduce) { .pc-slide { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .pc-slide { transition: none; } .pc-hint { animation: none; } }
 /* iPhone Duo side rail (theme-manabox.css): what the rail drops. The theme
    file may not hide content, so the hiding lives here. */
 @media (display-mode: standalone) and (pointer: coarse) and (max-width: 560px) and (min-aspect-ratio: 3/5),
@@ -2836,3 +2842,6 @@ a.dash-art { color: inherit; text-decoration: none; }
   .cw-result { flex-direction: column; align-items: center; }
   .cw-art { width: min(260px, 70vw); }
 }
+
+@keyframes pc-hint-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes pc-hint-nudge { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(-6px); } }
