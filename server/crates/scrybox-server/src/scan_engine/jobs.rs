@@ -228,7 +228,7 @@ enum EnsureAscii {
 
 const HEX_DIGITS: [char; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'];
 
-/// Escape one non-ASCII scalar as CPython's `\uXXXX` (surrogate pair
+/// Escape one non-ASCII scalar as `CPython`'s `\uXXXX` (surrogate pair
 /// outside the BMP), appended to `out`.
 fn push_escaped(out: &mut String, c: char) {
     let mut buf = [0u16; 2];
@@ -241,7 +241,7 @@ fn push_escaped(out: &mut String, c: char) {
     }
 }
 
-/// Python `json.dumps(obj, indent=2)` (ensure_ascii as given).
+/// Python `json.dumps(obj, indent=2)` (`ensure_ascii` as given).
 fn py_indent2(v: &Value, ensure_ascii: EnsureAscii) -> String {
     // INFALLIBLE: serde_json::Value always serialises (string keys, no custom Serialize).
     let s = serde_json::to_string_pretty(v).expect("json value serialises");

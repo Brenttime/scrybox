@@ -1,10 +1,10 @@
 //! cardscan card detection (`detect_card_bbox(all_candidates=True)`, the
 //! rotated / closed-face / border / chroma / edge scene candidates, the
 //! merge), `_warp_card_quad`, `box_sharpness`, `estimate_card_skew` and
-//! `rectify_rotated_card`, on the real OpenCV (opencv crate, static 4.10 +
+//! `rectify_rotated_card`, on the real `OpenCV` (opencv crate, static 4.10 +
 //! `IPP-ICV`, same algorithms as the sidecar's cv2 5.0).
 //!
-//! NumPy float32 arithmetic is reproduced op-for-op (NEP 50: Python floats
+//! `NumPy` float32 arithmetic is reproduced op-for-op (NEP 50: Python floats
 //! are weak, so `0.015 * float32_array` stays float32).
 
 use super::num::{np_round1_f32, py_round, py_round_int, Hist};
@@ -13,7 +13,7 @@ use opencv::core::{self as cvc, Mat, Point, Point2f, Scalar, Size, Vector};
 // The members of the `opencv::prelude` glob this module uses (SB006): the
 // Mat trait family behind `at_2d`, `data_bytes`, `reshape` and `try_clone`
 // (the `new_rows_cols_*` constructors are inherent `Mat` methods).
-use opencv::prelude::{MatTrait, MatTraitConst, MatTraitConstManual};
+use opencv::prelude::{MatTraitConst, MatTraitConstManual};
 use opencv::imgproc;
 use serde_json::{json, Map, Value};
 
@@ -88,12 +88,12 @@ impl Gray {
     }
 }
 
-/// Wrap a row-major `pixels` buffer as a `ch`-channel `Mat` (the OpenCV
+/// Wrap a row-major `pixels` buffer as a `ch`-channel `Mat` (the `OpenCV`
 /// stand-in for a numpy array view + copy).
 ///
 /// # Panics
 ///
-/// Panics if OpenCV cannot allocate or wrap the buffer (OOM, or a `pixels`
+/// Panics if `OpenCV` cannot allocate or wrap the buffer (OOM, or a `pixels`
 /// length inconsistent with `rows * cols * ch`).
 #[must_use]
 pub fn mat_from(pixels: &[u8], rows: usize, cols: usize, ch: usize) -> Mat {
@@ -144,7 +144,7 @@ struct RRect {
     raw: cvc::RotatedRect,
 }
 
-/// `cv2.minAreaRect` with OpenCV 5.0's (w, h, angle) convention.
+/// `cv2.minAreaRect` with `OpenCV` 5.0's (w, h, angle) convention.
 ///
 /// 4.x reports width = `|out[1]|`, height = `|out[2]|`, angle = `atan2(out1.y,`
 /// `out1.x)` in (-180, 180]; 5.0 (`geometry/rotcalipers.cpp`) reports width =
@@ -162,7 +162,7 @@ fn min_area_rect(c: &Vector<Point>) -> RRect {
     let (w, h, angle) = if a4 == 90.0 || (w4 == 0.0 && h4 == 0.0) {
         (w4, h4, -90.0f32)
     } else {
-        let rad = (a4 as f64).to_radians();
+        let rad = f64::from(a4).to_radians();
         let (x, y) = (rad.cos(), rad.sin());
         (h4, w4, ((-(x.atan2(y))) * 180.0 / std::f64::consts::PI) as f32)
     };
@@ -305,7 +305,7 @@ impl Cand {
 }
 
 fn quad_round_py(q: &Quad) -> [[f64; 2]; 4] {
-    std::array::from_fn(|i| [py_round(q[i][0] as f64, 1), py_round(q[i][1] as f64, 1)])
+    std::array::from_fn(|i| [py_round(f64::from(q[i][0]), 1), py_round(f64::from(q[i][1]), 1)])
 }
 
 fn quad_round_np(q: &Quad) -> [[f64; 2]; 4] {
@@ -326,6 +326,9 @@ impl CandOrigin<'static> {
     const CHROMA: Self = Self { source: "chroma", anchor: "saturated-face" };
     const CHROMA_ART: Self = Self { source: "chroma-art", anchor: "art-region" };
     const CLOSED_FACE: Self = Self { source: "closed-face", anchor: "complete-face" };
+    // The border path builds its origin inline (dynamic source); this named
+    // constant is only referenced from tests, hence not dead in cfg(test).
+    #[cfg_attr(not(test), expect(dead_code, reason = "used only by the merge unit tests; production border path builds CandOrigin inline"))]
     const ENCLOSING_BORDER: Self = Self { source: "border", anchor: "enclosing-border" };
 }
 
@@ -359,7 +362,7 @@ fn sort_desc(c: &mut [Cand]) {
 
 /// `(long_angle → correction)` used by rotated candidates and skew.
 fn correction(rw: f32, rh: f32, angle: f32) -> f64 {
-    let a = angle as f64;
+    let a = f64::from(angle);
     let long = if rw >= rh { a } else { a + 90.0 };
     if long < 0.0 {
         90.0 + long
@@ -375,7 +378,7 @@ fn rotated_scene_candidates(seg: &Gray, step: usize, fw: usize, fh: usize) -> Ve
     for c in contours(&mask, imgproc::RETR_LIST).iter() {
         let a = area(&c);
         let r = min_area_rect(&c);
-        let (rw, rh) = (r.w as f64, r.h as f64);
+        let (rw, rh) = (f64::from(r.w), f64::from(r.h));
         if rw.min(rh) <= 0.0 {
             continue;
         }
@@ -400,23 +403,23 @@ fn rotated_scene_candidates(seg: &Gray, step: usize, fw: usize, fh: usize) -> Ve
 
 fn chroma_scene_candidates(img: &Rgb) -> Vec<Cand> {
     let step = step_of(img.w, img.h);
-    let (w, h) = (img.w.div_ceil(step), img.h.div_ceil(step));
-    let mut px = Vec::with_capacity(w * h);
-    for y in (0..img.h).step_by(step) {
-        for x in (0..img.w).step_by(step) {
-            let o = (y * img.w + x) * 3;
-            let (r, g, b) = (img.px[o] as i16, img.px[o + 1] as i16, img.px[o + 2] as i16);
-            px.push(if r > g + 15 && r > b + 10 && r > 45 { 255u8 } else { 0 });
+    let (grid_w, grid_h) = (img.w.div_ceil(step), img.h.div_ceil(step));
+    let mut px = Vec::with_capacity(grid_w * grid_h);
+    for row_y in (0..img.h).step_by(step) {
+        for col_x in (0..img.w).step_by(step) {
+            let offset = (row_y * img.w + col_x) * 3;
+            let (red, green, blue) = (i16::from(img.px[offset]), i16::from(img.px[offset + 1]), i16::from(img.px[offset + 2]));
+            px.push(if red > green + 15 && red > blue + 10 && red > 45 { 255u8 } else { 0 });
         }
     }
-    let mask = morph(&mat_from(&px, h, w, 1), imgproc::MORPH_CLOSE, &ones(9), 1);
+    let mask = morph(&mat_from(&px, grid_h, grid_w, 1), imgproc::MORPH_CLOSE, &ones(9), 1);
     let mask = morph(&mask, imgproc::MORPH_OPEN, &ones(3), 1);
-    let frame_area = (w * h) as f64;
+    let frame_area = (grid_w * grid_h) as f64;
     let mut out = vec![];
     for c in contours(&mask, imgproc::RETR_EXTERNAL).iter() {
         let a = area(&c);
         let r = min_area_rect(&c);
-        let (rw, rh) = (r.w as f64, r.h as f64);
+        let (rw, rh) = (f64::from(r.w), f64::from(r.h));
         if rw.min(rh) <= 0.0 {
             continue;
         }
@@ -432,7 +435,7 @@ fn chroma_scene_candidates(img: &Rgb) -> Vec<Cand> {
         }
         let art = art_anchor && !full_face;
         let mut q: Quad = if art {
-            let theta = (r.angle as f64 + 90.0).to_radians();
+            let theta = (f64::from(r.angle) + 90.0).to_radians();
             let hz = [theta.cos() as f32, theta.sin() as f32];
             let vt = [(-theta.sin()) as f32, theta.cos() as f32];
             let card_w = long / 0.88;
@@ -453,7 +456,7 @@ fn chroma_scene_candidates(img: &Rgb) -> Vec<Cand> {
             Some(quad_round_py(&q)),
             py_round((if art { 4.36 } else { 4.28 }) + 0.12 * fill.min(1.0), 3),
             if art { CandOrigin::CHROMA_ART } else { CandOrigin::CHROMA },
-            Some(py_round(r.angle as f64, 1)),
+            Some(py_round(f64::from(r.angle), 1)),
         ));
     }
     out
@@ -475,7 +478,7 @@ fn closed_face_scene_candidates(img: &Rgb, gray_full: &Gray) -> Vec<Cand> {
         let mask = morph(&mask_mat(&normalized, |v| v > t, 1), imgproc::MORPH_CLOSE, &ones(5), 1);
         for c in contours(&mask, imgproc::RETR_LIST).iter() {
             let r = min_area_rect(&c);
-            let (w, h) = (r.w as f64, r.h as f64);
+            let (w, h) = (f64::from(r.w), f64::from(r.h));
             if w.min(h) < 35.0 {
                 continue;
             }
@@ -501,23 +504,23 @@ fn border_scene_candidates(img: &Rgb, gray_full: &Gray) -> Vec<Cand> {
     let size = (gray.w * gray.h) as f64;
     let mut out = vec![];
     let mut collect = |mask: &Mat, source: &str, min_fill: f64| {
-        for c in contours(mask, imgproc::RETR_LIST).iter() {
-            let r = min_area_rect(&c);
-            let (w, h) = (r.w as f64, r.h as f64);
+        for contour in contours(mask, imgproc::RETR_LIST).iter() {
+            let rotated = min_area_rect(&contour);
+            let (w, h) = (f64::from(rotated.w), f64::from(rotated.h));
             if w.min(h) < 30.0 {
                 continue;
             }
-            let a = area(&c);
+            let contour_area = area(&contour);
             let aspect = w.min(h) / w.max(h);
-            let fill = a / (w * h);
-            if !((0.62..=0.82).contains(&aspect) && fill >= min_fill && (0.003..=0.25).contains(&(a / size))) {
+            let fill = contour_area / (w * h);
+            if !((0.62..=0.82).contains(&aspect) && fill >= min_fill && (0.003..=0.25).contains(&(contour_area / size))) {
                 continue;
             }
-            let q = scale(&expand_card_quad(&box_points(&r)), step);
-            if out_of_frame(&q, img.w, img.h) {
+            let quad = scale(&expand_card_quad(&box_points(&rotated)), step);
+            if out_of_frame(&quad, img.w, img.h) {
                 continue;
             }
-            out.push(cand(quad_box(&q), Some(quad_round_np(&q)), 4.45, CandOrigin { source, anchor: "enclosing-border" }, None));
+            out.push(cand(quad_box(&quad), Some(quad_round_np(&quad)), 4.45, CandOrigin { source, anchor: "enclosing-border" }, None));
         }
     };
     for t in [25u8, 50, 75, 100, 125] {
@@ -583,7 +586,7 @@ fn edge_scene_candidates(img: &Rgb, gray_full: &Gray) -> Vec<Cand> {
     for c in contours(&edges, imgproc::RETR_LIST).iter() {
         let a = area(&c);
         let r = min_area_rect(&c);
-        let (rw, rh) = (r.w as f64, r.h as f64);
+        let (rw, rh) = (f64::from(r.w), f64::from(r.h));
         if rw.min(rh) <= 0.0 {
             continue;
         }
@@ -807,7 +810,7 @@ fn dark_component_candidates(seg: &Gray, ww: f64, hh: f64, frame_area: f64) -> V
     let mut cands = vec![];
     let min_comp = 180f64.max(0.0005 * frame_area);
     for [x0, y0, w, h, size] in components(&mask_mat(seg, |v| v < 105, 1)) {
-        let (x0, y0, w, h, size) = (x0 as f64, y0 as f64, w as f64, h as f64, size as f64);
+        let (x0, y0, w, h, size) = (f64::from(x0), f64::from(y0), f64::from(w), f64::from(h), f64::from(size));
         if size < min_comp {
             continue;
         }
@@ -832,7 +835,7 @@ fn dark_component_candidates(seg: &Gray, ww: f64, hh: f64, frame_area: f64) -> V
 fn hole_component_candidates(seg: &Gray, ww: f64, hh: f64, frame_area: f64) -> Vec<BoxCand> {
     let mut cands = vec![];
     for [x0, y0, w, h, size] in components(&mask_mat(seg, |v| v > HOLE_BRIGHT, 1)) {
-        let (x0, y0, w, h, size) = (x0 as f64, y0 as f64, w as f64, h as f64, size as f64);
+        let (x0, y0, w, h, size) = (f64::from(x0), f64::from(y0), f64::from(w), f64::from(h), f64::from(size));
         let (x1, y1) = (x0 + w, y0 + h);
         if w < 8f64.max(0.012 * ww) || h < 6f64.max(0.008 * hh) {
             continue;
@@ -943,24 +946,24 @@ pub fn scene_candidates(img: &Rgb, gray: &Gray) -> Vec<Cand> {
 /// # Errors
 ///
 /// `"card quadrilateral is too small"` under `40x60` pixels; otherwise the
-/// OpenCV `transform/invert` failure message.
+/// `OpenCV` `transform/invert` failure message.
 pub fn warp_card_quad(img: &Rgb, quad: &[[f64; 2]; 4]) -> Result<Rgb, String> {
     let q: Quad = std::array::from_fn(|i| [quad[i][0] as f32, quad[i][1] as f32]);
     let o = order_card_quad(&q);
-    let ow = py_round_int(norm2(sub(o[1], o[0])).max(norm2(sub(o[2], o[3]))) as f64);
-    let oh = py_round_int(norm2(sub(o[2], o[1])).max(norm2(sub(o[3], o[0]))) as f64);
+    let ow = py_round_int(f64::from(norm2(sub(o[1], o[0])).max(norm2(sub(o[2], o[3])))));
+    let oh = py_round_int(f64::from(norm2(sub(o[2], o[1])).max(norm2(sub(o[3], o[0])))));
     if ow < 40 || oh < 60 {
         return Err("card quadrilateral is too small".into());
     }
     warp(img, &o, ow, oh, WarpBorder::Replicate)
 }
 
-/// Perspective-warp `img` through quad `o` to `ow`x`oh` (OpenCV 5 cubic).
+/// Perspective-warp `img` through quad `o` to `ow`x`oh` (`OpenCV` 5 cubic).
 ///
 /// # Errors
 ///
-/// The OpenCV message when the transform or its inverse cannot be computed.
-/// Border handling for [`warp`] (OpenCV `borderMode` + `borderValue`).
+/// The `OpenCV` message when the transform or its inverse cannot be computed.
+/// Border handling for [`warp`] (`OpenCV` `borderMode` + `borderValue`).
 #[derive(Clone, Copy)]
 pub enum WarpBorder {
     /// `BORDER_REPLICATE` (the value is unused).
@@ -971,8 +974,8 @@ pub enum WarpBorder {
 
 pub fn warp(img: &Rgb, o: &Quad, ow: i64, oh: i64, border: WarpBorder) -> Result<Rgb, String> {
     let src: Vector<Point2f> = o.iter().map(|p| Point2f::new(p[0], p[1])).collect();
-    let (wf, hf) = ((ow - 1) as f32, (oh - 1) as f32);
-    let dst: Vector<Point2f> = [(0.0, 0.0), (wf, 0.0), (wf, hf), (0.0, hf)].iter().map(|&(x, y)| Point2f::new(x, y)).collect();
+    let (last_x, last_y) = ((ow - 1) as f32, (oh - 1) as f32);
+    let dst: Vector<Point2f> = [(0.0, 0.0), (last_x, 0.0), (last_x, last_y), (0.0, last_y)].iter().map(|&(px, py)| Point2f::new(px, py)).collect();
     let m = imgproc::get_perspective_transform(&src, &dst, cvc::DECOMP_LU).map_err(|e| e.to_string())?;
     let mut inv = Mat::default();
     cvc::invert(&m, &mut inv, cvc::DECOMP_LU).map_err(|e| e.to_string())?;
@@ -984,13 +987,13 @@ pub fn warp(img: &Rgb, o: &Quad, ow: i64, oh: i64, border: WarpBorder) -> Result
     Ok(warp_cubic_cv5(img, &mi, ow as usize, oh as usize, bval))
 }
 
-/// OpenCV 5.0 `warpPerspective(INTER_CUBIC)` for `8UC3`, i.e. the new
-/// `genericWarp` + `bicubicVec` kernel (warp_kernels.simd.hpp) as dispatched
-/// on AVX2 (8 float lanes, FMA, round-half-even). OpenCV 4.10 still uses the
+/// `OpenCV` 5.0 `warpPerspective(INTER_CUBIC)` for `8UC3`, i.e. the new
+/// `genericWarp` + `bicubicVec` kernel (`warp_kernels.simd.hpp`) as dispatched
+/// on AVX2 (8 float lanes, FMA, round-half-even). `OpenCV` 4.10 still uses the
 /// old fixed-point table remap, which differs by ±1-2 levels per pixel and
 /// flipped 2/152 recognised cards on the differential corpus, so this one
 /// kernel is ported instead of linked. `minv` = inverted transform
-/// (dst→src). `bval` = Some(BORDER_CONSTANT value) else BORDER_REPLICATE.
+/// (dst→src). `bval` = `Some(BORDER_CONSTANT` value) else `BORDER_REPLICATE`.
 /// One `warp_cubic_cv5` output row's worth of kernel state: the float
 /// inverse transform, the clamping bounds and the border policy. The SIMD
 /// batch lane width (8 floats) is the ported AVX2 kernel's, not a
@@ -1009,7 +1012,7 @@ struct CubicWarp<'a> {
 const WARP_BATCH: usize = 8;
 
 impl CubicWarp<'_> {
-    /// Bicubic weight for one fractional offset (OpenCV's `a = -0.75`).
+    /// Bicubic weight for one fractional offset (`OpenCV`'s `a = -0.75`).
     fn weights(al: f32) -> [f32; 4] {
         const A: f32 = -0.75;
         let a2 = al * al;
@@ -1025,14 +1028,14 @@ impl CubicWarp<'_> {
     /// Source pixel `(x, y)` channel `c`: replicate clamp, or the constant
     /// border value outside the frame.
     fn px(&self, x: i32, y: i32, c: usize) -> f32 {
-        let (w, h, img) = (self.img.w as i32, self.img.h as i32, self.img);
+        let (frame_w, frame_h, img) = (self.img.w as i32, self.img.h as i32, self.img);
         match self.bval {
             None => {
-                let (x, y) = (x.clamp(0, w - 1), y.clamp(0, h - 1));
+                let (x, y) = (x.clamp(0, frame_w - 1), y.clamp(0, frame_h - 1));
                 f32::from(img.px[(y as usize * img.w + x as usize) * 3 + c])
             }
             Some(bv) => {
-                if x < 0 || y < 0 || x >= w || y >= h {
+                if x < 0 || y < 0 || x >= frame_w || y >= frame_h {
                     f32::from(bv[c])
                 } else {
                     f32::from(img.px[(y as usize * img.w + x as usize) * 3 + c])
@@ -1083,9 +1086,19 @@ impl CubicWarp<'_> {
         })
     }
 
+    /// Horizontal cubic tap sum for one source row (exact same `mul_add`
+    /// chain as before the `sample` extraction — bit-identical).
+    fn row_taps(&self, x0: i32, yy: i32, c: usize, wx: &[f32; 4]) -> f32 {
+        let mut sw = self.px(x0, yy, c) * wx[0];
+        sw = self.px(x0 + 1, yy, c).mul_add(wx[1], sw);
+        sw = self.px(x0 + 2, yy, c).mul_add(wx[2], sw);
+        self.px(x0 + 3, yy, c).mul_add(wx[3], sw)
+    }
+
     /// One bicubic-sampled output pixel of the batch at `base`.
-    fn sample(&self, lanes: (&[f32], &[f32]), base: usize, k: usize, dlen: usize, row: &mut [u8]) {
-        let (vx, vy) = Self::lane(lanes.0, lanes.1, base, k, dlen);
+    fn sample(&self, lanes: (&[f32], &[f32], usize), base: usize, k: usize, row: &mut [u8]) {
+        let (lane_x, lane_y, dlen) = lanes;
+        let (vx, vy) = Self::lane(lane_x, lane_y, base, k, dlen);
         let (vx, vy) = (vx.clamp(self.minx, self.maxx), vy.clamp(self.miny, self.maxy));
         let (fx, fy) = (vx.floor() as i32, vy.floor() as i32);
         // The i32→f32 sub-pixel conversion below is exact here: f32 loses
@@ -1097,15 +1110,27 @@ impl CubicWarp<'_> {
         for c in 0..3 {
             let mut acc = 0f32;
             for (r, &wyr) in (0i32..).zip(&wy) {
-                let yy = y0 + r;
-                let mut sw = self.px(x0, yy, c) * wx[0];
-                sw = self.px(x0 + 1, yy, c).mul_add(wx[1], sw);
-                sw = self.px(x0 + 2, yy, c).mul_add(wx[2], sw);
-                sw = self.px(x0 + 3, yy, c).mul_add(wx[3], sw);
-                acc = sw.mul_add(wyr, acc);
+                acc = self.row_taps(x0, y0 + r, c, &wx).mul_add(wyr, acc);
             }
             row[(base + k) * 3 + c] = (acc.round_ties_even() as i32).clamp(0, 255) as u8;
         }
+    }
+
+    /// Constant-border fast path: if every tap of the batch at `i` lands
+    /// outside the padded frame, fill it with the border value and report
+    /// that the batch was handled.
+    fn fill_constant_batch(&self, lanes: (&[f32], &[f32], usize), i: usize, row: &mut [u8]) -> bool {
+        let (xs, ys, dlen) = lanes;
+        let Some(bv) = self.bval else {
+            return false;
+        };
+        if !self.batch_all_outside(xs, ys, i, dlen) {
+            return false;
+        }
+        for k in 0..dlen {
+            row[(i + k) * 3..(i + k) * 3 + 3].copy_from_slice(&bv);
+        }
+        true
     }
 
     /// The 8-wide batch walk over one remapped row.
@@ -1117,17 +1142,13 @@ impl CubicWarp<'_> {
                 i = ow - WARP_BATCH;
             }
             let dlen = WARP_BATCH.min(ow - i);
-            if let Some(bv) = self.bval {
-                if self.batch_all_outside(xs, ys, i, dlen) {
-                    for k in 0..dlen {
-                        row[(i + k) * 3..(i + k) * 3 + 3].copy_from_slice(&bv);
-                    }
-                    i += WARP_BATCH;
-                    continue;
-                }
+            let lanes = (xs, ys, dlen);
+            if self.fill_constant_batch(lanes, i, row) {
+                i += WARP_BATCH;
+                continue;
             }
             for k in 0..dlen {
-                self.sample((xs, ys), i, k, dlen, row);
+                self.sample(lanes, i, k, row);
             }
             i += WARP_BATCH;
         }
@@ -1163,8 +1184,8 @@ pub fn box_sharpness(g: &Gray) -> f64 {
     let mut lap = Vec::with_capacity((g.w - 2) * (g.h - 2));
     for y in 1..g.h - 1 {
         for x in 1..g.w - 1 {
-            let c = g.at(x, y) as f32;
-            let l = c * 4.0 - (((g.at(x, y - 1) as f32 + g.at(x, y + 1) as f32) + g.at(x - 1, y) as f32) + g.at(x + 1, y) as f32);
+            let c = f32::from(g.at(x, y));
+            let l = c * 4.0 - (((f32::from(g.at(x, y - 1)) + f32::from(g.at(x, y + 1))) + f32::from(g.at(x - 1, y))) + f32::from(g.at(x + 1, y)));
             lap.push(l * l);
         }
     }
@@ -1172,29 +1193,32 @@ pub fn box_sharpness(g: &Gray) -> f64 {
 }
 
 fn dark_rect_candidates(g: &Gray, w: usize, h: usize) -> Vec<(f64, RRect)> {
-    let mask = mask_mat(g, |v| v < 120, 255);
-    let k = 5.max(13.min(py_round_int(w.min(h) as f64 / 120.0))) as i32;
+    let dark_mask = mask_mat(g, |v| v < 120, 255);
+    let kernel_size = 5.max(13.min(py_round_int(w.min(h) as f64 / 120.0))) as i32;
     // INFALLIBLE: OpenCV only errors here on OOM or a malformed Mat; inputs are internally built Mats of consistent shape/type.
-    let kernel = imgproc::get_structuring_element(imgproc::MORPH_RECT, Size::new(k, k), Point::new(-1, -1)).expect("structuring_element");
-    let mask = morph(&mask, imgproc::MORPH_CLOSE, &kernel, 2);
-    let mut cs: Vec<(f64, Vector<Point>)> = contours(&mask, imgproc::RETR_EXTERNAL).iter().map(|c| (area(&c), c)).collect();
-    cs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let kernel = imgproc::get_structuring_element(imgproc::MORPH_RECT, Size::new(kernel_size, kernel_size), Point::new(-1, -1)).expect("structuring_element");
+    let closed_mask = morph(&dark_mask, imgproc::MORPH_CLOSE, &kernel, 2);
+    let mut ranked: Vec<(f64, Vector<Point>)> = contours(&closed_mask, imgproc::RETR_EXTERNAL)
+        .iter()
+        .map(|contour| (area(&contour), contour))
+        .collect();
+    ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut out = vec![];
-    for (a, c) in cs {
-        if a < 0.20 * (w * h) as f64 {
+    for (contour_area, contour) in ranked {
+        if contour_area < 0.20 * (w * h) as f64 {
             break;
         }
-        let r = min_area_rect(&c);
-        let (rw, rh) = (r.w as f64, r.h as f64);
+        let rotated = min_area_rect(&contour);
+        let (rw, rh) = (f64::from(rotated.w), f64::from(rotated.h));
         if rw.min(rh) <= 0.0 {
             continue;
         }
-        let rect = a / (rw * rh);
+        let rect = contour_area / (rw * rh);
         let aspect = rw.min(rh) / rw.max(rh);
         if rect < 0.75 || !(0.58..=0.82).contains(&aspect) {
             continue;
         }
-        out.push((a, r));
+        out.push((contour_area, rotated));
     }
     out
 }
@@ -1219,9 +1243,9 @@ pub fn estimate_card_skew(g: &Gray) -> f64 {
     if xs.len() < 20 {
         return 0.0;
     }
-    let yd: Vec<f64> = ys.iter().map(|&v| v as f64).collect();
+    let yd: Vec<f64> = ys.iter().map(|&v| f64::from(v)).collect();
     let (low, high) = (super::num::percentile_f64(&yd, 15.0), super::num::percentile_f64(&yd, 85.0));
-    let keep: Vec<usize> = (0..ys.len()).filter(|&i| ys[i] as f64 >= low && ys[i] as f64 <= high).collect();
+    let keep: Vec<usize> = (0..ys.len()).filter(|&i| f64::from(ys[i]) >= low && f64::from(ys[i]) <= high).collect();
     if keep.len() < 12 {
         return 0.0;
     }
@@ -1247,10 +1271,10 @@ fn polyfit1(x: &[f32], y: &[f32]) -> f64 {
         s1 += 1.0;
     }
     let (c0, c1) = (s0.sqrt(), s1.sqrt());
-    let a: Vec<(f64, f64)> = x.iter().map(|&v| ((v / c0) as f64, (1.0f32 / c1) as f64)).collect();
+    let a: Vec<(f64, f64)> = x.iter().map(|&v| (f64::from(v / c0), f64::from(1.0f32 / c1))).collect();
     let (mut aa, mut ab, mut bb, mut ay, mut by) = (0f64, 0f64, 0f64, 0f64, 0f64);
     for (i, &(p, q)) in a.iter().enumerate() {
-        let yy = y[i] as f64;
+        let yy = f64::from(y[i]);
         aa += p * p;
         ab += p * q;
         bb += q * q;
@@ -1259,7 +1283,7 @@ fn polyfit1(x: &[f32], y: &[f32]) -> f64 {
     }
     let det = aa * bb - ab * ab;
     let k0 = (ay * bb - ab * by) / det;
-    ((k0 as f32) / c0) as f64
+    f64::from((k0 as f32) / c0)
 }
 
 /// `rectify_rotated_card(crop, skew)` → (image, rectified).
@@ -1282,8 +1306,8 @@ pub fn rectify_rotated_card(img: &Rgb, skew: f64) -> (Option<Rgb>, bool) {
     let sums: [f32; 4] = std::array::from_fn(|i| p[i][0] + p[i][1]);
     let diffs: [f32; 4] = std::array::from_fn(|i| p[i][1] - p[i][0]);
     let [tl, tr, br, bl] = [p[argmin(&sums)], p[argmin(&diffs)], p[argmax(&sums)], p[argmax(&diffs)]];
-    let mut ow = py_round_int(norm2(sub(br, bl)).max(norm2(sub(tr, tl))) as f64);
-    let mut oh = py_round_int(norm2(sub(tr, br)).max(norm2(sub(tl, bl))) as f64);
+    let mut ow = py_round_int(f64::from(norm2(sub(br, bl)).max(norm2(sub(tr, tl)))));
+    let mut oh = py_round_int(f64::from(norm2(sub(tr, br)).max(norm2(sub(tl, bl)))));
     let mut o = [tl, tr, br, bl];
     if ow > oh {
         o = [bl, tl, tr, br];
@@ -1348,7 +1372,7 @@ mod tests {
 #[cfg(test)]
 mod cv5_parity_tests {
     //! Goldens produced by Python cv2 5.0.0 in cardscan:local-scanspeed
-    //! (tests/fixtures/scan_engine; regenerate with bench/scan-engine/README).
+    //! (`tests/fixtures/scan_engine`; regenerate with bench/scan-engine/README).
     use super::*;
 
     fn fx(name: &str) -> std::path::PathBuf {
