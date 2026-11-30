@@ -220,22 +220,6 @@
  "server/crates/scrybox-server/src/marketplace/orders.rs": {
   "clippy::doc_markdown": 11
  },
- "server/crates/scrybox-server/src/migrations.rs": {
-  "clippy::cognitive_complexity": 2,
-  "clippy::collapsible_if": 2,
-  "clippy::doc_markdown": 17,
-  "clippy::excessive_nesting": 1,
-  "clippy::float_cmp": 1,
-  "clippy::let_underscore_must_use": 2,
-  "clippy::map_unwrap_or": 2,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::type_complexity": 1,
-  "clippy::uninlined_format_args": 12,
-  "clippy::unnecessary_wraps": 1,
-  "clippy::unreadable_literal": 1,
-  "let_underscore_drop": 2,
-  "unused_qualifications": 1
- },
  "server/crates/scrybox-server/src/moxfield.rs": {
   "SB008": 7,
   "SB009": 1,
@@ -555,30 +539,6 @@
   "clippy::doc_markdown": 3,
   "clippy::fn_params_excessive_bools": 1,
   "clippy::many_single_char_names": 2,
-  "clippy::redundant_closure_for_method_calls": 1
- },
- "server/crates/scrybox-server/tests/collection_writes.rs": {
-  "clippy::assert_is_empty": 1,
-  "clippy::doc_markdown": 1,
-  "clippy::needless_question_mark": 1,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::too_many_arguments": 1,
-  "clippy::useless_format": 1
- },
- "server/crates/scrybox-server/tests/decks_combos.rs": {
-  "clippy::assert_is_empty": 4,
-  "clippy::doc_markdown": 2,
-  "clippy::inconsistent_digit_grouping": 1,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::type_complexity": 3
- },
- "server/crates/scrybox-server/tests/decks_reads.rs": {
-  "clippy::assert_is_empty": 2,
-  "clippy::doc_markdown": 1,
-  "clippy::items_after_statements": 1,
-  "clippy::many_single_char_names": 2,
-  "clippy::needless_lifetimes": 1,
   "clippy::redundant_closure_for_method_calls": 1
  },
  "server/crates/scrybox-server/tests/lists_reads.rs": {

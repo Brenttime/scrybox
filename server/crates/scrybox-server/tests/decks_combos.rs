@@ -5,7 +5,7 @@
 //! EDHREC URLs are Node module constants, the Node container is read-only
 //! for the parity harness and never recreated, so the real provider legs
 //! are EXCLUDED from the parity matrix and stub-proven here — via the
-//! injectable `deck_http` client on AppState, exactly like mp_http.
+//! injectable `deck_http` client on `AppState`, exactly like `mp_http`.
 //!
 //! These tests pin: kill-switch proxying, the auth gate with
 //! parse-before-auth order, the 404 arms, the empty-deck / no-commander
@@ -69,21 +69,27 @@ async fn spawn_fake_node() -> SocketAddr {
 // Stub provider (mp_http StubHttp precedent)
 // ---------------------------------------------------------------------------
 
+/// A recorded upstream fetch: method, URL, body, extra request headers.
+type FetchLogEntry = (String, String, Option<String>, Vec<(String, String)>);
+
+/// A queued upstream answer: (status, body), or `Err(())` = refused connect.
+type ScriptedResponse = Result<(u16, Vec<u8>), ()>;
+
 #[derive(Clone)]
 struct StubProv {
-    log: Arc<Mutex<Vec<(String, String, Option<String>, Vec<(String, String)>)>>>,
-    script: Arc<Mutex<VecDeque<Result<(u16, Vec<u8>), ()>>>>,
+    log: Arc<Mutex<Vec<FetchLogEntry>>>,
+    script: Arc<Mutex<VecDeque<ScriptedResponse>>>,
 }
 
 impl StubProv {
     fn new() -> Self {
         StubProv { log: Arc::new(Mutex::new(vec![])), script: Arc::new(Mutex::new(VecDeque::new())) }
     }
-    fn push(&self, r: Result<(u16, Vec<u8>), ()>) {
+    fn push(&self, r: ScriptedResponse) {
         self.script.lock().unwrap().push_back(r);
     }
-    fn ok(&self, v: Value) {
-        self.push(Ok((200, serde_json::to_vec(&v).unwrap())));
+    fn ok(&self, v: &Value) {
+        self.push(Ok((200, serde_json::to_vec(v).unwrap())));
     }
     fn ok_raw(&self, status: u16, bytes: &[u8]) {
         self.push(Ok((status, bytes.to_vec())));
@@ -91,7 +97,7 @@ impl StubProv {
     fn net(&self) {
         self.push(Err(()));
     }
-    fn log(&self) -> Vec<(String, String, Option<String>, Vec<(String, String)>)> {
+    fn log(&self) -> Vec<FetchLogEntry> {
         self.log.lock().unwrap().clone()
     }
 }
@@ -177,7 +183,7 @@ fn router_with(
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -241,7 +247,7 @@ async fn kill_switch_proxies_both_routes() {
         assert_eq!(s, StatusCode::OK, "{path}");
         assert_eq!(h.get("x-node").unwrap(), "1", "{path}");
     }
-    assert!(prov.log().is_empty());
+    assert_eq!(prov.log(), Vec::<FetchLogEntry>::new());
 }
 
 #[tokio::test]
@@ -289,7 +295,7 @@ async fn combos_empty_rows_short_circuits_without_provider() {
         "{\"identity\":\"\",\"included\":[],\"almostIncluded\":[]}"
     );
     assert!(h.get("etag").unwrap().to_str().unwrap().starts_with("W/"));
-    assert!(prov.log().is_empty());
+    assert_eq!(prov.log(), Vec::<FetchLogEntry>::new());
 }
 
 #[tokio::test]
@@ -298,9 +304,9 @@ async fn combos_ok_byte_exact_body_request_and_trim() {
     // Three identical provider responses: the 200, the ETag probe (the
     // handler fetches before it can compute the tag — Node does too), and
     // the If-None-Match 304 replay.
-    prov.ok(spellbook_combo_payload());
-    prov.ok(spellbook_combo_payload());
-    prov.ok(spellbook_combo_payload());
+    prov.ok(&spellbook_combo_payload());
+    prov.ok(&spellbook_combo_payload());
+    prov.ok(&spellbook_combo_payload());
     let (s, _, b) = request(&r, "GET", "/api/decks/101/combos", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     // The POST body Node sends: commanders [] (fixture has is_commander=0),
@@ -367,7 +373,7 @@ async fn combos_502_arms() {
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     assert_eq!(json_body(&b), json!({ "error": "Commander Spellbook is unreachable right now" }));
     // truthy non-array `uses` -> .map TypeError -> the same catch.
-    prov.ok(json!({ "results": { "included": [{ "uses": 5 }] } }));
+    prov.ok(&json!({ "results": { "included": [{ "uses": 5 }] } }));
     let (s, _, b) = request(&r, "GET", "/api/decks/101/combos", &AUTH, None).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     assert_eq!(json_body(&b), json!({ "error": "Commander Spellbook is unreachable right now" }));
@@ -378,7 +384,7 @@ async fn combos_non_object_results_fold_to_empty() {
     // `data.results || {}` — a falsy results (or missing) answers the
     // identity-less shape, NOT an error.
     let (r, prov, _d) = fix(&BOTH).await;
-    prov.ok(json!({ "results": false }));
+    prov.ok(&json!({ "results": false }));
     let (s, _, b) = request(&r, "GET", "/api/decks/101/combos", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(String::from_utf8_lossy(&b), "{\"identity\":\"\",\"included\":[],\"almostIncluded\":[]}");
@@ -436,13 +442,13 @@ async fn synergy_no_commander_no_hint_early_return() {
         String::from_utf8_lossy(&b),
         "{\"commander\":null,\"threshold\":0.35,\"cards\":[]}"
     );
-    assert!(prov.log().is_empty());
+    assert_eq!(prov.log(), Vec::<FetchLogEntry>::new());
 }
 
 #[tokio::test]
 async fn synergy_hint_ok_slug_encoding_and_cards() {
     let (r, prov, _d) = fix(&BOTH).await;
-    prov.ok(edhrec_page());
+    prov.ok(&edhrec_page());
     let (s, _, b) = request(
         &r,
         "GET",
@@ -489,7 +495,7 @@ async fn synergy_partner_pair_slug_ladder() {
     )
     .await;
     prov.ok_raw(404, b"");
-    prov.ok(edhrec_page());
+    prov.ok(&edhrec_page());
     let (s, _, b) = request(&r, "GET", "/api/decks/106/synergy", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     let log = prov.log();
@@ -526,7 +532,7 @@ async fn synergy_disk_fresh_short_circuits_and_stale_falls_back() {
     .unwrap();
     std::fs::write(
         cache.join("staleguy.json"),
-        json!({ "t": now - 25 * 3600_000, "cards": [{ "name": "StaleCard", "synergy": 0.6 }] }).to_string(),
+        json!({ "t": now - 25 * 3_600_000, "cards": [{ "name": "StaleCard", "synergy": 0.6 }] }).to_string(),
     )
     .unwrap();
     let (r, prov, _d) = build(&BOTH, Some(cache.clone()), None).await;
@@ -537,7 +543,7 @@ async fn synergy_disk_fresh_short_circuits_and_stale_falls_back() {
         String::from_utf8_lossy(&b),
         "{\"commander\":\"Freshguy\",\"slug\":\"freshguy\",\"threshold\":0.35,\"cards\":[{\"name\":\"DiskCard\",\"synergy\":0.5}]}"
     );
-    assert!(prov.log().is_empty());
+    assert_eq!(prov.log(), Vec::<FetchLogEntry>::new());
     // stale disk + net failure -> stale fallback, NOT the 502.
     prov.net();
     let (s, _, b) = request(&r, "GET", "/api/decks/102/synergy?commander=Staleguy", &AUTH, None).await;
@@ -574,7 +580,7 @@ async fn synergy_write_through_on_success() {
     let dir = tempfile::tempdir().unwrap();
     let cache = dir.path().join("edhrec-cache");
     let (r, prov, _d) = build(&BOTH, Some(cache.clone()), None).await;
-    prov.ok(edhrec_page());
+    prov.ok(&edhrec_page());
     let (s, _, _) = request(&r, "GET", "/api/decks/102/synergy?commander=Writer", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     let on_disk: Value =

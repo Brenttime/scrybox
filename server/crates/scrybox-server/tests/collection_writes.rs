@@ -1,11 +1,12 @@
 //! In-process tests for the native collection WRITE routes
-//! (src/collection_writes.rs): GET /api/collection/cardlist,
+//! (`src/collection_writes.rs`): GET /api/collection/cardlist,
 //! POST /api/collection/bulk, PUT/DELETE /api/collection/:id.
 //!
 //! Every expected status/body/message below was taken from
-//! backend/src/routes/collection.js (and its helpers collectionHelpers.js,
-//! deckRules.js, splitPrice.js, cardIdentity.js, shared/cardListText.js) —
-//! the Node source is the parity reference. Harness mirrors tests/collection.rs.
+//! backend/src/routes/collection.js (and its helpers `collectionHelpers.js`,
+//! `deckRules.js`, `splitPrice.js`, `cardIdentity.js`, shared
+//! `cardListText.js`) — the Node source is the parity reference. Harness
+//! mirrors tests/collection.rs.
 #![expect(
     clippy::unwrap_used, clippy::panic,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
@@ -26,28 +27,33 @@ use scrybox_server::{app, AppState, Config};
 
 const SCHEMA_FIXTURE: &str = include_str!("schema_fixture.sql");
 
-async fn send(
+/// One in-process request against the app: target DB, enabled native route
+/// groups, proxy upstream, and the HTTP request itself. Parameter struct for
+/// `send` (SB010: replaces the 7-argument positional helper).
+struct RouteCall<'a> {
     db_path: PathBuf,
-    routes: &[&str],
-    upstream: &str,
+    routes: &'a [&'a str],
+    upstream: &'a str,
     method: Method,
-    path: &str,
-    token: Option<&str>,
-    body: Option<&str>,
-) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    path: &'a str,
+    token: Option<&'a str>,
+    body: Option<&'a str>,
+}
+
+async fn send(call: RouteCall<'_>) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
-        node_upstream: upstream.to_string(),
+        node_upstream: call.upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
-        db_path: Some(db_path),
+        rust_routes: call.routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
+        db_path: Some(call.db_path),
         sidecar_url: None,
     };
-    let mut rb = Request::builder().method(method).uri(path);
-    if let Some(t) = token {
+    let mut rb = Request::builder().method(call.method).uri(call.path);
+    if let Some(t) = call.token {
         rb = rb.header(header::AUTHORIZATION, format!("Bearer {t}"));
     }
-    let req = match body {
+    let req = match call.body {
         Some(b) => rb
             .header(header::CONTENT_TYPE, HeaderValue::from_static("application/json"))
             .body(Body::from(b.to_string()))
@@ -67,7 +73,16 @@ async fn call_json(
     token: Option<&str>,
     body: Option<&str>,
 ) -> (StatusCode, Value) {
-    let (s, h, b) = send(db_path, &["collection_writes"], "http://127.0.0.1:1", method, path, token, body).await;
+    let (s, h, b) = send(RouteCall {
+        db_path,
+        routes: &["collection_writes"],
+        upstream: "http://127.0.0.1:1",
+        method,
+        path,
+        token,
+        body,
+    })
+    .await;
     assert_eq!(
         h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
         Some("application/json; charset=utf-8"),
@@ -97,7 +112,7 @@ fn open(db_path: &PathBuf) -> Connection {
 
 fn scalar(db_path: &PathBuf, sql: &str) -> i64 {
     open(db_path)
-        .query_row(sql, rusqlite::params![], |r| Ok(r.get::<_, i64>(0)?))
+        .query_row(sql, rusqlite::params![], |r| r.get::<_, i64>(0))
         .unwrap_or(-1)
 }
 
@@ -183,9 +198,16 @@ fn db() -> (tempfile::TempDir, PathBuf) {
 #[tokio::test]
 async fn cardlist_plain_exact() {
     let (_d, db) = db();
-    let (s, h, b) =
-        send(db, &["collection_writes"], "http://127.0.0.1:1", Method::GET, "/api/collection/cardlist", Some("tok-session"), None)
-            .await;
+    let (s, h, b) = send(RouteCall {
+        db_path: db,
+        routes: &["collection_writes"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::GET,
+        path: "/api/collection/cardlist",
+        token: Some("tok-session"),
+        body: None,
+    })
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(
         h.get(header::CONTENT_TYPE).unwrap().to_str().unwrap(),
@@ -199,15 +221,15 @@ async fn cardlist_plain_exact() {
 #[tokio::test]
 async fn cardlist_detailed_exact() {
     let (_d, db) = db();
-    let (s, _h, b) = send(
-        db,
-        &["collection_writes"],
-        "http://127.0.0.1:1",
-        Method::GET,
-        "/api/collection/cardlist?style=detailed",
-        Some("tok-session"),
-        None,
-    )
+    let (s, _h, b) = send(RouteCall {
+        db_path: db,
+        routes: &["collection_writes"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::GET,
+        path: "/api/collection/cardlist?style=detailed",
+        token: Some("tok-session"),
+        body: None,
+    })
     .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(
@@ -219,19 +241,19 @@ async fn cardlist_detailed_exact() {
 #[tokio::test]
 async fn cardlist_empty_is_empty_string() {
     let (_d, db) = db();
-    let (s, h, b) = send(
-        db,
-        &["collection_writes"],
-        "http://127.0.0.1:1",
-        Method::GET,
-        "/api/collection/cardlist",
-        Some("tok-empty"),
-        None,
-    )
+    let (s, h, b) = send(RouteCall {
+        db_path: db,
+        routes: &["collection_writes"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::GET,
+        path: "/api/collection/cardlist",
+        token: Some("tok-empty"),
+        body: None,
+    })
     .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h.get(header::CONTENT_TYPE).unwrap().to_str().unwrap(), "text/plain; charset=utf-8");
-    assert!(b.is_empty());
+    assert_eq!(b, Vec::<u8>::new());
 }
 
 #[tokio::test]
@@ -321,15 +343,15 @@ async fn put_card_id_cache_miss_forwards_to_node() {
     // so the proxy's 502 proves the forward attempt fired; native handling
     // would have answered 404/400/500 directly.
     let (_d, db) = db();
-    let (s, _h, b) = send(
-        db.clone(),
-        &["collection_writes"],
-        "http://127.0.0.1:9",
-        Method::PUT,
-        "/api/collection/101",
-        Some("tok-session"),
-        Some(r#"{"card_id":"not-in-cache-404"}"#),
-    )
+    let (s, _h, b) = send(RouteCall {
+        db_path: db.clone(),
+        routes: &["collection_writes"],
+        upstream: "http://127.0.0.1:9",
+        method: Method::PUT,
+        path: "/api/collection/101",
+        token: Some("tok-session"),
+        body: Some(r#"{"card_id":"not-in-cache-404"}"#),
+    })
     .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY, "expected the proxy forward to fail: {}", String::from_utf8_lossy(&b));
     assert_eq!(serde_json::from_slice::<Value>(&b).unwrap()["error"], "Upstream unavailable");
@@ -848,15 +870,15 @@ async fn call_add(
     token: Option<&str>,
     body: &str,
 ) -> (StatusCode, Value) {
-    let (s, h, b) = send(
-        db,
-        &["collection_writes", "collection_adds"],
-        "http://127.0.0.1:1",
-        Method::POST,
-        "/api/collection",
+    let (s, h, b) = send(RouteCall {
+        db_path: db,
+        routes: &["collection_writes", "collection_adds"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::POST,
+        path: "/api/collection",
         token,
-        Some(body),
-    )
+        body: Some(body),
+    })
     .await;
     assert_eq!(
         h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
@@ -872,15 +894,15 @@ async fn add(db: PathBuf, body: &str) -> (StatusCode, Value) {
 }
 
 async fn bulk_add(db: PathBuf, body: &str) -> (StatusCode, Value) {
-    let (s, h, b) = send(
-        db,
-        &["collection_writes", "collection_adds"],
-        "http://127.0.0.1:1",
-        Method::POST,
-        "/api/collection/bulk-add",
-        Some("tok-session"),
-        Some(body),
-    )
+    let (s, h, b) = send(RouteCall {
+        db_path: db,
+        routes: &["collection_writes", "collection_adds"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::POST,
+        path: "/api/collection/bulk-add",
+        token: Some("tok-session"),
+        body: Some(body),
+    })
     .await;
     assert_eq!(
         h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
@@ -1065,15 +1087,15 @@ async fn add_localized_cache_miss_forwards() {
     let (_d, db) = db();
     // No Japanese row for m10/42 → Node would fetch it from Scryfall; Rust
     // must hand the whole request over (dead upstream → 502 proves it).
-    let (s, _h, _b) = send(
-        db.clone(),
-        &["collection_writes", "collection_adds"],
-        "http://127.0.0.1:1",
-        Method::POST,
-        "/api/collection",
-        Some("tok-session"),
-        Some(r#"{"card_id":"c2","language":"Japanese"}"#),
-    )
+    let (s, _h, _b) = send(RouteCall {
+        db_path: db.clone(),
+        routes: &["collection_writes", "collection_adds"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::POST,
+        path: "/api/collection",
+        token: Some("tok-session"),
+        body: Some(r#"{"card_id":"c2","language":"Japanese"}"#),
+    })
     .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection WHERE user_id = 1 AND language = 'Japanese'"), 0);
@@ -1082,15 +1104,15 @@ async fn add_localized_cache_miss_forwards() {
 #[tokio::test]
 async fn add_unknown_card_forwards() {
     let (_d, db) = db();
-    let (s, _h, _b) = send(
-        db.clone(),
-        &["collection_writes", "collection_adds"],
-        "http://127.0.0.1:1",
-        Method::POST,
-        "/api/collection",
-        Some("tok-session"),
-        Some(r#"{"card_id":"mtg-not-in-cache"}"#),
-    )
+    let (s, _h, _b) = send(RouteCall {
+        db_path: db.clone(),
+        routes: &["collection_writes", "collection_adds"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::POST,
+        path: "/api/collection",
+        token: Some("tok-session"),
+        body: Some(r#"{"card_id":"mtg-not-in-cache"}"#),
+    })
     .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
 }
@@ -1120,28 +1142,28 @@ async fn add_get_still_native_and_proxied_alone() {
     // Both groups mounted: GET keeps the collection group's native handler
     // (the post() MethodRouter only overrides POST on the same path).
     let (_d, db) = db();
-    let (s, h, _b) = send(
-        db.clone(),
-        &["collection", "collection_adds"],
-        "http://127.0.0.1:1",
-        Method::GET,
-        "/api/collection?limit=1",
-        Some("tok-session"),
-        None,
-    )
+    let (s, h, _b) = send(RouteCall {
+        db_path: db.clone(),
+        routes: &["collection", "collection_adds"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::GET,
+        path: "/api/collection?limit=1",
+        token: Some("tok-session"),
+        body: None,
+    })
     .await;
     assert_eq!(s, StatusCode::OK);
     assert!(h.contains_key("x-total-count"), "GET stayed native");
     // collection_adds ALONE: GET has no route → falls through to the proxy.
-    let (s, _h, _b) = send(
-        db,
-        &["collection_adds"],
-        "http://127.0.0.1:1",
-        Method::GET,
-        "/api/collection?limit=1",
-        Some("tok-session"),
-        None,
-    )
+    let (s, _h, _b) = send(RouteCall {
+        db_path: db,
+        routes: &["collection_adds"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::GET,
+        path: "/api/collection?limit=1",
+        token: Some("tok-session"),
+        body: None,
+    })
     .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
 }
@@ -1285,15 +1307,15 @@ async fn bulk_add_forward_on_any_cache_miss() {
     // One cached + one uncached entry: Node would fetch the uncached one and
     // report per-card results, so the WHOLE request must go to Node (and
     // nothing may be written natively first).
-    let (s, _h, _b) = send(
-        db.clone(),
-        &["collection_writes", "collection_adds"],
-        "http://127.0.0.1:1",
-        Method::POST,
-        "/api/collection/bulk-add",
-        Some("tok-session"),
-        Some(r#"{"card_ids":["c2","mtg-missing"]}"#),
-    )
+    let (s, _h, _b) = send(RouteCall {
+        db_path: db.clone(),
+        routes: &["collection_writes", "collection_adds"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::POST,
+        path: "/api/collection/bulk-add",
+        token: Some("tok-session"),
+        body: Some(r#"{"card_ids":["c2","mtg-missing"]}"#),
+    })
     .await;
     assert_eq!(s, StatusCode::BAD_GATEWAY);
     // c2 got no extra copies (pass 1 wrote nothing): seeded 1 row for user 1.
@@ -1303,26 +1325,26 @@ async fn bulk_add_forward_on_any_cache_miss() {
 #[tokio::test]
 async fn bulk_add_ownership_and_auth_gates() {
     let (_d, db) = db();
-    let (s, _h, _b) = send(
-        db.clone(),
-        &["collection_writes", "collection_adds"],
-        "http://127.0.0.1:1",
-        Method::POST,
-        "/api/collection/bulk-add",
-        None,
-        Some(r#"{"card_ids":["c2"]}"#),
-    )
+    let (s, _h, _b) = send(RouteCall {
+        db_path: db.clone(),
+        routes: &["collection_writes", "collection_adds"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::POST,
+        path: "/api/collection/bulk-add",
+        token: None,
+        body: Some(r#"{"card_ids":["c2"]}"#),
+    })
     .await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
-    let (s, _h, b) = send(
-        db.clone(),
-        &["collection_writes", "collection_adds"],
-        "http://127.0.0.1:1",
-        Method::POST,
-        "/api/collection/bulk-add",
-        Some("tok-other"),
-        Some(r#"{"card_ids":["c2"]}"#),
-    )
+    let (s, _h, b) = send(RouteCall {
+        db_path: db.clone(),
+        routes: &["collection_writes", "collection_adds"],
+        upstream: "http://127.0.0.1:1",
+        method: Method::POST,
+        path: "/api/collection/bulk-add",
+        token: Some("tok-other"),
+        body: Some(r#"{"card_ids":["c2"]}"#),
+    })
     .await;
     let body: Value = serde_json::from_slice(&b).unwrap();
     assert_eq!(s, StatusCode::OK);
@@ -1383,7 +1405,7 @@ async fn bulk_add_huge_quantity_fails_entries_not_process() {
     // (`failed.length && !added.length`) — the port matches.
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(body["added"], 0);
-    assert_eq!(body["failed"].as_array().map(|a| a.len()), Some(2));
+    assert_eq!(body["failed"].as_array().map(Vec::len), Some(2));
     assert_eq!(body["failed"][0]["error"], "Failed to add card");
     assert_eq!(body["failed"][1]["error"], "Failed to add card");
     assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection"), 5);
@@ -1414,7 +1436,7 @@ async fn add_quantity_two_two_rows_control() {
     assert_eq!(ids.len(), 2);
     assert_eq!(scalar(&db, "SELECT COUNT(*) FROM collection"), 7);
     assert_eq!(
-        scalar(&db, &format!("SELECT COUNT(*) FROM collection WHERE quantity = 1 AND card_id = 'c4'")),
+        scalar(&db, "SELECT COUNT(*) FROM collection WHERE quantity = 1 AND card_id = 'c4'"),
         3 // 1 seeded + the two streamed copies
     );
 }
