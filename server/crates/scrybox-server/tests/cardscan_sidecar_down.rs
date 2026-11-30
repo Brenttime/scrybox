@@ -133,7 +133,7 @@ fn bound_unlistening_port() -> (i32, u16) {
         libc::getsockname(
             fd,
             std::ptr::from_mut(&mut name).cast::<libc::sockaddr>(),
-            &mut len,
+            std::ptr::from_mut(&mut len),
         )
     };
     assert_eq!(rc, 0, "getsockname() failed");

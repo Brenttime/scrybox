@@ -60,7 +60,7 @@ fn mock_sidecar() -> &'static str {
     })
 }
 
-/// JSON reply with the same headers the shared BytesClient connection pool
+/// JSON reply with the same headers the shared `BytesClient` connection pool
 /// needs: see the CONNECTION: close note below.
 fn mock_json(s: String) -> axum::response::Response {
     use axum::response::IntoResponse;
@@ -140,7 +140,7 @@ struct ProbeSpec {
 /// Shared harness (marketplace `parked_probe_scoped` shape): current-thread
 /// runtime whose `DbPool` has `live_max`=1 with the ONLY live slot held by a
 /// runtime task that frees it on `release`. The server runs STANDALONE
-/// (empty node_upstream) so the scan legs are answered by the stub sidecar
+/// (empty `node_upstream`) so the scan legs are answered by the stub sidecar
 /// and hydration runs fully on the Rust side.
 fn parked_probe(
     method: &'static str,
