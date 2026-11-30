@@ -26,15 +26,7 @@
     reason = "clippy's suggested empty-literal form (`[] as [u8; 0]`) trips trivial_casts; the is_empty! assert is the canonical shape here"
 )]
 
-#[expect(
-    dead_code,
-    reason = "shared harness items are consumed by only some of the test modules"
-)]
 mod harness;
-#[expect(
-    dead_code,
-    reason = "shared stub helpers are consumed by only some of the test modules"
-)]
 mod stubs;
 
 #[path = "../mock_scryfall.rs"]

@@ -1,12 +1,11 @@
 
 use crate::harness::{
-    burst, cqc_row, get, get_json, now_ms, q_row_keys, router_for, router_for_idx_owned_sidecar,
+    burst, cqc_row, get_json, now_ms, q_row_keys, router_for, router_for_idx_owned_sidecar,
     router_for_sidecar_mode, seed_cqc, seeded_db, sidecar_router, sidecar_state,
 };
 use crate::harness::{CqcSeed, IdxOwned};
 use crate::stubs::{spawn_fake_node, spawn_fake_sidecar};
 use axum::http::StatusCode;
-use axum::routing::any;
 use rusqlite::Connection;
 use scrybox_server::app;
 use scrybox_server::name_index::NameIndex;

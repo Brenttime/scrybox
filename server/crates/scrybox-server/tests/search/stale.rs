@@ -1,9 +1,8 @@
 
 use crate::harness::{auth, get, seeded_db};
 use crate::mock_scryfall;
-use crate::stubs::{raw_card, spawn_fake_node};
+use crate::stubs::spawn_fake_node;
 use axum::http::StatusCode;
-use axum::routing::any;
 use rusqlite::Connection;
 use scrybox_server::app;
 use scrybox_server::AppState;

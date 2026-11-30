@@ -4,7 +4,6 @@ use axum::extract::ConnectInfo;
 use axum::extract::Request;
 use axum::http::header;
 use axum::http::HeaderMap;
-use axum::http::HeaderName;
 use axum::http::StatusCode;
 use axum::Router;
 use rusqlite::Connection;
@@ -18,7 +17,6 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::Mutex;
 use tower::ServiceExt;
 
 /// `card_cache` columns in fixture table order, plus the appended `owned_qty`.

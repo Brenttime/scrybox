@@ -1,8 +1,6 @@
-
-use crate::harness::{auth, burst, get, router_for, seeded_db};
+use crate::harness::{router_for, seeded_db};
 use crate::stubs::spawn_fake_node;
 use axum::body::Body;
-use axum::extract::ConnectInfo;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use serde_json::json;

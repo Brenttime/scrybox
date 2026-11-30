@@ -1,9 +1,8 @@
 
 use crate::harness::{auth, get, router_for_live, seeded_db};
 use crate::mock_scryfall;
-use crate::stubs::{raw_card, spawn_fake_node};
+use crate::stubs::spawn_fake_node;
 use axum::http::StatusCode;
-use axum::routing::any;
 use rusqlite::Connection;
 use serde_json::json;
 use serde_json::Value;

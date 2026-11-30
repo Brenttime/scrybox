@@ -1,6 +1,6 @@
 
 use crate::harness::next_peer;
-use crate::harness::{burst, get, seeded_db, sidecar_state};
+use crate::harness::{burst, seeded_db, sidecar_state};
 use crate::stubs::{spawn_fake_node, spawn_fake_sidecar};
 use axum::body::Body;
 use axum::extract::ConnectInfo;

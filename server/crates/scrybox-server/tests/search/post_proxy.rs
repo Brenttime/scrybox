@@ -1,4 +1,3 @@
-
 use crate::harness::next_peer;
 use crate::harness::{auth, get, json_ct, post, router_for, seeded_db};
 use crate::stubs::spawn_fake_node;
@@ -9,7 +8,6 @@ use axum::http::header;
 use axum::http::StatusCode;
 use serde_json::json;
 use serde_json::Value;
-use std::net::SocketAddr;
 use tower::ServiceExt;
 
 #[tokio::test]

@@ -1,10 +1,8 @@
-
 use crate::harness::{auth, card_keys, get, get_json, router_for, router_for_live, seeded_db};
 use crate::mock_scryfall;
 use crate::stubs::spawn_fake_node;
 use axum::http::header;
 use axum::http::StatusCode;
-use axum::routing::any;
 use rusqlite::Connection;
 use serde_json::json;
 use serde_json::Value;
