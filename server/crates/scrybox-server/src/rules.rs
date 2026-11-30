@@ -37,7 +37,7 @@
 //! (String.prototype.trim), `decks_reads::root_collator` (localeCompare on
 //! the keyword sort), `lists_reads::qs_get` ('refresh' in req.query, incl.
 //! `refresh[k]=`/`refresh[]=` forms → key present), `collection::{body_etag,
-//! etag_matches}` (Express default weak body ETag + conditional-GET 304).
+//! etag_matches}` (Express default weak body `ETag` + conditional-GET 304).
 //! Backreference-free scans replace the two JS regexes the regex crate
 //! cannot express (`</\1>` close-tag matching in parseCommander is a manual
 //! leftmost scan with the same semantics).
@@ -192,7 +192,7 @@ fn req_uri_join(base: &str, loc: &str) -> Result<String, String> {
     }
     // relative to the base's directory
     let dir = match base.rfind('/') {
-        Some(i) if base.len() - i > 1 => &base[..i + 1],
+        Some(i) if base.len() - i > 1 => &base[..=i],
         _ => origin,
     };
     Ok(format!("{dir}{loc}"))
@@ -338,7 +338,7 @@ fn push_cr_header(out: &mut Vec<Value>, l: &str) {
 
 /// `Example:` continuation — append to the last emitted row's text (the
 /// last row always carries a string text in docs this function sees).
-fn append_example_line(out: &mut Vec<Value>, l: &str) {
+fn append_example_line(out: &mut [Value], l: &str) {
     if let Some(last) = out.last_mut() {
         if let Some(t) = last.get_mut("text").and_then(|t| t.as_str()).map(str::to_string) {
             last["text"] = Value::String(format!("{t}\n{l}"));
@@ -606,6 +606,43 @@ pub enum RefreshPolicy {
     Always,
 }
 
+/// The memo value when it is present and fresh ([`fresh`] applies the TTL
+/// and age gates), else `None`.
+fn fresh_memo(mem: &Option<Value>) -> Option<Value> {
+    let m = mem.as_ref()?;
+    fresh(m).then(|| m.clone())
+}
+
+/// Success leg of [`get_rules`]: memo the built doc and best-effort mirror
+/// it to the CACHE file, like Node's `writeFileSync` try/catch; a failure
+/// (or the practically-unreachable serialize failure) leaves the previous
+/// file in place.
+fn cache_built(st: &AppState, built: &Value) {
+    *st.rules_mem.guard() = Some(built.clone());
+    match serde_json::to_vec(built) {
+        Ok(bytes) => {
+            if let Err(e) = std::fs::write(&st.rules_cache_path, bytes) {
+                tracing::debug!(error = %e, path = %st.rules_cache_path.display(), "rules cache write failed");
+            }
+        }
+        Err(e) => tracing::debug!(error = %e, "rules cache serialize failed"),
+    }
+}
+
+/// Failure leg of [`get_rules`]: with a memo, Node's `{...mem, stale:
+/// err.message}` twin; without one, the error itself.
+fn stale_copy(st: &AppState, msg: String) -> Result<Value, String> {
+    let mem = st.rules_mem.guard().clone();
+    match mem {
+        Some(m) => {
+            let mut map = m.as_object().cloned().unwrap_or_default();
+            map.insert("stale".into(), Value::String(msg));
+            Ok(Value::Object(map))
+        }
+        None => Err(msg),
+    }
+}
+
 /// `getRules(force)`. On success mem + CACHE file are updated (the file is
 /// the shared bind-mounted copy; Node's twin writeFileSync's the same file
 /// non-atomically — we write bytes in one call, best-effort like its
@@ -618,10 +655,8 @@ pub async fn get_rules(st: &AppState, policy: RefreshPolicy) -> Result<Value, St
             *mem = read_cache(&st.rules_cache_path);
         }
         if !force {
-            if let Some(m) = mem.as_ref() {
-                if fresh(m) {
-                    return Ok(m.clone());
-                }
+            if let Some(v) = fresh_memo(&mem) {
+                return Ok(v);
             }
         }
     }
@@ -633,40 +668,16 @@ pub async fn get_rules(st: &AppState, policy: RefreshPolicy) -> Result<Value, St
     // has cleared.
     let _g = st.rules_build.lock().await;
     if !force {
-        let mem = st.rules_mem.guard();
-        if let Some(m) = mem.as_ref() {
-            if fresh(m) {
-                return Ok(m.clone());
-            }
+        if let Some(v) = fresh_memo(&st.rules_mem.guard()) {
+            return Ok(v);
         }
     }
     match build(st).await {
         Ok(built) => {
-            *st.rules_mem.guard() = Some(built.clone());
-            // Best-effort mirror write, like Node's writeFileSync try/catch;
-            // a failure (or the practically-unreachable serialize failure)
-            // leaves the previous file in place.
-            match serde_json::to_vec(&built) {
-                Ok(bytes) => {
-                    if let Err(e) = std::fs::write(&st.rules_cache_path, bytes) {
-                        tracing::debug!(error = %e, path = %st.rules_cache_path.display(), "rules cache write failed");
-                    }
-                }
-                Err(e) => tracing::debug!(error = %e, "rules cache serialize failed"),
-            }
+            cache_built(st, &built);
             Ok(built)
         }
-        Err(msg) => {
-            let mem = st.rules_mem.guard().clone();
-            match mem {
-                Some(m) => {
-                    let mut map = m.as_object().cloned().unwrap_or_default();
-                    map.insert("stale".into(), Value::String(msg));
-                    Ok(Value::Object(map))
-                }
-                None => Err(msg),
-            }
-        }
+        Err(msg) => stale_copy(st, msg),
     }
 }
 
@@ -787,7 +798,7 @@ fn keyword_row(
     let m = mined.get(&norm(&name));
     let empty = || Value::String(String::new());
     Ok(obj(&[
-        ("name", Value::String(name.clone())),
+        ("name", Value::String(name)),
         ("id", h.get("id").cloned().unwrap_or(Value::Null)),
         (
             "kind",
@@ -867,7 +878,7 @@ fn fresh_allows_304(headers: &HeaderMap) -> bool {
 }
 
 /// Whether Express' `res.set('Cache-Control', 'private, max-age=3600')` had
-/// already run when the response was authored (json_ok/json_error bool →
+/// already run when the response was authored (`json_ok`/`json_error` bool →
 /// enum, SB011). `Omit` models "Node threw before res.set".
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CacheHeader {
