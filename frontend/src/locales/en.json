@@ -1491,7 +1491,7 @@
   "cw.poolCount": "{n} commanders on the wheel",
   "cw.poolCountOwned": "{n} of {total} commanders are in your collection",
   "cw.ownedOnly": "Only cards in my collection",
-  "cw.pickFirst": "Pick one or more master sets to fill the wheel.",
+  "cw.allSets": "All sets",
   "cw.spin": "Spin",
   "cw.spinning": "Spinning...",
   "cw.yourCommander": "Your commander",
