@@ -157,7 +157,7 @@ fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0 && !f.is_nan()).unwrap_or(true),
+        Some(Value::Number(n)) => n.as_f64().is_none_or(|f| f != 0.0 && !f.is_nan()),
         Some(Value::String(s)) => !s.is_empty(),
         Some(Value::Array(_) | Value::Object(_)) => true,
     }
@@ -369,14 +369,14 @@ fn cmc_value(obj: Option<&Map<String, Value>>) -> Value {
         .filter(|v| !v.is_null())
         .map_or(Value::Null, |v| match v {
             Value::Number(_) => v.clone(),
-            Value::String(s) => js_parse_float(s).map(js_number).unwrap_or(Value::Null),
-            other => js_parse_float(&js_string_of(other)).map(js_number).unwrap_or(Value::Null),
+            Value::String(s) => js_parse_float(s).map_or(Value::Null, js_number),
+            other => js_parse_float(&js_string_of(other)).map_or(Value::Null, js_number),
         })
 }
 
-/// The four money keys: price_trend / price_normal / price_holofoil /
-/// price_etched. price_trend is null without prices; else the first of
-/// usd, usd_foil, usd_etched (`!= null` chain passes NaN through — NaN
+/// The four money keys: `price_trend` / `price_normal` / `price_holofoil` /
+/// `price_etched`. `price_trend` is null without prices; else the first of
+/// usd, `usd_foil`, `usd_etched` (`!= null` chain passes NaN through — NaN
 /// serializes as null), else 0.
 fn insert_prices(o: &mut Map<String, Value>, prices: Option<&Value>) {
     let has_prices = prices.is_some();
@@ -400,8 +400,8 @@ fn insert_prices(o: &mut Map<String, Value>, prices: Option<&Value>) {
     o.insert("price_etched".into(), money_value(if has_prices { usd_etched } else { None }));
 }
 
-/// Node's language / printed_name / purchase-URI / tcgplayer-id /
-/// price_source / price_currency block — the object-literal keys that sit
+/// Node's language / `printed_name` / purchase-URI / tcgplayer-id /
+/// `price_source` / `price_currency` block — the object-literal keys that sit
 /// between `color_identity` and `finishes` (Node's key order is the parity
 /// contract, so this stays one contiguous insert run).
 fn insert_language_and_purchase(o: &mut Map<String, Value>, obj: Option<&Map<String, Value>>, fobj: Option<&Map<String, Value>>, lang_name: &str, prices: Option<&Value>) {
@@ -442,6 +442,16 @@ fn insert_language_and_purchase(o: &mut Map<String, Value>, obj: Option<&Map<Str
     o.insert("price_currency".into(), Value::String("USD".into()));
 }
 
+/// `id`: `mtg-${raw.id}` — Node prefixes the game tag onto the Scryfall id
+/// (template-literal coercion: a missing/null id yields "mtg-undefined" /
+/// "mtg-null"; scryfall-shaped rows always carry one).
+fn normalized_id(obj: Option<&Map<String, Value>>) -> String {
+    match obj.and_then(|x| x.get("id")) {
+        Some(Value::Null) | None => "mtg-undefined".to_string(),
+        Some(v) => format!("mtg-{}", str_of(v)),
+    }
+}
+
 /// `normalizeCard(raw, lang)` — same field order as the Node object literal
 /// (deepDiff compares key order), same fallbacks (`||` vs `??` distinctions
 /// preserved). `lang_name` is the runSearch `lang` argument (display name).
@@ -467,14 +477,7 @@ pub fn normalize_card(raw: &Value, lang_name: &str) -> Map<String, Value> {
     };
 
     let mut o = Map::new();
-    // id: `mtg-${raw.id}` — Node prefixes the game tag onto the Scryfall id
-    // (template-literal coercion: a missing/null id yields "mtg-undefined" /
-    // "mtg-null"; scryfall-shaped rows always carry one).
-    let id = match obj.and_then(|x| x.get("id")) {
-        Some(Value::Null) | None => "mtg-undefined".to_string(),
-        Some(v) => format!("mtg-{}", str_of(v)),
-    };
-    o.insert("id".into(), Value::String(id));
+    o.insert("id".into(), Value::String(normalized_id(obj)));
     o.insert("oracle_id".into(), oracle_id_for(Some(raw)).map_or(Value::Null, Value::String));
     o.insert("scryfall_search_eligible".into(), default_search_eligible(raw));
     // name: face.name || raw.name || ''
@@ -717,17 +720,34 @@ async fn names_page(st: &crate::AppState, base: &str, q: &str, page: i64, multil
     Ok(NamesPage { data: rows, has_more, total })
 }
 
-/// The runWalk inputs, bundled so the engine stays under the parameter
-/// budget (the public entry point keeps its Node-parity signature).
-struct NamesWalkSpec<'a> {
-    base: &'a str,
-    walk_q: &'a str,
-    lang_code: &'a str,
-    walk_limit: i64,
-    by_printing: bool,
+/// runWalk's name mode: collect `mtg-${raw.id}` printing keys instead of
+/// lowercased card names (enum over bool per RUST-STANDARDS).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ByPrinting {
+    Yes,
+    No,
 }
 
-/// runWalk's by-printing name key: `if (raw.id) names.add(\`mtg-${raw.id}\`)`.
+/// Bridge for the caller whose mode is still a stored flag
+/// (`CollectionQ::by_printing`, built in search/plan.rs out of lane).
+impl From<bool> for ByPrinting {
+    fn from(by_printing: bool) -> Self {
+        if by_printing { ByPrinting::Yes } else { ByPrinting::No }
+    }
+}
+
+/// The runWalk inputs, bundled so the engine and its public entry both stay
+/// under the parameter budget.
+pub(crate) struct NamesWalkSpec<'a> {
+    pub(crate) base: &'a str,
+    pub(crate) walk_q: &'a str,
+    pub(crate) lang_code: &'a str,
+    pub(crate) walk_limit: i64,
+    pub(crate) by_printing: ByPrinting,
+}
+
+/// runWalk's by-printing name key: when `raw.id` is truthy the Set key is
+/// `mtg-${raw.id}`.
 fn record_printing_id(raw: &Value, seen: &mut std::collections::HashSet<String>, names: &mut Vec<String>) {
     let Some(id) = raw.get("id").filter(|v| crate::collection::truthy(v)) else { return };
     let id = match id {
@@ -801,7 +821,7 @@ async fn run_names_walk(st: &crate::AppState, spec: &NamesWalkSpec<'_>) -> Resul
         }
         out_len += p.data.len() as i64;
         for raw in &p.data {
-            if spec.by_printing {
+            if spec.by_printing == ByPrinting::Yes {
                 record_printing_id(raw, &mut seen, &mut names);
             } else {
                 record_card_names(raw, &mut seen, &mut names);
@@ -821,16 +841,14 @@ async fn run_names_walk(st: &crate::AppState, spec: &NamesWalkSpec<'_>) -> Resul
 }
 
 /// `fetchWindow(walkQ, lang, 0, walkLimit)` + runWalk's name-set build, for
-/// the collection-scope walk. `walk_q` is the durable-key query already
+/// the collection-scope walk. The spec carries the durable-key query already
 /// (parenthesised for non-English per resolveCollectionQuery, ` unique:cards`
-/// appended per fetchCollectionNames); `lang_code` carries langSearch's
-/// non-English scoping (` lang:xx` keyword + the `include_multilingual`
-/// parameter — the engine ignores a bare `lang` URL param, which is why the
-/// keyword form is load-bearing). Thin shim over `run_names_walk`; the
-/// parameter list mirrors Node's call site (collq.rs).
-pub async fn walk_collection_names(st: &crate::AppState, base: &str, walk_q: &str, lang_code: &str, walk_limit: i64, by_printing: bool) -> Result<NamesWalk, NamesWalkErr> {
-    let spec = NamesWalkSpec { base, walk_q, lang_code, walk_limit, by_printing };
-    run_names_walk(st, &spec).await
+/// appended per fetchCollectionNames) and the `lang_code` that carries
+/// langSearch's non-English scoping (` lang:xx` keyword + the
+/// `include_multilingual` parameter — the engine ignores a bare `lang` URL
+/// param, which is why the keyword form is load-bearing).
+pub(crate) async fn walk_collection_names(st: &crate::AppState, spec: &NamesWalkSpec<'_>) -> Result<NamesWalk, NamesWalkErr> {
+    run_names_walk(st, spec).await
 }
 
 /// The field-filter walk for the name-only branch:
