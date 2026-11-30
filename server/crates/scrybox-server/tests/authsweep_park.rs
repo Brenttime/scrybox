@@ -73,9 +73,9 @@ async fn occupy_live_slot(
     held_rx.await.unwrap();
 }
 
-/// Build the probe request: optional bearer/content-type, plus ConnectInfo
-/// for handlers with the rate-limiter sibling wiring (oneshot bypasses the
-/// listener; cardscan_park shape).
+/// Build the probe request: optional `bearer`/`content-type`, plus ConnectInfo
+/// for handlers with the rate-limiter sibling wiring (`oneshot` bypasses the
+/// listener; `cardscan_park` shape).
 fn parked_request(
     method: &str,
     uri: &str,
@@ -94,6 +94,26 @@ fn parked_request(
         "127.0.0.1:9".parse::<std::net::SocketAddr>().unwrap(),
     ));
     b.body(axum::body::Body::from(body.unwrap_or("").to_string())).unwrap()
+}
+
+/// Build the parked STANDALONE app: `rust_routes` pins exactly the group
+/// under test, empty `node_upstream`, and the DbPool whose slot gets held.
+fn parked_app(
+    pool: &Arc<scrybox_server::db::DbPool>,
+    group_owned: String,
+    db_for_rt: std::path::PathBuf,
+) -> axum::Router {
+    let cfg = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        node_upstream: String::new(),
+        static_dir: None,
+        rust_routes: [group_owned].into_iter().collect(),
+        db_path: Some(db_for_rt),
+        sidecar_url: None,
+    };
+    let mut st = AppState::new(cfg);
+    st.db = Some(Arc::clone(pool));
+    app(st)
 }
 
 fn parked_probe(probe: &ParkedProbe<'_>) -> (u16, Vec<u8>, Arc<scrybox_server::db::DbPool>) {
@@ -128,17 +148,7 @@ fn parked_probe(probe: &ParkedProbe<'_>) -> (u16, Vec<u8>, Arc<scrybox_server::d
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move {
-            let cfg = Config {
-                bind: "127.0.0.1:0".parse().unwrap(),
-                node_upstream: String::new(),
-                static_dir: None,
-                rust_routes: [group_owned].into_iter().collect(),
-                db_path: Some(db_for_rt),
-                sidecar_url: None,
-            };
-            let mut st = AppState::new(cfg);
-            st.db = Some(Arc::clone(&pool_for_rt));
-            let r = app(st);
+            let r = parked_app(&pool_for_rt, group_owned, db_for_rt);
 
             // Occupy the pool's single live slot from a runtime task: the
             // ONLY way to free it is another task on this same worker.
