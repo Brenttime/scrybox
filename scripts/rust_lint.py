@@ -73,7 +73,11 @@ class Violation:
 
 def strip_strings(line: str) -> str:
     """Blank out string/char literal contents so rules don't fire inside text."""
-    return re.sub(r'"(\\.|[^"\\])*"', '""', line)
+    line = re.sub(r'"(\\.|[^"\\])*"', '""', line)
+    # Char literals: 'a', '\n', '\'' (also '\'', handled by the escape
+    # branch first). A bare lifetime ('static etc.) never matches: the
+    # closing quote requirement excludes 'x followed by an identifier.
+    return re.sub(r"'(?:\\.|[^'\\])'", "''", line)
 
 
 def code_part(line: str) -> str:
@@ -85,7 +89,32 @@ def has_marker(lines: list[str], idx: int, marker: str) -> bool:
     return any(marker in w for w in window)
 
 
-def production_lines(lines: list[str]) -> list[str]:
+def is_test_only_module(path: Path) -> bool:
+    """True for a file whose whole content sits inside a parent-declared
+    `#[cfg(test)]` submodule (e.g. `foo/tests.rs` for `#[cfg(test)] mod
+    tests;` in `foo.rs`): every unwrap in it is already test code."""
+    if path.name != "tests.rs" and not path.name.endswith("_tests.rs"):
+        return False
+    # Candidate parents: nightly/tests.rs (dir nightly/) -> nightly.rs or
+    # nightly/mod.rs; foo/whatever_tests.rs -> foo.rs or foo/mod.rs.
+    candidates = [path.parent.with_suffix(".rs"), path.parent / "mod.rs"]
+    parent = next((p for p in candidates if p.is_file()), None)
+    if parent is None:
+        return False
+    stem = path.name[: -len(".rs")]
+    stem = stem[: -len("_tests")] if stem.endswith("_tests") else stem
+    lines = parent.read_text(encoding="utf-8", errors="replace").splitlines()
+    decl = re.compile(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+{stem}\s*;")
+    gate = re.compile(r"#\[[^\]]*\btest\b[^\]]*\]")
+    for i, line in enumerate(lines):
+        if decl.match(line) and any(gate.search(w) for w in lines[max(0, i - 4) : i]):
+            return True
+    return False
+
+
+def production_lines(lines: list[str], *, test_only: bool = False) -> list[str]:
+    if test_only:
+        return []
     for i, line in enumerate(lines):
         if line.strip().startswith("#[cfg(test)]"):
             return lines[:i]
@@ -139,7 +168,7 @@ def fn_body_length(lines: list[str], brace_line: int) -> int:
 def check_file(path: Path) -> list[Violation]:
     rel = str(path.relative_to(ROOT))
     all_lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
-    lines = production_lines(all_lines)
+    lines = production_lines(all_lines, test_only=is_test_only_module(path))
     is_bin = "/src/bin/" in rel
     out: list[Violation] = []
 
