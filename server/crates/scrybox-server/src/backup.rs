@@ -156,17 +156,33 @@ fn prune_old_backups(dir: &Path) {
 /// 24, `parseFloat` semantics; 0/NaN/negative disables). Returns false when off.
 pub fn spawn_auto_backup(st: &AppState) -> bool {
     let Some(hours) = auto_backup_interval_hours() else {
-        tracing::info!("Auto-backup disabled (BACKUP_INTERVAL_HOURS=0).");
+        log_auto_backup_disabled();
         return false;
     };
-    tracing::info!("Auto-backup enabled: every {hours}h, keeping newest {}.", keep_last());
+    log_auto_backup_enabled(hours);
     let st = st.clone();
     let Some(db_path) = st.cfg.db_path.clone() else {
-        tracing::warn!("Auto-backup enabled but SCRYBOX_DB_PATH missing; timer not started");
+        log_auto_backup_missing_db();
         return false;
     };
     tokio::spawn(auto_backup_timer(st, db_path, hours));
     true
+}
+
+// tracing's macros expand to interest-level check trees that
+// cognitive_complexity scores on the post-expansion HIR; isolating each
+// log line in a one-line helper keeps the spawner's own score honest
+// without changing what is logged.
+fn log_auto_backup_disabled() {
+    tracing::info!("Auto-backup disabled (BACKUP_INTERVAL_HOURS=0).");
+}
+
+fn log_auto_backup_enabled(hours: f64) {
+    tracing::info!("Auto-backup enabled: every {hours}h, keeping newest {}.", keep_last());
+}
+
+fn log_auto_backup_missing_db() {
+    tracing::warn!("Auto-backup enabled but SCRYBOX_DB_PATH missing; timer not started");
 }
 
 /// `parseFloat` interval in hours from `BACKUP_INTERVAL_HOURS`; `None` when
@@ -204,7 +220,7 @@ async fn run_auto_backup_round(st: &AppState, db_path: &Path) {
     }
 }
 
-/// spawn_blocking + join: a `JoinError` surfaces on the same
+/// `spawn_blocking` + join: a `JoinError` surfaces on the same
 /// "Auto-backup failed" channel as a failed tick (same Display text).
 async fn join_auto_backup_tick(st: AppState, path: PathBuf) -> Result<String, String> {
     tokio::task::spawn_blocking(move || auto_backup_tick(&st, &path))
@@ -343,18 +359,26 @@ pub async fn handle_backups_collection(State(st): State<AppState>, req: Request)
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
     };
     let token = bearer_token(&headers).map(str::to_string);
-    let is_get = method == Method::GET;
-    let user = match authenticate(db, token.as_deref(), is_get) {
+    let kind = if method == Method::GET { BackupMethod::List } else { BackupMethod::Create };
+    let user = match authenticate(db, token.as_deref(), matches!(kind, BackupMethod::List)) {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
     };
-    if let Some(res) = gated_admin_response(&st, &user, is_get) {
+    if let Some(res) = gated_admin_response(&st, &user, kind) {
         return res;
     }
-    if is_get {
-        return backups_index_response(&backup_dir(&db_path));
+    match kind {
+        BackupMethod::List => backups_index_response(&backup_dir(&db_path)),
+        BackupMethod::Create => create_backup_response(&st, db, &db_path, &headers),
     }
-    create_backup_response(&st, db, &db_path, &headers)
+}
+
+/// Which of the two handled methods arrived (enum over bool,
+/// clippy::fn_params_excessive_bools): List = GET index, Create = POST.
+#[derive(Clone, Copy)]
+enum BackupMethod {
+    List,
+    Create,
 }
 
 /// Authenticated-then-administered leg shared by both methods: bumps the
@@ -364,9 +388,9 @@ pub async fn handle_backups_collection(State(st): State<AppState>, req: Request)
 fn gated_admin_response(
     st: &AppState,
     user: &crate::auth::AuthUser,
-    is_get: bool,
+    kind: BackupMethod,
 ) -> Option<Response> {
-    if !is_get {
+    if matches!(kind, BackupMethod::Create) {
         crate::stats::on_native_write(st, user.id);
     }
     admin_gate(user)
