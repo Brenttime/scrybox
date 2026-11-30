@@ -21,6 +21,82 @@ impl XRequirement {
     }
 }
 
+/// Extract `{...}` symbol segments from a lowercased mana string.
+fn mana_symbol_segments(raw: &str) -> Vec<String> {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut segs: Vec<String> = Vec::new();
+    let mut k = 0usize;
+    while k < chars.len() {
+        if chars[k] == '{' {
+            match chars[k + 1..].iter().position(|&x| x == '}') {
+                Some(e) => {
+                    segs.push(chars[k + 1..k + 1 + e].iter().collect());
+                    k += e + 2;
+                }
+                None => break,
+            }
+        } else {
+            k += 1;
+        }
+    }
+    segs
+}
+
+/// Per-colour pip counts and the max generic pip of `segs`.
+fn segment_pip_counts(segs: &[String]) -> ([u8; 5], u32) {
+    let mut pips = [0u8; 5];
+    let mut maxg = 0u32;
+    for s in segs {
+        if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
+            maxg = maxg.max(s.parse::<u32>().unwrap_or(0));
+        } else if s.len() == 1 {
+            if let Some(b) = "wubrg".find(s.as_str()) {
+                pips[b] += 1;
+            }
+        }
+    }
+    (pips, maxg)
+}
+
+/// True when every spec part is satisfied by `segs`/`pips`/`maxg`
+/// (independent containment; generic parts compare against the max).
+fn parts_satisfied(segs: &[String], pips: &[u8; 5], maxg: u32, parts: &[Mp]) -> bool {
+    let mut need = [0u8; 5];
+    for p in parts {
+        match p {
+            Mp::Lit(s) => {
+                if s.len() == 1 {
+                    if let Some(b) = "wubrg".find(s.as_str()) {
+                        need[b] += 1;
+                    } else if !segs.iter().any(|x| x.as_str() == s.as_str()) {
+                        return false;
+                    }
+                } else if !segs.iter().any(|x| x.as_str() == s.as_str()) {
+                    return false;
+                }
+            }
+            Mp::Pip(m) => {
+                if m.count_ones() == 1 {
+                    need[m.trailing_zeros() as usize] += 1;
+                } else {
+                    for b in 0..5 {
+                        if m & (1 << b) != 0 && pips[b] < 1 {
+                            return false;
+                        }
+                    }
+                }
+            }
+            Mp::GenericMin(n) => {
+                if maxg < *n {
+                    return false;
+                }
+            }
+            Mp::AnyCost => {}
+        }
+    }
+    need.iter().zip(pips.iter()).all(|(n, p)| *n <= *p)
+}
+
 pub(super) fn eval_symbols(parts: &[Mp], ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
     // parity w5 §6 (borrow report L73–79): containment counts the
     // UNION of mana_cost and every card_faces[].mana_cost per print;
@@ -32,75 +108,12 @@ pub(super) fn eval_symbols(parts: &[Mp], ix: &Index, w: &mut Vec<String>) -> Roa
     // when spelled explicitly — sim overshoot 686 proved this).
     scan(ix, move |i| {
         let raw = ix.cost_all(i).to_ascii_lowercase();
-        let chars: Vec<char> = raw.chars().collect();
-        let mut segs: Vec<String> = Vec::new();
-        let mut k = 0usize;
-        while k < chars.len() {
-            if chars[k] == '{' {
-                match chars[k + 1..].iter().position(|&x| x == '}') {
-                    Some(e) => {
-                        segs.push(chars[k + 1..k + 1 + e].iter().collect());
-                        k += e + 2;
-                    }
-                    None => break,
-                }
-            } else {
-                k += 1;
-            }
-        }
+        let segs = mana_symbol_segments(&raw);
         if segs.is_empty() {
             return parts.is_empty();
         }
-        let mut pips = [0u8; 5];
-        let mut maxg = 0u32;
-        for s in &segs {
-            if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
-                maxg = maxg.max(s.parse::<u32>().unwrap_or(0));
-            } else if s.len() == 1 {
-                if let Some(b) = "wubrg".find(s.as_str()) {
-                    pips[b] += 1;
-                }
-            }
-        }
-        let mut need = [0u8; 5];
-        for p in parts {
-            match p {
-                Mp::Lit(s) => {
-                    if s.len() == 1 {
-                        if let Some(b) = "wubrg".find(s.as_str()) {
-                            need[b] += 1;
-                        } else if !segs.iter().any(|x| x.as_str() == s.as_str()) {
-                            return false;
-                        }
-                    } else if !segs.iter().any(|x| x.as_str() == s.as_str()) {
-                        return false;
-                    }
-                }
-                Mp::Pip(m) => {
-                    if m.count_ones() == 1 {
-                        need[m.trailing_zeros() as usize] += 1;
-                    } else {
-                        for b in 0..5 {
-                            if m & (1 << b) != 0 && pips[b] < 1 {
-                                return false;
-                            }
-                        }
-                    }
-                }
-                Mp::GenericMin(n) => {
-                    if maxg < *n {
-                        return false;
-                    }
-                }
-                Mp::AnyCost => {}
-            }
-        }
-        for b in 0..5 {
-            if need[b] > pips[b] {
-                return false;
-            }
-        }
-        true
+        let (pips, maxg) = segment_pip_counts(&segs);
+        parts_satisfied(&segs, &pips, maxg, parts)
     })
 }
 
