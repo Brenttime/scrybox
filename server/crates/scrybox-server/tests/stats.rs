@@ -13,6 +13,7 @@
 //! re-validates these bodies against the live Node handler every iteration.
 // One-line form: the custom linter reads the attribute head line only, so
 // `reason = ".."` must live on the same line as `#![expect(`.
+#![expect(clippy::unwrap_used, reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS: tests may unwrap)")]
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -37,41 +38,22 @@ use tower::ServiceExt;
 const EXPECTED_USER1: &str = include_str!("expected_stats_user1.json");
 const EXPECTED_USER2: &str = include_str!("expected_stats_user2.json");
 
-/// A failed `Result` here means the harness built a broken fixture — the same
-/// programmer error `unwrap()` reports. Panicking aborts the running test;
-/// no production path ever reaches these helpers.
-#[track_caller]
-fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
-    // INFALLIBLE: reached only from test-harness code; a panic here is the
-    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
-    result.expect("stats fixture")
-}
-
-/// An absent `Option` here means the harness asserted against a shape it just
-/// asked the server to produce — the same programmer error `unwrap()`.
-#[track_caller]
-fn given<T>(option: Option<T>) -> T {
-    // INFALLIBLE: reached only from test-harness code; a panic here is the
-    // harness asserting against a shape it just asked the server to produce.
-    option.expect("stats expectation")
-}
-
 fn seeded_stats_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
-    let conn = fixture(Connection::open(&path));
+    let conn = Connection::open(&path).unwrap();
     // The fixture's collection triggers reference collection_snapshot (a live
     // table in the real schema); stub it like the collection/search tests.
-    fixture(conn.execute_batch(
+    conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS collection_snapshot (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
-    ));
-    fixture(conn.execute_batch(include_str!("schema_fixture.sql")));
-    fixture(conn.execute_batch(include_str!("stats_seed.sql")));
-    fixture(conn.execute_batch(
+    ).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("stats_seed.sql")).unwrap();
+    conn.execute_batch(
         "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
          INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);
          INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0);",
-    ));
+    ).unwrap();
     path
 }
 
@@ -79,7 +61,7 @@ fn seeded_stats_db(dir: &std::path::Path, name: &str) -> PathBuf {
 async fn spawn_fake_node() -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
-        let body = fixture(axum::body::to_bytes(body, usize::MAX).await).to_vec();
+        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
         out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
         (
@@ -87,7 +69,7 @@ async fn spawn_fake_node() -> SocketAddr {
             out,
             axum::Json(json!({
                 "method": parts.method.as_str(),
-                "pq": given(parts.uri.path_and_query()).as_str(),
+                "pq": parts.uri.path_and_query().unwrap().as_str(),
                 "body": String::from_utf8_lossy(&body),
             })),
         )
@@ -95,9 +77,9 @@ async fn spawn_fake_node() -> SocketAddr {
     });
     let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
-    let addr = fixture(l.local_addr());
-    tokio::spawn(async move { fixture(axum::serve(l, r).await); });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, r).await.unwrap(); });
     addr
 }
 
@@ -114,16 +96,16 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
 }
 
 async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut req = fixture(Request::builder().method(method).uri(path).body(Body::empty()));
+    let mut req = Request::builder().method(method).uri(path).body(Body::empty()).unwrap();
     for (k, v) in headers {
         req.headers_mut().insert(
-            fixture(HeaderName::from_bytes(k.as_bytes())),
-            fixture(v.parse()),
+            HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            v.parse().unwrap(),
         );
     }
-    let res = fixture(r.clone().oneshot(req).await);
+    let res = r.clone().oneshot(req).await.unwrap();
     let (parts, body) = res.into_parts();
-    (parts.status, parts.headers, fixture(axum::body::to_bytes(body, usize::MAX).await).to_vec())
+    (parts.status, parts.headers, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
 }
 
 fn auth() -> Vec<(&'static str, &'static str)> {
@@ -144,26 +126,25 @@ async fn request_body(
     headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut req = fixture(
-        Request::builder()
-            .method(method)
-            .uri(path)
-            .body(Body::from(body.unwrap_or_default().to_string())),
-    );
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::from(body.unwrap_or_default().to_string()))
+        .unwrap();
     for (k, v) in headers {
         req.headers_mut().insert(
-            fixture(HeaderName::from_bytes(k.as_bytes())),
-            fixture(v.parse()),
+            HeaderName::from_bytes(k.as_bytes()).unwrap(),
+            v.parse().unwrap(),
         );
     }
-    let res = fixture(r.clone().oneshot(req).await);
+    let res = r.clone().oneshot(req).await.unwrap();
     let (parts, body) = res.into_parts();
-    (parts.status, parts.headers, fixture(axum::body::to_bytes(body, usize::MAX).await).to_vec())
+    (parts.status, parts.headers, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
 }
 
 async fn get_json(r: &Router, path: &str) -> (StatusCode, HeaderMap, Value) {
     let (s, h, b) = request(r, "GET", path, &auth()).await;
-    (s, h, fixture(serde_json::from_slice(&b)))
+    (s, h, serde_json::from_slice(&b).unwrap())
 }
 
 /// Owner ruling (iter 12): after a write, the stats handler may serve the
@@ -176,7 +157,7 @@ async fn get_stats_until(r: &Router, want_cache: &str, within_ms: u64) -> (Heade
     loop {
         let (_, h, b) = request(r, "GET", "/api/stats", &auth()).await;
         if h["x-stats-cache"] == want_cache {
-            return (h, fixture(serde_json::from_slice(&b)));
+            return (h, serde_json::from_slice(&b).unwrap());
         }
         assert!(
             std::time::Instant::now() < deadline,
@@ -206,7 +187,7 @@ async fn full_body_matches_node_oracle_bytes() {
     // The Express default ETag over the exact Node-produced bytes.
     assert_eq!(h.get(header::ETAG).unwrap().to_str().unwrap(), body_etag(EXPECTED_USER1.trim_end().as_bytes()));
     assert_eq!(
-        String::from_utf8(body.clone()).unwrap(),
+        String::from_utf8(body).unwrap(),
         EXPECTED_USER1.trim_end(),
         "response body must be byte-identical to the Node handler's JSON.stringify output"
     );
@@ -356,6 +337,18 @@ async fn cache_miss_hit_and_304_replay() {
     assert_eq!(h5["x-stats-cache"], "miss");
 }
 
+/// `(collection_snapshot, collection_read_revision, deck_list_revision)`
+/// for the seeded single-row revision tables.
+fn revision_triple(db_path: &std::path::Path) -> (i64, i64, i64) {
+    let snap = |t: &str| -> i64 {
+        Connection::open(db_path)
+            .unwrap()
+            .query_row(&format!("SELECT revision FROM {t} WHERE id = 1"), [], |row| row.get(0))
+            .unwrap()
+    };
+    (snap("collection_snapshot"), snap("collection_read_revision"), snap("deck_list_revision"))
+}
+
 #[tokio::test]
 async fn revision_bumps_invalidate_all_three_counters() {
     let dir = tempfile::tempdir().unwrap();
@@ -389,13 +382,7 @@ async fn revision_bumps_invalidate_all_three_counters() {
     // lands with the data), and a native write that never commits must not
     // bump at all.
     let r2 = router_for(db_path.clone(), &["stats", "collection_writes"], &format!("http://{upstream}"));
-    let snap = |t: &str| -> i64 {
-        Connection::open(&db_path)
-            .unwrap()
-            .query_row(&format!("SELECT revision FROM {t} WHERE id = 1"), [], |row| row.get(0))
-            .unwrap()
-    };
-    let counters = || (snap("collection_snapshot"), snap("collection_read_revision"), snap("deck_list_revision"));
+    let counters = || revision_triple(&db_path);
 
     let (_, h, _) = request(&r2, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "miss");
@@ -646,8 +633,8 @@ async fn proxied_write_bumps_user_generation() {
     // HEAD and never reaches a user for unauth).
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit");
-    let _ = request(&r, "POST", "/api/collection", &[("authorization", "Bearer bogus")]).await;
-    let _ = request(&r, "HEAD", "/api/collection", &auth()).await;
+    request(&r, "POST", "/api/collection", &[("authorization", "Bearer bogus")]).await;
+    request(&r, "HEAD", "/api/collection", &auth()).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit", "unauth/HEAD writes never bump");
@@ -763,7 +750,7 @@ async fn auth_failures_match_node_bodies() {
     let (s, h, v) = request(&r, "POST", "/api/stats", &[("authorization", "Bearer tok-api-stats")]).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h["x-node"], "1", "API-key POST proxied to Node (403 comes from Node)");
-    let _: Value = serde_json::from_slice(&v).unwrap();
+    let _body_is_json: Value = serde_json::from_slice(&v).unwrap();
 }
 
 #[tokio::test]
@@ -821,32 +808,55 @@ async fn concurrent_misses_coalesce_into_one_computation() {
 // served writes never bumped: a client that wrote through Rust and read
 // /api/stats back could get the stale cached body (read-your-writes race).
 
+/// Writer becomes admin so the settings PUT reaches the handler body;
+/// `app_settings` mirrors the real schema (tests/settings.rs twin).
+fn promote_writer_and_mirror_app_settings(db_path: &std::path::Path) {
+    let conn = Connection::open(db_path).unwrap();
+    conn.execute_batch(
+        "UPDATE users SET role = 'admin' WHERE id = 1;
+         CREATE TABLE app_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            public_base_url TEXT DEFAULT '',
+            price_refresh_days INTEGER DEFAULT 1,
+            scan_exclude_tokens INTEGER DEFAULT 0,
+            scan_exclude_art_cards INTEGER DEFAULT 0,
+            scan_exclude_jumpstart INTEGER DEFAULT 0,
+            scan_exclude_promos INTEGER DEFAULT 0,
+            setup_complete INTEGER DEFAULT 0,
+            moxfield_decklist_interval_min INTEGER DEFAULT 60,
+            moxfield_content_interval_min INTEGER DEFAULT 1
+         );
+         INSERT INTO app_settings (id) VALUES (1);",
+    )
+    .unwrap();
+}
+
+/// Poll until the store settles to a hit. A read that wrongly bumps can
+/// never settle — that is the "GET must not bump" assertion in the panic.
+#[expect(clippy::panic, reason = "terminal red-pin of the read-your-writes contract (RUST-STANDARDS tests policy: panicking IS the assertion)")]
+async fn wait_hit(r: &Router, headers: &[(&'static str, &'static str)]) {
+    for _ in 0..400 {
+        let (_, h, _) = request(r, "GET", "/api/stats", headers).await;
+        if h["x-stats-cache"].to_str().unwrap() == "hit" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("stats cache never settled to a hit — reads must not bump the gen");
+}
+
+/// One `/api/stats` read asserting the x-stats-cache header, with the
+/// scenario note surfaced on failure.
+async fn expect_cache_header(r: &Router, headers: &[(&str, &str)], want: &str, note: &str) {
+    let (_, h, _) = request(r, "GET", "/api/stats", headers).await;
+    assert_eq!(h["x-stats-cache"].to_str().unwrap(), want, "{note}");
+}
+
 #[tokio::test]
 async fn native_write_bumps_gen_so_stats_read_your_writes() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = seeded_stats_db(dir.path(), "nativewrite.db");
-    {
-        // Writer becomes admin so the settings PUT reaches the handler body;
-        // app_settings mirrors the real schema (tests/settings.rs twin).
-        let conn = rusqlite::Connection::open(&db_path).unwrap();
-        conn.execute_batch(
-            "UPDATE users SET role = 'admin' WHERE id = 1;
-             CREATE TABLE app_settings (
-                id INTEGER PRIMARY KEY CHECK (id = 1),
-                public_base_url TEXT DEFAULT '',
-                price_refresh_days INTEGER DEFAULT 1,
-                scan_exclude_tokens INTEGER DEFAULT 0,
-                scan_exclude_art_cards INTEGER DEFAULT 0,
-                scan_exclude_jumpstart INTEGER DEFAULT 0,
-                scan_exclude_promos INTEGER DEFAULT 0,
-                setup_complete INTEGER DEFAULT 0,
-                moxfield_decklist_interval_min INTEGER DEFAULT 60,
-                moxfield_content_interval_min INTEGER DEFAULT 1
-             );
-             INSERT INTO app_settings (id) VALUES (1);",
-        )
-        .unwrap();
-    }
+    promote_writer_and_mirror_app_settings(&db_path);
     let upstream = spawn_fake_node().await;
     let r = router_for(
         db_path,
@@ -854,26 +864,12 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
         &format!("http://{upstream}"),
     );
 
-    let xsc = |h: &HeaderMap| h["x-stats-cache"].to_str().unwrap().to_string();
-
     // After an invalidation the handler serves the SWR stale body ('miss')
-    // and rebuilds the key in the background; poll until the store settles
-    // to a hit. A read that wrongly bumps can never settle — that is the
-    // "GET must not bump" assertion in wait_hit's panic.
-    async fn wait_hit(r: &Router, headers: &[(&'static str, &'static str)]) {
-        for _ in 0..400 {
-            let (_, h, _) = request(r, "GET", "/api/stats", headers).await;
-            if h["x-stats-cache"].to_str().unwrap() == "hit" {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        panic!("stats cache never settled to a hit — reads must not bump the gen");
-    }
-
+    // and rebuilds the key in the background; wait_hit polls until the store
+    // settles to a hit.
     // Warm the cache: miss then hit.
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &auth()).await.1), "miss");
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &auth()).await.1), "hit");
+    expect_cache_header(&r, &auth(), "miss", "cold first read must miss").await;
+    expect_cache_header(&r, &auth(), "hit", "second read must hit").await;
 
     // Native deck create — a real collection-adjacent write. (The schema's
     // deck triggers bump deck_list_revision too, so this leg is not the
@@ -887,11 +883,7 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
     )
     .await;
     assert_eq!(s, StatusCode::CREATED, "deck create must succeed for the probe");
-    assert_eq!(
-        xsc(&request(&r, "GET", "/api/stats", &auth()).await.1),
-        "miss",
-        "REVIEW-writes L1: native non-GET must invalidate the writer's stats cache"
-    );
+    expect_cache_header(&r, &auth(), "miss", "REVIEW-writes L1: native non-GET must invalidate the writer's stats cache").await;
 
     // A plain GET must NOT bump: the refill then replays warm.
     wait_hit(&r, &auth()).await;
@@ -907,11 +899,7 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(
-        xsc(&request(&r, "GET", "/api/stats", &auth()).await.1),
-        "miss",
-        "settings PUT (no revision change) must still bump via invalidateOnWrite"
-    );
+    expect_cache_header(&r, &auth(), "miss", "settings PUT (no revision change) must still bump via invalidateOnWrite").await;
     wait_hit(&r, &auth()).await;
 
     // Node bumps BEFORE requireAdmin: user 2 (member) gets 403 but is still
@@ -920,19 +908,15 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
         vec![("authorization", "Bearer tok-stats-empty")];
     let u2j: Vec<(&'static str, &'static str)> =
         vec![("authorization", "Bearer tok-stats-empty"), ("content-type", "application/json")];
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &u2).await.1), "miss");
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &u2).await.1), "hit");
+    expect_cache_header(&r, &u2, "miss", "user 2 cold first read must miss").await;
+    expect_cache_header(&r, &u2, "hit", "user 2 second read must hit").await;
     let (s403, _, _) = request_body(&r, "PUT", "/api/settings", &u2j, Some("{}")).await;
     assert_eq!(s403, StatusCode::FORBIDDEN);
-    assert_eq!(
-        xsc(&request(&r, "GET", "/api/stats", &u2).await.1),
-        "miss",
-        "role-gated 403 still bumped in Node (bump runs before requireAdmin)"
-    );
+    expect_cache_header(&r, &u2, "miss", "role-gated 403 still bumped in Node (bump runs before requireAdmin)").await;
 
     // Unauthenticated write: no req.user in Node, so nobody bumps —
     // user 1's freshly warm slot survives untouched.
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &auth()).await.1), "hit");
+    expect_cache_header(&r, &auth(), "hit", "user 1 slot warm before unauth write").await;
     let (s401, _, _) = request_body(
         &r,
         "PUT",
@@ -942,7 +926,7 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
     )
     .await;
     assert_eq!(s401, StatusCode::UNAUTHORIZED);
-    assert_eq!(xsc(&request(&r, "GET", "/api/stats", &auth()).await.1), "hit");
+    expect_cache_header(&r, &auth(), "hit", "unauth write (no req.user) bumps nobody").await;
 }
 
 // --- connection-starvation pins (iter-83, ALL_mixed freeze family) --------
@@ -959,7 +943,26 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
 // fetch_all BEFORE any leg checkout) and the phase-1 async checkout
 // (handler: get_async instead of inline get on the runtime worker).
 
+/// Single-live-slot pool: every checkout beyond `live_max` blocks, which
+/// is what pins the phase-1 probe against parking the worker.
+fn single_live_pool(db_path: &std::path::Path) -> scrybox_server::db::DbPool {
+    scrybox_server::db::DbPool::open_with(
+        db_path,
+        scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
+    )
+    .unwrap()
+}
 
+fn parked_stats_config(db: PathBuf) -> Config {
+    Config {
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        node_upstream: "http://127.0.0.1:9".to_string(),
+        static_dir: None,
+        rust_routes: ["stats".to_string()].into_iter().collect(),
+        db_path: Some(db),
+        sidecar_url: None,
+    }
+}
 
 #[test]
 fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
@@ -985,31 +988,17 @@ fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
 
     let dir = tempfile::tempdir().unwrap();
     let db_path = seeded_stats_db(dir.path(), "park.db");
-    let pool = Arc::new(
-        scrybox_server::db::DbPool::open_with(
-            &db_path,
-            scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
-        )
-        .unwrap(),
-    );
+    let pool = Arc::new(single_live_pool(&db_path));
 
     let (tx, rx) = mpsc::channel::<(u16, Vec<u8>)>();
     let pool_for_rt = Arc::clone(&pool);
-    let db_for_rt = db_path.clone();
+    let db_for_rt = db_path;
 
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move {
-            let cfg = Config {
-                bind: "127.0.0.1:0".parse().unwrap(),
-                node_upstream: "http://127.0.0.1:9".to_string(),
-                static_dir: None,
-                rust_routes: ["stats".to_string()].into_iter().collect(),
-                db_path: Some(db_for_rt),
-                sidecar_url: None,
-            };
-            let mut st = AppState::new(cfg);
-            st.db = Some(pool_for_rt.clone());
+            let mut st = AppState::new(parked_stats_config(db_for_rt));
+            st.db = Some(Arc::clone(&pool_for_rt));
             let r = app(st);
 
             // Occupy the pool's only live slot from a runtime task, and
@@ -1022,7 +1011,9 @@ fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
                 let pool2 = Arc::clone(&pool_for_rt);
                 tokio::spawn(async move {
                     let held = pool2.get().unwrap();
-                    let _ = held_tx.send(());
+                    // Receiver is alive by construction; ignore the send
+                    // result without a non-binding `let _`.
+                    held_tx.send(()).ok();
                     tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                     drop(held);
                 });
@@ -1038,7 +1029,7 @@ fn stats_phase1_probe_does_not_park_the_runtime_worker_at_the_live_cap() {
             let resp = r.oneshot(req).await.unwrap();
             let status = resp.status().as_u16();
             let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
-            let _ = tx.send((status, bytes));
+            tx.send((status, bytes)).ok();
         });
     });
 

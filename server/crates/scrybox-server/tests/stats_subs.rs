@@ -425,8 +425,8 @@ async fn proxied_write_bumps_only_that_users_generation() {
     // HEAD and unauthenticated writes never bump.
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit");
-    let _unauth_write = request(&r, "POST", "/api/collection", &[("authorization", "Bearer bogus")]).await;
-    let _head_write = request(&r, "HEAD", "/api/collection", &auth()).await;
+    request(&r, "POST", "/api/collection", &[("authorization", "Bearer bogus")]).await;
+    request(&r, "HEAD", "/api/collection", &auth()).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit", "unauth/HEAD writes never bump");
