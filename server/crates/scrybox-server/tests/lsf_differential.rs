@@ -87,7 +87,9 @@ fn build_request(base: &str, path: &str, post: Option<&String>) -> Request<Body>
     if post.is_some() {
         builder = builder.header("content-type", "application/json");
     }
-    builder.body(post.clone().map_or_else(Body::empty, Body::from)).unwrap()
+    builder
+        .body(post.cloned().map_or_else(Body::empty, Body::from))
+        .unwrap()
 }
 
 /// One in-process-vs-live request pair plus the accumulated byte-diff report.
