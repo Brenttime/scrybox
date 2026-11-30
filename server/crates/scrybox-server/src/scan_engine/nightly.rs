@@ -584,6 +584,12 @@ pub enum Force {
     No,
 }
 
+impl From<bool> for Force {
+    fn from(yes: bool) -> Self {
+        if yes { Self::Yes } else { Self::No }
+    }
+}
+
 pub struct RunCfg {
     pub data_dir: PathBuf,
     pub scan_dir: PathBuf,
@@ -966,10 +972,13 @@ fn install_live(oracle: Oracle, printings: Printings) -> Result<bool, String> {
 
 /// One full pass with production wiring (download, hot-swap, publish).
 ///
+/// Accepts a plain `bool` from external callers (`model_assets`, `main`)
+/// and `Force` from internal ones.
+///
 /// # Errors
 ///
 /// `SCRYBOX_CARDSCAN_DATA` unset, or any `run_blocking` pipeline failure.
-pub async fn run_now(force: Force, trigger: &str) -> Result<Report, String> {
+pub async fn run_now(force: impl Into<Force>, trigger: &str) -> Result<Report, String> {
     // Clears `RUNNING` when the pass future completes (even on unwind), so
     // a panic inside the pipeline can never wedge the "already running"
     // guard. Defined here so its docs cannot be split from run_now's.
@@ -980,6 +989,7 @@ pub async fn run_now(force: Force, trigger: &str) -> Result<Report, String> {
         }
     }
 
+    let force = force.into();
     let Some(data_dir) = crate::scan_ocr::data_dir() else { return Err("SCRYBOX_CARDSCAN_DATA unset".into()) };
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("a scan-index refresh is already running".into());
