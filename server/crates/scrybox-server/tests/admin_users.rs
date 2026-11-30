@@ -34,7 +34,7 @@ const ADMIN_TOK: &str = concat!("tok-", "admin-1");
 const MEMBER_TOK: &str = concat!("tok-", "member-1");
 const KEY: &str = concat!("bnd_", "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
 
-/// 2-tuple convenience over auth_common::request (status + body).
+/// `2-tuple` convenience over `auth_common::request` (status + body).
 async fn rq(
     router: &axum::Router,
     method: &str,
@@ -42,7 +42,7 @@ async fn rq(
     headers: &[(&'static str, String)],
     body: Option<&str>,
 ) -> (axum::http::StatusCode, String) {
-    let (st, _h, b) = request(router, peer(), method, uri, headers, body.map(|s| s.to_string())).await;
+    let (st, _h, b) = request(router, peer(), method, uri, headers, body.map(ToString::to_string)).await;
     (st, b)
 }
 
@@ -409,12 +409,20 @@ async fn put_badjson_noauth_500_and_delete_noauth_401() {
 }
 
 // Keeps the module import used and type-checks the public handler surface
-// (the future must be Send for the hyper server to spawn it).
-#[allow(dead_code)]
+// (the future must be Send for the hyper server to spawn it). Referenced
+// by harness_surface_stays_alive so no allow/expect suppression is needed.
 fn _surface(x: axum::extract::Request, st: AppState) -> std::pin::Pin<Box<dyn std::future::Future<Output = axum::response::Response> + Send>> {
     Box::pin(admin_users::route_user(
         axum::extract::State(st),
         axum::extract::Path("1".to_string()),
         x,
     ))
+}
+
+#[test]
+fn harness_surface_stays_alive() {
+    // Take the handler surface as a value: keeps _surface (and the
+    // admin_users import + its Send-future bound) referenced without an
+    // allow/expect suppression.
+    let _f = _surface;
 }
