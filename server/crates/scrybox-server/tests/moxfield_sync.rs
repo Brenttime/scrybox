@@ -8,15 +8,16 @@
 )]
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     net::SocketAddr,
+    os::unix::fs::PermissionsExt,
     sync::{Arc, Mutex},
 };
 
 use axum::{
     body::Body,
     extract::Request,
-    http::{header, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::Response,
     Router,
 };
@@ -94,9 +95,9 @@ pub async fn spawn_mfx_mock() -> (SocketAddr, Arc<MockMfx>) {
     *state.users.lock().unwrap() = json!({"data": []});
     *state.pages.lock().unwrap() = vec![json!({"data": [], "totalPages": 1})];
 
-    let app_state = state.clone();
+    let app_state = Arc::clone(&state);
     let router = Router::new().fallback(move |req: Request| {
-        let state = app_state.clone();
+        let state = Arc::clone(&app_state);
         async move {
             let method = req.method().to_string();
             let path = req.uri().path().to_string();
@@ -104,59 +105,63 @@ pub async fn spawn_mfx_mock() -> (SocketAddr, Arc<MockMfx>) {
             let key = format!("{method} {path}");
             state.hits.lock().unwrap().push(format!("{key}?{query}"));
             let status = state.next_status(&key);
-            let json = |status: StatusCode, body: &Value| -> Response {
-                Response::builder()
-                    .status(status)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap()
-            };
             if status >= 400 {
-                return json(
+                return mfx_json(
                     StatusCode::from_u16(status).unwrap(),
                     &json!({"status_code": status, "mock": path}),
                 );
             }
-            match (method.as_str(), path.as_str()) {
-                ("GET", "/v2/users/search-sfw") => {
-                    json(StatusCode::OK, &state.users.lock().unwrap().clone())
-                }
-                ("GET", "/v2/decks/search-sfw") => {
-                    let idx = state
-                        .hits_for("GET /v2/decks/search-sfw")
-                        .len()
-                        .saturating_sub(1);
-                    let pages = state.pages.lock().unwrap();
-                    let body = pages
-                        .get(idx)
-                        .or_else(|| pages.last())
-                        .cloned()
-                        .unwrap_or_else(|| json!({"data": [], "totalPages": 1}));
-                    json(StatusCode::OK, &body)
-                }
-                ("GET", p) if p.starts_with("/v3/decks/all/") => {
-                    let id = p.trim_start_matches("/v3/decks/all/");
-                    // The URL path is percent-encoded; the map keys are raw.
-                    let id = percent_decode(id);
-                    match state.details.lock().unwrap().get(&id).cloned() {
-                        Some(d) => json(StatusCode::OK, &d),
-                        None => json(
-                            StatusCode::NOT_FOUND,
-                            &json!({"status_code": 404, "mock": "no-deck"}),
-                        ),
-                    }
-                }
-                (m, p) => json(
-                    StatusCode::NOT_FOUND,
-                    &json!({"status_code": 404, "mock": format!("{m} {p}")}),
-                ),
-            }
+            mfx_reply(&state, &method, &path)
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (addr, state)
+}
+
+fn mfx_json(status: StatusCode, body: &Value) -> Response {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+// Serve the three upstream endpoints the client hits (scripted statuses are
+// applied before this point; `path` is still percent-encoded here).
+fn mfx_reply(state: &MockMfx, method: &str, path: &str) -> Response {
+    match (method, path) {
+        ("GET", "/v2/users/search-sfw") => {
+            mfx_json(StatusCode::OK, &state.users.lock().unwrap().clone())
+        }
+        ("GET", "/v2/decks/search-sfw") => {
+            let idx = state.hits_for("GET /v2/decks/search-sfw").len().saturating_sub(1);
+            let pages = state.pages.lock().unwrap();
+            let body = pages
+                .get(idx)
+                .or_else(|| pages.last())
+                .cloned()
+                .unwrap_or_else(|| json!({"data": [], "totalPages": 1}));
+            mfx_json(StatusCode::OK, &body)
+        }
+        ("GET", p) if p.starts_with("/v3/decks/all/") => {
+            let id = p.trim_start_matches("/v3/decks/all/");
+            // The URL path is percent-encoded; the map keys are raw.
+            let id = percent_decode(id);
+            match state.details.lock().unwrap().get(&id).cloned() {
+                Some(d) => mfx_json(StatusCode::OK, &d),
+                None => mfx_json(
+                    StatusCode::NOT_FOUND,
+                    &json!({"status_code": 404, "mock": "no-deck"}),
+                ),
+            }
+        }
+        (m, p) => mfx_json(
+            StatusCode::NOT_FOUND,
+            &json!({"status_code": 404, "mock": format!("{m} {p}")}),
+        ),
+    }
 }
 
 fn percent_decode(s: &str) -> String {
@@ -197,17 +202,26 @@ const UUID_A: &str = "00000000-0000-4000-8000-00000000000a"; // cached
 const UUID_B: &str = "00000000-0000-4000-8000-00000000000b"; // unknown to scryfall
 const UUID_C: &str = "00000000-0000-4000-8000-00000000000c"; // commander
 
-fn seed_card(conn: &Connection, id: &str, name: &str, set: &str, number: &str, source: &str) {
+/// One `card_cache` row for the fixture: everything `seed_card` inserts.
+struct CardSeed<'a> {
+    id: &'a str,
+    name: &'a str,
+    set: &'a str,
+    number: &'a str,
+    source: &'a str,
+}
+
+fn seed_card(conn: &Connection, seed: &CardSeed) {
     conn.execute(
         "INSERT OR REPLACE INTO card_cache (id, name, types, set_id, set_name, number, price_source, language) VALUES (?, ?, 'Creature', ?, ?, ?, ?, 'English')",
-        rusqlite::params![id, name, set, format!("{set} Set"), number, source],
+        rusqlite::params![seed.id, seed.name, seed.set, format!("{} Set", seed.set), seed.number, seed.source],
     )
     .unwrap();
 }
 
 struct Fixture {
     // Held so the temp DB survives the test body; never read.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "held only to keep the temp DB alive for the test body")]
     dir: tempfile::TempDir,
     path: std::path::PathBuf,
 }
@@ -230,8 +244,14 @@ fn seeded_db(name: &str) -> Fixture {
          INSERT INTO sessions (token, user_id, expires_at) VALUES ('tok-session', 1, '2099-01-01 00:00:00');",
     )
     .unwrap();
-    seed_card(&conn, &format!("mtg-{UUID_A}"), "Alpha Card", "xyz", "1", "scryfall");
-    seed_card(&conn, &format!("mtg-{UUID_C}"), "Commander Card", "xyz", "3", "scryfall");
+    seed_card(
+        &conn,
+        &CardSeed { id: &format!("mtg-{UUID_A}"), name: "Alpha Card", set: "xyz", number: "1", source: "scryfall" },
+    );
+    seed_card(
+        &conn,
+        &CardSeed { id: &format!("mtg-{UUID_C}"), name: "Commander Card", set: "xyz", number: "3", source: "scryfall" },
+    );
     Fixture { dir, path }
 }
 
@@ -240,7 +260,7 @@ fn engine_state(fx: &Fixture, mfx: Arc<MfxApi>, scry: Option<Scry>) -> AppState 
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: "http://127.0.0.1:1".to_string(),
         static_dir: None,
-        rust_routes: Default::default(),
+        rust_routes: BTreeSet::default(),
         db_path: Some(fx.path.clone()),
         sidecar_url: None,
     };
@@ -258,7 +278,7 @@ fn conn_of(fx: &Fixture) -> Connection {
 
 fn one_row(conn: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Option<Map<String, Value>> {
     let mut stmt = conn.prepare(sql).unwrap();
-    let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let cols: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
     let mut rows = stmt.query_map(p, |row| {
         let mut m = Map::new();
         for (i, c) in cols.iter().enumerate() {
@@ -276,7 +296,7 @@ fn one_row(conn: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Option<M
         }
         Ok(m)
     }).unwrap();
-    rows.next().and_then(|r| r.ok())
+    rows.next().and_then(Result::ok)
 }
 
 fn rows_len(conn: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> i64 {
@@ -324,7 +344,7 @@ fn summary(public_id: &str, name: &str, format: &str, stamp: &str) -> Value {
 fn set_pages(mock: &Arc<MockMfx>, pages: Vec<Value>) {
     *mock.pages.lock().unwrap() = pages;
 }
-fn set_user(mock: &Arc<MockMfx>, entries: Value) {
+fn set_user(mock: &Arc<MockMfx>, entries: &Value) {
     *mock.users.lock().unwrap() = json!({"data": entries});
 }
 fn set_details(mock: &Arc<MockMfx>, public_id: &str, details: Option<Value>) {
@@ -387,7 +407,7 @@ fn payload_pure_folds() {
     assert!(extract_deck_cards(&junk0).is_empty());
     let junk_noc = json!({"boards": {"mainboard": {"cards": {"a": {"quantity": "3"}}}}});
     assert!(extract_deck_cards(&junk_noc).is_empty());
-    let _ = extract_deck_cards(&json!(null));
+    drop(extract_deck_cards(&json!(null)));
 }
 
 #[test]
@@ -416,7 +436,7 @@ async fn api_reject_ladder() {
     let api = mfx_client(addr);
 
     // 404 → "Moxfield has no …" style with status 404 (get_user path).
-    set_user(&mock, json!([]));
+    set_user(&mock, &json!([]));
     let e = api.get_user("ghost").await.unwrap_err();
     assert_eq!(e.status, 404);
     assert!(e.message.contains("Moxfield has no user named"));
@@ -446,7 +466,7 @@ async fn api_get_user_pick_once_and_pagination() {
     // the SAME picked entry.
     set_user(
         &mock,
-        json!([
+        &json!([
             {"userName": "SomeoneElse", "displayName": "Other", "profileImageUrl": "u0"},
             {"userName": "Guido", "profileImageUrl": "u1"}
         ]),
@@ -458,7 +478,7 @@ async fn api_get_user_pick_once_and_pagination() {
     assert_eq!(u.profile_image_url.as_deref(), Some("u1"));
 
     // Falsy userName on the picked entry → 404 even with a first entry.
-    set_user(&mock, json!([{"displayName": "no name"}]));
+    set_user(&mock, &json!([{"displayName": "no name"}]));
     let e = api.get_user("whatever").await.unwrap_err();
     assert_eq!(e.status, 404);
 
@@ -489,19 +509,7 @@ async fn add_author_full_flow() {
     let fx = seeded_db("add.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido", "displayName": "Guido T", "profileImageUrl": "pi"}]));
-    set_pages(
-        &mock,
-        vec![json!({"data": [
-            summary("deckA", "Deck A", "commander", "2026-01-01T00:00:00Z"),
-            summary("deckB", "Deck B", "standard", "2026-01-02T00:00:00Z"),
-        ], "totalPages": 1})],
-    );
-    set_details(&mock, "deckA", Some(deck_details("deckA", "Deck A", "commander", "2026-01-01T00:00:00Z")));
-    set_details(&mock, "deckB", Some(deck_details("deckB", "Deck B", "standard", "2026-01-02T00:00:00Z")));
-    // Scryfall knows UUID_B; the backfill writes it through normalize+cache.
-    *smock.collection_batches.lock().unwrap() =
-        vec![json!({"data": [raw_card(UUID_B, "Mystery Card", "xyz", "2", Some(1.5))], "not_found": []})];
+    seed_add_author_upstream(&mock, &smock);
 
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
     let report = add_author(&st, 1, &json!(" guido ")).await.unwrap();
@@ -511,21 +519,58 @@ async fn add_author_full_flow() {
     assert_eq!(report["decks_removed"], json!(0));
 
     let conn = conn_of(&fx);
-    let author = one_row(&conn, "SELECT * FROM moxfield_authors WHERE user_id=1", &[]).unwrap();
+    assert_author_tracked(&conn);
+    assert_backfill_written(&smock);
+    let da = assert_deck_mirrors(&conn);
+    assert_deck_a_cards(&conn, da["id"].as_i64().unwrap());
+    assert_tracking_rows(&conn, &da);
+    assert_mock_saw_full_pull(&mock);
+
+    drop(fx);
+}
+
+/// Scripted upstream for `add_author`: one author, two decks, and the
+/// Scryfall batch that backfills `UUID_B`.
+fn seed_add_author_upstream(mock: &Arc<MockMfx>, smock: &mock_scryfall::MockState) {
+    set_user(
+        mock,
+        &json!([{"userName": "Guido", "displayName": "Guido T", "profileImageUrl": "pi"}]),
+    );
+    set_pages(
+        mock,
+        vec![json!({"data": [
+            summary("deckA", "Deck A", "commander", "2026-01-01T00:00:00Z"),
+            summary("deckB", "Deck B", "standard", "2026-01-02T00:00:00Z"),
+        ], "totalPages": 1})],
+    );
+    set_details(mock, "deckA", Some(deck_details("deckA", "Deck A", "commander", "2026-01-01T00:00:00Z")));
+    set_details(mock, "deckB", Some(deck_details("deckB", "Deck B", "standard", "2026-01-02T00:00:00Z")));
+    // Scryfall knows UUID_B; the backfill writes it through normalize+cache.
+    *smock.collection_batches.lock().unwrap() =
+        vec![json!({"data": [raw_card(UUID_B, "Mystery Card", "xyz", "2", Some(1.5))], "not_found": []})];
+}
+
+fn assert_author_tracked(conn: &Connection) {
+    let author = one_row(conn, "SELECT * FROM moxfield_authors WHERE user_id=1", &[]).unwrap();
     assert_eq!(author["moxfield_user"], json!("Guido"));
     assert_eq!(author["display_name"], json!("Guido T"));
     assert_eq!(author["profile_image_url"], json!("pi"));
-    assert!(author["last_decklist_sync_at"] != Value::Null);
+    assert_ne!(author["last_decklist_sync_at"], Value::Null);
+}
 
-    // Backfilled via the Scryfall mock (identifier OBJECTS, uuid form).
+/// Backfilled via the Scryfall mock (identifier OBJECTS, uuid form).
+fn assert_backfill_written(smock: &mock_scryfall::MockState) {
     let hits = smock.hits_for("POST /cards/collection");
     assert_eq!(hits.len(), 1, "{hits:?}");
     let body: Value = serde_json::from_str(&hits[0].1).unwrap();
     assert_eq!(body["identifiers"][0]["id"], json!(UUID_B));
+}
 
-    // deckA: commander mirror, target 100; deckB: standard mirror, 75.
+/// deckA: commander mirror, target 100; deckB: standard mirror, 75.
+/// Returns the full deckA row.
+fn assert_deck_mirrors(conn: &Connection) -> Value {
     let da = one_row(
-        &conn,
+        conn,
         "SELECT d.* FROM decks d WHERE d.moxfield_public_id='deckA'",
         &[],
     )
@@ -534,51 +579,55 @@ async fn add_author_full_flow() {
     assert_eq!(da["format"], json!("Commander / EDH"));
     assert_eq!(da["target_size"], json!(100));
     let db_ = one_row(
-        &conn,
+        conn,
         "SELECT d.* FROM decks d WHERE d.moxfield_public_id='deckB'",
         &[],
     )
     .unwrap();
     assert_eq!(db_["target_size"], json!(75));
+    Value::Object(da)
+}
 
-    // deckA cards: Alpha x2 (main) + commander x1 = 2 rows.
-    let deck_a_id = da["id"].as_i64().unwrap();
+/// deckA cards: Alpha x2 (main) + commander x1 = 2 rows.
+fn assert_deck_a_cards(conn: &Connection, deck_a_id: i64) {
     assert_eq!(
-        rows_len(&conn, "SELECT 1 FROM deck_cards WHERE deck_id=?", &[&deck_a_id]),
+        rows_len(conn, "SELECT 1 FROM deck_cards WHERE deck_id=?", &[&deck_a_id]),
         2 // Alpha + Commander Card
     );
     assert_eq!(
-        rows_len(&conn, "SELECT 1 FROM deck_cards WHERE deck_id=? AND quantity=2", &[&deck_a_id]),
+        rows_len(conn, "SELECT 1 FROM deck_cards WHERE deck_id=? AND quantity=2", &[&deck_a_id]),
         1 // Alpha x2 only
     );
     let cmd = one_row(
-        &conn,
+        conn,
         "SELECT is_commander FROM deck_cards WHERE deck_id=? AND card_id=?",
         &[&deck_a_id, &format!("mtg-{UUID_C}")],
     )
     .unwrap();
     assert_eq!(cmd["is_commander"], json!(1));
     let non_cmd = one_row(
-        &conn,
+        conn,
         "SELECT is_commander FROM deck_cards WHERE deck_id=? AND card_id=?",
         &[&deck_a_id, &format!("mtg-{UUID_A}")],
     )
     .unwrap();
     assert_eq!(non_cmd["is_commander"], json!(0));
     assert_eq!(
-        rows_len(&conn, "SELECT 1 FROM deck_maybe_cards WHERE deck_id=? AND card_id=?", &[&deck_a_id, &format!("mtg-{UUID_B}")]),
+        rows_len(conn, "SELECT 1 FROM deck_maybe_cards WHERE deck_id=? AND card_id=?", &[&deck_a_id, &format!("mtg-{UUID_B}")]),
         1
     );
+}
 
-    // Synthesized/backfilled card is cached; tracking rows hold stamps and
-    // mirror pointers.
-    assert!(one_row(&conn, "SELECT id FROM card_cache WHERE id=?", &[&format!("mtg-{UUID_B}")]).is_some());
+/// Synthesized/backfilled card is cached; tracking rows hold stamps and
+/// mirror pointers.
+fn assert_tracking_rows(conn: &Connection, da: &Value) {
+    assert!(one_row(conn, "SELECT id FROM card_cache WHERE id=?", &[&format!("mtg-{UUID_B}")]).is_some());
     // Regression: the Scryfall-resolved row must SURVIVE the still-missing
     // recheck. An earlier cut read the TEXT id via get::<i64> (always Err →
     // always "missing") and clobbered this row with the synthesized minimal
     // card — price_source would have read 'moxfield' and price_normal null.
     let resolved_b = one_row(
-        &conn,
+        conn,
         "SELECT price_source, price_normal FROM card_cache WHERE id=?",
         &[&format!("mtg-{UUID_B}")],
     )
@@ -586,7 +635,7 @@ async fn add_author_full_flow() {
     assert_eq!(resolved_b["price_source"], json!("scryfall"));
     assert_eq!(resolved_b["price_normal"], json!(1.5));
     let row = one_row(
-        &conn,
+        conn,
         "SELECT * FROM moxfield_decks WHERE public_id='deckA'",
         &[],
     )
@@ -597,13 +646,13 @@ async fn add_author_full_flow() {
     assert_eq!(row["commander_count"], json!(1));
     assert_eq!(row["bindarr_deck_id"], da["id"]);
     assert_eq!(row["enabled"], json!(1));
+}
 
-    // The mock saw one decklist pass and both full pulls.
+/// The mock saw one decklist pass and both full pulls.
+fn assert_mock_saw_full_pull(mock: &Arc<MockMfx>) {
     assert_eq!(mock.hits_for("GET /v2/decks/search-sfw").len(), 1);
     assert_eq!(mock.hits_for("GET /v3/decks/all/deckA").len(), 1);
     assert_eq!(mock.hits_for("GET /v3/decks/all/deckB").len(), 1);
-
-    drop(fx);
 }
 
 #[tokio::test]
@@ -611,7 +660,7 @@ async fn add_author_validation_and_404() {
     let fx = seeded_db("add404.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, _) = spawn_mock().await;
-    set_user(&mock, json!([]));
+    set_user(&mock, &json!([]));
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
 
     // Non-string username → 400-shape plain error (routes map to 400).
@@ -634,7 +683,7 @@ async fn add_author_already_tracked_pulls_again() {
     let fx = seeded_db("dup.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido"}]));
+    set_user(&mock, &json!([{"userName": "Guido"}]));
     set_pages(&mock, vec![json!({"data": [summary("deckA", "Deck A", "commander", "s1")], "totalPages": 1})]);
     set_details(&mock, "deckA", Some(deck_details("deckA", "Deck A", "commander", "s1")));
     *smock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
@@ -658,7 +707,7 @@ async fn add_author_initial_pull_failure_records_last_error() {
     let fx = seeded_db("pullfail.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido"}]));
+    set_user(&mock, &json!([{"userName": "Guido"}]));
     set_pages(&mock, vec![json!({"data": [summary("deckA", "Deck A", "commander", "s1")], "totalPages": 1})]);
     set_details(&mock, "deckA", Some(json!({}))); // 200 non-JSON body path:
     // force a scripted 500 instead — details map present but status script wins.
@@ -684,7 +733,7 @@ async fn decklist_sync_retires_gone_decks_and_conflicts_on_checked_out() {
     let fx = seeded_db("retire.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido"}]));
+    set_user(&mock, &json!([{"userName": "Guido"}]));
     // Remote now only lists deckA; deckB/goneC/goneD must be retired.
     set_pages(&mock, vec![json!({"data": [summary("deckA", "Deck A", "commander", "s1")], "totalPages": 1})]);
     *smock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
@@ -761,7 +810,7 @@ async fn content_sync_pulls_only_changed_stamps() {
     let fx = seeded_db("content.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido"}]));
+    set_user(&mock, &json!([{"userName": "Guido"}]));
     set_pages(
         &mock,
         vec![json!({"data": [
@@ -814,10 +863,10 @@ async fn content_sync_pulls_only_changed_stamps() {
     let conn = conn_of(&fx);
     let c1 = one_row(&conn, "SELECT * FROM moxfield_decks WHERE public_id='c1'", &[]).unwrap();
     assert_eq!(c1["last_synced_updated_at"], json!("NEWSTAMP"));
-    assert!(c1["last_content_sync_at"] != Value::Null);
+    assert_ne!(c1["last_content_sync_at"], Value::Null);
     assert_eq!(c1["last_error"], Value::Null);
     let author = one_row(&conn, "SELECT last_content_check_at FROM moxfield_authors WHERE id=1", &[]).unwrap();
-    assert!(author["last_content_check_at"] != Value::Null);
+    assert_ne!(author["last_content_check_at"], Value::Null);
 }
 
 #[tokio::test]
@@ -825,7 +874,7 @@ async fn content_sync_missing_summary_retires_and_failures_stamp_last_error() {
     let fx = seeded_db("content2.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido"}]));
+    set_user(&mock, &json!([{"userName": "Guido"}]));
     // c1 moved (pull will 500), c2 vanished (disabled row → retired).
     set_pages(&mock, vec![json!({"data": [summary("c1", "One", "commander", "NEW")], "totalPages": 1})]);
     set_details(&mock, "c1", Some(json!({})));
@@ -996,7 +1045,7 @@ async fn scheduler_tick_due_order() {
     let fx = seeded_db("tick.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Ticker"}]));
+    set_user(&mock, &json!([{"userName": "Ticker"}]));
     set_pages(
         &mock,
         vec![json!({"data": [summary("td1", "T Deck", "commander", "STAMP1")], "totalPages": 1})],
@@ -1020,7 +1069,7 @@ async fn scheduler_tick_due_order() {
     assert_eq!(mock.hits_for("GET /v2/decks/search-sfw").len(), 1);
     let conn = conn_of(&fx);
     let a = one_row(&conn, "SELECT last_decklist_sync_at, last_content_check_at FROM moxfield_authors WHERE id=9001", &[]).unwrap();
-    assert!(a["last_decklist_sync_at"] != Value::Null);
+    assert_ne!(a["last_decklist_sync_at"], Value::Null);
     assert_eq!(a["last_content_check_at"], Value::Null);
 
     // Tick 2: decklist not due, content is (last_content clock still 0) —
@@ -1028,7 +1077,7 @@ async fn scheduler_tick_due_order() {
     moxfield::tick(&st).await;
     assert_eq!(mock.hits_for("GET /v2/decks/search-sfw").len(), 2); // summaries call
     let a = one_row(&conn, "SELECT last_content_check_at FROM moxfield_authors WHERE id=9001", &[]).unwrap();
-    assert!(a["last_content_check_at"] != Value::Null);
+    assert_ne!(a["last_content_check_at"], Value::Null);
 
     // Tick 3: neither due (content marked now < 1 min ago) — no upstream call.
     moxfield::tick(&st).await;
@@ -1040,7 +1089,7 @@ async fn scheduler_tick_failure_stamps_author_last_error() {
     let fx = seeded_db("tickfail.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Failer"}]));
+    set_user(&mock, &json!([{"userName": "Failer"}]));
     mock.statuses.lock().unwrap().insert("GET /v2/users/search-sfw".into(), vec![503]);
     *smock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
@@ -1076,7 +1125,7 @@ async fn boot_catch_up_pulls_stale_authors_skips_fresh() {
     let fx = seeded_db("bootcu.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Stale"}, {"userName": "Fresh"}]));
+    set_user(&mock, &json!([{"userName": "Stale"}, {"userName": "Fresh"}]));
     set_pages(
         &mock,
         vec![json!({"data": [summary("bd1", "Boot Deck", "commander", "BSTAMP1")], "totalPages": 1})],
@@ -1142,7 +1191,7 @@ async fn boot_catch_up_without_db_is_a_noop() {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: "http://127.0.0.1:1".to_string(),
         static_dir: None,
-        rust_routes: Default::default(),
+        rust_routes: BTreeSet::default(),
         db_path: None,
         sidecar_url: None,
     };
@@ -1212,7 +1261,7 @@ async fn spawn_fake_node() -> SocketAddr {
     addr
 }
 
-async fn router_for(fx: &Fixture, upstream: &str, mfx: Arc<MfxApi>) -> Router {
+fn router_for(fx: &Fixture, upstream: &str, mfx: Arc<MfxApi>) -> Router {
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
@@ -1243,7 +1292,7 @@ async fn routes_auth_ladder_and_status_shape() {
     let fx = seeded_db("routes.db");
     let (maddr, _mock) = spawn_mfx_mock().await;
     let node = spawn_fake_node().await;
-    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr)).await;
+    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr));
 
     // No token → 401 'Access denied' (the global /api gate is native).
     let resp = router
@@ -1323,7 +1372,7 @@ async fn routes_auth_ladder_and_status_shape() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    assert_eq!(resp.headers().get("x-node").is_none(), true);
+    assert!(resp.headers().get("x-node").is_none());
 
     // Method mismatch → proxied untouched (Node owns unregistered shapes).
     let resp = router
@@ -1339,7 +1388,7 @@ async fn routes_delete_author_and_forced_sync_shapes() {
     let fx = seeded_db("routes2.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let node = spawn_fake_node().await;
-    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr)).await;
+    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr));
 
     // DELETE unknown author → 404 'Moxfield author not found'.
     let resp = router
@@ -1380,7 +1429,7 @@ async fn routes_delete_author_and_forced_sync_shapes() {
         .contains("not found"));
 
     // Full native add-author through the route: 201 + report.
-    set_user(&mock, json!([{"userName": "Guido", "displayName": "G"}]));
+    set_user(&mock, &json!([{"userName": "Guido", "displayName": "G"}]));
     set_pages(&mock, vec![json!({"data": [], "totalPages": 1})]);
     let resp = router
         .clone()
@@ -1420,7 +1469,7 @@ async fn tick_without_db_is_a_noop() {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: "http://127.0.0.1:1".to_string(),
         static_dir: None,
-        rust_routes: Default::default(),
+        rust_routes: BTreeSet::default(),
         db_path: None,
         sidecar_url: None,
     };
@@ -1469,12 +1518,12 @@ async fn remove_author_deletes_tracked_rows_without_fk_cascade() {
 async fn manual_sync_waits_for_scheduler_in_flight() {
     let fx = seeded_db("manual_wait.db");
     let (maddr, mock) = spawn_mfx_mock().await;
-    set_user(&mock, json!([{"userName": "Waiter"}]));
+    set_user(&mock, &json!([{"userName": "Waiter"}]));
     set_pages(&mock, vec![json!({"data": [], "totalPages": 1})]);
     let conn = conn_of(&fx);
     conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (77002, 1, 'Waiter')", []).unwrap();
     drop(conn);
-    let router = router_for(&fx, "http://127.0.0.1:1", mfx_client(maddr)).await;
+    let router = router_for(&fx, "http://127.0.0.1:1", mfx_client(maddr));
 
     let guard = moxfield::try_in_flight(77002).unwrap();
     let req = with_auth(
@@ -1484,7 +1533,10 @@ async fn manual_sync_waits_for_scheduler_in_flight() {
     let handle = tokio::spawn(async move { router.oneshot(req).await.unwrap() });
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     assert!(!handle.is_finished(), "manual sync ran while scheduler had the author in flight");
-    assert!(mock.hits_for("GET /v2/").is_empty());
+    assert!(
+        mock.hits_for("GET /v2/").is_empty(),
+        "scheduler guard must block upstream calls while in flight"
+    );
     drop(guard);
     let resp = tokio::time::timeout(std::time::Duration::from_secs(20), handle).await.unwrap().unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -1497,7 +1549,6 @@ async fn curl_output_over_max_buffer_kills_child_early() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("fake-curl");
     std::fs::write(&bin, "#!/bin/sh\nhead -c 11000000 /dev/zero\nexec sleep 60\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let api = MfxApi {
         base_url: "http://127.0.0.1:1".into(),

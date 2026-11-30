@@ -3,8 +3,8 @@
 //! server error'})`) instead of hyper resetting the connection.
 //!
 //! The route under test is the env-gated `/api/__test_panic` in lib.rs
-//! (SCRYBOX_TEST_PANIC_ROUTE), registered inside the REAL app() so it rides
-//! the exact production layer stack: CatchPanicLayer INNER of the
+//! (`SCRYBOX_TEST_PANIC_ROUTE`), registered inside the REAL `app()` so it rides
+//! the exact production layer stack: `CatchPanicLayer` INNER of the
 //! secheaders guard, so the panic-500 comes back out through the guard and
 //! gets the same COEP/helmet/cors twin headers Node's stack set before the
 //! route threw. Red before the fix (catcher removed): the panic unwinds
@@ -12,8 +12,8 @@
 //!
 //! Byte-level pins: body `{"error":"Internal server error"}` (33B), CT
 //! `application/json; charset=utf-8`, express res.send stamp order
-//! CT→CL→ETag with ETag W/"21-<b64 sha1[..27]>" (same twin as
-//! static_assets::express_json, live-pinned there at :3312).
+//! CT→CL→`ETag` with `ETag` `W/"21-<b64 sha1[..27]>"` (same twin as
+//! `static_assets::express_json`, live-pinned there at :3312).
 #![expect(
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
