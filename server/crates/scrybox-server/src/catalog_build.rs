@@ -37,7 +37,7 @@ use std::{
 use axum::{
     body::Body,
     extract::{Request, State},
-    http::{header, HeaderValue, StatusCode, Uri},
+    http::{header, HeaderValue, Method, StatusCode, Uri},
     response::Response,
 };
 use http_body_util::BodyExt;
@@ -499,8 +499,8 @@ pub fn auto_update_tick(db: &Path, scry: std::sync::Arc<Scry>, memo: ScryfallSet
         let core = JobCore {
             db: db.to_path_buf(),
             model,
-            scry: Arc::clone(&scry),
-            memo: Arc::clone(&memo),
+            scry: std::sync::Arc::clone(&scry),
+            memo: std::sync::Arc::clone(&memo),
         };
         kick_auto_build(core, &langs, game, lang);
         return; // one at a time; the next tick picks up the next one
@@ -817,7 +817,7 @@ fn load_image_rows(db: &Path, ctx: &JobCtx, scoped: bool) -> Result<Vec<ImgRow>,
 /// Promise.race: reuse hits settle inline, fetches settle in completion
 /// order, and every settle re-fills the pool (Node's pump loop).
 async fn drain_embed_queue(
-    session: &std::sync::Mutex<ort::session::Session>,
+    session: &Mutex<ort::session::Session>,
     rows: &[ImgRow],
     prev: Option<&Prev>,
     run: &mut EmbedRun,
@@ -1068,119 +1068,168 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
     json_response(status, &Value::Object(m))
 }
 
+/// normalJson twin (express.json 1 mb strict, runs BEFORE the admin auth
+/// gate) — shared by the POST /build arm and the POST/PUT arms (identical
+/// code in the Node chain). Ok(parsed value + rebuilt request); Err is the
+/// response to return untouched (413/500/forward): content-length above the
+/// cap answers the parser's 413 for JSON (REVIEW-auth.md H1), non-JSON skips
+/// the parser (empty body, cleared content-length), and a stream error past
+/// the cap forwards body-less for Node's own verdict.
+#[expect(clippy::result_large_err, reason = "route-edge error type: the Response is what the caller returns anyway")]
+async fn parse_body_like_node(st: &AppState, req: Request) -> Result<(Value, Request), Response> {
+    let (mut parts, body) = req.into_parts();
+    let cl_over_cap = parts
+        .headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<usize>().ok())
+        .is_some_and(|n| n > crate::collection_writes::BODY_NORMAL);
+    let bytes = match axum::body::to_bytes(body, crate::collection_writes::BODY_NORMAL + 1).await {
+        Ok(b) => b,
+        Err(_) if cl_over_cap && crate::collection_writes::is_json_ct(&parts.headers) => {
+            return Err(crate::collection_writes::too_large());
+        }
+        Err(_) if cl_over_cap => {
+            parts.headers.remove(header::CONTENT_LENGTH);
+            axum::body::Bytes::new()
+        }
+        // Node-zero: a chunked stream past the cap is body-parser's
+        // 413 for JSON; non-JSON skips the parser (empty body).
+        Err(_) if st.cfg.node_upstream.is_empty() && crate::collection_writes::is_json_ct(&parts.headers) => {
+            return Err(crate::collection_writes::too_large());
+        }
+        Err(_) if st.cfg.node_upstream.is_empty() => {
+            parts.headers.remove(header::CONTENT_LENGTH);
+            axum::body::Bytes::new()
+        }
+        Err(_) => {
+            parts.headers.remove(header::CONTENT_LENGTH);
+            return Err(crate::proxy(State(st.clone()), Request::from_parts(parts, Body::empty())).await);
+        }
+    };
+    match parse_outer_json(&parts.headers, &bytes) {
+        Ok(v) => Ok((v, Request::from_parts(parts, Body::from(bytes.to_vec())))),
+        // Node-zero: normalJson SyntaxError → global handler 500.
+        Err(()) if st.cfg.node_upstream.is_empty() => Err(crate::collection_writes::internal_error()),
+        Err(()) => Err(crate::proxy(State(st.clone()), Request::from_parts(parts, Body::from(bytes.to_vec()))).await),
+    }
+}
+
+/// `router.use(authenticateToken)` half of the admin gate. Err carries the
+/// `authenticate` response for the caller's node_exact (the requireAdmin
+/// 403s stay in the caller so the invalidate-on-write keeps its Node
+/// position between the two middlewares).
+#[expect(clippy::result_large_err, reason = "route-edge error type: the Response is what the caller returns anyway")]
+fn authenticate_admin(st: &AppState, req: &Request, is_get: bool) -> Result<crate::auth::AuthUser, Response> {
+    let Some(pool) = st.db.clone() else {
+        // Route guard above required st.db.is_some(); unreachable.
+        return Err(crate::collection_writes::internal_error());
+    };
+    let headers = req.headers().clone();
+    let token = bearer_token(&headers).map(ToString::to_string);
+    authenticate(&pool, token.as_deref(), is_get)
+}
+
+/// GET /api/admin/catalogs row payload: list() + progress + last.
+fn catalogs_list_response(st: &AppState) -> Response {
+    let Ok(conn) = open_conn(st) else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not list catalogs");
+    };
+    let model = st.model_dir.clone().or_else(cvscan::model_dir_pub);
+    match list(&conn, model.as_deref(), "mtg") {
+        Ok(catalogs) => {
+            let mut m = Map::new();
+            m.insert("catalogs".into(), catalogs);
+            m.insert("progress".into(), state());
+            m.insert("last".into(), last_result());
+            json_response(StatusCode::OK, &Value::Object(m))
+        }
+        Err(e) => {
+            tracing::error!("catalog list failed: {e}");
+            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not list catalogs")
+        }
+    }
+}
+
+/// POST /api/admin/catalogs/build — the route's whole body, taking `st` and
+/// `req` by value so the langs-missing forward can hand the untouched
+/// request to the proxy like the Node chain does.
+async fn catalogs_build_response(st: AppState, langs: Option<Vec<LangEntry>>, body_val: Value, req: Request) -> Response {
+    let Some(langs) = langs else {
+        // Node-zero: no languages table (SCRYBOX_SHARED_DIR unset —
+        // Node's require() would have failed); nothing to forward to.
+        if st.cfg.node_upstream.is_empty() {
+            return crate::collection_writes::internal_error();
+        }
+        let (parts, _) = req.into_parts();
+        return crate::proxy(State(st), Request::from_parts(parts, Body::empty())).await;
+    };
+    let sets = body_val
+        .get("sets")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(|v| js_to_string(Some(v))).collect())
+        .unwrap_or_default();
+    let opts = StartOpts { skip_cache: truthy(body_val.get("skipCache")), keep_going: false, sets };
+    let Some(db) = st.cfg.db_path.clone() else {
+        return crate::collection_writes::internal_error();
+    };
+    let core = JobCore {
+        db,
+        model: st.model_dir.clone().or_else(cvscan::model_dir_pub),
+        scry: std::sync::Arc::clone(&st.scry),
+        memo: std::sync::Arc::clone(&st.scryfall_sets),
+    };
+    match start(core, &langs, body_val.get("game"), body_val.get("lang"), opts) {
+        Ok(progress) => {
+            let mut m = Map::new();
+            m.insert("progress".into(), progress);
+            json_response(StatusCode::OK, &Value::Object(m))
+        }
+        Err(e) => {
+            let mut m = Map::new();
+            m.insert("error".into(), e.into());
+            m.insert("progress".into(), state());
+            json_response(StatusCode::CONFLICT, &Value::Object(m))
+        }
+    }
+}
+
+/// GET /api/admin/catalogs/progress — progress + last.
+fn progress_response() -> Response {
+    let mut m = Map::new();
+    m.insert("progress".into(), state());
+    m.insert("last".into(), last_result());
+    json_response(StatusCode::OK, &Value::Object(m))
+}
+
+/// POST /api/admin/catalogs/stop — stopped flag + post-stop progress.
+fn stop_response() -> Response {
+    let mut m = Map::new();
+    m.insert("stopped".into(), stop().into());
+    m.insert("progress".into(), state());
+    json_response(StatusCode::OK, &Value::Object(m))
+}
+
 /// GET /api/admin/catalogs + /progress + POST /build + POST /stop.
 pub async fn handle_catalogs(State(st): State<AppState>, mut req: Request) -> Response {
     if !(st.db.is_some() && (st.cfg.rust_routes.contains("*") || st.cfg.rust_routes.contains("catalog_build"))) {
         return crate::proxy(State(st), req).await;
     }
     let path = req.uri().path().to_string();
-    let is_get = req.method() == axum::http::Method::GET;
-    let is_post_build = req.method() == axum::http::Method::POST && path == "/api/admin/catalogs/build";
+    let is_get = req.method() == Method::GET;
 
     // server.js chain: normalJson (1 mb strict) runs BEFORE the admin
     // auth gate — parse first, Forward the untouched request on a parse
-    // failure (Node's SyntaxError/413 page is authoritative).
-    let body_val: Value = if is_post_build {
-        let (mut parts, body) = req.into_parts();
-        // Capped at normalJson's 1mb (REVIEW-auth.md H1): content-length
-        // above the cap answers the parser's 413 here for JSON (Node's
-        // normalJson runs before the auth gate); non-JSON skips the parser
-        // (empty body, cleared content-length); a chunked stream error
-        // past the cap forwards body-less for Node's own verdict.
-        let cl_over_cap = parts
-            .headers
-            .get(axum::http::header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<usize>().ok())
-            .map(|n| n > crate::collection_writes::BODY_NORMAL)
-            .unwrap_or(false);
-        let bytes = match axum::body::to_bytes(body, crate::collection_writes::BODY_NORMAL + 1).await {
-            Ok(b) => b,
-            Err(_) if cl_over_cap && crate::collection_writes::is_json_ct(&parts.headers) => {
-                return crate::collection_writes::too_large();
-            }
-            Err(_) if cl_over_cap => {
-                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                axum::body::Bytes::new()
-            }
-            // Node-zero: a chunked stream past the cap is body-parser's
-            // 413 for JSON; non-JSON skips the parser (empty body).
-            Err(_) if st.cfg.node_upstream.is_empty() && crate::collection_writes::is_json_ct(&parts.headers) => {
-                return crate::collection_writes::too_large();
-            }
-            Err(_) if st.cfg.node_upstream.is_empty() => {
-                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                axum::body::Bytes::new()
-            }
-            Err(_) => {
-                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                return crate::proxy(State(st), Request::from_parts(parts, Body::empty())).await;
-            }
-        };
-        match parse_outer_json(&parts.headers, &bytes) {
-            Ok(v) => {
-                req = Request::from_parts(parts, Body::from(bytes.to_vec()));
+    // failure (Node's SyntaxError/413 page is authoritative). POST/PUT to
+    // stop (or anything else) parses too: Node's router ignores the body
+    // there but express.json still ran (empty parse), forward-safe.
+    let body_val: Value = if req.method() == Method::POST || req.method() == Method::PUT {
+        match parse_body_like_node(&st, req).await {
+            Ok((v, r)) => {
+                req = r;
                 v
             }
-            // Node-zero: normalJson SyntaxError → global handler 500.
-            Err(()) if st.cfg.node_upstream.is_empty() => {
-                return crate::collection_writes::internal_error();
-            }
-            Err(()) => {
-                let fwd = Request::from_parts(parts, Body::from(bytes.to_vec()));
-                return crate::proxy(State(st), fwd).await;
-            }
-        }
-    } else if req.method() == axum::http::Method::POST || req.method() == axum::http::Method::PUT {
-        // POST/PUT to stop (or anything else): Node's router ignores the
-        // body there (express.json still ran — empty parse), forward-safe.
-        // Capped read (REVIEW-auth.md H1) — same 413/skip arms as above;
-        // Node's parser runs BEFORE the router, so even body-ignoring
-        // routes 413 on oversize JSON.
-        let (mut parts, body) = req.into_parts();
-        let cl_over_cap = parts
-            .headers
-            .get(axum::http::header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<usize>().ok())
-            .map(|n| n > crate::collection_writes::BODY_NORMAL)
-            .unwrap_or(false);
-        let bytes = match axum::body::to_bytes(body, crate::collection_writes::BODY_NORMAL + 1).await {
-            Ok(b) => b,
-            Err(_) if cl_over_cap && crate::collection_writes::is_json_ct(&parts.headers) => {
-                return crate::collection_writes::too_large();
-            }
-            Err(_) if cl_over_cap => {
-                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                axum::body::Bytes::new()
-            }
-            // Node-zero: a chunked stream past the cap is body-parser's
-            // 413 for JSON; non-JSON skips the parser (empty body).
-            Err(_) if st.cfg.node_upstream.is_empty() && crate::collection_writes::is_json_ct(&parts.headers) => {
-                return crate::collection_writes::too_large();
-            }
-            Err(_) if st.cfg.node_upstream.is_empty() => {
-                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                axum::body::Bytes::new()
-            }
-            Err(_) => {
-                parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-                return crate::proxy(State(st), Request::from_parts(parts, Body::empty())).await;
-            }
-        };
-        match parse_outer_json(&parts.headers, &bytes) {
-            Ok(v) => {
-                req = Request::from_parts(parts, Body::from(bytes.to_vec()));
-                v
-            }
-            // Node-zero: normalJson SyntaxError → global handler 500.
-            Err(()) if st.cfg.node_upstream.is_empty() => {
-                return crate::collection_writes::internal_error();
-            }
-            Err(()) => {
-                let fwd = Request::from_parts(parts, Body::from(bytes.to_vec()));
-                return crate::proxy(State(st), fwd).await;
-            }
+            Err(res) => return res,
         }
     } else {
         Value::Object(Map::new())
@@ -1188,13 +1237,7 @@ pub async fn handle_catalogs(State(st): State<AppState>, mut req: Request) -> Re
 
     // router.use(authenticateToken, requireAdmin) — 401/403 before route
     // matching, so before the method dispatch too.
-    let Some(pool) = st.db.clone() else {
-        // Route guard above required st.db.is_some(); unreachable.
-        return crate::collection_writes::internal_error();
-    };
-    let headers = req.headers().clone();
-    let token = bearer_token(&headers).map(ToString::to_string);
-    let user = match authenticate(&pool, token.as_deref(), is_get) {
+    let user = match authenticate_admin(&st, &req, is_get) {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
     };
@@ -1216,83 +1259,16 @@ pub async fn handle_catalogs(State(st): State<AppState>, mut req: Request) -> Re
 
     // express serves HEAD through router.get (Node-zero only; hybrid keeps
     // HEAD on Node).
-    let method = if req.method() == axum::http::Method::HEAD && st.cfg.node_upstream.is_empty() {
-        axum::http::Method::GET
+    let method = if req.method() == Method::HEAD && st.cfg.node_upstream.is_empty() {
+        Method::GET
     } else {
         req.method().clone()
     };
     match (method, path.as_str()) {
-        (axum::http::Method::GET, "/api/admin/catalogs") => {
-            let conn = match open_conn(&st) {
-                Ok(c) => c,
-                Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not list catalogs"),
-            };
-            let model = st.model_dir.clone().or_else(cvscan::model_dir_pub);
-            match list(&conn, model.as_deref(), "mtg") {
-                Ok(catalogs) => {
-                    let mut m = Map::new();
-                    m.insert("catalogs".into(), catalogs);
-                    m.insert("progress".into(), state());
-                    m.insert("last".into(), last_result());
-                    json_response(StatusCode::OK, &Value::Object(m))
-                }
-                Err(e) => {
-                    tracing::error!("catalog list failed: {e}");
-                    json_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not list catalogs")
-                }
-            }
-        }
-        (axum::http::Method::GET, "/api/admin/catalogs/progress") => {
-            let mut m = Map::new();
-            m.insert("progress".into(), state());
-            m.insert("last".into(), last_result());
-            json_response(StatusCode::OK, &Value::Object(m))
-        }
-        (axum::http::Method::POST, "/api/admin/catalogs/build") => {
-            let Some(langs) = langs else {
-                // Node-zero: no languages table (SCRYBOX_SHARED_DIR unset —
-                // Node's require() would have failed); nothing to forward to.
-                if st.cfg.node_upstream.is_empty() {
-                    return crate::collection_writes::internal_error();
-                }
-                let (parts, _) = req.into_parts();
-                return crate::proxy(State(st), Request::from_parts(parts, Body::empty())).await;
-            };
-            let sets = body_val
-                .get("sets")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().map(|v| js_to_string(Some(v))).collect())
-                .unwrap_or_default();
-            let opts = StartOpts { skip_cache: truthy(body_val.get("skipCache")), keep_going: false, sets };
-            let Some(db) = st.cfg.db_path.clone() else {
-                return crate::collection_writes::internal_error();
-            };
-            let core = JobCore {
-                db,
-                model: st.model_dir.clone().or_else(cvscan::model_dir_pub),
-                scry: std::sync::Arc::clone(&st.scry),
-                memo: std::sync::Arc::clone(&st.scryfall_sets),
-            };
-            match start(core, &langs, body_val.get("game"), body_val.get("lang"), opts) {
-                Ok(progress) => {
-                    let mut m = Map::new();
-                    m.insert("progress".into(), progress);
-                    json_response(StatusCode::OK, &Value::Object(m))
-                }
-                Err(e) => {
-                    let mut m = Map::new();
-                    m.insert("error".into(), e.into());
-                    m.insert("progress".into(), state());
-                    json_response(StatusCode::CONFLICT, &Value::Object(m))
-                }
-            }
-        }
-        (axum::http::Method::POST, "/api/admin/catalogs/stop") => {
-            let mut m = Map::new();
-            m.insert("stopped".into(), stop().into());
-            m.insert("progress".into(), state());
-            json_response(StatusCode::OK, &Value::Object(m))
-        }
+        (Method::GET, "/api/admin/catalogs") => catalogs_list_response(&st),
+        (Method::GET, "/api/admin/catalogs/progress") => progress_response(),
+        (Method::POST, "/api/admin/catalogs/build") => catalogs_build_response(st, langs, body_val, req).await,
+        (Method::POST, "/api/admin/catalogs/stop") => stop_response(),
         _ => {
             // Any other method/path on this prefix: Node's router owns the 404.
             // Node-zero: auth + requireAdmin ran above; no admin route
@@ -1320,23 +1296,27 @@ fn open_conn(st: &AppState) -> Result<rusqlite::Connection, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt;
     use serde_json::json;
 
     /// CURRENT/LAST are process-globals shared by every test in this
     /// binary. `state_and_stop_when_idle` calls `reset_for_test()` (clears
-    /// LAST) and could land between JobGuard::drop writing LAST and the
+    /// LAST) and could land between `JobGuard::drop` writing LAST and the
     /// assert reading it — the m1 flake (`LAST.as_ref().unwrap()` on None).
     /// Every test that touches the job globals holds this lock.
-    static JOB_GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static JOB_GLOBALS: Mutex<()> = Mutex::new(());
     fn lock_job_globals() -> std::sync::MutexGuard<'static, ()> {
-        JOB_GLOBALS.lock().unwrap_or_else(|e| e.into_inner())
+        JOB_GLOBALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[tokio::test]
-    #[allow(clippy::await_holding_lock)]
+    #[expect(
+        clippy::await_holding_lock,
+        reason = "the std Mutex over the process-global job state is held across an inline-polled future on purpose — it serialises the shared CURRENT/LAST globals against sibling tests"
+    )]
     async fn m1_panicking_job_clears_current() {
         let _globals = lock_job_globals();
-        *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Job {
+        *CURRENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Job {
             game: "mtg".into(),
             lang: "English".into(),
             sets: vec![],
@@ -1355,7 +1335,6 @@ mod tests {
         // future's drop glue, so the asserts raced JobGuard::drop itself.
         // The unwind semantics under test are identical; the drop now
         // strictly precedes the asserts.
-        use futures_util::FutureExt;
         let res = async {
             let _guard = JobGuard;
             let _held = CURRENT.guard();
@@ -1465,7 +1444,7 @@ mod tests {
             .as_object()
             .unwrap()
             .keys()
-            .map(|s| s.as_str())
+            .map(String::as_str)
             .collect();
         assert_eq!(keys, ["game", "lang", "built", "cached", "withArt", "newSets", "published"]);
         assert_eq!(rows[0]["lang"], "English");
@@ -1485,7 +1464,7 @@ mod tests {
         assert_eq!(en["lang"], "English");
         assert_eq!(en["cached"], 1);
         assert_eq!(en["withArt"], 0);
-        let keys: Vec<&str> = en.as_object().unwrap().keys().map(|s| s.as_str()).collect();
+        let keys: Vec<&str> = en.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys.last().copied(), Some("claimed"));
         assert_eq!(en["claimed"], 3);
     }
