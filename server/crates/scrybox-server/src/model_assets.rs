@@ -601,7 +601,10 @@ fn scan_index_refresh(force: ForceRescan) -> Response {
     if crate::scan_ocr::data_dir().is_none() {
         return json_error(StatusCode::CONFLICT, "SCRYBOX_CARDSCAN_DATA unset");
     }
-    let force = matches!(force, ForceRescan::Yes);
+    let force = match force {
+        ForceRescan::Yes => crate::scan_engine::nightly::Force::Yes,
+        ForceRescan::No => crate::scan_engine::nightly::Force::No,
+    };
     tokio::spawn(async move {
         // IGNORED: a real refresh failure is recorded by `run_now` into the
         // nightly status the admin polls, and the spawn has no caller to

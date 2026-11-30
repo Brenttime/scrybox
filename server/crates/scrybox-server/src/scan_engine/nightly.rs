@@ -87,9 +87,7 @@ pub fn load_card_meta(path: &Path) -> Result<CardMeta, String> {
     for line in rd.lines() {
         let line = line.map_err(|e| format!("{}: {e}", path.display()))?;
         let line = line.trim().trim_end_matches(',');
-        // '{' as a byte: the repo linter's brace scanner strips only string
-        // literals, so a char literal containing a brace confuses it.
-        if line.as_bytes().first() != Some(&0x7b) {
+        if !line.starts_with('{') {
             continue;
         }
         let c: Value = serde_json::from_str(line).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -242,9 +240,9 @@ pub fn build_index_json(oracle: &Oracle, printings: &Printings, meta: &CardMeta)
                 o.push(',');
             }
             first = false;
-            // INFALLIBLE: writing formatted ints to a String never fails
-            // (ok() consumes the must_use fmt::Result).
-            write!(&mut o, "\"{i}\":").ok();
+            // INFALLIBLE: writing formatted ints to a String never fails.
+            #[expect(clippy::unwrap_in_result, reason = "infallible String write per standards (INFALLIBLE + expect message); early return would change nothing")]
+            write!(&mut o, "\"{i}\":").expect("writing to a String cannot fail");
             js(&mut o, &c);
         }
     }
@@ -299,9 +297,9 @@ impl RowTable {
         }
         r.push(',');
         js(&mut r, p.num.as_deref().unwrap_or(""));
-        // INFALLIBLE: writing formatted numbers to a String never fails
-        // (ok() consumes the must_use fmt::Result).
-        write!(&mut r, ",{},{}]", released(&cols.released_at), variant_flags(&cols, p.id.as_deref(), meta)).ok();
+        // INFALLIBLE: writing formatted numbers to a String never fails.
+        #[expect(clippy::unwrap_in_result, reason = "infallible String write per standards (INFALLIBLE + expect message); early return would change nothing")]
+        write!(&mut r, ",{},{}]", released(&cols.released_at), variant_flags(&cols, p.id.as_deref(), meta)).expect("writing to a String cannot fail");
         self.pid.insert(p.id.clone(), self.rows.len());
         self.rows.push(r);
         Ok(self.rows.len() - 1)
@@ -391,6 +389,12 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
         adler: 0,
         reserved: 0,
     };
+    // SAFETY: `sp` is derived once from the fresh, field-by-field
+    // initialisation above and, from here on, `s` is touched *exclusively*
+    // through `sp` (no `&mut s` reborrows, no direct field access): the raw
+    // pointer stays the only path to the stream, so no reference ever
+    // invalidates it under Stacked Borrows, and every FFI call below gets
+    // exclusive access via `sp`.
     let sp = addr_of_mut!(s);
     // SAFETY: pure zlib accessor; returns a static version string.
     let zver = unsafe { z::zlibVersion() };
@@ -398,8 +402,11 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
     // from deflateInit2_ is what makes state valid for the calls below.
     let rc = unsafe { z::deflateInit2_(sp, 9, z::Z_DEFLATED, 31, 8, z::Z_DEFAULT_STRATEGY, zver, size_of::<z::z_stream>() as i32) };
     assert_eq!(rc, z::Z_OK, "deflateInit2");
-    s.next_in = raw.as_ptr().cast_mut();
-    s.avail_in = raw.len() as u32;
+    // SAFETY: exclusive write through `sp` (see its derivation); `raw`
+    // outlives the whole deflate loop below.
+    unsafe { (*sp).next_in = raw.as_ptr().cast_mut() };
+    // SAFETY: exclusive write through `sp` (see its derivation).
+    unsafe { (*sp).avail_in = raw.len() as u32 };
     loop {
         if out.capacity() - out.len() < 64 * 1024 {
             out.reserve(1 << 20);
@@ -408,13 +415,19 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
         // SAFETY: `reserve` only ever grows the buffer, keeping prior bytes
         // and the base pointer valid, so `out.len()` is inside the
         // allocation and the window it names is unwritten spare capacity.
-        s.next_out = unsafe { out.as_mut_ptr().add(out.len()) };
-        s.avail_out = spare as u32;
+        let window = unsafe { out.as_mut_ptr().add(out.len()) };
+        // SAFETY: exclusive write through `sp` (see its derivation); the
+        // window names unwritten spare capacity of `out`.
+        unsafe { (*sp).next_out = window };
+        // SAFETY: exclusive write through `sp` (see its derivation).
+        unsafe { (*sp).avail_out = spare as u32 };
         // SAFETY: s initialised by the asserted deflateInit2_ above; next_in
         // reads only the live `raw` slice; next_out names unwritten spare
         // capacity of `out`, which zlib alone writes within.
         let rc = unsafe { z::deflate(sp, z::Z_FINISH) };
-        let produced = spare - s.avail_out as usize;
+        // SAFETY: exclusive read through `sp` (see its derivation); zlib
+        // just updated avail_out within the window above.
+        let produced = spare - unsafe { (*sp).avail_out } as usize;
         // SAFETY: zlib reported writing exactly `produced` bytes into the
         // window starting at `out.len()`, so the extended length exposes
         // only initialised bytes.
@@ -424,9 +437,11 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
         }
         assert!(rc == z::Z_OK || rc == z::Z_BUF_ERROR, "deflate rc {rc}");
     }
-    // SAFETY: `s` is a live, initialised stream and `deflateEnd` runs
-    // exactly once on every loop exit; it releases only the state zlib
-    // allocated through the documented zalloc/zfree (calloc/free) pair.
+    // `s` is a live, initialised stream (only ever accessed through `sp`)
+    // and `deflateEnd` runs exactly once on every loop exit; it releases
+    // only the state zlib allocated through the documented zalloc/zfree
+    // (calloc/free) pair.
+    // SAFETY: aliasing per `sp`'s derivation; exclusive FFI access there.
     unsafe { z::deflateEnd(sp) };
 }
 
@@ -561,6 +576,14 @@ pub fn counts(dir: &Path) -> (usize, usize) {
     (t, p)
 }
 
+/// Whether a pass re-publishes an index even when nothing changed
+/// (the admin refresh body's `force`, and `--force` on the CLI).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Force {
+    Yes,
+    No,
+}
+
 pub struct RunCfg {
     pub data_dir: PathBuf,
     pub scan_dir: PathBuf,
@@ -569,7 +592,7 @@ pub struct RunCfg {
     /// The recogniser files (compared with / written beside the live ones).
     /// `None` reuses the live manifest's rec/dict (tests).
     pub rec: Option<RecAssets>,
-    pub force: bool,
+    pub force: Force,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -757,7 +780,7 @@ fn run_inner(cfg: &RunCfg, staging: &Path, install: &dyn Fn(Oracle, Printings) -
     let client_before = live.as_ref().map(|(m, n, p)| (m.index.clone(), *n, *p));
     let lagging = live.as_ref().is_none_or(|l| after.1 > l.2);
     let stale = lagging || after.0 > before.0 || after.1 > before.1;
-    if !(stale || cfg.force) {
+    if !(stale || cfg.force == Force::Yes) {
         tracing::info!("scan-index refresh: no new cards; nothing to do");
         return Ok(Report { outcome: Outcome::Skipped, before, after, client_before: client_before.clone(), client_after: client_before, engine_swapped: false });
     }
@@ -788,7 +811,7 @@ fn rebuild_sidecar(cfg: &RunCfg, staging: &Path) -> Result<(Counts, Counts), Str
         .map_err(|e| format!("printing index build failed (old kept): {e}"))?;
     let after = counts(staging);
     tracing::info!("scan-index refresh: sidecar titles/printings {before:?} -> {after:?}");
-    if (after.0 < before.0 || after.1 < before.1) && !cfg.force {
+    if (after.0 < before.0 || after.1 < before.1) && cfg.force != Force::Yes {
         return Err(format!("REFUSED: rebuilt cardscan indexes smaller ({after:?} vs live {before:?}); old kept"));
     }
     Ok((before, after))
@@ -945,19 +968,18 @@ fn install_live(oracle: Oracle, printings: Printings) -> Result<bool, String> {
 ///
 /// # Errors
 ///
-/// Clears `RUNNING` when the pass future completes (even on unwind), so a
-/// panic inside the pipeline can never wedge the "already running" guard.
-struct Clear;
-impl Drop for Clear {
-    fn drop(&mut self) {
-        RUNNING.store(false, Ordering::SeqCst);
-    }
-}
-
 /// `SCRYBOX_CARDSCAN_DATA` unset, or any `run_blocking` pipeline failure.
-#[expect(clippy::fn_params_excessive_bools, reason = "pub API for the admin route; `force` mirrors the refresh request body")]
-#[expect(clippy::cognitive_complexity, reason = "linear orchestration: RUNNING guard, one async pipeline, one status match; splitting would separate the guard from its Clear release")]
-pub async fn run_now(force: bool, trigger: &str) -> Result<Report, String> {
+pub async fn run_now(force: Force, trigger: &str) -> Result<Report, String> {
+    // Clears `RUNNING` when the pass future completes (even on unwind), so
+    // a panic inside the pipeline can never wedge the "already running"
+    // guard. Defined here so its docs cannot be split from run_now's.
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            RUNNING.store(false, Ordering::SeqCst);
+        }
+    }
+
     let Some(data_dir) = crate::scan_ocr::data_dir() else { return Err("SCRYBOX_CARDSCAN_DATA unset".into()) };
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("a scan-index refresh is already running".into());
@@ -965,7 +987,7 @@ pub async fn run_now(force: bool, trigger: &str) -> Result<Report, String> {
     let _clear = Clear;
     let t0 = Instant::now();
     let started = chrono::Local::now().to_rfc3339();
-    tracing::info!("scan-index refresh: start (trigger={trigger}, force={force})");
+    tracing::info!("scan-index refresh: start (trigger={trigger}, force={})", force == Force::Yes);
     let r = async {
         let (oracle_src, printing_src) = sources(&data_dir).await?;
         let rec = match tokio::task::spawn_blocking(RecAssets::from_env).await.map_err(|e| e.to_string())? {
@@ -982,26 +1004,34 @@ pub async fn run_now(force: bool, trigger: &str) -> Result<Report, String> {
     rm_rf(&data_dir.join(".nightly-bulk"));
     let ms = t0.elapsed().as_millis() as u64;
     let status = match &r {
-        Ok(rep) => {
-            let (outcome, index) = match &rep.outcome {
-                Outcome::Skipped => ("skipped", None),
-                Outcome::Unchanged => ("unchanged", None),
-                Outcome::Published { index, .. } => ("published", Some(index.clone())),
-            };
-            tracing::info!("scan-index refresh: done in {ms} ms — {outcome}");
-            json!({"trigger": trigger, "started": started, "durationMs": ms, "ok": true, "outcome": outcome,
-                   "titles": [rep.before.0, rep.after.0], "printings": [rep.before.1, rep.after.1],
-                   "engineSwapped": rep.engine_swapped, "published": index,
-                   "clientBefore": rep.client_before.as_ref().map(|c| json!({"index": c.0, "names": c.1, "printings": c.2})),
-                   "clientAfter": rep.client_after.as_ref().map(|c| json!({"index": c.0, "names": c.1, "printings": c.2}))})
-        }
-        Err(e) => {
-            tracing::error!("ALERT scan-index refresh failed after {ms} ms: {e}");
-            json!({"trigger": trigger, "started": started, "durationMs": ms, "ok": false, "outcome": "failed", "error": e})
-        }
+        Ok(rep) => status_json_for(rep, trigger, &started, ms),
+        Err(e) => failed_status_json(trigger, &started, ms, e),
     };
     set_status(status);
     r
+}
+
+/// The last-pass status record for a successful report (also the admin
+/// status JSON's `last` value).
+fn status_json_for(rep: &Report, trigger: &str, started: &str, ms: u64) -> Value {
+    let (outcome, index) = match &rep.outcome {
+        Outcome::Skipped => ("skipped", None),
+        Outcome::Unchanged => ("unchanged", None),
+        Outcome::Published { index, .. } => ("published", Some(index.clone())),
+    };
+    tracing::info!("scan-index refresh: done in {ms} ms — {outcome}");
+    let client = |c: &(String, usize, usize)| json!({"index": c.0, "names": c.1, "printings": c.2});
+    json!({"trigger": trigger, "started": started, "durationMs": ms, "ok": true, "outcome": outcome,
+           "titles": [rep.before.0, rep.after.0], "printings": [rep.before.1, rep.after.1],
+           "engineSwapped": rep.engine_swapped, "published": index,
+           "clientBefore": rep.client_before.as_ref().map(client),
+           "clientAfter": rep.client_after.as_ref().map(client)})
+}
+
+/// The last-pass status record for a failed pass.
+fn failed_status_json(trigger: &str, started: &str, ms: u64, e: &str) -> Value {
+    tracing::error!("ALERT scan-index refresh failed after {ms} ms: {e}");
+    json!({"trigger": trigger, "started": started, "durationMs": ms, "ok": false, "outcome": "failed", "error": e})
 }
 
 /// lsf hook: a successful daily bulk refresh just landed.
@@ -1010,7 +1040,7 @@ pub fn after_lsf_refresh() {
         return;
     }
     tokio::spawn(async {
-        run_now(false, "after-lsf").await.ok();
+        run_now(Force::No, "after-lsf").await.ok();
     });
 }
 
@@ -1024,7 +1054,7 @@ pub fn spawn_scheduler() {
     tracing::info!("scan-index refresh: enabled, schedule {sched}");
     if env_nonempty("SCRYBOX_SCAN_INDEX_REFRESH_ON_BOOT").is_some_and(|v| v == "1") {
         tokio::spawn(async {
-            run_now(false, "boot").await.ok();
+            run_now(Force::No, "boot").await.ok();
         });
     }
     let Some((h, m)) = sched.split_once(':').and_then(|(h, m)| Some((h.parse::<u32>().ok()?.min(23), m.parse::<u32>().ok()?.min(59)))) else {
@@ -1033,7 +1063,7 @@ pub fn spawn_scheduler() {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(crate::lsf_data::secs_until(h, m))).await;
-            run_now(false, "daily").await.ok();
+            run_now(Force::No, "daily").await.ok();
             tokio::time::sleep(std::time::Duration::from_secs(61)).await;
         }
     });
