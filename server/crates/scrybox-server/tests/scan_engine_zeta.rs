@@ -38,7 +38,7 @@ fn borderless_zeta_cards_are_detected() {
 
 #[test]
 fn zeta_frames_identify_exact_printing() {
-    let _g = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = ENGINE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if scan_engine::engine().is_err() {
         assert!(std::env::var("SCRYBOX_ALLOW_EVAL_SKIP").is_ok(), "scan engine assets missing; set SCRYBOX_ALLOW_EVAL_SKIP=1 to skip");
         eprintln!("skip: scan engine assets not configured");
@@ -79,7 +79,7 @@ fn near_edge_zeta_cards_are_ready() {
 
 #[test]
 fn near_edge_zeta_cards_identify() {
-    let _g = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = ENGINE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if scan_engine::engine().is_err() {
         assert!(std::env::var("SCRYBOX_ALLOW_EVAL_SKIP").is_ok(), "scan engine assets missing; set SCRYBOX_ALLOW_EVAL_SKIP=1 to skip");
         return;

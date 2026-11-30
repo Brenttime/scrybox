@@ -5,13 +5,13 @@
 //! image / Invalid image data), the notBuilt 503 (incl. its precedence over
 //! the set-TypeError 500 — Node's evaluation order), the set 500, the
 //! ORT-absent forward, and the searchLimiter 429 headers. The recognition
-//! pipeline itself is pinned by the lib test node_truth_parity_on_eval_corpus
+//! pipeline itself is pinned by the lib test `node_truth_parity_on_eval_corpus`
 //! (vs the frozen :3312 capture in bench/scan-eval/node-truth.json).
 //!
-//! CV_MODEL_DIR / ORT_DYLIB_PATH are process-global; every test that reads
-//! them holds ENV_LOCK across set+call, so parallel tests cannot interleave
+//! `CV_MODEL_DIR` / `ORT_DYLIB_PATH` are process-global; every test that reads
+//! them holds `ENV_LOCK` across set+call, so parallel tests cannot interleave
 //! different values. Limiter state is per peer IP, and each test gets its
-//! own ConnectInfo address.
+//! own `ConnectInfo` address.
 #![expect(
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
@@ -21,12 +21,11 @@ use std::{
     collections::BTreeSet,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
-    sync::Mutex,
 };
 
 use axum::{
     body::Body,
-    extract::ConnectInfo,
+    extract::{ConnectInfo, Request},
     http::{HeaderMap, HeaderValue, StatusCode},
     response::IntoResponse,
     routing::any,
@@ -37,8 +36,8 @@ use scrybox_server::{app, AppState, Config};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-fn env_lock() -> &'static Mutex<()> {
-    static L: Mutex<()> = Mutex::new(());
+fn env_lock() -> &'static tokio::sync::Mutex<()> {
+    static L: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     &L
 }
 
@@ -63,7 +62,7 @@ struct Harness {
 async fn harness(routes: &[&str], peer: &str) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let db = seeded_db(dir.path());
-    let echo = any(|req: axum::extract::Request| async move {
+    let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
@@ -87,7 +86,7 @@ async fn harness(routes: &[&str], peer: &str) -> Harness {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: format!("http://{node}"),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db),
         sidecar_url: None,
     };
@@ -117,7 +116,6 @@ async fn call(
     (status, headers, bytes)
 }
 
-use axum::extract::Request;
 
 const JSON_CT: [(&str, &str); 2] =
     [("authorization", "Bearer sess-1"), ("content-type", "application/json")];
@@ -134,11 +132,12 @@ fn img_body(n: usize) -> String {
     format!(r#"{{"image":"data:image/jpeg;base64,{}"}}"#, big_b64(n))
 }
 
-/// The lane's real model dir (is_built → true). None elsewhere → skip arms.
+/// The lane's real model dir (`is_built` → true). None elsewhere → skip arms.
 fn real_models() -> Option<PathBuf> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../..");
-    let m = std::env::var_os("CV_MODEL_DIR").filter(|s| !s.is_empty()).map(PathBuf::from)
-        .unwrap_or_else(|| root.join("data/models"));
+    let m = std::env::var_os("CV_MODEL_DIR")
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| root.join("data/models"), PathBuf::from);
     (m.join("cornelius.onnx").exists() && m.join("milo.onnx").exists() && m.join("milo-mtg.npz").exists())
         .then_some(m)
 }
@@ -234,7 +233,8 @@ async fn strict_parse_arms_forward_to_node() {
 #[tokio::test]
 async fn not_built_language_is_503_and_outranks_set_500() {
     let models = tempfile::tempdir().unwrap(); // empty dir → not built
-    let _g = env_lock().lock().unwrap();
+    let _g = env_lock().lock().await;
+    // SAFETY: test-local env flip; ENV_LOCK serializes all env readers in this binary.
     unsafe { std::env::set_var("CV_MODEL_DIR", models.path()) };
     let h = harness(&["scan_match"], "").await;
     let (st, hd, b) = call(&h.router, "/api/scan-match", &peer(6), &JSON_CT, Some(&img_body(120))).await;
@@ -262,7 +262,8 @@ async fn not_built_language_is_503_and_outranks_set_500() {
 #[tokio::test]
 async fn set_typeerror_is_500_when_built() {
     let Some(models) = real_models() else { eprintln!("SKIP: lane models absent"); return };
-    let _g = env_lock().lock().unwrap();
+    let _g = env_lock().lock().await;
+    // SAFETY: test-local env flip; ENV_LOCK serializes all env readers in this binary.
     unsafe { std::env::set_var("CV_MODEL_DIR", &models) };
     let h = harness(&["scan_match"], "").await;
     for set in ["5", "true", "{\"a\":1}", "[\"who\"]"] {
@@ -289,11 +290,11 @@ async fn set_typeerror_is_500_when_built() {
 #[tokio::test]
 async fn ort_absent_forwards_the_whole_request() {
     let Some(models) = real_models() else { eprintln!("SKIP: lane models absent"); return };
-    let _g = env_lock().lock().unwrap();
-    unsafe {
-        std::env::set_var("CV_MODEL_DIR", &models);
-        std::env::set_var("ORT_DYLIB_PATH", "");
-    };
+    let _g = env_lock().lock().await;
+    // SAFETY: test-local env flip; ENV_LOCK serializes all env readers in this binary.
+    unsafe { std::env::set_var("CV_MODEL_DIR", &models) };
+    // SAFETY: test-local env flip; ENV_LOCK serializes all env readers in this binary.
+    unsafe { std::env::set_var("ORT_DYLIB_PATH", "") };
     let h = harness(&["scan_match"], "").await;
     let (st, hd, b) = call(&h.router, "/api/scan-match?t=fwd", &peer(8), &JSON_CT, Some(&img_body(120))).await;
     assert_eq!(st, StatusCode::OK);
@@ -306,11 +307,11 @@ async fn ort_absent_forwards_the_whole_request() {
 #[tokio::test]
 async fn search_limiter_429_carries_ratelet_headers() {
     let Some(models) = real_models() else { eprintln!("SKIP: lane models absent"); return };
-    let _g = env_lock().lock().unwrap();
-    unsafe {
-        std::env::set_var("CV_MODEL_DIR", &models);
-        std::env::set_var("ORT_DYLIB_PATH", "");
-    };
+    let _g = env_lock().lock().await;
+    // SAFETY: test-local env flip; ENV_LOCK serializes all env readers in this binary.
+    unsafe { std::env::set_var("CV_MODEL_DIR", &models) };
+    // SAFETY: test-local env flip; ENV_LOCK serializes all env readers in this binary.
+    unsafe { std::env::set_var("ORT_DYLIB_PATH", "") };
     let h = harness(&["scan_match"], "").await;
     let p = peer(9); // private bucket: 301 forwards, none shared
     let mut last = (StatusCode::OK, HeaderMap::new(), Vec::new());

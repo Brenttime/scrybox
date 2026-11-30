@@ -9,18 +9,18 @@
 //! sanity gate, crVersion from the URL, cache write-through, mem memo),
 //! the parseCR/parseCommander/unescape folds, the keyword head filter +
 //! mined-reminder fold (tie = first-observed wins, per-row card count),
-//! the kwMem memo + refresh rebuild, ETag conditional GET, and the
+//! the `kwMem` memo + refresh rebuild, `ETag` conditional GET, and the
 //! method/subpath fall-throughs.
 #![expect(
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
 
-use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, fmt::Write as _, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::Request,
     http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::IntoResponse,
     routing::{any, get},
@@ -88,9 +88,9 @@ impl Origin {
 }
 
 async fn spawn_origin(st: Arc<Origin>) -> SocketAddr {
-    let s = st.clone();
+    let s = Arc::clone(&st);
     let index = get(move || {
-        let s = s.clone();
+        let s = Arc::clone(&s);
         async move {
             s.hits.lock().unwrap().push("index".into());
             let status = *s.index_status.lock().unwrap();
@@ -104,9 +104,9 @@ async fn spawn_origin(st: Arc<Origin>) -> SocketAddr {
                 .into_response()
         }
     });
-    let s = st.clone();
+    let s = Arc::clone(&st);
     let cr = get(move || {
-        let s = s.clone();
+        let s = Arc::clone(&s);
         async move {
             s.hits.lock().unwrap().push("cr".into());
             let status = *s.cr_status.lock().unwrap();
@@ -116,9 +116,9 @@ async fn spawn_origin(st: Arc<Origin>) -> SocketAddr {
             ([(header::CONTENT_TYPE, "text/plain")], s.cr.lock().unwrap().clone()).into_response()
         }
     });
-    let s = st.clone();
+    let s = Arc::clone(&st);
     let cmd = get(move || {
-        let s = s.clone();
+        let s = Arc::clone(&s);
         async move {
             s.hits.lock().unwrap().push("cmd".into());
             let status = *s.cmd_status.lock().unwrap();
@@ -153,7 +153,8 @@ fn cr_doc() -> String {
     s.push_str("1. Game Concepts\n");
     s.push_str("100. Foo Section\n");
     for i in 0..1000 {
-        s.push_str(&format!("100.{i}. Rule text {i}\n"));
+        // INFALLIBLE: writing into a String never fails.
+        writeln!(s, "100.{i}. Rule text {i}").unwrap();
     }
     s.push_str("701. Actions\n");
     s.push_str("701.1. Definition of keyword actions\n"); // excluded id
@@ -168,7 +169,8 @@ fn cr_doc() -> String {
 fn cmd_doc() -> String {
     let mut s = String::from("<html><article><div class=\"entry-content extra\"><h2>Philosophy</h2>");
     for i in 0..6 {
-        s.push_str(&format!("<p>Commander rule&nbsp;{i} with   extra\u{a0}space.</p>"));
+        // INFALLIBLE: writing into a String never fails.
+        write!(s, "<p>Commander rule&nbsp;{i} with   extra\u{a0}space.</p>").unwrap();
     }
     s.push_str("</div></article><footer>noise <p>outside article</p></footer></html>");
     s
@@ -207,20 +209,20 @@ struct Fix {
 }
 
 async fn fixture(routes: &[&str], oracle: &[&str]) -> Fix {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = seeded_db(tmp.path(), "rules.db", oracle);
+    let work_dir = tempfile::tempdir().unwrap();
+    let db = seeded_db(work_dir.path(), "rules.db", oracle);
     let node = spawn_fake_node().await;
     let origin = Arc::new(Origin::new());
     *origin.cr.lock().unwrap() = cr_doc();
     *origin.cmd.lock().unwrap() = cmd_doc();
-    let addr = spawn_origin(origin.clone()).await;
+    let addr = spawn_origin(Arc::clone(&origin)).await;
     *origin.index.lock().unwrap() =
         format!("see https://other.example/nope.pdf and http://{addr}/media/CR20260925.txt here");
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: format!("http://{node}"),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db),
         sidecar_url: None,
     };
@@ -228,10 +230,10 @@ async fn fixture(routes: &[&str], oracle: &[&str]) -> Fix {
     st.rules_index_url = format!("http://{addr}/en/rules");
     st.rules_commander_url = format!("http://{addr}/commander");
     st.rules_cr_base = format!("http://{addr}/media/");
-    let cache_path = tmp.path().join("mtg-rules.json");
-    st.rules_cache_path = cache_path.clone();
+    let cache_path = work_dir.path().join("mtg-rules.json");
+    cache_path.clone_into(&mut st.rules_cache_path);
     let router = app(st.clone());
-    Fix { router, st, origin, cache_path, _tmp: tmp }
+    Fix { router, st, origin, cache_path, _tmp: work_dir }
 }
 
 async fn get_r(r: &Router, path: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
@@ -247,13 +249,29 @@ async fn get_r(r: &Router, path: &str, headers: &[(&str, &str)]) -> (StatusCode,
     (status, headers, bytes)
 }
 
+/// Typed empty slice for emptiness asserts (shows the value on failure).
+const NO_BYTES: &[u8] = &[];
+
 fn json_body(b: &[u8]) -> Value {
     serde_json::from_slice(b).unwrap()
 }
 
 const ADMIN: [(&str, &str); 1] = [("authorization", "Bearer sess-admin")];
 
-fn seed_cache(path: &std::path::Path, fetched: i64, extra_stale: bool) {
+/// Whether the seeded cache doc carries the trailing `stale` marker
+/// (simulates a doc that already went stale before this request arrived).
+enum WithStale {
+    Yes,
+    No,
+}
+
+impl WithStale {
+    fn requested(self) -> bool {
+        matches!(self, WithStale::Yes)
+    }
+}
+
+fn seed_cache(path: &std::path::Path, fetched: i64, stale: WithStale) {
     let mut doc = json!({
         "fetched": fetched,
         "crUrl": "http://origin/media/CR20260925.txt",
@@ -268,7 +286,7 @@ fn seed_cache(path: &std::path::Path, fetched: i64, extra_stale: bool) {
             {"src": "Comprehensive", "id": "100", "section": "100. Foo Section", "text": "100. Foo Section", "header": true}
         ]
     });
-    if extra_stale {
+    if stale.requested() {
         doc.as_object_mut().unwrap().insert("stale".into(), json!("old-stale-msg"));
     }
     std::fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
@@ -373,7 +391,7 @@ async fn mine_reminders_fold() {
     assert_eq!(mined["flying"].1, 2, "per-row unique card count");
     assert!(mined["flying"].0.starts_with("AAA"), "tie → first-observed: {:?}", mined["flying"].0);
     assert_eq!(mined["ward"].0, "Whenever this creature becomes the target, counter that spell.");
-    assert!(mined.get("exile").is_none());
+    assert!(!mined.contains_key("exile"));
 }
 
 // ---------------------------------------------------------------------------
@@ -401,7 +419,7 @@ async fn auth_gate_401() {
     let (s, _, _) = get_r(&f.router, "/api/rules/keywords", &[]).await;
     assert_eq!(s, 401);
     // member role passes the mount-level gate (no requireAdmin in rules.js)
-    seed_cache(&f.cache_path, now_ms(), false);
+    seed_cache(&f.cache_path, now_ms(), WithStale::No);
     let (s, _, _) = get_r(&f.router, "/api/rules", &[("authorization", "Bearer sess-member")]).await;
     assert_eq!(s, 200);
 }
@@ -409,24 +427,24 @@ async fn auth_gate_401() {
 #[tokio::test]
 async fn cache_serve_zero_upstream() {
     let f = fixture(&["rules"], &[]).await;
-    seed_cache(&f.cache_path, now_ms(), false);
-    let (s, h, b) = get_r(&f.router, "/api/rules", &ADMIN).await;
-    assert_eq!(s, 200);
-    assert_eq!(h[header::CONTENT_TYPE], "application/json; charset=utf-8");
-    assert_eq!(h[header::CACHE_CONTROL], "private, max-age=3600");
+    seed_cache(&f.cache_path, now_ms(), WithStale::No);
+    let (status, hdr, body) = get_r(&f.router, "/api/rules", &ADMIN).await;
+    assert_eq!(status, 200);
+    assert_eq!(hdr[header::CONTENT_TYPE], "application/json; charset=utf-8");
+    assert_eq!(hdr[header::CACHE_CONTROL], "private, max-age=3600");
     assert!(f.origin.hits.lock().unwrap().is_empty());
     // byte-faithful res.json: re-stringified parsed doc, key order preserved.
     let file = std::fs::read(&f.cache_path).unwrap();
-    let v: Value = serde_json::from_slice(&file).unwrap();
-    assert_eq!(b, serde_json::to_vec(&v).unwrap());
-    let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+    let parsed: Value = serde_json::from_slice(&file).unwrap();
+    assert_eq!(body, serde_json::to_vec(&parsed).unwrap());
+    let keys: Vec<&String> = parsed.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["fetched", "crUrl", "crVersion", "commanderUrl", "rules"]);
 }
 
 #[tokio::test]
 async fn stale_fallback_appends_stale() {
     let f = fixture(&["rules"], &[]).await;
-    seed_cache(&f.cache_path, now_ms() - 8 * 86400 * 1000, false); // > MAX_AGE
+    seed_cache(&f.cache_path, now_ms() - 8 * 86400 * 1000, WithStale::No); // > MAX_AGE
     *f.origin.index_status.lock().unwrap() = 500;
     let (s, _, b) = get_r(&f.router, "/api/rules", &ADMIN).await;
     assert_eq!(s, 200);
@@ -443,7 +461,7 @@ async fn stale_fallback_appends_stale() {
 #[tokio::test]
 async fn stale_key_position_preserved_when_present() {
     let f = fixture(&["rules"], &[]).await;
-    seed_cache(&f.cache_path, now_ms() - 8 * 86400 * 1000, true); // stale at tail already
+    seed_cache(&f.cache_path, now_ms() - 8 * 86400 * 1000, WithStale::Yes); // stale at tail already
     *f.origin.index_status.lock().unwrap() = 404;
     let (s, _, b) = get_r(&f.router, "/api/rules", &ADMIN).await;
     assert_eq!(s, 200);
@@ -487,7 +505,7 @@ async fn fresh_build_writes_serves_and_memos() {
 #[tokio::test]
 async fn refresh_forces_refetch_even_when_fresh() {
     let f = fixture(&["rules"], &[]).await;
-    seed_cache(&f.cache_path, now_ms(), false);
+    seed_cache(&f.cache_path, now_ms(), WithStale::No);
     let (s, _, b) = get_r(&f.router, "/api/rules?refresh=1", &ADMIN).await;
     assert_eq!(s, 200);
     assert_eq!(*f.origin.hits.lock().unwrap(), ["index", "cr", "cmd"]);
@@ -520,13 +538,13 @@ async fn keywords_fold_memo_and_refresh() {
         ],
     )
     .await;
-    let (s, h, b) = get_r(&f.router, "/api/rules/keywords", &ADMIN).await;
-    assert_eq!(s, 200);
-    assert_eq!(h[header::CACHE_CONTROL], "private, max-age=3600");
-    let j = json_body(&b);
-    let keys: Vec<String> = j.as_object().unwrap().keys().cloned().collect();
+    let (status, hdr, body) = get_r(&f.router, "/api/rules/keywords", &ADMIN).await;
+    assert_eq!(status, 200);
+    assert_eq!(hdr[header::CACHE_CONTROL], "private, max-age=3600");
+    let doc = json_body(&body);
+    let keys: Vec<String> = doc.as_object().unwrap().keys().cloned().collect();
     assert_eq!(keys, ["fetched", "crVersion", "keywords"]);
-    let kws = j["keywords"].as_array().unwrap();
+    let kws = doc["keywords"].as_array().unwrap();
     assert_eq!(kws.len(), 2); // 701.2 Exile + 702.4 Flying; 701.1/General excluded
     assert_eq!(kws[0]["name"], "Exile"); // localeCompare: Exile < Flying
     assert_eq!(kws[0]["kind"], "action");
@@ -541,7 +559,7 @@ async fn keywords_fold_memo_and_refresh() {
 
     // memo: DB change is invisible until refresh
     {
-        let conn = Connection::open(&f.st.cfg.db_path.unwrap()).unwrap();
+        let conn = Connection::open(f.st.cfg.db_path.as_ref().unwrap()).unwrap();
         conn.execute("UPDATE card_cache SET oracle_text = 'Flying (Flying gets blocked only by flying creatures now.)' WHERE id = 1", []).unwrap();
     }
     let (_, _, b2) = get_r(&f.router, "/api/rules/keywords", &ADMIN).await;
@@ -562,13 +580,13 @@ async fn keywords_502_without_rules() {
 #[tokio::test]
 async fn etag_conditional_get() {
     let f = fixture(&["rules"], &[]).await;
-    seed_cache(&f.cache_path, now_ms(), false);
+    seed_cache(&f.cache_path, now_ms(), WithStale::No);
     let (_, h, _) = get_r(&f.router, "/api/rules", &ADMIN).await;
     let tag = h[header::ETAG].to_str().unwrap().to_string();
     assert!(tag.starts_with("W/\""), "express default weak tag: {tag}");
     let (s, h2, b) = get_r(&f.router, "/api/rules", &[ADMIN[0], ("if-none-match", tag.as_str())]).await;
     assert_eq!(s, 304);
-    assert!(b.is_empty());
+    assert_eq!(b, NO_BYTES);
     assert_eq!(h2[header::ETAG], tag);
     // no-cache directive disables the 304 (npm fresh twin)
     let (s, _, _) = get_r(
