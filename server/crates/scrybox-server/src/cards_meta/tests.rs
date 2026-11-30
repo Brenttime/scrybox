@@ -44,11 +44,10 @@ use crate::stats::parse_sqlite_utc;
         assert_eq!(edhrec_slug("Ür, Fëanor’s"), "ur-feanors");
     }
 
-/// The node-pinned slug corpus vector table (lane-B iter-11 fix set);
-/// extracted from the test so the assertions stay the whole body.
-#[expect(clippy::too_many_lines, reason = "static node-pinned vector table, not logic")]
-fn slug_corpus_vectors() -> &'static [(&'static str, &'static str)] {
-    &[
+/// The node-pinned slug corpus vector table (lane-B iter-11 fix set). A
+/// const item rather than a returning fn: the table is data, so its length
+/// must not read as a too-many-lines function body.
+const SLUG_CORPUS_VECTORS: &'static [(&'static str, &'static str)] = &[
         ("Adéwalé, Breaker of Chains", "adewale-breaker-of-chains"),
         ("Adéwalé, Breaker of Chains // Adéwalé, Breaker of Chains", "adewale-breaker-of-chains"),
         ("Altaïr Ibn-La'Ahad", "altair-ibn-laahad"),
@@ -163,8 +162,7 @@ fn slug_corpus_vectors() -> &'static [(&'static str, &'static str)] {
         ("War™", "war"),
         ("C.A.M.P.", "c-a-m-p"), // dots/commas are separators — only ['’] is dropped outright
         ("R.A.X.O.S.", "r-a-x-o-s"),
-    ]
-}
+];
 
     #[test]
     fn slug_matches_node_full_corpus() {
@@ -175,8 +173,7 @@ fn slug_corpus_vectors() -> &'static [(&'static str, &'static str)] {
         // backend/src/utils/edhrecSynergy.js commanderSlug). The earlier
         // 10-case vector let cards_meta's NFD table ship fake decompositions
         // for the stroke letters (U+0131 → "i" etc.); these pin the fix.
-        let vectors = slug_corpus_vectors();
-        for (name, want) in vectors {
+        for (name, want) in SLUG_CORPUS_VECTORS {
             assert_eq!(&edhrec_slug(name), want, "edhrec_slug({name:?})");
         }
     }
