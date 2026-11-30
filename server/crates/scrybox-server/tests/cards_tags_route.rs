@@ -132,31 +132,29 @@ impl Reply {
 
 fn build(method: &str, uri: &str, auth: Option<&str>, body: Option<&Value>) -> Request {
     let mut b = Request::builder().method(method).uri(uri);
-    b = match body {
-        Some(j) => {
-            // INFALLIBLE: fixed literal request parts cannot fail to build.
-            b.header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(j.to_string()))
-                .expect("build json request")
-        }
-        None => {
-            // INFALLIBLE: fixed literal request parts cannot fail to build.
-            b.body(Body::empty()).expect("build empty request")
-        }
-    };
+    if body.is_some() {
+        b = b.header(header::CONTENT_TYPE, "application/json");
+    }
     if let Some(t) = auth {
         // INFALLIBLE: fixed literal bearer tokens parse as header values.
-        b.headers_mut().insert("authorization", t.parse().expect("literal auth header"));
+        b = b.header("authorization", t.parse::<axum::http::HeaderValue>().expect("literal auth header"));
     }
-    b
+    // INFALLIBLE: fixed literal request parts cannot fail to build.
+    match body {
+        Some(j) => b.body(Body::from(j.to_string())).expect("build json request"),
+        None => b.body(Body::empty()).expect("build empty request"),
+    }
 }
 
 async fn send(router: &Router, req: Request) -> Reply {
     // INFALLIBLE: in-memory oneshot over an owned body — no transport layer;
     // reading an owned in-memory body cannot fail.
     let res = router.clone().oneshot(req).await.expect("oneshot in-memory route");
+    let status = res.status();
+    let headers = res.headers().clone();
+    // INFALLIBLE: reading an owned in-memory body cannot fail.
     let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.expect("read owned body").to_vec();
-    Reply { status: res.status(), headers: res.headers().clone(), bytes }
+    Reply { status, headers, bytes }
 }
 
 async fn get(router: &Router, uri: &str, auth: Option<&str>) -> Reply {
@@ -545,13 +543,7 @@ async fn oracle_cached_row_paths() {
 /// Seed the /oracle cached-row fixtures into a fresh tempdir db.
 fn seed_oracle_rows(dir: &std::path::Path) {
     let conn = seeded_db(dir, "ct.db");
-    exec(
-        &conn,
-        "INSERT INTO card_cache (id, name, oracle_text, oracle_faces) VALUES
-         ('mtg-dddd4444-4444-4444-4444-444444444444','Texted','hello world','[{\"name\":\"A\",\"mana_cost\":\"\",\"type_line\":\"T\",\"oracle_text\":\"x\"}]'),
-         ('mtg-eeee5555-5555-5555-5555-555555555555','BrokenFaces','text','{not json'),
-         ('mtg-ffff6666-6666-6666-6666-666666666666','NullText',NULL,NULL)",
-    );
+    exec(&conn, "INSERT INTO card_cache (id, name, oracle_text, oracle_faces) VALUES ('mtg-dddd4444-4444-4444-4444-444444444444','Texted','hello world','[{\"name\":\"A\",\"mana_cost\":\"\",\"type_line\":\"T\",\"oracle_text\":\"x\"}]'), ('mtg-eeee5555-5555-5555-5555-555555555555','BrokenFaces','text','{not json'), ('mtg-ffff6666-6666-6666-6666-666666666666','NullText',NULL,NULL)");
     // A non-mtg id row (local/custom card): never fetches.
     exec(&conn, "INSERT INTO card_cache (id, name, oracle_text) VALUES ('custom-1','Custom',NULL)");
     drop(conn);
@@ -584,6 +576,9 @@ struct FetchMock {
     hits: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
+// The reply is computed synchronously; `async` here only satisfies the axum
+// Handler shape used from spawn_card_mock's fallback closure.
+#[expect(clippy::unused_async, reason = "axum Handler shape; body has no awaits")]
 async fn card_mock_reply(
     hits: Arc<std::sync::Mutex<Vec<String>>>,
     st: Arc<std::sync::Mutex<Option<u16>>>,
@@ -611,6 +606,7 @@ async fn spawn_card_mock(card: Option<Value>, status: Option<u16>) -> FetchMock 
     let hits: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
     let st: Arc<std::sync::Mutex<Option<u16>>> = Arc::new(std::sync::Mutex::new(status));
     let cd: Arc<std::sync::Mutex<Option<Value>>> = Arc::new(std::sync::Mutex::new(card));
+    let hits_report = Arc::clone(&hits);
     let router = Router::new().fallback(move |req: Request| {
         let hits = Arc::clone(&hits);
         let st = Arc::clone(&st);
@@ -626,7 +622,7 @@ async fn spawn_card_mock(card: Option<Value>, status: Option<u16>) -> FetchMock 
         // failure mode short of an axum bug; task is detached.
         axum::serve(l, router).await.expect("card-mock serve task");
     });
-    FetchMock { addr, hits }
+    FetchMock { addr, hits: hits_report }
 }
 
 /// Fire a GET at /api/cards/<id>/oracle against a scry mock at `addr`.
