@@ -1,7 +1,7 @@
 //! LANE A — iter-39 route tests for the cards-meta group (`cards_meta.rs`).
 //!
 //! Pinned: the decks CROSS-JOIN logical match (all printings, basic-land
-//! target exclusion, checked_out gate, Number()||0 quantity), price-history
+//! target exclusion, `checked_out` gate, `Number()||0` quantity), price-history
 //! collapse/500/windowDays quirks, highlight validation + analyze-gate
 //! replay + engine error ladder (404 → {names:[]}, 400 → axios message,
 //! 429-retry), suggest dedup/cap/empty paths, cotd determinism (day-hash
@@ -114,7 +114,7 @@ async fn fixture(routes: &[&str]) -> Fix {
 }
 
 /// Whether the fixture's `node_upstream` points at the fake Node. `Absent`
-/// is SCRYBOX_NODE_UPSTREAM empty (production: no Node at all).
+/// is `SCRYBOX_NODE_UPSTREAM` empty (production: no Node at all).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum NodeUpstream {
     /// Route leftovers proxy to the fake Node (`x-node: 1` marker).

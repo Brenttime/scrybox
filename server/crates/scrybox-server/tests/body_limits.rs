@@ -5,7 +5,7 @@
 //! must stop on accumulated size) through a counting request stream and
 //! asserts BOTH the Node-parity status AND that the handler stopped
 //! consuming at (cap + one frame of slack) — pre-fix the shared
-//! `read_parts`/`read_body` helpers ran to_bytes(.., usize::MAX) and buffered
+//! `read_parts`/`read_body` helpers ran `to_bytes(.., usize::MAX)` and buffered
 //! the entire hostile stream first, which is exactly the memory the
 //! review flagged. The consumed-bytes assertion is the red-before-fix leg;
 //! the status legs pin the parity behaviour (413 custom body for the

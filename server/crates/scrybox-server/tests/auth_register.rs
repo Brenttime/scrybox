@@ -35,13 +35,13 @@ async fn post_register(
 fn assert_registration_success_payload(v: &Value) {
     let keys: Vec<&str> = v.as_object().expect("JSON object payload").keys().map(String::as_str).collect();
     assert_eq!(keys, ["message", "token", "user"], "top-level payload keys");
-    assert_eq!(v["message"], "Registration successful");
+    assert_eq!(v["message"], "Registration successful", "success message");
     let ukeys: Vec<&str> =
         v["user"].as_object().expect("JSON object user").keys().map(String::as_str).collect();
     assert_eq!(ukeys, ["username", "role", "share_token", "share_enabled"], "user payload keys");
-    assert_eq!(v["user"]["username"], "newuser"); // trimmed + lowercased
-    assert_eq!(v["user"]["role"], "member");
-    assert_eq!(v["user"]["share_enabled"], 0);
+    assert_eq!(v["user"]["username"], "newuser", "trimmed + lowercased username"); // trimmed + lowercased
+    assert_eq!(v["user"]["role"], "member", "default role");
+    assert_eq!(v["user"]["share_enabled"], 0, "share disabled by default");
     let st = v["user"]["share_token"].as_str().expect("string share_token");
     assert_eq!(st.len(), 32, "share_token length");
     assert!(st.chars().all(|c| c.is_ascii_hexdigit()), "share_token is hex");
@@ -78,7 +78,7 @@ fn assert_pbkdf2_stored_hash(pool: &DbPool) {
     let parts: Vec<&str> = hash.split(':').collect();
     assert_eq!(parts[1].len(), 32, "db.js: randomBytes(16).toString('hex')");
     assert_eq!(parts[2].len(), 128, "sha512 hex digest length");
-    assert!(scrybox_server::auth_support::verify_password("goodpass123", &hash));
+    assert!(scrybox_server::auth_support::verify_password("goodpass123", &hash), "stored hash must verify the registration password");
 }
 
 #[tokio::test]

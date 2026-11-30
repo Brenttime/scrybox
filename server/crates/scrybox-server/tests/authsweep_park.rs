@@ -41,7 +41,7 @@ fn seed(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Shared harness (`sets_park` / `cardscan_park` `parked_probe` shape):
-/// current-thread runtime whose DbPool has `live_max=1` with the ONLY live
+/// current-thread runtime whose `DbPool` has `live_max=1` with the ONLY live
 /// slot held by a runtime task, released via oneshot (stored value wakes
 /// late registrations). STANDALONE (empty `node_upstream`). `rust_routes` pins
 /// exactly the group under test. Returns (status, body, pool).
@@ -53,6 +53,47 @@ struct ParkedProbe<'a> {
     content_type: Option<&'static str>,
     body: Option<&'static str>,
     expected: u16,
+}
+
+/// Occupy the pool's single live slot from a runtime task and wait until it
+/// is actually held; resolving `release_rx` frees it again.
+async fn occupy_live_slot(
+    pool: &Arc<scrybox_server::db::DbPool>,
+    release_rx: tokio::sync::oneshot::Receiver<()>,
+) {
+    let (held_tx, held_rx) = tokio::sync::oneshot::channel::<()>();
+    let pool2 = Arc::clone(pool);
+    tokio::spawn(async move {
+        let held = pool2.get().unwrap();
+        // Best-effort signals: peers may already be gone.
+        held_tx.send(()).ok();
+        release_rx.await.ok();
+        drop(held);
+    });
+    held_rx.await.unwrap();
+}
+
+/// Build the probe request: optional bearer/content-type, plus ConnectInfo
+/// for handlers with the rate-limiter sibling wiring (oneshot bypasses the
+/// listener; cardscan_park shape).
+fn parked_request(
+    method: &str,
+    uri: &str,
+    token: Option<&'static str>,
+    content_type: Option<&'static str>,
+    body: Option<&'static str>,
+) -> axum::http::Request<axum::body::Body> {
+    let mut b = axum::http::Request::builder().method(method).uri(uri);
+    if let Some(tok) = token {
+        b = b.header("authorization", format!("Bearer {tok}"));
+    }
+    if let Some(ct) = content_type {
+        b = b.header("content-type", ct);
+    }
+    b = b.extension(axum::extract::ConnectInfo(
+        "127.0.0.1:9".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    b.body(axum::body::Body::from(body.unwrap_or("").to_string())).unwrap()
 }
 
 fn parked_probe(probe: &ParkedProbe<'_>) -> (u16, Vec<u8>, Arc<scrybox_server::db::DbPool>) {
@@ -101,32 +142,15 @@ fn parked_probe(probe: &ParkedProbe<'_>) -> (u16, Vec<u8>, Arc<scrybox_server::d
 
             // Occupy the pool's single live slot from a runtime task: the
             // ONLY way to free it is another task on this same worker.
-            let (held_tx, held_rx) = tokio::sync::oneshot::channel::<()>();
-            {
-                let pool2 = Arc::clone(&pool_for_rt);
-                tokio::spawn(async move {
-                    let held = pool2.get().unwrap();
-                    // Best-effort signals: peers may already be gone.
-                    held_tx.send(()).ok();
-                    release_rx.await.ok();
-                    drop(held);
-                });
-            }
-            held_rx.await.unwrap();
+            occupy_live_slot(&pool_for_rt, release_rx).await;
 
-            let mut b = axum::http::Request::builder().method(method_owned.as_str()).uri(uri_owned.as_str());
-            if let Some(tok) = token_owned {
-                b = b.header("authorization", format!("Bearer {tok}"));
-            }
-            if let Some(ct) = content_type_owned {
-                b = b.header("content-type", ct);
-            }
-            // ConnectInfo for handlers with the rate-limiter sibling
-            // wiring (oneshot bypasses the listener; cardscan_park shape).
-            b = b.extension(axum::extract::ConnectInfo(
-                "127.0.0.1:9".parse::<std::net::SocketAddr>().unwrap(),
-            ));
-            let req = b.body(axum::body::Body::from(body_owned.unwrap_or("").to_string())).unwrap();
+            let req = parked_request(
+                &method_owned,
+                &uri_owned,
+                token_owned,
+                content_type_owned,
+                body_owned,
+            );
             let resp = r.oneshot(req).await.unwrap();
             let status = resp.status().as_u16();
             let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
