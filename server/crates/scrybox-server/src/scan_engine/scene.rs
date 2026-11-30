@@ -174,13 +174,13 @@ pub fn detect_uploaded_scene(raw: &[u8], keep_images: impl Into<KeepImages>) -> 
 /// Assess one detector candidate: the client-facing metadata map plus the
 /// warped card crop (`detect_uploaded_scene`'s per-candidate body).
 fn assess_candidate(image: &Rgb, number: usize, cand: &Cand, iw: i64, ih: i64) -> Result<(Map<String, Value>, Rgb), String> {
-    let [x, y, w, h] = cand.bx;
+    let [x0, y0, w0, h0] = cand.bx;
     let card = match &cand.quad {
-        Some(q) => detect::warp_card_quad(image, q)?,
-        None => crop(image, x, y, w, h),
+        Some(qp) => detect::warp_card_quad(image, qp)?,
+        None => crop(image, x0, y0, w0, h0),
     };
     let signals = card_signals(&card);
-    let clipping = candidate_clipping(cand.quad.as_ref(), [x, y, w, h], iw, ih);
+    let clipping = candidate_clipping(cand.quad.as_ref(), [x0, y0, w0, h0], iw, ih);
     let eligible = clipping == Clipping::Clear && signals.sharpness >= AUTO_SHARP_FLOOR;
     let warnings = candidate_warnings(clipping, &signals);
     let mut meta = cand.json.clone();
@@ -234,19 +234,19 @@ enum Clipping {
 
 /// Whether the candidate touches the frame-edge band: quad corners when the
 /// detector returned one, the axis box otherwise.
-fn candidate_clipping(quad: Option<&[[f64; 2]; 4]>, [x, y, w, h]: [i64; 4], iw: i64, ih: i64) -> Clipping {
+fn candidate_clipping(quad: Option<&[[f64; 2]; 4]>, [x0, y0, w0, h0]: [i64; 4], iw: i64, ih: i64) -> Clipping {
     let ex = detect::EDGE_BAND_MIN_PX.max((detect::EDGE_BAND_FRACTION * iw as f64) as i64);
     let ey = detect::EDGE_BAND_MIN_PX.max((detect::EDGE_BAND_FRACTION * ih as f64) as i64);
     let touches = match quad {
-        Some(q) => {
-            let xs = q.iter().map(|pt| pt[0]);
-            let ys = q.iter().map(|pt| pt[1]);
+        Some(qp) => {
+            let xs = qp.iter().map(|pt| pt[0]);
+            let ys = qp.iter().map(|pt| pt[1]);
             xs.clone().fold(f64::INFINITY, f64::min) <= ex as f64
                 || ys.clone().fold(f64::INFINITY, f64::min) <= ey as f64
                 || xs.fold(f64::NEG_INFINITY, f64::max) >= (iw - ex) as f64
                 || ys.fold(f64::NEG_INFINITY, f64::max) >= (ih - ey) as f64
         }
-        None => x <= ex || y <= ey || x + w >= iw - ex || y + h >= ih - ey,
+        None => x0 <= ex || y0 <= ey || x0 + w0 >= iw - ex || y0 + h0 >= ih - ey,
     };
     if touches {
         Clipping::TouchesEdge
@@ -992,7 +992,7 @@ fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneM
         collector_number: &g0("num"),
     };
     let rec = {
-        let history = ctx.history.lock().map_err(|poison| format!("scan history lock poisoned: {poison}"))?;
+        let mut history = ctx.history.lock().map_err(|poison| format!("scan history lock poisoned: {poison}"))?;
         history.record(&accepted)
     };
     let Some((entry, is_new)) = rec else {
@@ -1027,7 +1027,7 @@ fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneM
 }
 
 /// `scan_image(image, source="scene-batch", box_hint=(0,0,w,h), title_hint=..)`.
-fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String, Value>, String> {
+fn scan_image_scene(ctx: &Ctx<'_>, card: &SceneCardScan<'_>) -> Result<Map<String, Value>, String> {
     let t0 = Instant::now();
     let bx = [0, 0, card.image.w as i64, card.image.h as i64];
     let t_ready = t0.elapsed();
@@ -1046,8 +1046,10 @@ fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String
         name: card.name,
         raw_title: card.raw_title,
         ocr_crop,
-        hint: card.hint,
-        evidence: card.evidence,
+        // Cloned: `resolve_scene_printing` consumes these while `card` is
+        // borrowed again below by `scene_retry_payload`.
+        hint: card.hint.clone(),
+        evidence: card.evidence.clone(),
     })?;
     let printing_exact = exact.is_some();
     let unresolved = oracle_card && exact.is_none();
@@ -1065,7 +1067,7 @@ fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String
     let mut out = Map::new();
     if card.name.is_empty() || exact.is_none() || deadline {
         let err = scene_retry_error(deadline, unresolved, &footer);
-        scene_retry_payload(&card, &marks, &mut footer, &err, &mut out);
+        scene_retry_payload(card, &marks, &mut footer, &err, &mut out);
         out.insert("timings".into(), json!({"pick_ms": 0, "prepare_ms": ms_of(marks.ready), "detect_ms": ms_between(marks.detect, marks.ready), "crop_ms": ms_between(marks.crop, marks.detect),
                "ocr_ms": ms_between(marks.ocr, marks.ocr_start), "total_ms": ms(t0)}));
         return Ok(out);
@@ -1103,7 +1105,7 @@ pub fn scan_prepared_scene(ctx: &Ctx<'_>, mut prepared: Vec<Rgb>, numbers: &[i64
         } else {
             PrintingChecked::Pending
         };
-        let mut r = scan_image_scene(ctx, SceneCardScan {
+        let mut r = scan_image_scene(ctx, &SceneCardScan {
             image,
             name,
             raw_title: t.raw.as_deref(),
@@ -1136,7 +1138,7 @@ pub fn scan_prepared_scene(ctx: &Ctx<'_>, mut prepared: Vec<Rgb>, numbers: &[i64
 }
 
 /// `scan_scene_batch(payload)`.
-pub fn scan_scene_batch(ctx: &Ctx, payload: &Value) -> Result<Map<String, Value>, String> {
+pub fn scan_scene_batch(ctx: &Ctx<'_>, payload: &Value) -> Result<Map<String, Value>, String> {
     use base64::Engine;
     let started = Instant::now();
     let cards = match payload.get("cards") {
@@ -1310,7 +1312,7 @@ impl IdentityCache {
 }
 
 fn now_s() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, Duration::as_secs_f64)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// Frame geometry + freshness window for `IdentityCache::refresh` (params
