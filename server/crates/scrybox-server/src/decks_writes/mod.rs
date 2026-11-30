@@ -788,7 +788,7 @@ fn gate_added_quantity(
         Ok(AddedQuantity::Invalid(msg)) => {
             return Err(Box::new(json_error(StatusCode::BAD_REQUEST, &msg)));
         }
-        Err(e) => Err(Box::new(deck_write_fail(
+        Err(e) => return Err(Box::new(deck_write_fail(
             "add-card",
             "Failed to add card to deck",
             &e,
