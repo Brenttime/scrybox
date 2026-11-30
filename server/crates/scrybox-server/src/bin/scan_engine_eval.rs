@@ -9,18 +9,23 @@
 use scrybox_server::scan_engine;
 use serde_json::Value;
 use std::io::BufRead;
+use std::io::Write;
 use std::process::ExitCode;
 use std::time::Instant;
 
 /// Harness failures surface on stderr with a non-zero exit (previously panics).
+/// Diagnostics go through `writeln!(stderr)` — stdout is the machine-readable
+/// JSONL contract (SB012 exemption realised structurally, not by lint waiver).
 type EvalResult = Result<(), String>;
 
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            #[expect( clippy::print_stderr, reason = "differential harness: stderr is the diagnostics channel (stdout is the JSONL contract); docs/RUST-STANDARDS.md exempts src/bin/*" )]
-            eprintln!("scan_engine_eval: {e}");
+            // A failure to emit the diagnostic cannot change the exit code we
+            // are already reporting, so the write error is not worth a second
+            // error channel.
+            let _ = writeln!(std::io::stderr(), "scan_engine_eval: {e}");
             ExitCode::FAILURE
         }
     }
@@ -36,8 +41,12 @@ fn run() -> EvalResult {
     };
     let t0 = Instant::now();
     scan_engine::engine().map_err(|e| format!("engine init: {e}"))?;
-    #[expect( clippy::print_stderr, reason = "differential harness progress line on stderr (stdout is the JSONL contract)" )]
-    eprintln!("engine load {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    writeln!(
+        std::io::stderr(),
+        "engine load {:.0} ms",
+        t0.elapsed().as_secs_f64() * 1000.0
+    )
+    .map_err(|e| format!("progress line on stderr: {e}"))?;
     let requests_path = format!("{dir}/requests.jsonl");
     let file =
         std::fs::File::open(&requests_path).map_err(|e| format!("open {requests_path}: {e}"))?;
@@ -58,8 +67,8 @@ fn decode_dump(argv: &[String]) -> EvalResult {
     let raw = std::fs::read(in_path).map_err(|e| format!("read {in_path}: {e}"))?;
     let img = scan_engine::scene::decode(&raw).map_err(|e| format!("decode {in_path}: {e}"))?;
     std::fs::write(out_path, &img.px).map_err(|e| format!("write {out_path}: {e}"))?;
-    #[expect( clippy::print_stdout, reason = "stdout is the machine-readable parity contract line consumed by py_drive.py" )]
-    println!("{} {}", img.w, img.h);
+    writeln!(std::io::stdout(), "{} {}", img.w, img.h)
+        .map_err(|e| format!("write parity line to stdout: {e}"))?;
     Ok(())
 }
 
@@ -82,8 +91,8 @@ fn replay_request(dir: &str, line: &str) -> EvalResult {
         scan_engine::handle("POST", &path, &headers, &body).ok_or("engine returned no response")?;
     let ms = t.elapsed().as_secs_f64() * 1000.0;
     let record = serde_json::json!({"id": request["id"], "status": status, "ms": ms, "json": json});
-    #[expect( clippy::print_stdout, reason = "stdout is the machine-readable rust.jsonl contract consumed by the differential harness" )]
-    println!("{record}");
+    writeln!(std::io::stdout(), "{record}")
+        .map_err(|e| format!("write rust.jsonl line to stdout: {e}"))?;
     Ok(())
 }
 
@@ -94,8 +103,9 @@ fn report_memory() {
             .lines()
             .filter(|l| l.starts_with("VmHWM") || l.starts_with("VmRSS"))
         {
-            #[expect( clippy::print_stderr, reason = "differential harness memory report on stderr (stdout is the JSONL contract)" )]
-            eprintln!("{line}");
+            // Best-effort memory report on stderr (stdout is the JSONL
+            // contract); a failed diagnostic cannot fail the harness.
+            let _ = writeln!(std::io::stderr(), "{line}");
         }
     }
 }
