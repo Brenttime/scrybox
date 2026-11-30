@@ -38,10 +38,17 @@ pub fn build_router(routes: &[&str]) -> (axum::Router, Arc<scrybox_server::db::D
     (scrybox_server::app(st), pool)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the 6-arg shape is pinned verbatim by auth-parity test binaries owned by other lanes (admin_users/marketplace/limited/oidc_e2e); changing it would touch their files"
-)]
+/// Shared HTTP entry point for the auth-parity test binaries.
+///
+/// The 6-argument shape is currently pinned by callers in test binaries
+/// owned by other lanes (`admin_users`, `marketplace`, `limited`,
+/// `oidc_e2e`, `seed_cards`), so the `clippy::too_many_arguments`
+/// warning stays recorded in `server/lint-baseline.json` instead of
+/// being suppressed here. Tracked follow-up: once those lanes migrate
+/// their call sites to a `TestRequest { method, uri, headers, body }`
+/// parameter struct (the pattern already used by `StreamRequest` in
+/// `body_limits.rs` and `ParkedProbe` in `authsweep_park.rs`), collapse
+/// this signature and clear the baseline entry.
 pub async fn request(
     router: &axum::Router,
     peer: SocketAddr,
