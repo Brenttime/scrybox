@@ -23,29 +23,40 @@ pub(super) enum EqPrefix {
     Strip,
 }
 
-/// Resolve a color value (letters, nickname, special word) to a Filter node.
-/// `space` selects colors vs color-identity comparison; `prefix` decides
-/// whether a leading `'='` rejects the value or is stripped (see [`EqPrefix`]).
-///
-/// Compat entry point kept for the pinned `query/parse.rs` call sites, which
-/// still pass booleans; the enum core lives in [`color_filter_eq_node`].
-// One line: the custom linter's SB005 check requires `reason` on the `#[expect(` line.
-#[expect(clippy::fn_params_excessive_bools, reason = "compat shim for parse.rs")]
-pub(super) fn color_filter_eq(v: &str, op: SubOp, identity: bool, reject_eq: bool) -> Node {
-    color_filter_eq_node(
-        v,
-        op,
+impl From<bool> for ColorSpace {
+    /// Adapter for the pinned bool call sites in `query/parse.rs`:
+    /// `true` selects the colour-identity space.
+    fn from(identity: bool) -> Self {
         if identity {
-            ColorSpace::Identity
+            Self::Identity
         } else {
-            ColorSpace::Colors
-        },
+            Self::Colors
+        }
+    }
+}
+
+impl From<bool> for EqPrefix {
+    /// Adapter for the pinned bool call sites in `query/parse.rs`:
+    /// `true` rejects a leading `'='` instead of stripping it.
+    fn from(reject_eq: bool) -> Self {
         if reject_eq {
-            EqPrefix::Reject
+            Self::Reject
         } else {
-            EqPrefix::Strip
-        },
-    )
+            Self::Strip
+        }
+    }
+}
+
+/// Compat entry point kept for the pinned `query/parse.rs` call sites, which
+/// still pass booleans; `From<bool>` adapts them to the enum core in
+/// [`color_filter_eq_node`].
+pub(super) fn color_filter_eq<S: Into<ColorSpace>, P: Into<EqPrefix>>(
+    v: &str,
+    op: SubOp,
+    identity: S,
+    reject_eq: P,
+) -> Node {
+    color_filter_eq_node(v, op, identity.into(), reject_eq.into())
 }
 
 /// Enum-based core of [`color_filter_eq`].
@@ -71,12 +82,35 @@ fn college_subset_mask(t: &str) -> Option<u8> {
     }
 }
 
-/// Word-valued color specials: 0=multicolor, 1=colorless, 2=rainbow.
-fn special_kind(t: &str) -> Option<u8> {
+/// Word-valued color specials; the branch sites name their intent instead
+/// of testing `kind == 0/1/2`. `Filter::ColorSpecial.kind` (ast, out of
+/// this file) is the u8 discriminant these map onto.
+#[derive(Clone, Copy)]
+enum ColorSpecial {
+    /// Any non-colorless identity (`m`/`multicolor`/`multicoloured`/`gold`).
+    Multicolor,
+    /// Identity with no colors at all (`c`/`colorless`/`colourless`/`x`).
+    Colorless,
+    /// Identity holding all five colors (`rainbow`).
+    Rainbow,
+}
+
+impl ColorSpecial {
+    /// The `kind` discriminant carried on `Filter::ColorSpecial`.
+    fn kind(self) -> u8 {
+        match self {
+            Self::Multicolor => 0,
+            Self::Colorless => 1,
+            Self::Rainbow => 2,
+        }
+    }
+}
+
+fn special_kind(t: &str) -> Option<ColorSpecial> {
     match t {
-        "m" | "multicolor" | "multicoloured" | "gold" => Some(0u8),
-        "c" | "colorless" | "colourless" | "x" => Some(1u8),
-        "rainbow" => Some(2u8),
+        "m" | "multicolor" | "multicoloured" | "gold" => Some(ColorSpecial::Multicolor),
+        "c" | "colorless" | "colourless" | "x" => Some(ColorSpecial::Colorless),
+        "rainbow" => Some(ColorSpecial::Rainbow),
         _ => None,
     }
 }
@@ -98,20 +132,10 @@ fn letter_mask(t: &str) -> u8 {
 }
 
 /// Compat entry point kept for the pinned `query/parse.rs` call sites, which
-/// still pass a boolean for the colour space; the enum core lives in
-/// [`color_filter_node`].
-// One line: the custom linter's SB005 check requires `reason` on the `#[expect(` line.
-#[expect(clippy::fn_params_excessive_bools, reason = "compat shim for parse.rs")]
-pub(super) fn color_filter(v: &str, op: SubOp, identity: bool) -> Node {
-    color_filter_node(
-        v,
-        op,
-        if identity {
-            ColorSpace::Identity
-        } else {
-            ColorSpace::Colors
-        },
-    )
+/// still pass a boolean for the colour space; `From<bool>` adapts it to the
+/// enum core in [`color_filter_node`].
+pub(super) fn color_filter<S: Into<ColorSpace>>(v: &str, op: SubOp, identity: S) -> Node {
+    color_filter_node(v, op, identity.into())
 }
 
 /// Enum-based core of [`color_filter`].
@@ -144,13 +168,16 @@ fn color_filter_node(v: &str, op: SubOp, space: ColorSpace) -> Node {
         }
     }
     // specials are word-valued, not operator-valued: ci:m == ci>=m == is:monoCI
-    if let Some(kind) = special_kind(t) {
-        return Node::Filter(Filter::ColorSpecial { identity, kind });
+    if let Some(special) = special_kind(t) {
+        return Node::Filter(Filter::ColorSpecial { identity, kind: special.kind() });
     }
     if let Some(rest) = t.strip_prefix('!') {
         // c:!m — Scryfall treats !m like m (probe: same totals); !c excludes colorless
         if rest == "m" || rest == "multicolor" || rest == "gold" {
-            return Node::Filter(Filter::ColorSpecial { identity, kind: 0 });
+            return Node::Filter(Filter::ColorSpecial {
+                identity,
+                kind: ColorSpecial::Multicolor.kind(),
+            });
         }
     }
     // exact digit count: c:2 (plain) == c=2
