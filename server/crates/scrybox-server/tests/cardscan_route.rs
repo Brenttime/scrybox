@@ -26,6 +26,16 @@ use scrybox_server::{app, AppState, Config};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+/// A failed `Result` here means the harness built a broken fixture — the
+/// same programmer error `unwrap()` reports. Panicking aborts the running
+/// test; no production path ever reaches these helpers.
+#[track_caller]
+fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
+    result.expect("harness fixture")
+}
+
 #[derive(Clone, Debug)]
 struct Hit {
     method: String,
@@ -42,16 +52,13 @@ fn hits() -> &'static Mutex<Vec<Hit>> {
     H.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-/// Lock the shared hit log. The clone-then-drop discipline (see
-/// `frame_hydrates_and_shapes_reply`) never runs an assert while this guard
-/// is live, so the iter-11 poison cascade that once forced the
-/// `unwrap_or_else(into_inner)` workaround cannot recur; a panic under the
-/// guard from here on is a harness bug and must surface as one.
+/// Poison-tolerant lock. An assert that fails WHILE holding the hits guard
+/// (the iter-11 `frame_hydrates` cascade) poisoned the shared mutex and
+/// every sibling test's `lock().unwrap()` died with it — the recorded hits
+/// are still valid state after a panic, so `unwrap_or_else(into_inner)`
+/// keeps one failure from cascading into a suite-wide 502 storm.
 fn hits_lock() -> std::sync::MutexGuard<'static, Vec<Hit>> {
-    // INFALLIBLE: pins clone-then-drop the hits guard (never assert across
-    // it), so no panic can occur while it is held and the mutex is never
-    // poisoned.
-    hits().lock().expect("hits mutex never poisoned")
+    hits().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 async fn hit_matches(pred: impl Fn(&Hit) -> bool) -> bool {
@@ -175,25 +182,15 @@ fn mock_sidecar() -> &'static str {
             "SCAN_TELEMETRY_DIR",
             std::env::temp_dir().join(format!("scrybox-ccroute-telemetry-{}", std::process::id())),
         );
-        // INFALLIBLE: ephemeral loopback bind(port 0) cannot fail in CI.
-        let std_l = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ephemeral sidecar port");
-        // INFALLIBLE: a fresh fd always accepts nonblocking mode.
-        std_l.set_nonblocking(true).expect("set sidecar listener nonblocking");
-        // INFALLIBLE: a bound listener always reports a local addr.
-        let addr = std_l.local_addr().expect("bound listener has a local addr");
+        let std_l = fixture(std::net::TcpListener::bind("127.0.0.1:0"));
+        fixture(std_l.set_nonblocking(true));
+        let addr = fixture(std_l.local_addr());
         std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                // INFALLIBLE: current-thread runtime builds never fail in CI.
-                .build()
-                .expect("build current-thread runtime");
+            let rt = fixture(tokio::runtime::Builder::new_current_thread().enable_all().build());
             rt.block_on(async move {
-                // INFALLIBLE: adopting a fresh nonblocking std listener works.
-                let l = tokio::net::TcpListener::from_std(std_l).expect("adopt sidecar listener");
+                let l = fixture(tokio::net::TcpListener::from_std(std_l));
                 let app = Router::new().route("/{*rest}", any(mock_sidecar_route));
-                // INFALLIBLE: serving an in-memory router on a live listener
-                // has no failure mode short of an axum bug; task is detached.
-                axum::serve(l, app).await.expect("mock sidecar serve task");
+                fixture(axum::serve(l, app).await);
             });
         });
         format!("http://{addr}/") // trailing slash exercises the trim
@@ -224,14 +221,10 @@ async fn spawn_fake_node() -> SocketAddr {
     let echo = any(echo_node);
     let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({ "status": "ok" }))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    // INFALLIBLE: ephemeral loopback bind(port 0) cannot fail in CI.
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind fake-node port");
-    // INFALLIBLE: a bound listener always reports a local addr.
-    let addr = l.local_addr().expect("bound listener has a local addr");
+    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
+    let addr = fixture(l.local_addr());
     tokio::spawn(async move {
-        // INFALLIBLE: serving an in-memory router on a live listener has no
-        // failure mode short of an axum bug; task is detached.
-        axum::serve(l, r).await.expect("fake-node serve task");
+        fixture(axum::serve(l, r).await);
     });
     addr
 }
@@ -270,8 +263,7 @@ struct Harness {
 }
 
 async fn harness(routes: &[&str]) -> Harness {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let db = seeded_db(dir.path());
     std::env::set_var("CARDSCAN_URL", mock_sidecar());
     let node = spawn_fake_node().await;
@@ -813,21 +805,16 @@ async fn mock_scryfall() -> String {
             .into_response()
         }),
     );
-    // INFALLIBLE: ephemeral loopback bind(port 0) cannot fail in CI.
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind mock scryfall port");
-    // INFALLIBLE: a bound listener always reports a local addr.
-    let addr = l.local_addr().expect("bound listener has a local addr");
+    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
+    let addr = fixture(l.local_addr());
     tokio::spawn(async move {
-        // INFALLIBLE: serving an in-memory router on a live listener has no
-        // failure mode short of an axum bug; task is detached.
-        axum::serve(l, r).await.expect("mock scryfall serve task");
+        fixture(axum::serve(l, r).await);
     });
     format!("http://{addr}")
 }
 
 async fn harness_standalone() -> Harness {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let db = seeded_db(dir.path());
     std::env::set_var("CARDSCAN_URL", mock_sidecar());
     let scry_base = mock_scryfall().await;
