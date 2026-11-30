@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 
 use serde_json::Value;
 
-/// ECMAScript WhiteSpace + `LineTerminator` set used by `Number(String)`.
+/// ECMAScript `WhiteSpace` + `LineTerminator` set used by `Number(String)`.
 /// Identical to the JS regex `\s` class (used by the decklist importer).
 pub(crate) fn js_trim(s: &str) -> &str {
     let is_ws = |c: char| {

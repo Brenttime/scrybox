@@ -312,8 +312,8 @@ where
     resp.body(bytes).expect("valid response parts")
 }
 
-/// npm `fresh` (Express req.fresh): a request `Cache-Control` carrying the
-/// standalone `no-cache` directive disables the ETag 304 entirely —
+/// npm `fresh` (Express `req.fresh`): a request `Cache-Control` carrying the
+/// standalone `no-cache` directive disables the `ETag` 304 entirely —
 /// live-pinned vs the container's `fresh@0.5.2` (iter-27).
 pub(crate) fn fresh_allows_304(headers: &HeaderMap) -> bool {
     match headers

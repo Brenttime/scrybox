@@ -184,57 +184,62 @@ pub(super) fn build_deck_detail(
     let maybeboard = fetch_maybeboard(conn, deck_id, user_id)?;
 
     let mut body = deck;
-    attach_detail_values(
-        &mut body,
+    DetailTail {
         deck_id_num,
-        &values,
-        &current_values,
+        values: &values,
+        current_values: &current_values,
         formatted,
         maybeboard,
-    );
+    }
+    .attach(&mut body);
     Ok(serde_json::to_vec(&Value::Object(body)).unwrap_or_else(|_| b"{}".to_vec()))
 }
 
-/// Node's detail response tail: the minimum-value and current-printing
-/// fields spread onto the deck row, then cards and maybeboard appended in
-/// object-literal order.
-fn attach_detail_values(
-    body: &mut Map<String, Value>,
+/// Node's detail response tail: the value lookups plus the formatted card
+/// and maybeboard rows, spread onto the deck row in Node's object-literal
+/// order (P-9: one parameter object instead of six positional arguments at
+/// the route edge).
+struct DetailTail<'a> {
     deck_id_num: Option<i64>,
-    values: &HashMap<i64, Map<String, Value>>,
-    current_values: &Map<String, Value>,
+    values: &'a HashMap<i64, Map<String, Value>>,
+    current_values: &'a Map<String, Value>,
     formatted: Vec<Map<String, Value>>,
     maybeboard: Vec<Value>,
-) {
-    const MIN_KEYS: [&str; 4] = [
-        "minimum_value",
-        "minimum_value_currency",
-        "unpriced_cards",
-        "unpriced_card_types",
-    ];
-    const CURRENT_KEYS: [&str; 3] = [
-        "current_printing_value",
-        "current_unpriced_cards",
-        "current_estimated_cards",
-    ];
-    let mins = deck_id_num
-        .and_then(|i| values.get(&i))
-        .cloned()
-        .unwrap_or_else(empty_deck_minimum_value);
-    for k in MIN_KEYS {
-        body.insert(k.into(), mins.get(k).cloned().unwrap_or(Value::Null));
-    }
-    for k in CURRENT_KEYS {
+}
+
+impl DetailTail<'_> {
+    fn attach(self, body: &mut Map<String, Value>) {
+        const MIN_KEYS: [&str; 4] = [
+            "minimum_value",
+            "minimum_value_currency",
+            "unpriced_cards",
+            "unpriced_card_types",
+        ];
+        const CURRENT_KEYS: [&str; 3] = [
+            "current_printing_value",
+            "current_unpriced_cards",
+            "current_estimated_cards",
+        ];
+        let mins = self
+            .deck_id_num
+            .and_then(|i| self.values.get(&i))
+            .cloned()
+            .unwrap_or_else(empty_deck_minimum_value);
+        for k in MIN_KEYS {
+            body.insert(k.into(), mins.get(k).cloned().unwrap_or(Value::Null));
+        }
+        for k in CURRENT_KEYS {
+            body.insert(
+                k.into(),
+                self.current_values.get(k).cloned().unwrap_or(Value::Null),
+            );
+        }
         body.insert(
-            k.into(),
-            current_values.get(k).cloned().unwrap_or(Value::Null),
+            "cards".into(),
+            Value::Array(self.formatted.into_iter().map(Value::Object).collect()),
         );
+        body.insert("maybeboard".into(), Value::Array(self.maybeboard));
     }
-    body.insert(
-        "cards".into(),
-        Value::Array(formatted.into_iter().map(Value::Object).collect()),
-    );
-    body.insert("maybeboard".into(), Value::Array(maybeboard));
 }
 
 /// Non-empty string `card_keys` of the formatted card rows, first-seen order.
@@ -274,8 +279,8 @@ fn format_detail_card(
     Ok(parsed)
 }
 
-/// Sideboard rows: parseCardRow + current_price only (Node adds no
-/// cheapest_price to the maybeboard).
+/// Sideboard rows: `parseCardRow` + `current_price` only (Node adds no
+/// `cheapest_price` to the maybeboard).
 fn fetch_maybeboard(
     conn: &Connection,
     deck_id: &str,

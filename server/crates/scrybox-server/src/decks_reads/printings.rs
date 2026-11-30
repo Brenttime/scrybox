@@ -42,6 +42,26 @@ pub(crate) fn root_collator() -> CollatorBorrowed<'static> {
         .expect("root collator data is compiled in")
 }
 
+/// Node's candidate ordering key: `(b.qty - a.qty) || localeCompare(card_id)`.
+/// The sort's first element under that total order is the argmin, so a strict
+/// "is c better than b" test picks the same winner.
+#[expect(clippy::float_cmp, reason = "exact f64 equality mirrors Node's === zero test")]
+fn preferred_candidate<'c>(
+    coll: &CollatorBorrowed<'_>,
+    best: &'c (Value, f64),
+    other: &'c (Value, f64),
+) -> &'c (Value, f64) {
+    if other.1 > best.1
+        || (other.1 == best.1
+            && coll.compare(&js_to_string(Some(&other.0)), &js_to_string(Some(&best.0)))
+                == std::cmp::Ordering::Less)
+    {
+        other
+    } else {
+        best
+    }
+}
+
 fn choose_printings(
     rows: &[Map<String, Value>],
     owned: &[Map<String, Value>],
@@ -74,25 +94,11 @@ fn choose_printings(
         // — stable full sort's first element == argmin under that total order.
         let mut best: Option<&(Value, f64)> = None;
         for c in candidates {
+            // Exact qty equality mirrors Node's (b.qty - a.qty) zero test:
+            // NaN quantities must never compare equal.
             best = Some(match best {
                 None => c,
-                Some(b) => {
-                    // Exact qty equality mirrors Node's (b.qty - a.qty) zero
-                    // test: NaN quantities must never compare equal.
-                    #[expect(
-                        clippy::float_cmp,
-                        reason = "exact f64 equality is the JS === zero test the Node sort uses"
-                    )]
-                    if c.1 > b.1
-                        || (c.1 == b.1
-                            && coll.compare(&js_to_string(Some(&c.0)), &js_to_string(Some(&b.0)))
-                                == std::cmp::Ordering::Less)
-                    {
-                        c
-                    } else {
-                        b
-                    }
-                }
+                Some(b) => preferred_candidate(&coll, b, c),
             });
         }
         if let Some((id, _)) = best {

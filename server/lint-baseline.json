@@ -164,51 +164,6 @@
  "server/crates/scrybox-server/src/cvscan/match_pipeline.rs": {
   "SB010": 1
  },
- "server/crates/scrybox-server/src/cvscan/route.rs": {
-  "SB008": 1,
-  "SB011": 1,
-  "clippy::clone_on_ref_ptr": 8,
-  "clippy::cognitive_complexity": 1,
-  "clippy::doc_markdown": 7,
-  "clippy::excessive_nesting": 2,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::ignored_unit_patterns": 3,
-  "clippy::items_after_statements": 2,
-  "clippy::let_underscore_must_use": 3,
-  "clippy::manual_let_else": 3,
-  "clippy::map_err_ignore": 2,
-  "clippy::map_unwrap_or": 2,
-  "clippy::match_same_arms": 2,
-  "clippy::redundant_clone": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_lines": 2,
-  "clippy::unnested_or_patterns": 2,
-  "let_underscore_drop": 3,
-  "unused_qualifications": 2
- },
- "server/crates/scrybox-server/src/decks_reads/cached.rs": {
-  "clippy::doc_markdown": 1
- },
- "server/crates/scrybox-server/src/decks_reads/detail.rs": {
-  "SB010": 1,
-  "clippy::doc_markdown": 2,
-  "clippy::too_many_arguments": 1
- },
- "server/crates/scrybox-server/src/decks_reads/js.rs": {
-  "clippy::doc_markdown": 1
- },
- "server/crates/scrybox-server/src/decks_reads/minimum_value.rs": {
-  "clippy::doc_markdown": 1
- },
- "server/crates/scrybox-server/src/decks_reads/mod.rs": {
-  "clippy::doc_markdown": 1
- },
- "server/crates/scrybox-server/src/decks_reads/printings.rs": {
-  "SB005": 1
- },
- "server/crates/scrybox-server/src/decks_reads/rows.rs": {
-  "clippy::doc_markdown": 1
- },
  "server/crates/scrybox-server/src/decks_writes/mod.rs": {
   "clippy::doc_markdown": 29,
   "clippy::map_unwrap_or": 3,

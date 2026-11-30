@@ -184,13 +184,19 @@ struct SearchPaging<'p> {
     desc: bool,
 }
 
+/// Scryfall's fixed /cards/search page size.
+const SCRYFALL_PAGE_SIZE: usize = 175;
+
 fn parse_search_paging(p: &HashMap<String, String>) -> SearchPaging<'_> {
     let per: usize = p
         .get("limit")
         .or(p.get("page_size"))
         .or(p.get("per_page"))
         .and_then(|s| s.parse().ok())
-        .unwrap_or(75)
+        // Scryfall's /cards/search pages are 175 cards and every caller
+        // (scrybox-server's fetch_window, SCRY_PAGE_SIZE) maps offsets onto
+        // that size; a smaller default made page N overlap page N-1.
+        .unwrap_or(SCRYFALL_PAGE_SIZE)
         .clamp(1, 500);
     let page: u32 = p
         .get("page")
@@ -958,4 +964,18 @@ pub async fn health(State(st): State<SharedState>) -> Response {
         crate::index::NFORMATS,
     );
     json_response(body, StatusCode::OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_pages_default_to_scryfall_size_so_offsets_line_up() {
+        let mut params = HashMap::new();
+        params.insert("page".to_string(), "3".to_string());
+        let paging = parse_search_paging(&params);
+        assert_eq!(paging.per, 175, "default page size must match Scryfall's");
+        assert_eq!(paging.offset, 350, "page 3 starts after two full pages");
+    }
 }

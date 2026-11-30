@@ -209,7 +209,9 @@ def check_file(path: Path) -> list[Violation]:
 
 def rust_files(only: list[str] | None) -> list[Path]:
     if only:
-        return [Path(p).resolve() for p in only if p.endswith(".rs") and Path(p).exists()]
+        # Same scope as the full walk: SB rules are production-only (no tests/, test modules).
+        out = [Path(p).resolve() for p in only if p.endswith(".rs") and Path(p).exists()]
+        return [p for p in out if not {"target", "tests"} & set(p.parts) and p.name != "tests.rs" and not p.name.endswith("_tests.rs")]
     files = []
     for p in sorted(SERVER.glob("crates/*/src/**/*.rs")):
         parts = set(p.parts)
