@@ -1,7 +1,3 @@
-use crate::harness::fixture;
-use crate::harness::given;
-use crate::harness::shared;
-use axum::Router;
 use axum::extract::Query;
 use axum::extract::Request;
 use axum::http::HeaderMap;
@@ -10,8 +6,9 @@ use axum::http::HeaderValue;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::any;
-use serde_json::Value;
+use axum::Router;
 use serde_json::json;
+use serde_json::Value;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -20,25 +17,32 @@ use std::sync::Mutex;
 pub(crate) async fn spawn_fake_node() -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
-        let body = fixture(axum::body::to_bytes(body, usize::MAX).await);
+        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
-        out.insert(HeaderName::from_static("x-source"), HeaderValue::from_static("live"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
+        out.insert(
+            HeaderName::from_static("x-source"),
+            HeaderValue::from_static("live"),
+        );
         (
             StatusCode::OK,
             out,
             axum::Json(json!({
-                "pq": given(parts.uri.path_and_query()).as_str(),
+                "pq": parts.uri.path_and_query().unwrap().as_str(),
                 "body": String::from_utf8_lossy(&body),
             })),
         )
             .into_response()
     });
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
+    let health =
+        axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
-    let addr = fixture(l.local_addr());
-    tokio::spawn(async move {fixture( axum::serve(l, r).await) });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
     addr
 }
 
@@ -102,48 +106,50 @@ fn fake_sidecar_name(q: &str) -> String {
 pub(crate) async fn spawn_fake_sidecar() -> (String, Arc<Mutex<Vec<(String, i64)>>>) {
     let seen: Arc<Mutex<Vec<(String, i64)>>> = Arc::new(Mutex::new(vec![]));
     let seen2 = Arc::clone(&seen);
-    let search = axum::routing::get(move |Query(params): Query<std::collections::HashMap<String, String>>| {
-        let seen = Arc::clone(&seen2);
-        async move {
-            let q = params.get("q").cloned().unwrap_or_default();
-            let page: i64 = params.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
-            shared(&seen).push((q.clone(), page));
-            if q.contains("boom") {
-                return (StatusCode::INTERNAL_SERVER_ERROR, "").into_response();
-            } else if q.contains("invalidq") {
-                // The engine's own syntax verdict → INVALID_QUERY 400, uncached.
-                return (StatusCode::UNPROCESSABLE_ENTITY, "").into_response();
-            } else if q.contains("nomatch") {
-                // Scryfall "no cards found" family — tryQuery's 404/422 catch.
-                return (StatusCode::NOT_FOUND, "").into_response();
+    let search = axum::routing::get(
+        move |Query(params): Query<std::collections::HashMap<String, String>>| {
+            let seen = Arc::clone(&seen2);
+            async move {
+                let q = params.get("q").cloned().unwrap_or_default();
+                let page: i64 = params.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
+                seen.lock().unwrap().push((q.clone(), page));
+                if q.contains("boom") {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "").into_response();
+                } else if q.contains("invalidq") {
+                    // The engine's own syntax verdict → INVALID_QUERY 400, uncached.
+                    return (StatusCode::UNPROCESSABLE_ENTITY, "").into_response();
+                } else if q.contains("nomatch") {
+                    // Scryfall "no cards found" family — tryQuery's 404/422 catch.
+                    return (StatusCode::NOT_FOUND, "").into_response();
+                }
+                let (total, size) = fake_sidecar_totals(&q).unwrap_or((0, 0));
+                let start = (page as u64 - 1) * size;
+                let n = total.saturating_sub(start).min(size);
+                let cards: Vec<Value> = (0..n)
+                    .map(|i| {
+                        let idx = start + i;
+                        raw_card(
+                            &format!("sid-{q}-p{page}-{i}"),
+                            &fake_sidecar_name(&q),
+                            &format!("{}", idx + 1),
+                            (idx % 8) as i64,
+                        )
+                    })
+                    .collect();
+                let has_more = start + n < total;
+                axum::Json(json!({
+                    "object": "list", "type": "card", "context": "search",
+                    "data": cards, "cards": cards, "total_cards": total, "total": total,
+                    "page": page, "page_size": size, "per_page": size, "offset": start,
+                    "has_more": has_more,
+                }))
+                .into_response()
             }
-            let (total, size) = fake_sidecar_totals(&q).unwrap_or((0, 0));
-            let start = (page as u64 - 1) * size;
-            let n = total.saturating_sub(start).min(size);
-            let cards: Vec<Value> = (0..n)
-                .map(|i| {
-                    let idx = start + i;
-                    raw_card(
-                        &format!("sid-{q}-p{page}-{i}"),
-                        &fake_sidecar_name(&q),
-                        &format!("{}", idx + 1),
-                        (idx % 8) as i64,
-                    )
-                })
-                .collect();
-            let has_more = start + n < total;
-            axum::Json(json!({
-                "object": "list", "type": "card", "context": "search",
-                "data": cards, "cards": cards, "total_cards": total, "total": total,
-                "page": page, "page_size": size, "per_page": size, "offset": start,
-                "has_more": has_more,
-            }))
-            .into_response()
-        }
-    });
+        },
+    );
     let r = Router::new().route("/cards/search", search);
-    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
-    let addr = fixture(l.local_addr());
-    tokio::spawn(async move {fixture( axum::serve(l, r).await) });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
     (format!("http://{addr}"), seen)
 }
