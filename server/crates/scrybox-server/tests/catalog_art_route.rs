@@ -89,7 +89,7 @@ fn write_png(path: &std::path::Path, marker: &[u8]) {
     .unwrap();
 }
 
-async fn router_for(
+fn router_for(
     db_path: std::path::PathBuf,
     routes: &[&str],
     upstream: &str,
@@ -102,7 +102,7 @@ async fn router_for(
         static_dir: None,
         rust_routes: routes
             .iter()
-            .map(|s| s.to_string())
+            .map(ToString::to_string)
             .collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
@@ -150,6 +150,40 @@ fn card(conn: &Connection, id: &str, set: &str, lang: &str, image: Option<&str>)
 
 const SESS: Option<&str> = Some("Bearer tok-session");
 
+/// Each URI must answer Node's no-art 404 shape (unknown-but-valid ids and
+/// everything `ID_RE` rejects land on the same local 404).
+async fn assert_no_art_404s(r: &Router, uris: &[&str]) {
+    for uri in uris {
+        let res = r.clone().oneshot(get_uri(uri, None)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri} must 404 like isValidId");
+        assert_eq!(
+            body_val(res).await,
+            json!({"error": "No art for this card"}),
+            "{uri} must carry the Node no-art body"
+        );
+    }
+}
+
+/// POST and DELETE on a card-art id without a token answer Node's 401 shape
+/// locally (the mutating legs are native when the group is on).
+async fn assert_anonymous_writes_denied(r: &Router, uri: &str) {
+    for (name, builder) in [("POST", Request::post(uri)), ("DELETE", Request::delete(uri))] {
+        let res = r.clone().oneshot(builder.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{name} {uri} without token");
+        assert_eq!(
+            body_val(res).await["error"],
+            "Access denied. No token provided.",
+            "{name} {uri} no-token body"
+        );
+    }
+}
+
+/// The request must have ridden the catch-all proxy to the fake node.
+async fn assert_proxied(r: &Router, req: Request, what: &str) {
+    let res = r.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.headers().get("x-node").unwrap(), "1", "{what} must ride the proxy");
+}
+
 // ---------------------------------------------------------------------------
 // card-art index
 // ---------------------------------------------------------------------------
@@ -178,8 +212,7 @@ async fn index_folds_layers_sorted_deduped() {
         &format!("http://{node}"),
         Some(shared),
         None,
-    )
-    .await;
+    );
     let res = r
         .oneshot(get_uri("/api/card-art/index", None))
         .await
@@ -219,8 +252,7 @@ async fn index_absent_dirs_answer_empty() {
         &format!("http://{node}"),
         Some(shared),
         None,
-    )
-    .await;
+    );
     // No user dir either (db parent has no card-art) => ids [].
     let res = r
         .oneshot(get_uri("/api/card-art/index", None))
@@ -253,8 +285,7 @@ async fn png_serves_user_layer_over_bundled() {
         &format!("http://{node}"),
         Some(shared),
         None,
-    )
-    .await;
+    );
     let res = r
         .oneshot(get_uri("/api/card-art/mtg-abc.png", None))
         .await
@@ -297,37 +328,20 @@ async fn png_404_unknown_invalid_ids_and_proxies_other_paths() {
         &format!("http://{node}"),
         Some(shared),
         None,
+    );
+    // Unknown but valid id, and everything ID_RE rejects ('.', '..', '_',
+    // leading non-alnum, embedded space) share the local no-art 404 shape.
+    assert_no_art_404s(
+        &r,
+        &[
+            "/api/card-art/no-such-card.png",
+            "/api/card-art/...png",
+            "/api/card-art/a..b.png",
+            "/api/card-art/_.png",
+            "/api/card-art/%20x.png",
+        ],
     )
     .await;
-    // Unknown but valid id.
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/card-art/no-such-card.png", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    assert_eq!(
-        body_val(res).await,
-        json!({"error": "No art for this card"})
-    );
-    // ID_RE rejects '.', '..', '_', leading non-alnum, embedded space.
-    for uri in [
-        "/api/card-art/...png",
-        "/api/card-art/a..b.png",
-        "/api/card-art/_.png",
-        "/api/card-art/%20x.png",
-    ] {
-        let res = r.clone().oneshot(get_uri(uri, None)).await.unwrap();
-        assert_eq!(
-            res.status(),
-            StatusCode::NOT_FOUND,
-            "{uri} must 404 like isValidId"
-        );
-        assert_eq!(
-            body_val(res).await,
-            json!({"error": "No art for this card"})
-        );
-    }
     // Undecodable % escape => Express URIError => 500 shape.
     let res = r
         .clone()
@@ -342,39 +356,9 @@ async fn png_404_unknown_invalid_ids_and_proxies_other_paths() {
     // Unit 6d: the mutating legs are NATIVE — no token answers Node's 401
     // shape locally (they only ride the proxy when the group is off, see
     // write_routes_proxied_when_group_off).
-    let res = r
-        .clone()
-        .oneshot(
-            Request::post("/api/card-art/mtg-abc")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        body_val(res).await["error"],
-        "Access denied. No token provided."
-    );
-    let res = r
-        .clone()
-        .oneshot(
-            Request::delete("/api/card-art/mtg-abc")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        body_val(res).await["error"],
-        "Access denied. No token provided."
-    );
-    let res = r
-        .oneshot(get_uri("/api/admin/catalogs", None))
-        .await
-        .unwrap();
-    assert_eq!(res.headers().get("x-node").unwrap(), "1"); // build-control list stays on Node
+    assert_anonymous_writes_denied(&r, "/api/card-art/mtg-abc").await;
+    // The build-control list stays on Node.
+    assert_proxied(&r, get_uri("/api/admin/catalogs", None), "catalog list").await;
 }
 
 // ---------------------------------------------------------------------------
@@ -407,6 +391,46 @@ async fn scan_sets_router(dir: &std::path::Path, model: std::path::PathBuf) -> R
     app(st)
 }
 
+/// The global /api gate answers before any scan-sets logic runs: no token and
+/// bad token both 401 with Node's exact bodies; an API key is a GET credential
+/// and passes (this is not admin surface).
+async fn scan_sets_auth_ladder(r: &Router) {
+    let res = r.clone().oneshot(get_uri("/api/scan-sets", None)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "no token");
+    assert_eq!(
+        body_val(res).await,
+        json!({"error": "Access denied. No token provided."}),
+        "no-token body"
+    );
+    let res = r
+        .clone()
+        .oneshot(get_uri("/api/scan-sets", Some("Bearer nope")))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "bad token");
+    assert_eq!(
+        body_val(res).await,
+        json!({"error": "Invalid or expired session token."}),
+        "bad-token body"
+    );
+    let res = r
+        .clone()
+        .oneshot(get_uri("/api/scan-sets", Some("Bearer tok-api")))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "api key on GET");
+}
+
+/// `?lang=<query>` must resolve to `want` through languages.js semantics.
+async fn assert_scan_sets_lang(r: &Router, query: &str, want: &str) {
+    let res = r
+        .clone()
+        .oneshot(get_uri(&format!("/api/scan-sets?lang={query}"), SESS))
+        .await
+        .unwrap();
+    assert_eq!(body_val(res).await["lang"], want, "lang query {query:?}");
+}
+
 #[tokio::test]
 async fn scan_sets_counts_and_gates() {
     let dir = tempfile::tempdir().unwrap();
@@ -414,40 +438,9 @@ async fn scan_sets_counts_and_gates() {
     std::fs::create_dir_all(&model).unwrap();
     let r = scan_sets_router(dir.path(), model.clone()).await;
 
-    // No token => the global /api gate answer.
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/scan-sets", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        body_val(res).await,
-        json!({"error": "Access denied. No token provided."})
-    );
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/scan-sets", Some("Bearer nope")))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        body_val(res).await,
-        json!({"error": "Invalid or expired session token."})
-    );
-    // API key is a GET credential — allowed here (not admin surface).
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/scan-sets", Some("Bearer tok-api")))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    scan_sets_auth_ladder(&r).await;
 
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/scan-sets", SESS))
-        .await
-        .unwrap();
+    let res = r.clone().oneshot(get_uri("/api/scan-sets", SESS)).await.unwrap();
     let v = body_val(res).await;
     assert_eq!(
         v,
@@ -458,32 +451,17 @@ async fn scan_sets_counts_and_gates() {
         })
     );
     // lang resolves through languages.js semantics (code, name, scryfall, junk).
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/scan-sets?lang=ja", SESS))
-        .await
-        .unwrap();
+    let res = r.clone().oneshot(get_uri("/api/scan-sets?lang=ja", SESS)).await.unwrap();
     let v = body_val(res).await;
-    assert_eq!(v["lang"], "Japanese");
-    assert_eq!(v["sets"], json!({"brc": {"cached": 1, "embedded": 0}}));
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/scan-sets?lang=Spanish", SESS))
-        .await
-        .unwrap();
-    assert_eq!(body_val(res).await["lang"], "Spanish");
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/scan-sets?lang=%20JA%20", SESS))
-        .await
-        .unwrap();
-    assert_eq!(body_val(res).await["lang"], "Japanese");
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/scan-sets?lang=zz", SESS))
-        .await
-        .unwrap();
-    assert_eq!(body_val(res).await["lang"], "English");
+    assert_eq!(v["lang"], "Japanese", "lang=ja resolves by code");
+    assert_eq!(
+        v["sets"],
+        json!({"brc": {"cached": 1, "embedded": 0}}),
+        "lang=ja re-scopes the set counts"
+    );
+    assert_scan_sets_lang(&r, "Spanish", "Spanish").await;
+    assert_scan_sets_lang(&r, "%20JA%20", "Japanese").await;
+    assert_scan_sets_lang(&r, "zz", "English").await;
 
     // A built catalog: meta ids decide `embedded` per set and `local`;
     // builtLangs lists the language that owns its own bin+meta pair.
@@ -498,11 +476,7 @@ async fn scan_sets_counts_and_gates() {
     std::fs::write(model.join("milo-mtg-japanese-local.json"), b"{\"ids\":[]}").unwrap();
     std::fs::write(model.join("milo-mtg-japanese-local.bin"), b"").unwrap();
 
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/scan-sets", SESS))
-        .await
-        .unwrap();
+    let res = r.clone().oneshot(get_uri("/api/scan-sets", SESS)).await.unwrap();
     let v = body_val(res).await;
     assert_eq!(v["sets"], json!({"brc": {"cached": 2, "embedded": 1}}));
     assert_eq!(v["local"], json!(true));
@@ -618,6 +592,58 @@ fn langs_router(dir: &std::path::Path, model: std::path::PathBuf) -> Router {
 }
 
 const NULL_LANG: &str = "__NULL__"; // placeholder replaced by UPDATE below
+const LANGS_URI: &str = "/api/admin/catalogs/languages";
+
+/// Admin gate for the catalog-languages list: 401 no token, 401 bad token,
+/// 403 api-key on admin, 403 member — all with Node's exact bodies.
+async fn langs_admin_gate(r: &Router) {
+    let res = r.clone().oneshot(get_uri(LANGS_URI, None)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "no token");
+    assert_eq!(
+        body_val(res).await,
+        json!({"error": "Access denied. No token provided."}),
+        "no-token body"
+    );
+    let res = r
+        .clone()
+        .oneshot(get_uri(LANGS_URI, Some("Bearer nope")))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "bad token");
+    let res = r
+        .clone()
+        .oneshot(get_uri(LANGS_URI, Some("Bearer tok-api")))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN, "api key on admin");
+    assert_eq!(
+        body_val(res).await,
+        json!({"error": "API keys cannot access admin endpoints. Use a login session."}),
+        "api-key body"
+    );
+    let res = r
+        .clone()
+        .oneshot(get_uri(LANGS_URI, Some("Bearer tok-member")))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN, "member on admin");
+    assert_eq!(
+        body_val(res).await,
+        json!({"error": "Access denied. Administrator privileges required."}),
+        "member body"
+    );
+}
+
+/// GET the admin languages list (admin session) and return the JSON body.
+async fn admin_langs(r: &Router, query: &str) -> Value {
+    let res = r
+        .clone()
+        .oneshot(get_uri(&format!("{LANGS_URI}{query}"), SESS))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "admin GET {query:?}");
+    body_val(res).await
+}
 
 #[tokio::test]
 async fn catalog_languages_admin_ladder_and_shape() {
@@ -634,61 +660,9 @@ async fn catalog_languages_admin_ladder_and_shape() {
         .unwrap();
     }
 
-    // Auth ladder: 401 no token, 401 bad token, 403 api-key on admin,
-    // 403 member, then 200 for admin.
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/admin/catalogs/languages", None))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        body_val(res).await,
-        json!({"error": "Access denied. No token provided."})
-    );
-    let res = r
-        .clone()
-        .oneshot(get_uri(
-            "/api/admin/catalogs/languages",
-            Some("Bearer nope"),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    let res = r
-        .clone()
-        .oneshot(get_uri(
-            "/api/admin/catalogs/languages",
-            Some("Bearer tok-api"),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        body_val(res).await,
-        json!({"error": "API keys cannot access admin endpoints. Use a login session."})
-    );
-    let res = r
-        .clone()
-        .oneshot(get_uri(
-            "/api/admin/catalogs/languages",
-            Some("Bearer tok-member"),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-    assert_eq!(
-        body_val(res).await,
-        json!({"error": "Access denied. Administrator privileges required."})
-    );
+    langs_admin_gate(&r).await;
 
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/admin/catalogs/languages", SESS))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let v = body_val(res).await;
+    let v = admin_langs(&r, "").await;
     let langs = v["languages"].as_array().unwrap();
     // English is excluded; table order preserved; NULL-language row lands on
     // the English bucket so 'es' shows zeros.
@@ -714,28 +688,22 @@ async fn catalog_languages_admin_ladder_and_shape() {
         serde_json::to_vec(&json!({"ids": ["j1", "j2"], "dim": 4})).unwrap(),
     )
     .unwrap();
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/admin/catalogs/languages", SESS))
-        .await
-        .unwrap();
-    let v = body_val(res).await;
-    assert_eq!(v["languages"][0]["built"], json!({"rows": 2}));
+    assert_eq!(
+        admin_langs(&r, "").await["languages"][0]["built"],
+        json!({"rows": 2})
+    );
 
     // Non-mtg game short-circuits to an empty list (still after the gate).
-    let res = r
-        .clone()
-        .oneshot(get_uri("/api/admin/catalogs/languages?game=pokemon", SESS))
-        .await
-        .unwrap();
-    assert_eq!(body_val(res).await, json!({"languages": []}));
-    // Empty game param is falsy => mtg.
-    let res = r
-        .oneshot(get_uri("/api/admin/catalogs/languages?game=", SESS))
-        .await
-        .unwrap();
     assert_eq!(
-        body_val(res).await["languages"].as_array().unwrap().len(),
+        admin_langs(&r, "?game=pokemon").await,
+        json!({"languages": []})
+    );
+    // Empty game param is falsy => mtg.
+    assert_eq!(
+        admin_langs(&r, "?game=").await["languages"]
+            .as_array()
+            .unwrap()
+            .len(),
         3
     );
 }
@@ -779,7 +747,7 @@ async fn catalog_languages_method_mismatch_proxies() {
 
 fn png_ihdr(bytes: &[u8]) -> (u32, u32) {
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "stored file is a PNG");
-    assert_eq!(&bytes[12..16], b"IHDR");
+    assert_eq!(&bytes[12..16], b"IHDR", "PNG chunks start with IHDR");
     let be = |r: std::ops::Range<usize>| u32::from_be_bytes(bytes[r].try_into().unwrap());
     (be(16..20), be(20..24))
 }
@@ -796,18 +764,18 @@ fn post_json(uri: &str, auth: Option<&str>, body: &str) -> Request {
 }
 
 fn upload_body(file: &str) -> String {
+    // tiny manual base64 (fixtures only; no dep for one call site).
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let raw = std::fs::read(format!(
         "{}/tests/fixtures/{file}",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap();
-    // tiny manual base64 (fixtures only; no dep for one call site).
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::new();
     for ch in raw.chunks(3) {
-        let n = (ch[0] as u32) << 16
-            | (ch.get(1).copied().unwrap_or(0) as u32) << 8
-            | ch.get(2).copied().unwrap_or(0) as u32;
+        let n = u32::from(ch[0]) << 16
+            | u32::from(ch.get(1).copied().unwrap_or(0)) << 8
+            | u32::from(ch.get(2).copied().unwrap_or(0));
         s.push(T[(n >> 18 & 63) as usize] as char);
         s.push(T[(n >> 12 & 63) as usize] as char);
         s.push(if ch.len() > 1 {
@@ -836,8 +804,7 @@ async fn upload_router(dir: &std::path::Path) -> (Router, std::path::PathBuf) {
         &format!("http://{node}"),
         Some(shared),
         None,
-    )
-    .await;
+    );
     (r, dir.join("card-art"))
 }
 
@@ -887,47 +854,50 @@ async fn upload_auth_ladder() {
     );
 }
 
+/// POST the body to the upload route as a logged-in member and pin the local
+/// error shape (status code plus the Node-shaped `error` string).
+async fn assert_upload_rejected(r: &Router, id: &str, body: &str, status: u16, error: &str) {
+    let res = r
+        .clone()
+        .oneshot(post_json(&format!("/api/card-art/{id}"), SESS, body))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), status, "POST /api/card-art/{id} body {body}");
+    assert_eq!(
+        body_val(res).await["error"],
+        error,
+        "POST /api/card-art/{id} body {body} error"
+    );
+}
+
+/// Upload a fixture as a logged-in member; pins the 200 and returns the body.
+async fn upload_ok(r: &Router, id: &str, fixture: &str) -> Value {
+    let res = r
+        .clone()
+        .oneshot(post_json(
+            &format!("/api/card-art/{id}"),
+            SESS,
+            &upload_body(fixture),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200, "upload {fixture} for {id}");
+    body_val(res).await
+}
+
 #[tokio::test]
 async fn upload_rejects_before_touching_disk() {
     let dir = tempfile::tempdir().unwrap();
     let (app, user) = upload_router(dir.path()).await;
     // Invalid id (post-auth) → 400.
-    let res = app
-        .clone()
-        .oneshot(post_json("/api/card-art/a..b", SESS, "{}"))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 400);
-    assert_eq!(body_val(res).await["error"], "Invalid card id");
+    assert_upload_rejected(&app, "a..b", "{}", 400, "Invalid card id").await;
     // Unknown card → 404 BEFORE any image check.
-    let res = app
-        .clone()
-        .oneshot(post_json(
-            "/api/card-art/mtg-nope",
-            SESS,
-            r#"{"image":"YWJj"}"#,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 404);
-    assert_eq!(body_val(res).await["error"], "Unknown card");
+    assert_upload_rejected(&app, "mtg-nope", r#"{"image":"YWJj"}"#, 404, "Unknown card").await;
     // Known card, no image → 400.
-    let res = app
-        .clone()
-        .oneshot(post_json("/api/card-art/ca-known", SESS, "{}"))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 400);
-    assert_eq!(body_val(res).await["error"], "No image supplied");
+    assert_upload_rejected(&app, "ca-known", "{}", 400, "No image supplied").await;
     // Array body destructures image to undefined (strict:true ACCEPTS arrays,
     // pinned live) — same 400.
-    let res = app
-        .clone()
-        .oneshot(post_json("/api/card-art/ca-known", SESS, "[]"))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 400);
-    assert_eq!(body_val(res).await["error"], "No image supplied");
+    assert_upload_rejected(&app, "ca-known", "[]", 400, "No image supplied").await;
     // Undecodable payload → sharp's pinned message, error+message key order.
     let res = app
         .clone()
@@ -1006,17 +976,7 @@ async fn upload_roundtrip_resize_and_delete_legs() {
     let dir = tempfile::tempdir().unwrap();
     let (app, user) = upload_router(dir.path()).await;
     // Small upload: no resize, reported width = source width.
-    let res = app
-        .clone()
-        .oneshot(post_json(
-            "/api/card-art/ca-known",
-            SESS,
-            &upload_body("ca_small.png"),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 200);
-    let v = body_val(res).await;
+    let v = upload_ok(&app, "ca-known", "ca_small.png").await;
     assert_eq!(
         v.as_object().unwrap().keys().collect::<Vec<_>>(),
         vec!["success", "url", "bytes", "width"]
@@ -1040,17 +1000,7 @@ async fn upload_roundtrip_resize_and_delete_legs() {
         .unwrap();
     assert_eq!(body_val(res).await["ids"][0], "ca-known");
     // Big upload: width-capped by the lanczos twin, height rounded.
-    let res = app
-        .clone()
-        .oneshot(post_json(
-            "/api/card-art/ca-known",
-            SESS,
-            &upload_body("ca_big.png"),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 200);
-    let v = body_val(res).await;
+    let v = upload_ok(&app, "ca-known", "ca_big.png").await;
     assert_eq!(v["width"], 745);
     assert_eq!(png_ihdr(&std::fs::read(&stored).unwrap()), (745, 1076));
     // DELETE → success, no bundled layer.
@@ -1080,30 +1030,15 @@ async fn upload_roundtrip_resize_and_delete_legs() {
     // Bundled layer → hasBundled true after removing the user copy.
     let bundled = dir.path().join("shared/card-art");
     write_png(&bundled.join("ca-known.png"), b"B");
-    let res = app
-        .clone()
-        .oneshot(post_json(
-            "/api/card-art/ca-known",
-            SESS,
-            &upload_body("ca_small.png"),
-        ))
-        .await
-        .unwrap();
-    assert_eq!(res.status(), 200);
+    upload_ok(&app, "ca-known", "ca_small.png").await;
     let res = del(app.clone()).await;
     assert_eq!(body_val(res).await["hasBundled"], true);
     // PUT (other method) rides the proxy — Node's router falls through to 404.
-    let res = app
-        .clone()
-        .oneshot(
-            Request::put("/api/card-art/ca-known")
-                .header("authorization", "Bearer tok-session")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
+    let put = Request::put("/api/card-art/ca-known")
+        .header("authorization", "Bearer tok-session")
+        .body(Body::empty())
         .unwrap();
-    assert_eq!(res.headers().get("x-node").unwrap(), "1");
+    assert_proxied(&app, put, "PUT upload").await;
 }
 
 #[tokio::test]
@@ -1121,8 +1056,7 @@ async fn write_routes_proxied_when_group_off() {
         &format!("http://{node}"),
         Some(shared),
         None,
-    )
-    .await;
+    );
     let res = app
         .clone()
         .oneshot(post_json("/api/card-art/ca-known", SESS, "{}"))
