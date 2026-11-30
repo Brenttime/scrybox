@@ -32,7 +32,7 @@ pub fn eval(nodes: &[Node], ix: &Index, warnings: &mut Vec<String>) -> RoaringBi
         // INFALLIBLE: guarded by parts.len() == 1 just above.
         return parts.pop().expect("one part");
     }
-    parts.sort_by_key(|b| b.len());
+    parts.sort_by_key(RoaringBitmap::len);
     let mut it = parts.into_iter();
     // INFALLIBLE: nodes is non-empty (early return above) and len > 1 here.
     let mut acc = it.next().expect("at least two parts");
@@ -53,31 +53,25 @@ pub fn eval(nodes: &[Node], ix: &Index, warnings: &mut Vec<String>) -> RoaringBi
 pub fn fold_artist(s: &str) -> String {
     s.chars()
         .map(|c| match c {
-            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' | 'æ' => 'a',
             'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ě' | 'ė' | 'ę' => 'e',
             'í' | 'ì' | 'î' | 'ï' | 'ī' | 'į' | 'ı' => 'i',
-            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'ő' => 'o',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'ő' | 'œ' => 'o',
             'ú' | 'ù' | 'û' | 'ü' | 'ū' | 'ů' | 'ű' => 'u',
             'ý' | 'ÿ' => 'y',
             'ç' | 'ć' | 'č' | 'ĉ' => 'c',
-            'đ' => 'd',
+            'đ' | 'ð' => 'd',
             'ğ' | 'ǵ' | 'ĝ' | 'ģ' | 'ǥ' => 'g',
             'ĥ' | 'ħ' => 'h',
             'ĵ' => 'j',
             'ķ' | 'ĸ' => 'k',
             'ł' | 'ĺ' | 'ľ' | 'ļ' => 'l',
-            'ñ' | 'ń' | 'ŉ' | 'ņ' => 'n',
+            'ñ' | 'ń' | 'ŉ' | 'ņ' | 'ŋ' => 'n',
             'ŕ' | 'ř' | 'ŗ' => 'r',
-            'ś' | 'š' | 'ŝ' | 'ş' => 's',
-            'ţ' | 'ť' | 'ŧ' => 't',
+            'ś' | 'š' | 'ŝ' | 'ş' | 'ß' => 's',
+            'ţ' | 'ť' | 'ŧ' | 'þ' => 't',
             'ŵ' => 'w',
             'ź' | 'ž' | 'ż' => 'z',
-            'æ' => 'a',
-            'œ' => 'o',
-            'ß' => 's',
-            'þ' => 't',
-            'ð' => 'd',
-            'ŋ' => 'n',
             _ => c,
         })
         .collect()
@@ -92,7 +86,7 @@ fn scan(ix: &Index, pred: impl Sync + Fn(u32) -> bool) -> RoaringBitmap {
 }
 
 /// Parity w6a: NumField/PriceExists kind code for the price fields
-/// (0 usd, 1 usd_foil, 2 tix, 3 eur, 4 eur_foil — the side-index
+/// (0 `usd`, 1 `usd_foil`, 2 `tix`, 3 `eur`, 4 `eur_foil` — the side-index
 /// effective-price numbering), None for everything else.
 #[inline]
 fn price_kind(f: NumField) -> Option<u8> {
@@ -107,7 +101,7 @@ fn price_kind(f: NumField) -> Option<u8> {
     }
 }
 
-/// Parity w6a: ∃-over-all-printings price test against the all_cards side
+/// Parity w6a: ∃-over-all-printings price test against the `all_cards` side
 /// index (effective price incl. foil/etched fallbacks). No-op when the side
 /// index is not loaded — predicates keep the default-cards baseline.
 #[inline]
@@ -151,7 +145,7 @@ fn cn_match(op: Cmp, num: u32, full: Option<&str>, raw: &str, cn_val: u32) -> bo
         .trim_end_matches('★')
         .trim_end_matches('*')
         .to_lowercase();
-    let digits: String = flat.chars().take_while(|x| x.is_ascii_digit()).collect();
+    let digits: String = flat.chars().take_while(char::is_ascii_digit).collect();
     match (&full, op) {
         // Parity w6a (data-driven from cached upstream page-1 oracle ids):
         // an alpha-suffixed '=' matches the exact string OR the bare-numeric
@@ -161,7 +155,7 @@ fn cn_match(op: Cmp, num: u32, full: Option<&str>, raw: &str, cn_val: u32) -> bo
             if flat.as_str() == *f {
                 return true;
             }
-            let qn: String = f.chars().take_while(|x| x.is_ascii_digit()).collect();
+            let qn: String = f.chars().take_while(char::is_ascii_digit).collect();
             !qn.is_empty() && digits == qn && flat.len() == digits.len()
         }
         (Some(f), Cmp::Ne) => flat.as_str() != *f,
@@ -230,8 +224,8 @@ pub fn uses_otag(nodes: &[Node]) -> bool {
 
 /// Parity w7 (borrow A4): true when the WHOLE query is a bare layout-level
 /// negative (`-is:mdfc`) answered in print-count mode by the Not arm in
-/// eval_node — the all-printings minus-set is already oracle-ungated, so
-/// api.rs must NOT apply the default-search pool gate (upstream's golden is
+/// `eval_node` — the all-printings minus-set is already oracle-ungated, so
+/// `api.rs` must NOT apply the default-search pool gate (upstream's golden is
 /// 38,899 distinct oracles — far beyond the 33,909-card visible pool).
 /// Combos (`t:creature -is:mdfc`) keep the normal gate: only the leading
 /// minus-set is ungated, the query itself stays a pool query.
@@ -252,7 +246,7 @@ fn node_has_otag(n: &Node) -> bool {
 }
 
 /// True if the AST contains any id: filter. Scryfall counts id: results as
-/// DISTINCT ORACLES (verified: total_cards("id:wubrg") == total_cards("*") ==
+/// DISTINCT ORACLES (verified: total_cards("`id:wubrg`") == total_cards("*") ==
 /// 33816 == unique-card pool), so these queries report oracle-deduplicated
 /// totals with one representative printing per oracle, like otag: queries.
 pub fn uses_id(nodes: &[Node]) -> bool {
@@ -299,8 +293,8 @@ fn node_wants_extras(n: &Node, ctx: NotContext) -> bool {
 
 /// parity w5 §9 (borrow report): NEGATIVE print-attribute terms (-is:fnm,
 /// -is:judge_gift, …) are oracle predicates over the VISIBLE pool upstream
-/// (−is:fnm 33,827 = pool), unlike the positives which search the hidden
-/// promo printings themselves (extras semantics, no dedup). Inside NOT(),
+/// (`−is:fnm` 33,827 = pool), unlike the positives which search the hidden
+/// promo printings themselves (extras semantics, no dedup). Inside `NOT()`,
 /// these tags therefore do NOT unlock extras.
 const PRINT_ATTR_NEG: &[&str] = &[
     "datestamped",
