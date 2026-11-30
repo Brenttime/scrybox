@@ -16,7 +16,7 @@
 //! `parseCardRow`-shaped rows with `owned_qty` appended, plus the headers
 //! `X-Source: cache` and
 //! `Access-Control-Expose-Headers: X-Total-Count, X-Source`, and Express's
-//! default body ETag (replays as 304).
+//! default body `ETag` (replays as 304).
 //!
 //! Cache: serialized raw+gzip keyed by (user, normalized params) x
 //! `collection_read_revision`, whose triggers cover every `card_cache` and

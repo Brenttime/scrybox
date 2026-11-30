@@ -204,12 +204,15 @@ pub fn wait_for(snap: &PacingSnapshot) -> i64 {
     .unwrap_or(0)
 }
 
-/// Positional compatibility shim over [`wait_for`], kept only because
-/// `tests/scryfall_jobs.rs::limiter_wait_math` (outside this lane) calls
-/// it positionally as a pure pacing fixture. New callers pass a
-/// [`PacingSnapshot`]; once that test moves, delete this shim (the
-/// review-round-2 follow-up).
-#[expect(clippy::too_many_arguments, reason = "tests/scryfall_jobs.rs (outside this lane) calls this positionally as a pure pacing fixture; the params-struct form is wait_for(&PacingSnapshot)")]
+/// Positional compatibility shim over [`wait_for`], kept because
+/// `tests/scryfall_jobs.rs::limiter_wait_math` (outside this lane) calls it
+/// positionally as a pure pacing fixture and cannot be edited from this lane.
+/// New callers pass a [`PacingSnapshot`] to [`wait_for`]; delete this shim
+/// only when that test is updated.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure positional delegator to wait_for; pinned by tests/scryfall_jobs.rs (outside this lane)"
+)]
 pub fn wait_ms(
     now: i64,
     last_all: i64,
