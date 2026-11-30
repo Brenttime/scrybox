@@ -6,12 +6,12 @@
 use super::detect::{self, Cand, Gray};
 use super::num::{py_round, Hist};
 use super::printings::{footer_numbers_padded, normalize_collector, retro_line_number, retro_total, Printings};
+use crate::poison::LockExt;
 use crate::scan_ocr::names::{norm_name, Oracle};
 use crate::scan_ocr::pil::Rgb;
 use crate::scan_ocr::{self, Title};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 pub const AUTO_SHARP_FLOOR: f64 = 30.0;
@@ -1018,7 +1018,7 @@ fn scene_matched_payload(ctx: &Ctx<'_>, mut out: Map<String, Value>, req: SceneM
     let rec = {
         // Recovery is intentional: history is in-memory only and never read
         // back, so a stale guard is safe to use after a recording panic.
-        let mut history = ctx.history.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut history = ctx.history.guard();
         history.record(&accepted)
     };
     let Some((entry, is_new)) = rec else {

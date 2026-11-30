@@ -5,7 +5,7 @@
 //! Live byte-vs-Node equality is bench/parity.mjs (sl_* cases). These tests
 //! pin the contract locally against the REAL routes/secretLair.js +
 //! utils/secretLair.js: kill-switch proxying, the mount-level auth gate, the
-//! search fold (SL_TYPE filter, `byKey` slot merge + first-wins, limit clamp
+//! search fold (`SL_TYPE` filter, `byKey` slot merge + first-wins, limit clamp
 //! 1..100 default 25, `_score`/`_at` strip, {results,total,stale,mtgjsonDate}
 //! key order, 502 'Precon index unavailable'), the preview record shape
 //! (`getPreconCardList`'s name/isFoil-blindness — display name comes from
@@ -16,7 +16,7 @@
 //! add route (early "No cards to add" 422 with message in THIRD key
 //! position, copies parseInt, strict-=== foil flag, {added,failed,name,
 //! totalCards,resolvedCount,unresolved,fileName,resolvedFoil,message} order,
-//! 200 vs 422 by anythingResolved, per-card {card_id,error,index} failures,
+//! 200 vs 422 by anythingResolved, per-card `{card_id,error,index}` failures,
 //! Normal-then-Holofoil group order with per-group index restart, and the
 //! whole-request forwards for Scryfall client errors).
 mod mock_scryfall;
@@ -167,8 +167,8 @@ fn idx(name: &str, code: &str, type_: &str, file_name: &str) -> Value {
             "fileName": file_name })
 }
 
-/// The SL rows every test uses: a base drop, its MTGJSON FoilEdition twin
-/// (fileName carries the contiguous "FoilEdition", name carries the spaced
+/// The SL rows every test uses: a base drop, its MTGJSON `FoilEdition` twin
+/// (fileName carries the contiguous `"FoilEdition"`, name carries the spaced
 /// "Foil Edition" that baseName strips), a same-name duplicate pair (slot
 /// fold / first-wins), and a NON-Secret-Lair control row.
 fn sl_deck_list() -> Value {
@@ -1085,7 +1085,7 @@ async fn standalone_add_scryfall_error_is_route_catch() {
     assert_eq!(n, 0);
 }
 
-/// Node-free: a localized printing absent from card_cache used to replay the
+/// Node-free: a localized printing absent from `card_cache` used to replay the
 /// whole add to Node (502 with no Node). Now the `getPrintingInLang` leg runs
 /// natively (mock: no Japanese printing → 404 → English rows kept, filed
 /// with language Japanese — Node's own fallback).

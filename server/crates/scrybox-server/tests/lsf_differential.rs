@@ -38,7 +38,7 @@ type Resp = (u16, Vec<(String, String)>, Vec<u8>);
 
 /// Two fields the SIDECAR ITSELF does not reproduce request-to-request:
 /// `took_ms` (wall clock) and the query-param ORDER inside `self` /
-/// `next_page` (`api.rs` `page_link` iterates a std HashMap — `RandomState` —
+/// `next_page` (`api.rs` `page_link` iterates a std `HashMap` — `RandomState` —
 /// so the live container answers `?dir=asc&q=..&order=..` on one request
 /// and `?order=..&q=..&dir=asc` on the next; measured with curl x4). The
 /// params themselves are compared — only their order is canonicalised.
