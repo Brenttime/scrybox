@@ -5,30 +5,28 @@
 //! Live byte-vs-Node equality is bench/parity.mjs (sl_* cases). These tests
 //! pin the contract locally against the REAL routes/secretLair.js +
 //! utils/secretLair.js: kill-switch proxying, the mount-level auth gate, the
-//! search fold (`SL_TYPE` filter, byKey slot merge + first-wins, limit clamp
-//! 1..100 default 25, `_score`/`_at` strip, `{results,total,stale,mtgjsonDate}`
+//! search fold (SL_TYPE filter, byKey slot merge + first-wins, limit clamp
+//! 1..100 default 25, `_score`/`_at` strip, {results,total,stale,mtgjsonDate}
 //! key order, 502 'Precon index unavailable'), the preview record shape
-//! (`getPreconCardList`'s name/isFoil-blindness — display name comes from
+//! (getPreconCardList's name/isFoil-blindness — display name comes from
 //! Scryfall, isFoil is ALWAYS false, count floors to >=1, response-order
 //! dedupe by card.id), the owned-count fold (case-insensitive Map,
-//! `Number(qty)||0`), `resolveFoilFileName` (`fileName`-then-`name` lookup,
-//! `baseName` twin match, 422 twin-missing, already-foil passthrough), and the
+//! Number(qty)||0), resolveFoilFileName (fileName-then-name lookup,
+//! baseName twin match, 422 twin-missing, already-foil passthrough), and the
 //! add route (early "No cards to add" 422 with message in THIRD key
 //! position, copies parseInt, strict-=== foil flag, {added,failed,name,
 //! totalCards,resolvedCount,unresolved,fileName,resolvedFoil,message} order,
-//! 200 vs 422 by `anythingResolved`, per-card `{card_id,error,index}` failures,
+//! 200 vs 422 by anythingResolved, per-card {card_id,error,index} failures,
 //! Normal-then-Holofoil group order with per-group index restart, and the
 //! whole-request forwards for Scryfall client errors).
-mod mock_scryfall;
-
 #![expect(
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
-use std::collections::BTreeSet;
-use std::net::SocketAddr;
-use std::path::PathBuf;
-use std::sync::Arc;
+
+mod mock_scryfall;
+
+use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::{
     body::Body,
@@ -50,7 +48,7 @@ use tower::ServiceExt;
 async fn spawn_fake_node() -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
-        let body = axum::body::to_bytes(body, usize::MAX).await.expect("response body collects");
+        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
         out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
         (
@@ -58,7 +56,7 @@ async fn spawn_fake_node() -> SocketAddr {
             out,
             axum::Json(json!({
                 "method": parts.method.as_str(),
-                "pq": parts.uri.path_and_query().expect("test request has path_and_query").as_str(),
+                "pq": parts.uri.path_and_query().unwrap().as_str(),
                 "body": String::from_utf8_lossy(&body),
             })),
         )
@@ -66,9 +64,9 @@ async fn spawn_fake_node() -> SocketAddr {
     });
     let health = get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("ephemeral loopback bind");
-    let addr = l.local_addr().expect("listener has a local addr");
-    tokio::spawn(async move { axum::serve(l, r).await.expect("mock server serves") });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
     addr
 }
 
@@ -93,47 +91,47 @@ impl MtgjsonState {
 }
 
 async fn spawn_mtgjson(st: Arc<MtgjsonState>) -> SocketAddr {
-    let s = Arc::clone(&st);
+    let s = st.clone();
     let deck_list = get(move || {
-        let s = Arc::clone(&s);
+        let s = s.clone();
         async move {
-            s.hits.lock().expect("test mutex never poisoned").push("decklist".into());
-            if s.deck_list.lock().expect("test mutex never poisoned").is_null() {
+            s.hits.lock().unwrap().push("decklist".into());
+            if s.deck_list.lock().unwrap().is_null() {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
-            axum::Json(s.deck_list.lock().expect("test mutex never poisoned").clone()).into_response()
+            axum::Json(s.deck_list.lock().unwrap().clone()).into_response()
         }
     });
-    let s = Arc::clone(&st);
+    let s = st.clone();
     let set_list = get(move || {
-        let s = Arc::clone(&s);
+        let s = s.clone();
         async move {
-            s.hits.lock().expect("test mutex never poisoned").push("setlist".into());
-            if s.set_list.lock().expect("test mutex never poisoned").is_null() {
+            s.hits.lock().unwrap().push("setlist".into());
+            if s.set_list.lock().unwrap().is_null() {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             }
-            axum::Json(s.set_list.lock().expect("test mutex never poisoned").clone()).into_response()
+            axum::Json(s.set_list.lock().unwrap().clone()).into_response()
         }
     });
-    let s = Arc::clone(&st);
+    let s = st.clone();
     let deck = get(move || {
-        let s = Arc::clone(&s);
+        let s = s.clone();
         async move {
-            s.hits.lock().expect("test mutex never poisoned").push("deck".into());
-            let status = *s.deck_status.lock().expect("test mutex never poisoned");
+            s.hits.lock().unwrap().push("deck".into());
+            let status = *s.deck_status.lock().unwrap();
             if status != 200 {
-                return StatusCode::from_u16(status).expect("status code round-trips").into_response();
+                return StatusCode::from_u16(status).unwrap().into_response();
             }
-            axum::Json(s.deck.lock().expect("test mutex never poisoned").clone()).into_response()
+            axum::Json(s.deck.lock().unwrap().clone()).into_response()
         }
     });
     let r = Router::new()
         .route("/api/v5/DeckList.json", deck_list)
         .route("/api/v5/SetList.json", set_list)
         .route("/api/v5/decks/{name}", deck);
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("ephemeral loopback bind");
-    let addr = l.local_addr().expect("listener has a local addr");
-    tokio::spawn(async move { axum::serve(l, r).await.expect("mock server serves") });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
     addr
 }
 
@@ -143,9 +141,9 @@ fn idx(name: &str, code: &str, type_: &str, file_name: &str) -> Value {
             "fileName": file_name })
 }
 
-/// The SL rows every test uses: a base drop, its MTGJSON `FoilEdition` twin
-/// (`fileName` carries the contiguous `FoilEdition`, name carries the spaced
-/// "Foil Edition" that `baseName` strips), a same-name duplicate pair (slot
+/// The SL rows every test uses: a base drop, its MTGJSON FoilEdition twin
+/// (fileName carries the contiguous "FoilEdition", name carries the spaced
+/// "Foil Edition" that baseName strips), a same-name duplicate pair (slot
 /// fold / first-wins), and a NON-Secret-Lair control row.
 fn sl_deck_list() -> Value {
     json!({
@@ -163,7 +161,7 @@ fn sl_deck_list() -> Value {
 /// number, count, identifiers.scryfallId and NOTHING else (name/isFoil are
 /// dropped by getPreconCardList itself, so the Secret Lair fold always sees
 /// the blind shape).
-fn deck_body(main: &[Value]) -> Value {
+fn deck_body(main: Vec<Value>) -> Value {
     json!({ "data": {
         "name": "Test Drop", "code": "sl1", "type": "Secret Lair Drop",
         "releaseDate": "2024-05-01", "mainBoard": main, "commander": []
@@ -172,8 +170,8 @@ fn deck_body(main: &[Value]) -> Value {
 
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
-    let conn = Connection::open(&path).expect("test db opens");
-    conn.execute_batch(include_str!("schema_fixture.sql")).expect("test SQL runs");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'adm','x','admin','tok-a',0,NULL),
@@ -182,7 +180,7 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
            ('sess-admin', 1, '2099-01-01 00:00:00'),
            ('sess-member', 2, '2099-01-01 00:00:00');",
     )
-    .expect("test SQL runs");
+    .unwrap();
     path
 }
 
@@ -196,40 +194,31 @@ struct Fix {
 }
 
 async fn fixture(routes: &[&str]) -> Fix {
-    fixture_mode(routes, NodeUpstream::Proxy).await
+    fixture_mode(routes, false).await
 }
 
-/// Whether the harness gets a fake Node upstream or boots with
-/// `SCRYBOX_NODE_UPSTREAM` empty (production: no Node at all).
-enum NodeUpstream {
-    Proxy,
-    Absent,
-}
-
-async fn fixture_mode(routes: &[&str], node: NodeUpstream) -> Fix {
-    let sandbox = tempfile::tempdir().expect("tempdir sandbox");
-    let db = seeded_db(sandbox.path(), "secret_lair.db");
-    let node_addr = spawn_fake_node().await;
+/// `node_free` = SCRYBOX_NODE_UPSTREAM empty (production: no Node at all).
+async fn fixture_mode(routes: &[&str], node_free: bool) -> Fix {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = seeded_db(tmp.path(), "secret_lair.db");
+    let node = spawn_fake_node().await;
     let mtg = Arc::new(MtgjsonState::new());
-    let mtg_addr = spawn_mtgjson(Arc::clone(&mtg)).await;
+    let mtg_addr = spawn_mtgjson(mtg.clone()).await;
     let (scry_addr, scry) = mock_scryfall::spawn_mock().await;
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().expect("static test addr parses"),
-        node_upstream: match node {
-            NodeUpstream::Proxy => format!("http://{node_addr}"),
-            NodeUpstream::Absent => String::new(),
-        },
+        bind: "127.0.0.1:0".parse().unwrap(),
+        node_upstream: if node_free { String::new() } else { format!("http://{node}") },
         static_dir: None,
-        rust_routes: routes.iter().copied().map(str::to_string).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
         db_path: Some(db.clone()),
         sidecar_url: None,
     };
     let mut st = AppState::new(cfg);
     st.scry = Arc::new(mock_scryfall::scry_for(scry_addr, 0.0));
     st.mtgjson_base = format!("http://{mtg_addr}/api/v5");
-    let index_path = sandbox.path().join("precons.json");
-    st.precons_index_path.clone_from(&index_path);
-    Fix { router: app(st), mtg, scry, index_path, db_path: db, _tmp: sandbox }
+    let index_path = tmp.path().join("precons.json");
+    st.precons_index_path = index_path.clone();
+    Fix { router: app(st), mtg, scry, index_path, db_path: db, _tmp: tmp }
 }
 
 async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
@@ -237,20 +226,20 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)],
     for &(k, v) in headers {
         rb = rb.header(k, v);
     }
-    let req = rb.body(Body::from(body.unwrap_or("").to_string())).expect("test request builds");
-    let resp = r.clone().oneshot(req).await.expect("router answers");
+    let req = rb.body(Body::from(body.unwrap_or("").to_string())).unwrap();
+    let resp = r.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("response body collects").to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
     (status, headers, bytes)
 }
 
 fn json_body(b: &[u8]) -> Value {
-    serde_json::from_slice(b).expect("body is valid JSON")
+    serde_json::from_slice(b).unwrap()
 }
 
 fn keys(v: &Value) -> Vec<String> {
-    v.as_object().expect("json field is an object").keys().cloned().collect()
+    v.as_object().unwrap().keys().cloned().collect()
 }
 
 const ADMIN: [(&str, &str); 1] = [("authorization", "Bearer sess-admin")];
@@ -261,8 +250,8 @@ const MEMBER_JSON: [(&str, &str); 2] =
 /// Warm the shared mirror through the (owned) search route, using the SL deck
 /// list; returns the fixture ready for preview/add work.
 async fn warm(f: &Fix) {
-    *f.mtg.deck_list.lock().expect("test mutex never poisoned") = sl_deck_list();
-    *f.mtg.set_list.lock().expect("test mutex never poisoned") = json!({"data": []});
+    *f.mtg.deck_list.lock().unwrap() = sl_deck_list();
+    *f.mtg.set_list.lock().unwrap() = json!({"data": []});
     let (s, _, _) = request(&f.router, "GET", "/api/secret-lair?q=zzzqqq", &ADMIN, None).await;
     assert_eq!(s, 200, "warm-up search failed");
 }
@@ -275,7 +264,7 @@ fn ok_cards() -> Vec<Value> {
 }
 
 fn script_ok_scry(f: &Fix) {
-    *f.scry.collection_batches.lock().expect("test mutex never poisoned") = vec![json!({
+    *f.scry.collection_batches.lock().unwrap() = vec![json!({
         "data": [
             mock_scryfall::raw_card("aaa", "Card A", "10e", "1", Some(1.0)),
             mock_scryfall::raw_card("ccc", "Card C", "m19", "9", Some(3.0)),
@@ -298,7 +287,7 @@ async fn kill_switch_off_proxies() {
     ] {
         let (s, h, _) = request(&f.router, m, p, &ADMIN, b).await;
         assert_eq!(s, 200, "{m} {p}");
-        assert_eq!(h.get("x-node").expect("header present"), "1", "{m} {p} must proxy to Node");
+        assert_eq!(h.get("x-node").unwrap(), "1", "{m} {p} must proxy to Node");
     }
 }
 
@@ -323,11 +312,11 @@ async fn auth_gate_401_on_every_shape() {
 #[tokio::test]
 async fn search_filter_fold_and_shape() {
     let f = fixture(&["secret_lair"]).await;
-    *f.mtg.deck_list.lock().expect("test mutex never poisoned") = sl_deck_list();
-    *f.mtg.set_list.lock().expect("test mutex never poisoned") = json!({"data": []});
+    *f.mtg.deck_list.lock().unwrap() = sl_deck_list();
+    *f.mtg.set_list.lock().unwrap() = json!({"data": []});
     let (s, h, b) = request(&f.router, "GET", "/api/secret-lair", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert_eq!(h.get(header::CONTENT_TYPE).expect("header present"), "application/json; charset=utf-8");
+    assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "application/json; charset=utf-8");
     let body = json_body(&b);
     assert_eq!(keys(&body), vec!["results", "total", "stale", "mtgjsonDate"]);
     assert_eq!(body["stale"], false);
@@ -337,8 +326,8 @@ async fn search_filter_fold_and_shape() {
     // filled; the Dup Drop pair folds FIRST-WINS into one base slot.
     // "Not SL" never enters (type !== 'Secret Lair Drop').
     assert_eq!(body["total"], 2);
-    let arr = body["results"].as_array().expect("json field is an array");
-    let names: Vec<&str> = arr.iter().map(|d| d["name"].as_str().expect("json field is a string")).collect();
+    let arr = body["results"].as_array().unwrap();
+    let names: Vec<&str> = arr.iter().map(|d| d["name"].as_str().unwrap()).collect();
     // Empty needle: every merged row scores 0 (_at 0), ties sort by
     // localeCompare on the RAW name → "Dup Drop" < "Test Drop".
     assert_eq!(names, vec!["Dup Drop", "Test Drop"]);
@@ -349,7 +338,7 @@ async fn search_filter_fold_and_shape() {
         vec!["key", "name", "fileName", "code", "setName", "releaseDate", "hasFoil", "foilOnly", "foil"]
     );
     // Dup slot: no foil twin → foil is JSON null (key PRESENT, Node pushes it).
-    assert_eq!(arr[0]["foil"], Value::Null);
+    assert_eq!(arr[0]["foil"], serde_json::Value::Null);
     assert_eq!(arr[0]["hasFoil"], false);
     assert_eq!(arr[0]["foilOnly"], false);
     assert_eq!(arr[0]["code"], "dp1");
@@ -365,8 +354,8 @@ async fn search_filter_fold_and_shape() {
 #[tokio::test]
 async fn search_ranking_strip_and_limit_clamp() {
     let f = fixture(&["secret_lair"]).await;
-    *f.mtg.deck_list.lock().expect("test mutex never poisoned") = sl_deck_list();
-    *f.mtg.set_list.lock().expect("test mutex never poisoned") = json!({"data": []});
+    *f.mtg.deck_list.lock().unwrap() = sl_deck_list();
+    *f.mtg.set_list.lock().unwrap() = json!({"data": []});
     // q="test drop": the merged Test Drop slot scores 0 (_at 0). Dup Drop
     // dropped: name/hay/subsequence all miss "test drop" (setName is '' —
     // the SetList fixture is empty — and merged rows carry no `type` key).
@@ -374,7 +363,7 @@ async fn search_ranking_strip_and_limit_clamp() {
     assert_eq!(s, 200);
     let body = json_body(&b);
     let names: Vec<&str> =
-        body["results"].as_array().expect("json field is an array").iter().map(|d| d["name"].as_str().expect("json field is a string")).collect();
+        body["results"].as_array().unwrap().iter().map(|d| d["name"].as_str().unwrap()).collect();
     assert_eq!(names, vec!["Test Drop"], "foil twin folded into the base slot, not a row");
     assert_eq!(body["total"], 2, "total counts merged slots, not matches");
     // _score/_at stripped.
@@ -388,27 +377,25 @@ async fn search_ranking_strip_and_limit_clamp() {
     // Non-SL type never appears (Not SL is a Commander Deck).
     let (s, _, b) = request(&f.router, "GET", "/api/secret-lair?q=not", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert_eq!(json_body(&b)["results"].as_array().expect("json field is an array").len(), 0);
+    assert_eq!(json_body(&b)["results"].as_array().unwrap().len(), 0);
     // Dup Drop first-wins: duplicate nameKey, non-foil slot → FIRST fileName.
     let (_, _, b) = request(&f.router, "GET", "/api/secret-lair?q=dup", &ADMIN, None).await;
     let body = json_body(&b);
-    let arr = body["results"].as_array().expect("json field is an array");
+    let arr = body["results"].as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["fileName"], "dup_drop_DP1.json");
-    assert_eq!(arr[0]["foil"], Value::Null, "no foil slot was ever filled");
-}
-
-/// Number of `results` entries the search endpoint returns for `q`.
-async fn count(f: &Fix, q: &str) -> usize {
-    let (_, _, b) = request(&f.router, "GET", &format!("/api/secret-lair?{q}"), &ADMIN, None).await;
-    json_body(&b)["results"].as_array().expect("json field is an array").len()
+    assert_eq!(arr[0]["foil"], serde_json::Value::Null, "no foil slot was ever filled");
 }
 
 #[tokio::test]
 async fn search_limit_clamps() {
     let f = fixture(&["secret_lair"]).await;
-    *f.mtg.deck_list.lock().expect("test mutex never poisoned") = sl_deck_list();
-    *f.mtg.set_list.lock().expect("test mutex never poisoned") = json!({"data": []});
+    *f.mtg.deck_list.lock().unwrap() = sl_deck_list();
+    *f.mtg.set_list.lock().unwrap() = json!({"data": []});
+    async fn count(f: &Fix, q: &str) -> usize {
+        let (_, _, b) = request(&f.router, "GET", &format!("/api/secret-lair?{q}"), &ADMIN, None).await;
+        json_body(&b)["results"].as_array().unwrap().len()
+    }
     assert_eq!(count(&f, "q=").await, 2, "empty needle matches all merged slots; default 25");
     assert_eq!(count(&f, "q=&limit=2").await, 2);
     assert_eq!(count(&f, "q=&limit=0").await, 2, "0 is falsy → 25");
@@ -431,7 +418,7 @@ async fn search_stale_fallback_and_502() {
         })
         .to_string(),
     )
-    .expect("test fixture step succeeds");
+    .unwrap();
     let (s, _, b) = request(&f.router, "GET", "/api/secret-lair?q=drop", &ADMIN, None).await;
     assert_eq!(s, 200);
     let body = json_body(&b);
@@ -468,12 +455,12 @@ async fn preview_requires_file_name() {
 async fn preview_shape_records_and_owned() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     script_ok_scry(&f);
     // One owned copy of mtg-aaa for the member (user 2), plus a DECOY row
     // for another user and a case-variant key to pin the lowercase fold.
     {
-        let conn = Connection::open(&f.db_path).expect("test db opens");
+        let conn = Connection::open(&f.db_path).unwrap();
         conn.execute_batch(
             "INSERT INTO card_cache (id, name) VALUES ('mtg-aaa','Card A'),('mtg-ccc','Card C');
              INSERT INTO collection (card_id, user_id, quantity) VALUES
@@ -481,14 +468,14 @@ async fn preview_shape_records_and_owned() {
                ('mtg-aaa', 1, 9),
                ('mtg-ccc', 2, 0);",
         )
-        .expect("test SQL runs");
+        .unwrap();
     }
     let (s, h, b) = request(
         &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
     )
     .await;
     assert_eq!(s, 200);
-    assert_eq!(h.get(header::CONTENT_TYPE).expect("header present"), "application/json; charset=utf-8");
+    assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "application/json; charset=utf-8");
     let body = json_body(&b);
     assert_eq!(
         keys(&body),
@@ -505,7 +492,7 @@ async fn preview_shape_records_and_owned() {
     assert_eq!(body["resolvedCount"], 2);
     assert_eq!(body["fileName"], "test_drop_SL1.json");
     assert_eq!(body["resolvedFoil"], false);
-    let cards = body["cards"].as_array().expect("json field is an array");
+    let cards = body["cards"].as_array().unwrap();
     assert_eq!(
         keys(&cards[0]),
         vec!["card_id", "name", "image_url", "set_code", "number", "count", "isFoil", "owned"]
@@ -521,16 +508,16 @@ async fn preview_shape_records_and_owned() {
     assert_eq!(cards[0]["isFoil"], false);
     assert_eq!(cards[0]["owned"], 3, "case-insensitive key fold, own user only, SUM(quantity)");
     assert_eq!(cards[1]["count"], 1, "Number('x') → NaN → 1");
-    assert_eq!(cards[1]["owned"], 0, "SUM(quantity)=0 is falsy → `Number(qty)||0` → 0");
+    assert_eq!(cards[1]["owned"], 0, "SUM(quantity)=0 is falsy → Number(qty)||0 → 0");
     // The resolved printings were cached BEFORE answering.
-    let conn = Connection::open(&f.db_path).expect("test db opens");
+    let conn = Connection::open(&f.db_path).unwrap();
     let cached: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM card_cache WHERE id IN ('mtg-aaa','mtg-ccc')",
             [],
             |r| r.get(0),
         )
-        .expect("test query runs");
+        .unwrap();
     assert_eq!(cached, 2);
 }
 
@@ -542,13 +529,13 @@ async fn preview_dedupe_unresolved_and_count_floors() {
     // uniq first; a different-key row that Scryfall resolves to the same id
     // is dropped by the seenId fold), a count:0 row (→1), and a row that
     // answers not_found.
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&[
+    *f.mtg.deck.lock().unwrap() = deck_body(vec![
         json!({"setCode":"10E","number":"1","count":4,"identifiers":{"scryfallId":"aaa"}}),
         json!({"setCode":"10e","number":"1","count":2,"identifiers":{"scryfallId":"AAA"}}),
         json!({"setCode":"M19","number":"9","count":0,"identifiers":{"scryfallId":"ccc"}}),
         json!({"setCode":"Zzz","number":"7","count":1,"identifiers":{"scryfallId":"ddd"}}),
     ]);
-    *f.scry.collection_batches.lock().expect("test mutex never poisoned") = vec![json!({
+    *f.scry.collection_batches.lock().unwrap() = vec![json!({
         "data": [
             mock_scryfall::raw_card("aaa", "Card A", "10e", "1", None),
             mock_scryfall::raw_card("ccc", "Card C", "m19", "9", None),
@@ -566,7 +553,7 @@ async fn preview_dedupe_unresolved_and_count_floors() {
     assert_eq!(body["totalListed"], 4);
     assert_eq!(body["resolvedCount"], 2);
     assert_eq!(body["unresolved"], 1, "notFound.length");
-    let cards = body["cards"].as_array().expect("json field is an array");
+    let cards = body["cards"].as_array().unwrap();
     assert_eq!(cards.len(), 2);
     assert_eq!(cards[0]["count"], 2, "by_key Map last-set-wins: response card binds to the LAST row with sn:10e|1");
     assert_eq!(cards[1]["count"], 1, "count 0 → floor branch → 1");
@@ -576,7 +563,7 @@ async fn preview_dedupe_unresolved_and_count_floors() {
 async fn preview_foil_twin_resolution_and_passthrough() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     script_ok_scry(&f);
     // foil=1 on the BASE fileName → twin's fileName, resolvedFoil true, and
     // the deck fetch is the twin's cleaned file name.
@@ -592,7 +579,7 @@ async fn preview_foil_twin_resolution_and_passthrough() {
     let body = json_body(&b);
     assert_eq!(body["fileName"], "Test Drop FoilEdition_SL1.json");
     assert_eq!(body["resolvedFoil"], true);
-    let conn_hits = f.mtg.hits.lock().expect("test mutex never poisoned").clone();
+    let conn_hits = f.mtg.hits.lock().unwrap().clone();
     assert!(conn_hits.iter().any(|h| h == "deck"));
     // already-Foil fileName passes through (regex on the fileName), even
     // with foil=1 — and the lookup accepted the twin by fileName.
@@ -647,7 +634,7 @@ async fn preview_upstream_failures() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
     // Deck 500: axios rejection carries the status → 500 with the message.
-    *f.mtg.deck_status.lock().expect("test mutex never poisoned") = 500;
+    *f.mtg.deck_status.lock().unwrap() = 500;
     let (s, _, b) = request(
         &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
     )
@@ -658,8 +645,8 @@ async fn preview_upstream_failures() {
         "Secret Lair preview failed: Request failed with status code 500"
     );
     // Deck 200 but malformed (no mainBoard array) → 502.
-    *f.mtg.deck_status.lock().expect("test mutex never poisoned") = 200;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = json!({"data": {"name": "x"}});
+    *f.mtg.deck_status.lock().unwrap() = 200;
+    *f.mtg.deck.lock().unwrap() = json!({"data": {"name": "x"}});
     let (s, _, b) = request(
         &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
     )
@@ -679,23 +666,23 @@ async fn preview_upstream_failures() {
 async fn preview_scryfall_client_error_forwards() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     f.scry
         .statuses
         .lock()
-        .expect("test fixture step succeeds")
+        .unwrap()
         .insert("POST /cards/collection".to_string(), vec![500]);
     let (s, h, b) = request(
         &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
     )
     .await;
     assert_eq!(s, 200);
-    assert_eq!(h.get("x-node").expect("header present"), "1", "Scryfall failure must replay the whole request to Node");
+    assert_eq!(h.get("x-node").unwrap(), "1", "Scryfall failure must replay the whole request to Node");
     let body = json_body(&b);
     assert_eq!(body["method"], "GET");
     assert!(body["pq"]
         .as_str()
-        .expect("test fixture step succeeds")
+        .unwrap()
         .starts_with("/api/secret-lair/preview?fileName=test_drop_SL1.json"));
 }
 
@@ -728,7 +715,7 @@ async fn add_requires_file_name_and_bad_body() {
 async fn add_early_422_nothing_resolved() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&[]);
+    *f.mtg.deck.lock().unwrap() = deck_body(vec![]);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json"}"#),
@@ -743,7 +730,7 @@ async fn add_early_422_nothing_resolved() {
         vec!["added", "failed", "message", "name", "totalCards", "unresolved", "fileName", "resolvedFoil"]
     );
     assert_eq!(body["added"], 0);
-    assert_eq!(body["failed"].as_array().expect("json field is an array").len(), 0);
+    assert_eq!(body["failed"].as_array().unwrap().len(), 0);
     assert_eq!(body["message"], "No cards to add");
     assert_eq!(body["fileName"], "test_drop_SL1.json");
 }
@@ -752,7 +739,7 @@ async fn add_early_422_nothing_resolved() {
 async fn add_happy_db_writes_and_shape() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -769,7 +756,7 @@ async fn add_happy_db_writes_and_shape() {
         ]
     );
     assert_eq!(body["added"], 2);
-    assert_eq!(body["failed"].as_array().expect("json field is an array").len(), 0);
+    assert_eq!(body["failed"].as_array().unwrap().len(), 0);
     assert_eq!(body["name"], "Test Drop");
     assert_eq!(body["totalCards"], 2);
     assert_eq!(body["resolvedCount"], 2);
@@ -778,19 +765,19 @@ async fn add_happy_db_writes_and_shape() {
     assert_eq!(body["message"], "Added 2 cards from Test Drop.");
     // copies "2x": Number('2x') is NaN → || 1 → mult 1. The parseInt trap,
     // pinned the Node way: '2x' doubles NOTHING (parseInt would say 2).
-    let conn = Connection::open(&f.db_path).expect("test db opens");
+    let conn = Connection::open(&f.db_path).unwrap();
     let rows: Vec<(String, i64, String, String, String, f64)> = conn
         .prepare(
             "SELECT card_id, quantity, printing, language, condition, purchase_price
                FROM collection WHERE user_id=2 ORDER BY card_id",
         )
-        .expect("test query runs")
+        .unwrap()
         .query_map([], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
         })
-        .expect("test query runs")
+        .unwrap()
         .collect::<rusqlite::Result<_>>()
-        .expect("test query runs");
+        .unwrap();
     assert_eq!(
         rows,
         vec![
@@ -805,7 +792,7 @@ async fn add_happy_db_writes_and_shape() {
 async fn add_foil_flag_is_strict_and_twin_422() {
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     script_ok_scry(&f);
     // body.foil === '1' (string) is NOT one of the three strict forms.
     let (s, _, b) = request(
@@ -839,30 +826,31 @@ async fn add_foil_flag_is_strict_and_twin_422() {
 
 #[tokio::test]
 async fn add_scard_client_error_forwards() {
-    let fx = fixture(&["secret_lair"]).await;
-    warm(&fx).await;
-    *fx.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
-    fx.scry
+    let f = fixture(&["secret_lair"]).await;
+    warm(&f).await;
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
+    f.scry
         .statuses
-        .lock().expect("test mutex never poisoned")
+        .lock()
+        .unwrap()
         .insert("POST /cards/collection".to_string(), vec![500]);
-    let (status, headers, bytes) = request(
-        &fx.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
+    let (s, h, b) = request(
+        &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json"}"#),
     )
     .await;
-    assert_eq!(status, 200);
-    assert_eq!(headers.get("x-node").expect("header present"), "1");
-    let forwarded = json_body(&bytes);
-    assert_eq!(forwarded["method"], "POST");
-    assert_eq!(forwarded["pq"], "/api/secret-lair/add");
-    assert!(forwarded["body"].as_str().expect("json field is a string").contains("test_drop_SL1.json"));
+    assert_eq!(s, 200);
+    assert_eq!(h.get("x-node").unwrap(), "1");
+    let body = json_body(&b);
+    assert_eq!(body["method"], "POST");
+    assert_eq!(body["pq"], "/api/secret-lair/add");
+    assert!(body["body"].as_str().unwrap().contains("test_drop_SL1.json"));
     // Nothing was written locally — Node owns the whole thing.
-    let conn = Connection::open(&fx.db_path).expect("test db opens");
-    let copied_rows: i64 = conn
-        .query_row("SELECT COUNT(*) FROM collection WHERE user_id=2", [], |row| row.get(0))
-        .expect("test query runs");
-    assert_eq!(copied_rows, 0);
+    let conn = Connection::open(&f.db_path).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM collection WHERE user_id=2", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0);
 }
 
 #[tokio::test]
@@ -878,7 +866,7 @@ async fn add_per_card_failure_shape_from_db() {
     // quirk every card is Normal, so holo is empty and index covers 0..n.
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -897,18 +885,18 @@ async fn add_per_card_failure_shape_from_db() {
 // ---------------------------------------------------------------------------
 
 fn added_rows(f: &Fix) -> Vec<(String, i64, String, String, String)> {
-    let conn = Connection::open(&f.db_path).expect("test db opens");
+    let conn = Connection::open(&f.db_path).unwrap();
     let mut stmt = conn
         .prepare(
             "SELECT card_id, quantity, printing, language, condition
                FROM collection WHERE user_id=2 ORDER BY card_id",
         )
-        .expect("test query runs");
+        .unwrap();
     let rows = stmt
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-        .expect("test query runs")
+        .unwrap()
         .collect::<rusqlite::Result<_>>()
-        .expect("test query runs");
+        .unwrap();
     rows
 }
 
@@ -920,7 +908,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     // round(1.5) = 2 (Rust f64::round half-away-from-zero agrees at ≥0).
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     script_ok_scry(&f);
     let (s, _, _) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -938,7 +926,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     // copies '999' → Math.min(999, 500) clamp → 4*500 / 1*500.
     let f2 = fixture(&["secret_lair"]).await;
     warm(&f2).await;
-    *f2.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f2.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     script_ok_scry(&f2);
     let (s, _, _) = request(
         &f2.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -957,7 +945,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     for raw in [r#""0""#, "0", "-5", "null", "true"] {
         let f3 = fixture(&["secret_lair"]).await;
         warm(&f3).await;
-        *f3.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+        *f3.mtg.deck.lock().unwrap() = deck_body(ok_cards());
         script_ok_scry(&f3);
         let (s, _, _) = request(
             &f3.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -977,7 +965,7 @@ async fn add_printing_mode_and_condition_whitelists() {
     // card forced Holofoil even though the deck rows are isFoil-blind.
     let f = fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     script_ok_scry(&f);
     let (s, _, _) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -993,7 +981,7 @@ async fn add_printing_mode_and_condition_whitelists() {
     // by the util's own whitelist (the core would otherwise store it raw).
     let f2 = fixture(&["secret_lair"]).await;
     warm(&f2).await;
-    *f2.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f2.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     script_ok_scry(&f2);
     let (s, _, _) = request(
         &f2.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -1007,7 +995,7 @@ async fn add_printing_mode_and_condition_whitelists() {
     // A VALID grade rides through untouched.
     let f3 = fixture(&["secret_lair"]).await;
     warm(&f3).await;
-    *f3.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f3.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     script_ok_scry(&f3);
     let (s, _, _) = request(
         &f3.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -1025,17 +1013,17 @@ async fn search_name_key_run_collapse() {
     // "Animar,  Soul!!" and "Animar Soul" share key "animar soul" and fold
     // into a single slot; "The '90s" keys to "the 90s" (never "the  90s").
     let f = fixture(&["secret_lair"]).await;
-    *f.mtg.deck_list.lock().expect("test mutex never poisoned") = json!({ "data": [
+    *f.mtg.deck_list.lock().unwrap() = json!({ "data": [
         idx("Animar,  Soul!!", "an1", "Secret Lair Drop", "a1.json"),
         idx("Animar Soul", "an2", "Secret Lair Drop", "a2.json"),
         idx("The '90s Binder Experience", "ni1", "Secret Lair Drop", "n1.json"),
     ]});
-    *f.mtg.set_list.lock().expect("test mutex never poisoned") = json!({"data": []});
+    *f.mtg.set_list.lock().unwrap() = json!({"data": []});
     let (s, _, b) = request(&f.router, "GET", "/api/secret-lair", &ADMIN, None).await;
     assert_eq!(s, 200);
     let body = json_body(&b);
     assert_eq!(body["total"], 2, "run-collapsed keys fold the Animar pair");
-    let arr = body["results"].as_array().expect("json field is an array");
+    let arr = body["results"].as_array().unwrap();
     assert_eq!(arr[0]["key"], "animar soul");
     assert_eq!(arr[0]["fileName"], "a1.json", "first-wins within the collapsed run");
     assert_eq!(arr[1]["key"], "the 90s binder experience");
@@ -1048,10 +1036,10 @@ async fn search_name_key_run_collapse() {
 
 #[tokio::test]
 async fn standalone_preview_scryfall_error_is_route_catch() {
-    let f = fixture_mode(&["secret_lair"], NodeUpstream::Absent).await;
+    let f = fixture_mode(&["secret_lair"], true).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
-    f.scry.statuses.lock().expect("test mutex never poisoned").insert("POST /cards/collection".to_string(), vec![500]);
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
+    f.scry.statuses.lock().unwrap().insert("POST /cards/collection".to_string(), vec![500]);
     let (s, _h, b) = request(
         &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
     )
@@ -1065,10 +1053,10 @@ async fn standalone_preview_scryfall_error_is_route_catch() {
 
 #[tokio::test]
 async fn standalone_add_scryfall_error_is_route_catch() {
-    let f = fixture_mode(&["secret_lair"], NodeUpstream::Absent).await;
+    let f = fixture_mode(&["secret_lair"], true).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
-    f.scry.statuses.lock().expect("test mutex never poisoned").insert("POST /cards/collection".to_string(), vec![500]);
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
+    f.scry.statuses.lock().unwrap().insert("POST /cards/collection".to_string(), vec![500]);
     let (s, _h, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json"}"#),
@@ -1079,20 +1067,20 @@ async fn standalone_add_scryfall_error_is_route_catch() {
         String::from_utf8_lossy(&b),
         r#"{"error":"Secret Lair add failed: Request failed with status code 500"}"#
     );
-    let conn = Connection::open(&f.db_path).expect("test db opens");
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM collection", [], |r| r.get(0)).expect("test query row exists");
+    let conn = Connection::open(&f.db_path).unwrap();
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM collection", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 0);
 }
 
-/// Node-free: a localized printing absent from `card_cache` used to replay the
-/// whole add to Node (502 with no Node). Now the `getPrintingInLang` leg runs
+/// Node-free: a localized printing absent from card_cache used to replay the
+/// whole add to Node (502 with no Node). Now the getPrintingInLang leg runs
 /// natively (mock: no Japanese printing → 404 → English rows kept, filed
 /// with language Japanese — Node's own fallback).
 #[tokio::test]
 async fn standalone_add_localized_miss_hydrates_natively() {
-    let f = fixture_mode(&["secret_lair"], NodeUpstream::Absent).await;
+    let f = fixture_mode(&["secret_lair"], true).await;
     warm(&f).await;
-    *f.mtg.deck.lock().expect("test mutex never poisoned") = deck_body(&ok_cards());
+    *f.mtg.deck.lock().unwrap() = deck_body(ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
