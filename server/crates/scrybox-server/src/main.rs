@@ -563,7 +563,7 @@ fn print_cli_line(line: &str) -> Result<(), String> {
 async fn one_shot(argv: &[String]) -> Result<(), String> {
     use scrybox_server::scan_engine::{self, nightly};
     if argv[1] == "scan-index-refresh" {
-        let r = nightly::run_now(if argv.iter().any(|a| a == "--force") { nightly::Force::Yes } else { nightly::Force::No }, "cli").await?;
+        let r = nightly::run_now(argv.iter().any(|a| a == "--force"), "cli").await?;
         print_cli_line(&nightly::status_json().to_string())?;
         drop(r);
         return Ok(());
