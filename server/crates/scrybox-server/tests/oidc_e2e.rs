@@ -311,12 +311,12 @@ async fn first_user_bootstraps_admin(cfg: &Arc<Mutex<IdpCfg>>) {
     cfg.lock().unwrap().sub = "sub-first".into();
     let (status, loc) =
         callback(&r, &format!("/api/auth/oidc/callback?code=the-code&state={state}")).await;
-    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(status, StatusCode::FOUND, "first-login callback must redirect: {loc}");
     let (base, q) = loc.split_once('?').unwrap();
-    assert_eq!(base, "/");
+    assert_eq!(base, "/", "first-login redirect must target the app root: {loc}");
     let p = parse_query(q);
     let token = p.get("oidc_token").expect(&loc).clone();
-    assert_eq!(token.len(), 64);
+    assert_eq!(token.len(), 64, "oidc_token must be a 64-char session token: {loc}");
     let row: (String, String, String, i64) = pool
         .get()
         .unwrap()
@@ -326,16 +326,16 @@ async fn first_user_bootstraps_admin(cfg: &Arc<Mutex<IdpCfg>>) {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .expect("admin provisioned");
-    assert_eq!(row.0, "admin");
-    assert_eq!(row.1, "admin");
-    assert!(row.2.starts_with("oidc_locked:"));
-    assert_eq!(row.2.len(), "oidc_locked:".len() + 32);
-    assert_eq!(row.3, 0);
+    assert_eq!(row.0, "admin", "first OIDC user must be named admin, got {:?}", row.0);
+    assert_eq!(row.1, "admin", "first OIDC user must hold the admin role, got {:?}", row.1);
+    assert!(row.2.starts_with("oidc_locked:"), "password hash must be oidc-locked, got {:?}", row.2);
+    assert_eq!(row.2.len(), "oidc_locked:".len() + 32, "oidc_locked hash must carry a 32-char secret, got {:?}", row.2);
+    assert_eq!(row.3, 0, "bootstrap admin must start with share disabled, got {}", row.3);
     // the issued token authenticates /me
     let (status, _, body) =
         request(&r, peer(), "GET", "/api/auth/me", &auth_common::bearer(&token), None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["user"]["username"], "admin");
+    assert_eq!(status, StatusCode::OK, "issued token must authenticate /me, body {body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["user"]["username"], "admin", "me must report the bootstrap admin, body {body}");
 }
 
 async fn username_link_disabled_then_enabled(cfg: &Arc<Mutex<IdpCfg>>, r: &Router, pool: &DbPool) {
@@ -350,7 +350,7 @@ async fn username_link_disabled_then_enabled(cfg: &Arc<Mutex<IdpCfg>>, r: &Route
         start_armed_as(r, cfg, "sub-jane", json!({"preferred_username": "Jane.Doe"})).await;
     let (status, loc) =
         callback(r, &format!("/api/auth/oidc/callback?code=the-code&state={state}")).await;
-    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(status, StatusCode::FOUND, "disabled-link callback must redirect: {loc}");
     assert!(
         loc.contains("oidc_error=A+Scrybox+account+with+this+username+already+exists"),
         "{loc}"
@@ -361,14 +361,14 @@ async fn username_link_disabled_then_enabled(cfg: &Arc<Mutex<IdpCfg>>, r: &Route
     let state = start_armed(r, cfg).await;
     let (status, loc) =
         callback(r, &format!("/api/auth/oidc/callback?code=the-code&state={state}")).await;
-    assert_eq!(status, StatusCode::FOUND);
-    assert!(loc.starts_with("/?oidc_token="), "{loc}");
+    assert_eq!(status, StatusCode::FOUND, "linked callback must redirect: {loc}");
+    assert!(loc.starts_with("/?oidc_token="), "linked login must land with a token: {loc}");
     let sub: Option<String> = pool
         .get()
         .unwrap()
         .query_row("SELECT oidc_sub FROM users WHERE username='jane-doe'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(sub.as_deref(), Some("sub-jane"));
+    assert_eq!(sub.as_deref(), Some("sub-jane"), "linking must attach the IdP sub to jane-doe");
     std::env::remove_var("OIDC_ALLOW_USERNAME_LINK");
 }
 
@@ -399,7 +399,7 @@ async fn auto_provision_creates_member(cfg: &Arc<Mutex<IdpCfg>>, r: &Router, poo
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .expect("provisioned");
-    assert_eq!(row, ("new-guy".into(), "member".into()));
+    assert_eq!(row, ("new-guy".into(), "member".into()), "auto-provisioned user must be new-guy/member");
     std::env::remove_var("OIDC_AUTO_PROVISION");
 }
 
@@ -409,16 +409,17 @@ async fn idp_error_params_are_relayed(r: &Router) {
         "/api/auth/oidc/callback?error=access_denied&error_description=User+said+no",
     )
     .await;
-    assert_eq!(status, StatusCode::FOUND);
-    assert_eq!(loc, "/?oidc_error=User+said+no");
+    assert_eq!(status, StatusCode::FOUND, "IdP-error callback must redirect: {loc}");
+    assert_eq!(loc, "/?oidc_error=User+said+no", "error_description must relay verbatim to ?oidc_error");
     let (_, loc) = callback(r, "/api/auth/oidc/callback?error=access_denied").await;
-    assert_eq!(loc, "/?oidc_error=access_denied");
+    assert_eq!(loc, "/?oidc_error=access_denied", "error code must relay when no description is given");
 
     // missing code/state
     let (_, loc) = callback(r, "/api/auth/oidc/callback").await;
     assert_eq!(
         loc,
-        "/?oidc_error=Missing+authorization+code+or+state+from+identity+provider."
+        "/?oidc_error=Missing+authorization+code+or+state+from+identity+provider.",
+        "missing code/state must relay the Node error message"
     );
 }
 
@@ -470,12 +471,12 @@ async fn rate_limiter_covers_oidc_routes() {
         let (status, hdrs, _) =
             request(&rl, peer(), "GET", "/api/auth/oidc/login", &[], None).await;
         assert_ne!(status, StatusCode::TOO_MANY_REQUESTS, "hit {i} must pass");
-        assert_eq!(hdrs["ratelimit-limit"], "20");
-        assert_eq!(hdrs["ratelimit-remaining"], (20 - i).to_string());
+        assert_eq!(hdrs["ratelimit-limit"], "20", "hit {i} must report the 20/15min bucket size");
+        assert_eq!(hdrs["ratelimit-remaining"], (20 - i).to_string(), "hit {i} must decrement the remaining quota");
     }
     let (status, hdrs, body) =
         request(&rl, peer(), "GET", "/api/auth/oidc/login", &[], None).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "body {body}");
-    assert_eq!(hdrs["ratelimit-limit"], "20");
-    assert_eq!(body, "{\"error\":\"Too many attempts. Please try again later.\"}");
+    assert_eq!(hdrs["ratelimit-limit"], "20", "the 429 must still report the bucket size");
+    assert_eq!(body, "{\"error\":\"Too many attempts. Please try again later.\"}", "the 429 body must match the Node limiter message");
 }
