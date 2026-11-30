@@ -9,7 +9,7 @@
 //! sanity gate, crVersion from the URL, cache write-through, mem memo),
 //! the parseCR/parseCommander/unescape folds, the keyword head filter +
 //! mined-reminder fold (tie = first-observed wins, per-row card count),
-//! the `kwMem` memo + refresh rebuild, ETag conditional GET, and the
+//! the `kwMem` memo + refresh rebuild, `ETag` conditional GET, and the
 //! method/subpath fall-throughs.
 #![expect(
     clippy::unwrap_used,
@@ -170,7 +170,7 @@ fn cmd_doc() -> String {
     let mut s = String::from("<html><article><div class=\"entry-content extra\"><h2>Philosophy</h2>");
     for i in 0..6 {
         // INFALLIBLE: writing into a String never fails.
-        writeln!(s, "<p>Commander rule&nbsp;{i} with   extra\u{a0}space.</p>").unwrap();
+        write!(s, "<p>Commander rule&nbsp;{i} with   extra\u{a0}space.</p>").unwrap();
     }
     s.push_str("</div></article><footer>noise <p>outside article</p></footer></html>");
     s
@@ -249,6 +249,9 @@ async fn get_r(r: &Router, path: &str, headers: &[(&str, &str)]) -> (StatusCode,
     (status, headers, bytes)
 }
 
+/// Typed empty slice for emptiness asserts (shows the value on failure).
+const NO_BYTES: &[u8] = &[];
+
 fn json_body(b: &[u8]) -> Value {
     serde_json::from_slice(b).unwrap()
 }
@@ -260,6 +263,12 @@ const ADMIN: [(&str, &str); 1] = [("authorization", "Bearer sess-admin")];
 enum WithStale {
     Yes,
     No,
+}
+
+impl WithStale {
+    fn requested(self) -> bool {
+        matches!(self, WithStale::Yes)
+    }
 }
 
 fn seed_cache(path: &std::path::Path, fetched: i64, stale: WithStale) {
@@ -277,7 +286,7 @@ fn seed_cache(path: &std::path::Path, fetched: i64, stale: WithStale) {
             {"src": "Comprehensive", "id": "100", "section": "100. Foo Section", "text": "100. Foo Section", "header": true}
         ]
     });
-    if matches!(stale, WithStale::Yes) {
+    if stale.requested() {
         doc.as_object_mut().unwrap().insert("stale".into(), json!("old-stale-msg"));
     }
     std::fs::write(path, serde_json::to_vec(&doc).unwrap()).unwrap();
@@ -577,7 +586,7 @@ async fn etag_conditional_get() {
     assert!(tag.starts_with("W/\""), "express default weak tag: {tag}");
     let (s, h2, b) = get_r(&f.router, "/api/rules", &[ADMIN[0], ("if-none-match", tag.as_str())]).await;
     assert_eq!(s, 304);
-    assert_eq!(b, [] as [u8; 0]);
+    assert_eq!(b, NO_BYTES);
     assert_eq!(h2[header::ETAG], tag);
     // no-cache directive disables the 304 (npm fresh twin)
     let (s, _, _) = get_r(

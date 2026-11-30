@@ -9,7 +9,7 @@
 //! (qs array → JS join, String(undefined) → 'q is required'), the mirror
 //! lifecycle ({fetchedAt ISO, mtgjsonDate, decks} doc; cache serve with zero
 //! upstream hits; stale fallback; no-mirror failure → 502 'Precon index
-//! unavailable'), the SetList best-effort leg, `PRECON_TYPES` filtering, the
+//! unavailable'), the `SetList` best-effort leg, `PRECON_TYPES` filtering, the
 //! rankPrecons 0/1/2 score + _at + localeCompare ladder, the 50 cap, the
 //! fileName strip (sanitize-then-empty → 400), deck-fetch axios rejection →
 //! 500, malformed file → 502, the uniq/cardIdsByName folds, the
@@ -227,6 +227,9 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)],
     (status, headers, bytes)
 }
 
+/// Typed empty slice for emptiness asserts (shows the value on failure).
+const NO_VALUES: &[Value] = &[];
+
 fn json_body(b: &[u8]) -> Value {
     serde_json::from_slice(b).unwrap()
 }
@@ -297,7 +300,7 @@ fn rank_score_ladder_and_sort() {
     assert_eq!(names, vec!["Alpha", "alpha beta", "beta"]);
     // No match at all (no hay hit, no subsequence) → dropped.
     let decks = vec![idx_deck("Zzz", "z", "Commander Deck")];
-    assert_eq!(precons::rank_precons(&decks, "qqq"), [] as [Value; 0]);
+    assert_eq!(precons::rank_precons(&decks, "qqq"), NO_VALUES);
 }
 
 // ---------------------------------------------------------------------------
@@ -348,7 +351,7 @@ async fn q_required_fold() {
     // 'zzz,alpha' searches for the joined needle (last-wins would match).
     let (s, _, b) = request(&f.router, "GET", "/api/precons?q=zzz&q=alpha", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), [] as [Value; 0]);
+    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), NO_VALUES);
     // Single key behaves normally.
     let (s, _, b) = request(&f.router, "GET", "/api/precons?q=alpha", &ADMIN, None).await;
     assert_eq!(s, 200);
@@ -358,7 +361,7 @@ async fn q_required_fold() {
     // 200 with an empty result set, NOT a 400.
     let (s, _, b) = request(&f.router, "GET", "/api/precons?q=%zz", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), [] as [Value; 0]);
+    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), NO_VALUES);
     // Bracket forms (live qs probe): `q[0]=` builds an array slot -> needle
     // 'alpha' matches; `q[k]=` is an object -> '[object Object]' searches
     // empty. Both 200.
@@ -367,7 +370,7 @@ async fn q_required_fold() {
     assert_eq!(json_body(&b)["results"].as_array().unwrap().len(), 1);
     let (s, _, b) = request(&f.router, "GET", "/api/precons?q%5Bk%5D=alpha", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), [] as [Value; 0]);
+    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), NO_VALUES);
 }
 
 #[tokio::test]

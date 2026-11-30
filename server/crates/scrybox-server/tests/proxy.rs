@@ -7,7 +7,6 @@
 use std::{collections::BTreeSet, net::SocketAddr};
 
 use axum::{
-    body::Bytes,
     extract::Request,
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
@@ -180,5 +179,3 @@ async fn static_hits_served_misses_fall_through_to_node() {
     assert!(head.contains("x-node: 1"), "SPA deep link proxied to Node");
 }
 
-#[expect(dead_code, reason = "keeps axum::body::Bytes referenced so the dev-dependency surface stays exercised; remove with the import when unused")]
-fn _unused(_: Bytes) {}
