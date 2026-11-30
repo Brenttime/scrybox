@@ -38,12 +38,14 @@ fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
 
 /// Lock one of the fetch-mock's in-process mutexes. The mock handler only
 /// pushes/clones plain data while holding them, so a poison here means a
-/// sibling test panicked mid-handler — the recorded values are still valid
-/// state, so keep going instead of cascading red (same rationale as
-/// `cardscan_route`'s poison-tolerant hits lock).
+/// sibling test panicked mid-handler; failing fast surfaces the real bug
+/// instead of reaching inside a poisoned lock (SB017).
 #[track_caller]
 fn mock_state<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    // INFALLIBLE: harness-only lock over push/clone critical sections that
+    // never panic; a poison would be a sibling test bug, reported by the
+    // panic itself (RUST-STANDARDS tests policy).
+    mutex.lock().expect("mock-state mutex lock")
 }
 
 /// Find a tag-stats entry by slug. A miss means the harness's own seeded
