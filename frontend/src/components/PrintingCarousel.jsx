@@ -10,6 +10,8 @@ import { useT } from '../utils/i18n';
 // Only slides near the centre get an <img>: a 140-printing card would
 // otherwise decode 140 images while you swipe, which is what made it janky.
 const WINDOW = 3;
+// No swipe within this long after the printings load shows a swipe reminder.
+const HINT_DELAY_MS = 3000;
 
 function PrintingCarousel({ prints, current, busy, onPick, onClose }) {
   const currentId = current?.card_id;
@@ -22,6 +24,9 @@ function PrintingCarousel({ prints, current, busy, onPick, onClose }) {
     : loading && current ? [{ ...current, id: current.card_id, set_id: current.set_id || current.set_code, number: current.number || current.collector_number }]
       : [];
   const rafRef = useRef(0);
+  const [swiped, setSwiped] = useState(false);
+  const [hint, setHint] = useState(false);
+  const many = Array.isArray(prints) && prints.length > 1;
 
   useBackGuard(true, onClose);
 
@@ -52,7 +57,14 @@ function PrintingCarousel({ prints, current, busy, onPick, onClose }) {
   }, []);
   useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
 
+  useEffect(() => {
+    if (!many || swiped) { setHint(false); return undefined; }
+    const id = setTimeout(() => setHint(true), HINT_DELAY_MS);
+    return () => clearTimeout(id);
+  }, [many, swiped]);
+
   const go = useCallback((i) => {
+    setSwiped(true);
     const el = trackRef.current?.children[i];
     if (el) el.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
   }, []);
@@ -88,9 +100,9 @@ function PrintingCarousel({ prints, current, busy, onPick, onClose }) {
         <>
           <div className="pc-stage" onClick={e => e.stopPropagation()}>
             <button type="button" className="pc-nav pc-prev" onClick={() => go(Math.max(0, active - 1))} disabled={active === 0} aria-label={t('printings.prev')}><ChevronLeft size={22} /></button>
-            <div className="pc-track" ref={trackRef} onScroll={onScroll}>
+            <div className="pc-track" ref={trackRef} onScroll={onScroll} onPointerDown={() => setSwiped(true)} onWheel={() => setSwiped(true)}>
               {list.map((c, i) => (
-                <button key={c.id} type="button" className={`pc-slide${i === active ? ' is-active' : ''}${c.id === currentId ? ' is-current' : ''}`}
+                <button key={c.id} type="button" className={`pc-slide${i === active ? ' is-active' : i < active ? ' is-before' : ' is-after'}${c.id === currentId ? ' is-current' : ''}`}
                   onClick={() => (i === active ? (!busy && c.id !== currentId && onPick(c)) : go(i))}
                   aria-label={`${String(c.set_id || '').toUpperCase()} #${c.number || ''}`}>
                   {Math.abs(i - active) > WINDOW ? <div className="pc-ph" /> : c.image_url ? <img src={c.image_url} alt="" decoding="async" crossOrigin="anonymous" draggable={false} /> : <div className="pc-ph">{c.name}</div>}
@@ -99,6 +111,10 @@ function PrintingCarousel({ prints, current, busy, onPick, onClose }) {
             </div>
             <button type="button" className="pc-nav pc-next" onClick={() => go(Math.min(list.length - 1, active + 1))} disabled={active >= list.length - 1} aria-label={t('printings.next')}><ChevronRight size={22} /></button>
           </div>
+
+          {hint && (
+            <div className="pc-hint" aria-live="polite"><ChevronLeft size={16} />{t('printings.swipeHint')}<ChevronRight size={16} /></div>
+          )}
 
           {cur && (
             <div className="pc-info" onClick={e => e.stopPropagation()}>
