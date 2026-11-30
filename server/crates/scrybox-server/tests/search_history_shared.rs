@@ -57,7 +57,7 @@ fn given<T>(option: Option<T>) -> T {
 /// The `ETag` header as an owned String (route bodies are ASCII JSON).
 #[track_caller]
 fn etag_header(headers: &HeaderMap) -> String {
-    fixture(headers.get(header::ETAG).map(|value| fixture(value.to_str()))).to_string()
+    given(headers.get(header::ETAG).map(|value| fixture(value.to_str()))).to_string()
 }
 
 async fn spawn_fake_node() -> SocketAddr {
@@ -182,11 +182,11 @@ async fn kill_switch_proxies_everything_untouched() {
     let r = router_for(seeded_db(dir.path(), "ks.db"), &[], &format!("http://{upstream}"));
     let (status, headers, body) = request(&r, "GET", "/api/search-history", &AUTH, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(fixture(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
+    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
     assert_eq!(json_body(&body)["pq"], "/api/search-history");
     let (status, headers, _) = request(&r, "GET", "/api/shared/tok-public", &[], None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(fixture(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
+    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
 }
 
 #[tokio::test]
@@ -221,11 +221,11 @@ async fn auth_gate_and_parse_order() {
     // Trailing slash is NOT owned -> proxied (Express loose-match policy).
     let (status, headers, _) = request(&r, "GET", "/api/search-history/", &AUTH, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(fixture(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
+    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
 
     // PUT is not routed -> proxied.
     let (_status, headers, _) = request(&r, "PUT", "/api/search-history", &AUTH, None).await;
-    assert_eq!(fixture(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
+    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
 }
 
 /// The persisted blob must be raw deflate (no zlib header) holding the
@@ -462,7 +462,7 @@ async fn shared_public_read() {
 
     // HEAD and other methods are not owned -> proxied untouched.
     let (status, headers, _) = request(&r, "HEAD", "/api/shared/tok-public", &[], None).await;
-    assert_eq!(fixture(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
+    assert_eq!(given(headers.get("x-node").map(|value| fixture(value.to_str()))), "1");
     assert_eq!(status, StatusCode::OK);
 
     assert_etag_replay_matrix(&r).await;

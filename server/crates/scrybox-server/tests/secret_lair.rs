@@ -424,13 +424,13 @@ async fn search_ranking_strip_and_limit_clamp() {
     assert_eq!(arr[0]["foil"], Value::Null, "no foil slot was ever filled");
 }
 
-#[tokio::test]
 /// Result-row count of a search query against the warm-up-free fixture.
 async fn count(f: &Fix, q: &str) -> usize {
     let (_, _, b) = request(&f.router, "GET", &format!("/api/secret-lair?{q}"), &ADMIN, None).await;
     given(json_body(&b)["results"].as_array()).len()
 }
 
+#[tokio::test]
 async fn search_limit_clamps() {
     let f = fixture(&["secret_lair"]).await;
     *shared(&f.mtg.deck_list) = sl_deck_list();
