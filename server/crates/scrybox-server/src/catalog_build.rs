@@ -15,12 +15,12 @@
 //! Byte-parity notes:
 //!   * meta JSON key order `dim, ids, srcs, game, lang, model, builtAt` and
 //!     `srcs` insertion order (prev.srcs order, existing keys updated in
-//!     place, new ids appended) ride the preserve_order Map — the
+//!     place, new ids appended) ride the `preserve_order` Map — the
 //!     JSON.stringify shape matched;
 //!   * ids order = reused rows (queue order, pushed synchronously by pump)
 //!     interleaved with embed completions (Promise.race order →
-//!     JoinSet completion order) then the scoped-merge kept rows;
-//!   * images fetch with UA `Scrybox/1.8.5 (+github)` + Accept: image/*,
+//!     `JoinSet` completion order) then the scoped-merge kept rows;
+//!   * images fetch with UA `Scrybox/1.8.5 (+github)` + `Accept: image/*`,
 //!     8 in flight, redirect-follow, 30 s AbortSignal twin;
 //!   * the POST /build response is the pre-spawn snapshot, like Node's
 //!     synchronous `state()` return from `start()`;
@@ -134,15 +134,15 @@ fn with_current<F: FnOnce(&mut Job)>(f: F) {
 }
 
 fn cancelled() -> bool {
-    CURRENT.guard().as_ref().map(|j| j.cancelled).unwrap_or(false)
+    CURRENT.guard().as_ref().is_some_and(|j| j.cancelled)
 }
 
 /// catalog.js `state()` — snapshot copy or null.
 pub fn state() -> Value {
-    CURRENT.guard().as_ref().map(|j| j.to_value()).unwrap_or(Value::Null)
+    CURRENT.guard().as_ref().map_or(Value::Null, Job::to_value)
 }
 
-/// catalog.js `lastResult()` — the state() snapshot taken in `finally`.
+/// catalog.js `lastResult()` — the `state()` snapshot taken in `finally`.
 pub fn last_result() -> Value {
     LAST.guard().clone().unwrap_or(Value::Null)
 }
@@ -180,7 +180,7 @@ fn bin_path(dir: &Path, game: &str, lang: &str) -> PathBuf {
 // ---------------------------------------------------------------------------
 
 /// catalog.js `newSetCount(game, lang)` — printable sets still missing from
-/// card_cache for this language, minus recorded gaps. Query failure → None.
+/// `card_cache` for this language, minus recorded gaps. Query failure → None.
 pub fn new_set_count(conn: &rusqlite::Connection, game: &str, lang: &str) -> Option<usize> {
     if game != "mtg" {
         return Some(0);
@@ -221,15 +221,21 @@ pub fn new_set_count(conn: &rusqlite::Connection, game: &str, lang: &str) -> Opt
     Some(n)
 }
 
-/// One catalog.js list() row. Key order matches the object literal;
+/// Per-language `card_cache` aggregates from `list()`'s grouping query
+/// (uncached sets derive `cached` from the join, so a missing row is 0).
+struct LangCacheCounts {
+    cached: u64,
+    with_art: u64,
+}
+
+/// One catalog.js `list()` row. Key order matches the object literal;
 /// `claimed` is appended by the caller for grouped rows only.
 fn lang_entry(
     conn: &rusqlite::Connection,
     model: Option<&Path>,
     game: &str,
     lang: &str,
-    cached: u64,
-    with_art: u64,
+    counts: LangCacheCounts,
 ) -> Result<Map<String, Value>, String> {
     let mut e = Map::new();
     e.insert("game".into(), game.into());
@@ -249,11 +255,11 @@ fn lang_entry(
         }
     }
     e.insert("built".into(), built.clone());
-    e.insert("cached".into(), cached.into());
-    e.insert("withArt".into(), with_art.into());
+    e.insert("cached".into(), counts.cached.into());
+    e.insert("withArt".into(), counts.with_art.into());
     let new_sets = match &built {
         Value::Null => Value::Null,
-        _ => new_set_count(conn, game, lang).map(|n| Value::from(n as u64)).unwrap_or(Value::Null),
+        _ => new_set_count(conn, game, lang).map_or(Value::Null, |n| Value::from(n as u64)),
     };
     e.insert("newSets".into(), new_sets);
     e.insert("published".into(), (built.is_null() && cvscan::is_built(game, lang)).into());
@@ -281,7 +287,16 @@ pub fn list(conn: &rusqlite::Connection, model: Option<&Path>, game: &str) -> Re
     };
     if !langs.iter().any(|(l, _, _)| l == "English") {
         // Synthetic English row: NO claimed key, withArt 0 (object literal).
-        let e = lang_entry(conn, model, game, "English", 0, 0)?;
+        let e = lang_entry(
+            conn,
+            model,
+            game,
+            "English",
+            LangCacheCounts {
+                cached: 0,
+                with_art: 0,
+            },
+        )?;
         out.push(Value::Object(e));
     }
     let claimed_t: i64 = conn
@@ -289,7 +304,16 @@ pub fn list(conn: &rusqlite::Connection, model: Option<&Path>, game: &str) -> Re
         .map_err(|e| e.to_string())?
         .unwrap_or(0);
     for (lang, cached, with_art) in langs {
-        let mut e = lang_entry(conn, model, game, &lang, cached, with_art.unwrap_or(0))?;
+        let mut e = lang_entry(
+            conn,
+            model,
+            game,
+            &lang,
+            LangCacheCounts {
+                cached,
+                with_art: with_art.unwrap_or(0),
+            },
+        )?;
         if lang == "English" {
             // Node adds `claimed` to grouped English rows after the literal.
             e.insert("claimed".into(), (claimed_t.max(0) as u64).into());
@@ -312,7 +336,7 @@ pub struct Prev {
 /// this build, in prev.vecs (meta.ids) order.
 pub fn kept_from_prev(prev: &Prev, fresh_ids: &[String]) -> Vec<(String, Vec<f32>, Option<String>)> {
     let mut out = Vec::new();
-    for (id, v) in prev.vecs.iter() {
+    for (id, v) in &prev.vecs {
         if fresh_ids.iter().any(|f| f == id) {
             continue;
         }
@@ -340,8 +364,10 @@ fn load_prev(model: &Path, game: &str, lang: &str) -> Option<Prev> {
             break;
         }
         let v: Vec<Value> = bin[off..off + dim * 4]
-            .chunks_exact(4)
-            .map(|c| Value::from(f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| Value::from(f64::from(f32::from_le_bytes(*c))))
             .collect();
         vecs.insert(id.clone(), Value::Array(v));
     }
@@ -352,7 +378,7 @@ fn load_prev(model: &Path, game: &str, lang: &str) -> Option<Prev> {
 // start() + the job body
 // ---------------------------------------------------------------------------
 
-/// JS ToString for interpolated JSON values ('unknown game ${game}').
+/// JS `ToString` for interpolated JSON values ('unknown game ${game}').
 pub(crate) fn js_to_string_pub(v: Option<&Value>) -> String {
     js_to_string(v)
 }
@@ -367,7 +393,7 @@ fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0 && !f.is_nan()).unwrap_or(true),
+        Some(Value::Number(n)) => n.as_f64().map_or(true, |f| f != 0.0 && !f.is_nan()),
         Some(Value::String(s)) => !s.is_empty(),
         Some(_) => true,
     }
@@ -379,9 +405,9 @@ pub struct StartOpts {
     pub sets: Vec<String>,
 }
 
-/// Everything the spawned job needs — built from AppState by the route, or
+/// Everything the spawned job needs — built from `AppState` by the route, or
 /// directly by the weekly job thread (which owns its own Scry client like
-/// the other scry_jobs timers).
+/// the other `scry_jobs` timers).
 pub struct JobCore {
     pub db: PathBuf,
     pub model: Option<PathBuf>,
@@ -398,12 +424,11 @@ pub fn start(core: JobCore, langs: &[LangEntry], game_v: Option<&Value>, lang_v:
         return Err("a catalog build is already running".into());
     }
     let game_owned;
-    let game: &str = match game_v {
-        Some(Value::String(s)) => s.as_str(),
-        _ => {
-            game_owned = js_to_string(game_v);
-            &game_owned
-        }
+    let game: &str = if let Some(Value::String(s)) = game_v {
+        s.as_str()
+    } else {
+        game_owned = js_to_string(game_v);
+        &game_owned
     };
     if game != "mtg" {
         return Err(format!("unknown game {game}"));
@@ -429,18 +454,24 @@ pub fn start(core: JobCore, langs: &[LangEntry], game_v: Option<&Value>, lang_v:
     *cur = Some(job);
     drop(cur);
 
-    let JobCore { db, model, scry, memo } = core;
-    let langs = langs.to_vec();
-    let skip_cache = opts.skip_cache;
-    let keep_going = opts.keep_going;
-    spawn_guarded(async move {
-        run_job(db, model, scry, memo, langs, skip_cache, keep_going).await;
-    });
+    spawn_guarded(run_job(RunJobArgs {
+        core,
+        langs: langs.to_vec(),
+        opts,
+    }));
     Ok(reply)
 }
 
+/// Everything `run_job` consumes as one bundle (SB010/SB011: the two build
+/// flags ride in `StartOpts`, so the job entry point takes one parameter).
+struct RunJobArgs {
+    core: JobCore,
+    langs: Vec<LangEntry>,
+    opts: StartOpts,
+}
+
 /// server.js `autoUpdateCatalogs` twin — runs at the weekly sets-refresh tick
-/// (scry_jobs::weekly_loop); one behind-catalog kick per tick.
+/// (`scry_jobs::weekly_loop`); one behind-catalog kick per tick.
 pub fn auto_update_tick(db: &Path, scry: std::sync::Arc<Scry>, memo: ScryfallSetsMemo) {
     if std::env::var("CATALOG_AUTO_UPDATE").ok().as_deref() == Some("0") {
         return;
@@ -448,45 +479,70 @@ pub fn auto_update_tick(db: &Path, scry: std::sync::Arc<Scry>, memo: ScryfallSet
     if state().is_object() {
         return; // a build is already running
     }
-    let shared = std::env::var_os("SCRYBOX_SHARED_DIR").map(std::path::PathBuf::from);
+    let shared = std::env::var_os("SCRYBOX_SHARED_DIR").map(PathBuf::from);
     let Some(langs) = crate::catalog_read::load_languages_dir(shared.as_deref()) else {
         return;
     };
-    let conn = match rusqlite::Connection::open(db) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!("Catalog auto-update check failed: {e}");
-            return;
-        }
+    let Some(rows) = auto_update_rows(db) else {
+        return;
     };
     let model = cvscan::model_dir_pub();
-    let rows = match list(&conn, model.as_deref(), "mtg") {
-        Ok(Value::Array(rows)) => rows,
-        Ok(_) => return,
-        Err(e) => {
-            tracing::error!("Catalog auto-update check failed: {e}");
-            return;
-        }
-    };
     for row in rows {
-        let built = row.get("built").filter(|b| !b.is_null()).is_some();
+        let built = row.get("built").is_some_and(|b| !b.is_null());
         let new_sets = row.get("newSets").and_then(Value::as_u64).unwrap_or(0);
         if !built || new_sets == 0 {
             continue;
         }
-        let game = row.get("game").and_then(Value::as_str).unwrap_or("mtg").to_string();
-        let lang = row.get("lang").and_then(Value::as_str).unwrap_or("English").to_string();
+        let game = row.get("game").and_then(Value::as_str).unwrap_or("mtg");
+        let lang = row.get("lang").and_then(Value::as_str).unwrap_or("English");
         tracing::info!("catalog: {game}/{lang} is {new_sets} set(s) behind — updating (CATALOG_AUTO_UPDATE=0 to disable)");
-        let game_v = Value::String(game.clone());
-        let lang_v = Value::String(lang.clone());
-        let _ = start(
-            JobCore { db: db.to_path_buf(), model, scry, memo },
-            &langs,
-            Some(&game_v),
-            Some(&lang_v),
-            StartOpts { skip_cache: false, keep_going: false, sets: vec![] },
-        );
+        let core = JobCore {
+            db: db.to_path_buf(),
+            model,
+            scry: Arc::clone(&scry),
+            memo: Arc::clone(&memo),
+        };
+        kick_auto_build(core, &langs, game, lang);
         return; // one at a time; the next tick picks up the next one
+    }
+}
+
+/// The weekly check's `list()` rows for mtg; None when the check cannot run
+/// (open/list failures log like the Node timer's catch did).
+fn auto_update_rows(db: &Path) -> Option<Vec<Value>> {
+    let conn = match rusqlite::Connection::open(db) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("Catalog auto-update check failed: {e}");
+            return None;
+        }
+    };
+    let model = cvscan::model_dir_pub();
+    match list(&conn, model.as_deref(), "mtg") {
+        Ok(Value::Array(rows)) => Some(rows),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::error!("Catalog auto-update check failed: {e}");
+            None
+        }
+    }
+}
+
+/// Kick one behind catalog: the tick's single `start()` call. A start error
+/// (a build raced in since the state() check) is logged, not raised — the
+/// next tick retries, matching the Node timer's swallow-and-continue.
+fn kick_auto_build(core: JobCore, langs: &[LangEntry], game: &str, lang: &str) {
+    let game_v = Value::String(game.to_string());
+    let lang_v = Value::String(lang.to_string());
+    let outcome = start(
+        core,
+        langs,
+        Some(&game_v),
+        Some(&lang_v),
+        StartOpts { skip_cache: false, keep_going: false, sets: vec![] },
+    );
+    if let Err(e) = outcome {
+        tracing::debug!("catalog: auto-update start skipped: {e}");
     }
 }
 
@@ -500,15 +556,16 @@ struct JobCtx {
     langs: Vec<LangEntry>,
 }
 
-async fn run_job(
-    db: PathBuf,
-    model: Option<PathBuf>,
-    scry: std::sync::Arc<Scry>,
-    memo: ScryfallSetsMemo,
-    langs: Vec<LangEntry>,
-    skip_cache: bool,
-    keep_going: bool,
-) {
+async fn run_job(args: RunJobArgs) {
+    let RunJobArgs {
+        core: JobCore { db, model, scry, memo },
+        langs,
+        opts: StartOpts {
+            skip_cache,
+            keep_going,
+            sets: _,
+        },
+    } = args;
     let result: Result<String, String> = async {
         let model = model.ok_or("no CV_MODEL_DIR")?;
         let job = CURRENT.guard().clone().ok_or("job vanished")?;
