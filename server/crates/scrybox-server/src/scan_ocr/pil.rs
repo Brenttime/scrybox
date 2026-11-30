@@ -207,7 +207,7 @@ fn precompute_coeffs(in_size: usize, in0: f64, in1: f64, out_size: usize) -> (Ve
             ww += w;
         }
         if ww != 0.0 {
-            for slot in k[..n].iter_mut() {
+            for slot in &mut k[..n] {
                 *slot /= ww;
             }
         }

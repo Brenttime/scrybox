@@ -1,8 +1,8 @@
-//! OpenCV `cv2.resize(src, (w, h))` (default `INTER_LINEAR`) for 8UC3,
-//! ported from imgproc/src/resize.cpp: 11-bit fixed-point coefficients,
+//! `OpenCV` `cv2.resize(src, (w, h))` (default `INTER_LINEAR`) for 8UC3,
+//! ported from `imgproc/src/resize.cpp`: 11-bit fixed-point coefficients,
 //! horizontal pass to i32 rows, vertical pass with the SIMD rounding
 //! `((b0*(r0>>4))>>16 + (b1*(r1>>4))>>16 + 2) >> 2`, and the exact-2x
-//! fast path that OpenCV silently turns into `INTER_AREA`.
+//! fast path that `OpenCV` silently turns into `INTER_AREA`.
 
 use super::pil::Rgb;
 
@@ -13,7 +13,7 @@ fn coeffs(ssize: usize, dsize: usize) -> (Vec<usize>, Vec<[i16; 2]>) {
     // resize(): inv_scale = (double)dsize/ssize; scale = 1./inv_scale.
     let inv = dsize as f64 / ssize as f64;
     let scale = 1.0 / inv;
-    let sat = |v: f32| (v.round_ties_even() as i32).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+    let sat = |v: f32| (v.round_ties_even() as i32).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
     let mut ofs = Vec::with_capacity(dsize);
     let mut coef = Vec::with_capacity(dsize);
     for dx in 0..dsize {

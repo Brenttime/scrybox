@@ -86,18 +86,23 @@ pub async fn fetch_and_cache_sets(
         return Ok(0);
     }
     tracing::info!("Fetching sets from Scryfall...");
-    let resp = scry.get("/sets", &ScryOpts::default()).await.map_err(|e| e.to_string())?;
-    let sets = resp
-        .as_ref()
-        .and_then(|v| v.get("data"))
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let sets = fetch_sets_list(scry).await?;
     for s in &sets {
         upsert_set(conn, s)?;
     }
     tracing::info!("Cached {} MTG sets.", sets.len());
     Ok(sets.len())
+}
+
+/// The `data` array of the Scryfall /sets list (missing/non-array -> empty).
+async fn fetch_sets_list(scry: &Scry) -> Result<Vec<Value>, String> {
+    let resp = scry.get("/sets", &ScryOpts::default()).await.map_err(|e| e.to_string())?;
+    Ok(resp
+        .as_ref()
+        .and_then(|v| v.get("data"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
 }
 
 /// One /sets row into the shared `sets` table (Node's INSERT OR REPLACE).
@@ -351,23 +356,8 @@ pub async fn update_collection_prices_chunked(
         return Ok(SweepOutcome::default());
     }
     tracing::info!("Starting MTG price update for {} unique cards...", cards.len());
-    // Verified /cards/collection contract: { data, not_found }.
-    let (fresh, pairs, not_found) = match bulk_fetch_by_identifier(scry, &cards).await {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::error!("MTG price update failed: {e}");
-            return Err(e);
-        }
-    };
-    if !fresh.is_empty() || !pairs.is_empty() {
-        match write_tx_rows {
-            // Node twin, verbatim: one autocommit UPSERT for the whole set
-            // (cachePreparedCards), then a per-row recordPrice autocommit.
-            None => write_sweep_autocommits(conn, &fresh, &pairs)?,
-            // cj L3: the same writes, grouped (see write_sweep_grouped).
-            Some(n) => write_sweep_grouped(conn, &fresh, &pairs, n)?,
-        }
-    }
+    let (fresh, pairs, not_found) = fetch_sweep_data(scry, &cards).await?;
+    write_sweep_phase(conn, &fresh, &pairs, write_tx_rows)?;
     mark_prices_swept(conn, "mtg").map_err(|e| e.to_string())?;
     tracing::info!("MTG price update complete: {} priced, {not_found} not found on Scryfall.", pairs.len());
     let outcome = refresh_price_estimates(conn, scry).await?;
@@ -379,6 +369,30 @@ pub async fn update_collection_prices_chunked(
         estimates_changed: outcome.estimates_changed,
         floors_filled: outcome.floors_filled,
     })
+}
+
+/// The fetch leg of the sweep; a failed bulk fetch is logged and propagated
+/// exactly as before.
+async fn fetch_sweep_data(scry: &Scry, cards: &[SweepRow]) -> Result<(Vec<PreparedCard>, Vec<(SweepRow, f64)>, usize), String> {
+    // Verified /cards/collection contract: { data, not_found }.
+    bulk_fetch_by_identifier(scry, cards).await.map_err(|e| {
+        tracing::error!("MTG price update failed: {e}");
+        e
+    })
+}
+
+/// The write leg, dispatching on the injected transaction shape.
+fn write_sweep_phase(conn: &Connection, fresh: &[PreparedCard], pairs: &[(SweepRow, f64)], write_tx_rows: Option<usize>) -> Result<(), String> {
+    if fresh.is_empty() && pairs.is_empty() {
+        return Ok(());
+    }
+    match write_tx_rows {
+        // Node twin, verbatim: one autocommit UPSERT for the whole set
+        // (cachePreparedCards), then a per-row recordPrice autocommit.
+        None => write_sweep_autocommits(conn, fresh, pairs),
+        // cj L3: the same writes, grouped (see write_sweep_grouped).
+        Some(n) => write_sweep_grouped(conn, fresh, pairs, n),
+    }
 }
 
 /// Write phase, Node row-autocommit shape: one UPSERT batch, then a

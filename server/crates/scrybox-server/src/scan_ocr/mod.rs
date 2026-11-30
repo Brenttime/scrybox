@@ -113,7 +113,7 @@ pub fn batch_scene_titles(images: &[Rgb], oracle: &Oracle, recognize: Recognize<
     if !ws.is_empty() {
         // ws is extended TWO strips at a time (lines.len() == 2 gate) and
         // recognize_bgr maps 1:1, so out has even length and every chunk is 2.
-        let joined = join_line_pairs(recognize_bgr(recognize, &ws)?);
+        let joined = join_line_pairs(&recognize_bgr(recognize, &ws)?);
         absorb(oracle, &wo, &vec![0; wo.len()], joined, &mut results);
     }
 
@@ -146,7 +146,7 @@ fn absorb(oracle: &Oracle, owners: &[usize], angles: &[i32], out: Vec<(String, f
     }
 }
 
-/// The two standard title strips (x0, x1, y0, y1, target_h).
+/// The two standard title strips (`x0`, `x1`, `y0`, `y1`, `target_h`).
 const TITLE_VARIANTS: [(f64, f64, f64, f64, usize); 2] = [(0.030, 0.82, 0.025, 0.100, 96), (0.040, 0.80, 0.055, 0.120, 96)];
 /// Extra bands tried on cards whose first-pass title came back short
 /// (<12 normalized chars) or empty, at `CARDSCAN_TIGHT_H`.
@@ -168,7 +168,7 @@ fn first_pass_strips(images: &[Rgb]) -> (Vec<Rgb>, Vec<usize>) {
 }
 
 /// Tight pass: cards whose accepted title is still short (Python
-/// norm_name char count < 12) get narrow strips at CARDSCAN_TIGHT_H.
+/// `norm_name` char count < 12) get narrow strips at `CARDSCAN_TIGHT_H`.
 fn tight_pass_strips(images: &[Rgb], results: &[Vec<Cand>], tight_h: usize, first_len: usize) -> (Vec<Rgb>, Vec<usize>) {
     let (mut ts, mut to) = (vec![], vec![]);
     for (o, cands) in results.iter().enumerate() {
@@ -211,7 +211,7 @@ fn two_line_strips(images: &[Rgb], results: &[Vec<Cand>], tight_h: usize) -> (Ve
 
 /// Join the two per-line rec results of a wrapped title ("A B", min conf),
 /// or blank the pair when either line failed to read.
-fn join_line_pairs(out: Vec<(String, f64)>) -> Vec<(String, f64)> {
+fn join_line_pairs(out: &[(String, f64)]) -> Vec<(String, f64)> {
     let mut joined = vec![];
     for pair in out.chunks(2) {
         let ((a, ca), (b, cb)) = (&pair[0], &pair[1]);
