@@ -96,6 +96,87 @@ pub(super) fn eval_color_special(
     })
 }
 
+/// Parse the `id:` operator prefix out of `norm`, returning an op code:
+/// 0 subset (`<=`/bare), 1 superset (`>=`), 2 exact (`=`/`==`),
+/// 3 proper subset (`<`), 4 proper superset (`>`).
+fn id_parse_operator(norm: &mut String) -> u8 {
+    // operator forms: id<=xyz (subset, the default), id>=xyz
+    // (superset), id=xyz (exact).
+    if let Some(r) = norm.strip_prefix("<=") {
+        *norm = r.to_string();
+        0
+    } else if let Some(r) = norm.strip_prefix(">=") {
+        *norm = r.to_string();
+        1
+    } else if let Some(r) = norm.strip_prefix('<') {
+        *norm = r.to_string();
+        3
+    } else if let Some(r) = norm.strip_prefix('>') {
+        *norm = r.to_string();
+        4
+    } else if let Some(r) = norm.strip_prefix("==").or(norm.strip_prefix('=')) {
+        *norm = r.to_string();
+        2
+    } else {
+        0
+    }
+}
+
+/// OR the visible oracles whose colour identity passes `keep`.
+fn collect_visible_ci(ix: &Index, keep: impl Fn(u8) -> bool) -> RoaringBitmap {
+    let mut hits: Vec<u32> = Vec::with_capacity(4096);
+    for (i, &row) in ix.card_oracle.iter().enumerate() {
+        let r = row as usize;
+        if ix.oracle_id_vis[r] && keep(ix.oracle_ci[r]) {
+            hits.push(i as u32);
+        }
+    }
+    RoaringBitmap::from_iter(hits)
+}
+
+/// Decode the `id:` value into a colour mask; pushes the upstream-mirroring
+/// warning and returns None when Scryfall would 400 the whole term.
+fn id_colour_mask(norm: &str, v: &str, w: &mut Vec<String>) -> Option<u8> {
+    let mut m = 0u8;
+    if !norm
+        .chars()
+        .all(|c| matches!(c, 'w' | 'u' | 'b' | 'r' | 'g' | 'c'))
+    {
+        // colour nicknames: id<=esper, id=jund ...
+        if let Some(nm) = crate::query::color_nickname(norm) {
+            return Some(nm);
+        }
+        w.push(format!(
+            "\u{1}invalid id \"{v}\" — id: values are colour abbreviations: 'c' (colorless) or letters from w/u/b/r/g"
+        ));
+        return None;
+    }
+    for ch in norm.chars() {
+        match ch {
+            'w' => m |= 1,
+            'u' => m |= 2,
+            'b' => m |= 4,
+            'r' => m |= 8,
+            'g' => m |= 16,
+            _ => {
+                w.push(format!(
+                    "unknown id \"{v}\" — id: values are colour abbreviations: 'c' (colorless) or letters from w/u/b/r/g; card colour identity must be a subset of the letters given; all terms ignored, 0 results"
+                ));
+                return None;
+            }
+        }
+    }
+    Some(m)
+}
+
+/// Exactly-N-colours digit form (id:0 .. id:5).
+fn id_digit_bitmap(ix: &Index, n: u32) -> RoaringBitmap {
+    // single digit 0-5: exactly that many colours in the identity
+    // (live-verified: id:0==id:c==2977, id:1==24935, id:2==4845,
+    // id:3==903, id:4==23, id:5==133; 6-9 / multi-digit => 400).
+    collect_visible_ci(ix, |ci| ci.count_ones() == n)
+}
+
 pub(super) fn eval_card_id(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
     // id: — "card name abbreviation" (docs lie; proven via live full-set
     // diffs): oracle color_identity ⊆ value letters; "c" = colorless.
@@ -112,26 +193,7 @@ pub(super) fn eval_card_id(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringB
         return RoaringBitmap::new();
     }
     let mut norm: String = v.trim().chars().filter(|c| !c.is_whitespace()).collect();
-    // operator forms: id<=xyz (subset, the default), id>=xyz
-    // (superset), id=xyz (exact).
-    let op = if let Some(r) = norm.strip_prefix("<=") {
-        norm = r.to_string();
-        0
-    } else if let Some(r) = norm.strip_prefix(">=") {
-        norm = r.to_string();
-        1
-    } else if let Some(r) = norm.strip_prefix('<') {
-        norm = r.to_string();
-        3
-    } else if let Some(r) = norm.strip_prefix('>') {
-        norm = r.to_string();
-        4
-    } else if let Some(r) = norm.strip_prefix("==").or(norm.strip_prefix('=')) {
-        norm = r.to_string();
-        2
-    } else {
-        0
-    };
+    let op = id_parse_operator(&mut norm);
     if norm.is_empty() {
         w.push("id: with no value — 0 results".into());
         return RoaringBitmap::new();
@@ -139,57 +201,19 @@ pub(super) fn eval_card_id(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringB
     if norm == "c" {
         return ix.id_bitmap(0);
     }
-    // single digit 0-5: exactly that many colours in the identity
-    // (live-verified: id:0==id:c==2977, id:1==24935, id:2==4845,
-    // id:3==903, id:4==23, id:5==133; 6-9 / multi-digit => 400).
     if norm.len() == 1 && norm.as_bytes()[0].is_ascii_digit() {
-        let n = (norm.as_bytes()[0] - b'0') as u32;
+        let n = u32::from(norm.as_bytes()[0] - b'0');
         if n > 5 {
             w.push(format!(
                     "unknown id \"{v}\" — id: digits mean \"exactly N colours in the colour identity\" and only 0-5 exist; all terms ignored, 0 results"
                 ));
             return RoaringBitmap::new();
         }
-        let mut hits: Vec<u32> = Vec::with_capacity(4096);
-        for (i, &row) in ix.card_oracle.iter().enumerate() {
-            let r = row as usize;
-            if ix.oracle_id_vis[r] && ix.oracle_ci[r].count_ones() == n {
-                hits.push(i as u32);
-            }
-        }
-        return RoaringBitmap::from_iter(hits);
+        return id_digit_bitmap(ix, n);
     }
-    let mut m = 0u8;
-    if !norm
-        .chars()
-        .all(|c| matches!(c, 'w' | 'u' | 'b' | 'r' | 'g' | 'c'))
-    {
-        // colour nicknames: id<=esper, id=jund ...
-        if let Some(nm) = crate::query::color_nickname(&norm) {
-            m = nm;
-        } else {
-            w.push(format!(
-                    "\u{1}invalid id \"{v}\" — id: values are colour abbreviations: 'c' (colorless) or letters from w/u/b/r/g"
-                ));
-            return RoaringBitmap::new();
-        }
-    } else {
-        for ch in norm.chars() {
-            match ch {
-                'w' => m |= 1,
-                'u' => m |= 2,
-                'b' => m |= 4,
-                'r' => m |= 8,
-                'g' => m |= 16,
-                _ => {
-                    w.push(format!(
-                        "unknown id \"{v}\" — id: values are colour abbreviations: 'c' (colorless) or letters from w/u/b/r/g; card colour identity must be a subset of the letters given; all terms ignored, 0 results"
-                    ));
-                    return RoaringBitmap::new();
-                }
-            }
-        }
-    }
+    let Some(m) = id_colour_mask(&norm, v, w) else {
+        return RoaringBitmap::new();
+    };
     match op {
         0 => ix.id_bitmap(m),
         1 | 4 => {
@@ -197,28 +221,12 @@ pub(super) fn eval_card_id(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringB
             // id>xyz: PROPER superset (live-probed: id>bg t:instant
             // 17 vs id>=bg 47 — the 30 exactly-bg instants drop out).
             let strict = op == 4;
-            let mut hits: Vec<u32> = Vec::with_capacity(4096);
-            for (i, &row) in ix.card_oracle.iter().enumerate() {
-                let r = row as usize;
-                let ci = ix.oracle_ci[r];
-                if ix.oracle_id_vis[r] && (ci & m) == m && (!strict || ci != m) {
-                    hits.push(i as u32);
-                }
-            }
-            RoaringBitmap::from_iter(hits)
+            collect_visible_ci(ix, |ci| (ci & m) == m && (!strict || ci != m))
         }
         3 => {
             // id<xyz: PROPER subset (live-probed: id<esper t:instant
             // 2363 vs id<=esper 2372 — the 9 exactly-esper drop out).
-            let mut hits: Vec<u32> = Vec::with_capacity(4096);
-            for (i, &row) in ix.card_oracle.iter().enumerate() {
-                let r = row as usize;
-                let ci = ix.oracle_ci[r];
-                if ix.oracle_id_vis[r] && (ci & !m) == 0 && ci != m {
-                    hits.push(i as u32);
-                }
-            }
-            RoaringBitmap::from_iter(hits)
+            collect_visible_ci(ix, |ci| (ci & !m) == 0 && ci != m)
         }
         _ => {
             // id=xyz: exact colour identity

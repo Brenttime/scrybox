@@ -32,6 +32,76 @@ impl CmcParity {
     }
 }
 
+/// A normalised `cn:` comparison request shared by the per-row
+/// predicates (default prints and all_cards side prints).
+#[derive(Clone, Copy)]
+struct CnQuery<'a> {
+    op: Cmp,
+    num: u32,
+    full: Option<&'a str>,
+    /// True for the range models whose rows carry the hidden-row gate
+    /// (lower bounds, plus alpha upper bounds); false for Eq/Ne.
+    gated: bool,
+}
+
+impl CnQuery<'_> {
+    /// Pair comparison against a default-dump printing's own number.
+    fn print_ok(&self, ix: &Index, c: &Card) -> bool {
+        cn_match(
+            self.op,
+            self.num,
+            self.full,
+            &ix.strings[c.collector_number as usize],
+            c.cn_val,
+        )
+    }
+
+    /// Own-row predicate; range ops carry the replay's hidden-row gate.
+    fn own_ok(&self, ix: &Index, c: &Card) -> bool {
+        if self.gated {
+            !crate::index::is_pool_hidden_set(&ix.strings[c.set as usize])
+                && !crate::index::is_hidden_set_type(&ix.strings[c.set_type as usize])
+                && self.print_ok(ix, c)
+        } else {
+            // alpha Eq/Ne: w5 model — no extra own-row gate.
+            self.print_ok(ix, c)
+        }
+    }
+
+    /// Side (all_cards) printing predicate with the per-model pool gate.
+    fn side_ok(&self, ix: &Index, p: &prints::PrintRec) -> bool {
+        let pass = if self.gated {
+            // w7 replay row gate (see range comment): hidden set
+            // codes and hidden set_types are the only exclusions.
+            p.flags & (prints::SR_HIDSET | prints::SR_HIDST) == 0
+        } else {
+            // alpha Ne keeps the w6a pool gate.
+            p.flags
+                & (prints::SR_PROMO | prints::SR_VARIATION | prints::SR_TOKEN | prints::SR_NONEN)
+                == 0
+        };
+        pass && cn_match(
+            self.op,
+            self.num,
+            self.full,
+            &ix.side.strings[p.cn as usize],
+            p.cn_val,
+        )
+    }
+}
+
+/// ∀-over-printings over the default dump (alpha-suffixed lower bounds).
+fn cn_all_prints_match(ix: &Index, q: &CnQuery<'_>) -> RoaringBitmap {
+    let mut bm = RoaringBitmap::new();
+    for pr in ix.oracle_prints.iter() {
+        let all = pr.iter().all(|i| q.print_ok(ix, &ix.cards[i as usize]));
+        if all && !pr.is_empty() {
+            bm |= pr;
+        }
+    }
+    bm
+}
+
 pub(super) fn eval_collector_number(
     op: &Cmp,
     num: &u32,
@@ -50,50 +120,8 @@ pub(super) fn eval_collector_number(
     // '=' keeps exact-string semantics (cn=12a). Pool visibility is
     // enforced uniformly by the api layer's id_vis_bits gate.
     let op = *op;
-    let num = *num;
-    let full = full.clone();
-    let print_ok = {
-        let full = full.clone();
-        move |c: &Card| -> bool {
-            cn_match(
-                op,
-                num,
-                full.as_deref(),
-                &ix.strings[c.collector_number as usize],
-                c.cn_val,
-            )
-        }
-    };
-    if full.is_some() && matches!(op, Cmp::Gt | Cmp::Ge) {
-        // ∀-over-printings: oracle matches only when EVERY printing
-        // satisfies the pair comparison. Parity w6a calibration: the
-        // upper-bound alpha queries are ∀ upstream (golden cn>12a
-        // 24987 vs 25018 with default prints; adding side prints
-        // moved it away from golden), while < / <= with an alpha
-        // suffix are ∃ upstream (golden cn<12a 3082: page-1 members
-        // like ['178','171','2','319'] carry only ONE low print —
-        // ∀ over the oracle's printings would exclude them).
-        let mut bm = RoaringBitmap::new();
-        for pr in ix.oracle_prints.iter() {
-            let mut all = true;
-            for i in pr.iter() {
-                if !print_ok(&ix.cards[i as usize]) {
-                    all = false;
-                    break;
-                }
-            }
-            if all && !pr.is_empty() {
-                bm |= pr;
-            }
-        }
-        return bm;
-    }
-    // Parity w6a: ∃-over-printings also quantifies over the
-    // all_cards side records — variant sub-numbers (12a), bonus
-    // sheets and gated prints now exist for the oracle. The
-    // ∀-path above stays default-cards-only (w5 goldens validated
-    // there).
     let alpha = full.is_some();
+    let lower = matches!(op, Cmp::Gt | Cmp::Ge);
     // Parity w7 (borrow A5): LOWER-BOUND ranges (cn>100, cn>=100)
     // quantify ∃ over DEF ∪ allprints for BOTH numeric and alpha
     // query values (w6 kept the side leg alpha-only, leaving
@@ -108,27 +136,37 @@ pub(super) fn eval_collector_number(
     // model — the replay did not validate them and gating their
     // hidden-set low prints regressed cn<100 19,310→18,507.
     // Eq/Ne keep the w5 twin model untouched (cn=12a 387/cn=1 445).
-    let lower = matches!(op, Cmp::Gt | Cmp::Ge);
-    let range = lower || (alpha && matches!(op, Cmp::Lt | Cmp::Le));
-    let side = ix.side.loaded && (alpha || range);
-    let ix2 = ix;
-    let own_ok = move |c: &Card| -> bool {
-        if range {
-            !crate::index::is_pool_hidden_set(&ix2.strings[c.set as usize])
-                && !crate::index::is_hidden_set_type(&ix2.strings[c.set_type as usize])
-                && print_ok(c)
-        } else {
-            // alpha Eq/Ne: w5 model — no extra own-row gate.
-            print_ok(c)
-        }
+    let gated = lower || (alpha && matches!(op, Cmp::Lt | Cmp::Le));
+    let q = CnQuery {
+        op,
+        num: *num,
+        full: full.as_deref(),
+        gated,
     };
+    if alpha && lower {
+        // ∀-over-printings: oracle matches only when EVERY printing
+        // satisfies the pair comparison. Parity w6a calibration: the
+        // upper-bound alpha queries are ∀ upstream (golden cn>12a
+        // 24987 vs 25018 with default prints; adding side prints
+        // moved it away from golden), while < / <= with an alpha
+        // suffix are ∃ upstream (golden cn<12a 3082: page-1 members
+        // like ['178','171','2','319'] carry only ONE low print —
+        // ∀ over the oracle's printings would exclude them).
+        // Parity w6a: the ∀-path stays default-cards-only (w5
+        // goldens validated there).
+        return cn_all_prints_match(ix, &q);
+    }
+    // Parity w6a: ∃-over-printings also quantifies over the
+    // all_cards side records — variant sub-numbers (12a), bonus
+    // sheets and gated prints now exist for the oracle.
+    let side = ix.side.loaded && (alpha || gated);
     scan(ix, move |i| {
         let c = &ix.cards[i as usize];
-        let own = own_ok(c);
+        let own = q.own_ok(ix, c);
         if !side {
             return own;
         }
-        if alpha && op == Cmp::Eq {
+        if alpha && q.op == Cmp::Eq {
             // cn=12a: keep the w5 exact-string OR bare-numeric-twin
             // model (387 vs golden 290, DRIFT either way). w6a
             // experiment note: all_cards holds only 8 literal '12a'
@@ -137,28 +175,7 @@ pub(super) fn eval_collector_number(
             // side index adds NOTHING for suffixed equality.
             return own;
         }
-        own || prints::recs(ix, i).iter().any(|p| {
-            let pass = if range {
-                // w7 replay row gate (see above): hidden set codes
-                // and hidden set_types are the only exclusions.
-                p.flags & (prints::SR_HIDSET | prints::SR_HIDST) == 0
-            } else {
-                // alpha Ne keeps the w6a pool gate.
-                p.flags
-                    & (prints::SR_PROMO
-                        | prints::SR_VARIATION
-                        | prints::SR_TOKEN
-                        | prints::SR_NONEN)
-                    == 0
-            };
-            pass && cn_match(
-                op,
-                num,
-                full.as_deref(),
-                &ix.side.strings[p.cn as usize],
-                p.cn_val,
-            )
-        })
+        own || prints::recs(ix, i).iter().any(|p| q.side_ok(ix, p))
     })
 }
 

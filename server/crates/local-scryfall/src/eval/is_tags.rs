@@ -9,10 +9,12 @@ F_COLORLESS, F_CREATURE, F_DIGITAL, F_ENCHANTMENT, F_FULLART, FFX_LIST, F_GAMECH
 FIN_ETCHED, FIN_FOIL, FIN_NONFOIL, F_INSTANT, F_LAND, F_LEGENDARY, F_MULTICOLORED, F_OVERSIZED,
 F_PERMANENT, F_PLANESWALKER, F_PREVIEW, F_PROMO, FR_1993, FR_1997, FR_2003, FR_2015, F_RESERVED,
 FR_FUTURE, F_SNOW, F_SORCERY, F_SPELL, F_SPOTLIGHT, F_TEXTLESS, G_PAPER, L_LEGAL, ST_NONE};
-use crate::index::Index;
+use crate::index::{Card, Index};
 use roaring::RoaringBitmap;
-pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let t = match tag {
+
+/// Fold the upstream aliases onto their canonical `is:` tag name.
+fn normalize_is_tag(tag: &str) -> &str {
+    match tag {
         "doublefaced" | "double-faced" => "dfc",
         "full-art" | "full" => "fullart",
         "artseries" => "art_series",
@@ -24,8 +26,12 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
         "canopy" => "canopyland",
         "highres" => "hires",
         other => other,
-    };
-    let flag = match t {
+    }
+}
+
+/// Flag bit for the simple `is:` flag tags, if `t` is one.
+fn is_flag_bits(t: &str) -> Option<u32> {
+    match t {
         "land" => Some(F_LAND),
         "creature" => Some(F_CREATURE),
         "legendary" | "legend" => Some(F_LEGENDARY),
@@ -49,86 +55,82 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
         "spotlight" => Some(F_SPOTLIGHT),
         "booster" => Some(F_BOOSTER_FLAG),
         "preview" => Some(F_PREVIEW),
-        // Parity w7 (borrow A1): is:scryfallpreview = previewed BY Scryfall
-        // and not yet released (bulk preview object source == Scryfall).
-        // Upstream's 6 at capture time; the dump's 325 scryfall-sourced
-        // previews have all released since, so the honest answer is 0.
-        "scryfallpreview" => {
-            return scan(ix, |i| {
-                let c = &ix.cards[i as usize];
-                c.flags2 & crate::index::F2_SC_PREVIEW != 0 && c.released > ix.today
-            })
-        }
         "hires" => Some(F_HIRES),
         _ => None,
-    };
-    if let Some(f) = flag {
-        return scan(ix, |i| ix.cards[i as usize].flags & f != 0);
     }
-    // keyword/type-token based tags
-    let tok = |name: &str| -> RoaringBitmap {
-        ix.type_tokens
-            .get(name)
-            .or_else(|| ix.text_tokens.get(name))
-            .cloned()
-            .unwrap_or_default()
-    };
-    // sheets that are neither castable spells nor permanents on Scryfall's
-    // default search (token sheets, art series, planar/scheme/vanguard…).
-    let non_aux = |c: &crate::index::Card| {
-        c.flags2 & F2_TOKEN == 0
-            && !matches!(
-                &ix.strings[c.layout as usize],
-                "token"
-                    | "art_series"
-                    | "emblem"
-                    | "planar"
-                    | "scheme"
-                    | "vanguard"
-                    | "phenomenon"
-                    | "double_faced_token"
-                    | "contraption"
-                    | "battle" // never a real layout; defensive
-                    | "conspiracy"
-            )
-    };
+}
+
+/// Pure flag-bit tags plus the `scryfallpreview` special case.
+fn is_plain_flag_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
+    // Parity w7 (borrow A1): is:scryfallpreview = previewed BY Scryfall
+    // and not yet released (bulk preview object source == Scryfall).
+    // Upstream's 6 at capture time; the dump's 325 scryfall-sourced
+    // previews have all released since, so the honest answer is 0.
+    if t == "scryfallpreview" {
+        return Some(scan(ix, |i| {
+            let c = &ix.cards[i as usize];
+            c.flags2 & crate::index::F2_SC_PREVIEW != 0 && c.released > ix.today
+        }));
+    }
+    let f = is_flag_bits(t)?;
+    Some(scan(ix, |i| ix.cards[i as usize].flags & f != 0))
+}
+
+/// keyword/type-token based tags (bulk tags omit crew/mutant/…).
+fn keyword_tag_bitmap(ix: &Index, name: &str) -> RoaringBitmap {
+    ix.type_tokens
+        .get(name)
+        .or_else(|| ix.text_tokens.get(name))
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn is_keyword_token_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
+    match t {
+        "flying" | "crew" | "mutant" | "conjure" | "ice" | "tile" | "lesson" | "miracle"
+        | "changeling" | "spree" | "saga" | "contraption" => Some(keyword_tag_bitmap(ix, t)),
+        _ => None,
+    }
+}
+
+/// sheets that are neither castable spells nor permanents on Scryfall's
+/// default search (token sheets, art series, planar/scheme/vanguard…).
+fn non_aux(ix: &Index, c: &Card) -> bool {
+    c.flags2 & F2_TOKEN == 0
+        && !matches!(
+            &ix.strings[c.layout as usize],
+            "token"
+                | "art_series"
+                | "emblem"
+                | "planar"
+                | "scheme"
+                | "vanguard"
+                | "phenomenon"
+                | "double_faced_token"
+                | "contraption"
+                | "battle" // never a real layout; defensive
+                | "conspiracy"
+        )
+}
+
+/// spell:/permanent: and the frame_effects/oracle-sheet shape tags.
+fn is_spell_permanent_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
     match t {
         "spell" => {
             // castable types only (F_SPELL), non-aux printings
-            return scan(ix, |i| {
+            return Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
-                c.flags & F_SPELL != 0 && non_aux(c)
-            });
+                c.flags & F_SPELL != 0 && non_aux(ix, c)
+            }));
         }
         "permanent" => {
             // F_PERMANENT excludes instant/sorcery types and non-permanent
             // types at load; drop the funny/aux sheets like upstream does.
-            return scan(ix, |i| {
+            return Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
-                c.flags & F_PERMANENT != 0 && non_aux(c)
-            });
+                c.flags & F_PERMANENT != 0 && non_aux(ix, c)
+            }));
         }
-        // Parity w6a: is:/bare finishes terms mirror the has: arms — ∃ over
-        // the oracle's ALL printings via the all_cards side index.
-        "etched" => return scan(ix, |i| {
-            let fx = if ix.side.loaded {
-                ix.side.fin_or[ix.card_oracle[i as usize] as usize]
-            } else {
-                0
-            };
-            ix.cards[i as usize].finishes & FIN_ETCHED != 0 || fx & FIN_ETCHED != 0
-        }),
-        // finishes (docs: "Each card is available in non-foil, in foil, or in
-        // both"; is:foil is:nonfoil = prints available in both).
-        "foil" => return scan(ix, |i| {
-            let fx = if ix.side.loaded {
-                ix.side.fin_or[ix.card_oracle[i as usize] as usize]
-            } else {
-                0
-            };
-            ix.cards[i as usize].finishes & FIN_FOIL != 0 || fx & FIN_FOIL != 0
-        }),
-        "nonfoil" => return scan(ix, |i| ix.cards[i as usize].finishes & FIN_NONFOIL != 0),
         // is:glossy: upstream's glossy-finish (non-foil shiny) classifier has
         // no representation in the bulk dump (finishes ∈ foil/nonfoil/etched
         // only) — keeps the LOUD unknown-is warning below rather than a
@@ -140,64 +142,85 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
         // parity w5 §9: is:atypical = the printing carries ANY frame_effects
         // (borrow report: ∃ any frame_effects → 10,341 vs 10,562 golden; the
         // old bulk `atypical` bool only flagged 8,300).
-        "atypical" => return scan(ix, |i| ix.cards[i as usize].ffx != 0),
-        "default" => return scan(ix, |i| !ix.cards[i as usize].atypical),
-        "masterpiece" => return scan(ix, |i| ix.cards[i as usize].masterpiece),
+        "atypical" => return Some(scan(ix, |i| ix.cards[i as usize].ffx != 0)),
+        "default" => return Some(scan(ix, |i| !ix.cards[i as usize].atypical)),
+        "masterpiece" => return Some(scan(ix, |i| ix.cards[i as usize].masterpiece)),
         // Universes Beyond prints (bulk promo_types carries 'universesbeyond').
         "universesbeyond" | "universes_beyond" => {
-            return scan(ix, |i| {
+            return Some(scan(ix, |i| {
                 ix.strings[ix.cards[i as usize].ptypes as usize]
                     .split(',')
                     .any(|x| x == "universesbeyond")
-            });
+            }));
         }
-        "flying" => return tok("flying"),
-        "crew" => return tok("crew"),
-        "mutant" => return tok("mutant"),
-        "conjure" => return tok("conjure"),
-        "ice" => return tok("ice"),
-        "tile" => return tok("tile"),
-        "lesson" => return tok("lesson"),
-        "miracle" => return tok("miracle"),
-        "changeling" => return tok("changeling"),
-        "spree" => return tok("spree"),
-        "saga" => return tok("saga"),
-        "contraption" => return tok("contraption"),
-        // ---- calibrated is: predicates (unique:cards diffs vs live Scryfall) ----
+        _ => None,
+    }
+}
+
+/// Finish, shape and colour-count tags.
+fn is_shape_finish_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
+    match t {
+        // Parity w6a: is:/bare finishes terms mirror the has: arms — ∃ over
+        // the oracle's ALL printings via the all_cards side index.
+        "etched" => {
+            return Some(scan(ix, |i| {
+                let fx = if ix.side.loaded {
+                    ix.side.fin_or[ix.card_oracle[i as usize] as usize]
+                } else {
+                    0
+                };
+                ix.cards[i as usize].finishes & FIN_ETCHED != 0 || fx & FIN_ETCHED != 0
+            }))
+        }
+        // finishes (docs: "Each card is available in non-foil, in foil, or in
+        // both"; is:foil is:nonfoil = prints available in both).
+        "foil" => {
+            return Some(scan(ix, |i| {
+                let fx = if ix.side.loaded {
+                    ix.side.fin_or[ix.card_oracle[i as usize] as usize]
+                } else {
+                    0
+                };
+                ix.cards[i as usize].finishes & FIN_FOIL != 0 || fx & FIN_FOIL != 0
+            }))
+        }
+        "nonfoil" => {
+            return Some(scan(ix, |i| ix.cards[i as usize].finishes & FIN_NONFOIL != 0))
+        }
         "vanilla" => {
-            return scan(ix, |i| {
+            return Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 c.flags2 & F2_TOKEN == 0 && c.flags2 & F2_VANILLA != 0
-            });
+            }));
         }
         "dfc" => {
             // transform + modal_dfc + double-sided tokens + double-sided art
             // series (names carry "//") + battles (double-faced: creature
             // front / battle back). levelers/splits/flips/meld are NOT
             // dfc upstream (proven: is:dfc list diff).
-            return scan(ix, |i| {
+            return Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 let lay = &ix.strings[c.layout as usize];
                 matches!(
                     lay,
                     "transform" | "modal_dfc" | "double_faced_token" | "battle" | "prepare"
                 ) || (lay == "art_series" && c.flags2 & F2_NAME_SLASH != 0)
-            });
+            }));
         }
         "bear" => {
             // 2/2 creature with mana value 2, any face counts (transform
             // backs included); tokens excluded.
-            return scan(ix, |i| {
+            return Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 c.flags2 & F2_TOKEN == 0 && c.flags2 & F2_BEAR != 0
-            });
+            }));
         }
-        "tricolor" => return scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 3),
+        "tricolor" => return Some(scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 3)),
         "fourcolor" | "four-color" => {
-            return scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 4)
+            return Some(scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 4))
         }
         "fivecolor" | "five-color" | "rainbow" => {
-            return scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 5)
+            return Some(scan(ix, |i| ix.cards[i as usize].colors.count_ones() == 5))
         }
         "hybrid" => {
             // Parity w7 (borrow A6a): ∃ hybrid pip ({W/U}, {2/U}, {W/U/P})
@@ -206,10 +229,18 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
             // ("/p")` arm (a) never saw face costs, (b) dropped EVERY card
             // carrying a pure-phyrexian pip, and (c) matched colour-
             // indicator slashes. Replay: 631 vs golden 624, page-1 miss 0.
-            return scan(ix, |i| ix.cards[i as usize].flags2 & F2_HYBRID != 0);
+            return Some(scan(ix, |i| ix.cards[i as usize].flags2 & F2_HYBRID != 0));
         }
-        "phyrexian" => return scan(ix, |i| ix.mana_norm(i).contains("/p")),
-        "mirror" => return scan(ix, |i| ix.oracle_lc(i).contains("mirror")),
+        "phyrexian" => return Some(scan(ix, |i| ix.mana_norm(i).contains("/p"))),
+        "mirror" => return Some(scan(ix, |i| ix.oracle_lc(i).contains("mirror"))),
+        "modal" => return Some(scan(ix, |i| ix.oracle_lc(i).contains("choose one"))),
+        _ => None,
+    }
+}
+
+/// historic: and manland:.
+fn is_historic_manland_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
+    match t {
         "historic" => {
             // legendary/artifact/planeswalker/saga (any face, incl. the
             // 'Historic' type word on newer prints). Oracle-set diff vs live
@@ -220,7 +251,7 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
             // subset). "alchemy" | "masters" | "memorabilia" printings are
             // genuinely absent from upstream's set (no such sets in the
             // missing diff) so those exclusions stay.
-            return scan(ix, |i| {
+            return Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 if c.flags2 & F2_HIDDEN != 0 {
                     return false;
@@ -251,92 +282,106 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
                 c.flags2 & F2_HIST_WORD != 0
                     || c.flags & (F_LEGENDARY | F_ARTIFACT | F_PLANESWALKER) != 0
                     || ix.type_lc(i).contains("saga")
-            });
+            }));
         }
         "manland" => {
             if let Some(names) = ix.land_cycles.get("manland") {
-                return scan(ix, |i| {
+                return Some(scan(ix, |i| {
                     let c = &ix.cards[i as usize];
                     if c.flags2 & (F2_TOKEN | F2_LAND_MAIN) != F2_LAND_MAIN {
                         return false;
                     }
                     let n = ix.name_lc(i);
                     names.iter().any(|x| x == &n) && ix.oracle_lc(i).contains("creature")
-                });
+                }));
             }
-            return scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 c.flags & F_LAND != 0 && c.flags & F_CREATURE != 0
-            });
+            }))
         }
-        "frenchvanilla" | "french-vanilla" => {
-            // main-face creature whose text is only keyword abilities
-            // (reminder text stripped); non-empty text (else is:vanilla).
-            return scan(ix, |i| {
-                let c = &ix.cards[i as usize];
-                if c.flags2 & (F2_TOKEN | F2_CRE_MAIN | F2_MAIN_TEXT)
-                    != (F2_CRE_MAIN | F2_MAIN_TEXT)
-                {
-                    return false;
-                }
-                if c.flags2 & F2_PW_MAIN != 0 {
-                    return false;
-                }
-                c.flags2 & F2_FRENCH != 0
-            });
+        _ => None,
+    }
+}
+
+/// frenchvanilla: (keyword-only main-face creature text).
+fn is_french_vanilla_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
+    if t != "frenchvanilla" && t != "french-vanilla" {
+        return None;
+    }
+    // main-face creature whose text is only keyword abilities
+    // (reminder text stripped); non-empty text (else is:vanilla).
+    Some(scan(ix, |i| {
+        let c = &ix.cards[i as usize];
+        if c.flags2 & (F2_TOKEN | F2_CRE_MAIN | F2_MAIN_TEXT) != (F2_CRE_MAIN | F2_MAIN_TEXT) {
+            return false;
         }
-        "commander" => {
-            // "can be your commander": legendary creature/vehicle/spacecraft/
-            // Background (main face legendary) or explicit 'can be your
-            // commander' text; meld results and reversible cards excluded;
-            // legality NOT part of the tag (Lurrus is:commander).
-            // PLANESWALKERS are only commanders with the explicit CBC text —
-            // live-probed: t:planeswalker is:commander = 45 upstream; famous
-            // walkers (Jace Beleren, Nicol Bolas, Basri) are 404/0 there.
-            // Digital-only (paper-less, e.g. hbg-style Alchemy) printings are
-            // not commander-able — live-probed: is:commander is:alchemy = 128
-            // upstream vs 225 ours pre-fix; Lukamina, Scorpion Form hidden.
-            return scan(ix, |i| {
-                let c = &ix.cards[i as usize];
-                if c.flags2 & (F2_TOKEN | F2_HIDDEN) != 0 {
-                    return false;
-                }
-                if c.flags & F_DIGITAL != 0 && c.games & G_PAPER == 0 {
-                    return false;
-                }
-                let lay = &ix.strings[c.layout as usize];
-                if lay == "reversible_card" {
-                    return false;
-                }
-                if lay == "meld" && c.flags2 & F2_MELDTEXT == 0 {
-                    return false;
-                }
-                if c.flags2 & F2_CBC != 0 {
-                    return true;
-                }
-                c.flags2 & F2_LEG_MAIN != 0
-                    && (c.flags2 & (F2_CRE_MAIN | F2_VEH_MAIN) != 0
-                        || c.flags2 & F2_BG_ANY != 0)
-            });
+        if c.flags2 & F2_PW_MAIN != 0 {
+            return false;
         }
+        c.flags2 & F2_FRENCH != 0
+    }))
+}
+
+/// commander: ("can be your commander").
+fn is_commander_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
+    if t != "commander" {
+        return None;
+    }
+    // "can be your commander": legendary creature/vehicle/spacecraft/
+    // Background (main face legendary) or explicit 'can be your
+    // commander' text; meld results and reversible cards excluded;
+    // legality NOT part of the tag (Lurrus is:commander).
+    // PLANESWALKERS are only commanders with the explicit CBC text —
+    // live-probed: t:planeswalker is:commander = 45 upstream; famous
+    // walkers (Jace Beleren, Nicol Bolas, Basri) are 404/0 there.
+    // Digital-only (paper-less, e.g. hbg-style Alchemy) printings are
+    // not commander-able — live-probed: is:commander is:alchemy = 128
+    // upstream vs 225 ours pre-fix; Lukamina, Scorpion Form hidden.
+    Some(scan(ix, |i| {
+        let c = &ix.cards[i as usize];
+        if c.flags2 & (F2_TOKEN | F2_HIDDEN) != 0 {
+            return false;
+        }
+        if c.flags & F_DIGITAL != 0 && c.games & G_PAPER == 0 {
+            return false;
+        }
+        let lay = &ix.strings[c.layout as usize];
+        if lay == "reversible_card" {
+            return false;
+        }
+        if lay == "meld" && c.flags2 & F2_MELDTEXT == 0 {
+            return false;
+        }
+        if c.flags2 & F2_CBC != 0 {
+            return true;
+        }
+        c.flags2 & F2_LEG_MAIN != 0
+            && (c.flags2 & (F2_CRE_MAIN | F2_VEH_MAIN) != 0 || c.flags2 & F2_BG_ANY != 0)
+    }))
+}
+
+/// oathbreaker:/brawler:/duelcommander: variant commander tags.
+fn is_variant_command_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
+    match t {
         "oathbreaker" => {
             if let Some(names) = ix.land_cycles.get("oathbreaker") {
-                return scan(ix, |i| {
+                return Some(scan(ix, |i| {
                     let n = ix.name_lc(i);
                     names.iter().any(|x| x == &n)
-                });
+                }));
             }
-            return scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 ix.oracle_lc(i).contains("oathbreaker")
                     && (c.flags & F_PLANESWALKER != 0
                         || &ix.strings[ix.cards[i as usize].layout as usize] == "vanguard")
-            });
+            }))
         }
         "brawler" => {
             // brawl-legal (per printing) legendary creature or planeswalker
             // or can-be-your-commander text (proven vs is:brawler=2418).
-            return scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 if c.flags2 & (F2_TOKEN | F2_HIDDEN) != 0 {
                     return false;
@@ -354,7 +399,7 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
                 }
                 (c.flags2 & F2_LEG_MAIN != 0 && c.flags2 & (F2_CRE_MAIN | F2_VEH_MAIN) != 0)
                     || c.flags2 & F2_PW_ANY != 0
-            });
+            }))
         }
         "duelcommander" | "duel-commander" => {
             // Parity w7 (borrow A6c): duels-legal AND (legendary
@@ -366,7 +411,7 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
             // removed — replay quantified over all default printings and
             // let the pool gate do the visibility work (api id_vis_bits).
             // Replay: 3,475 vs 3,409, page-1 miss 0.
-            return scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 let legal_duel = ((c.legal >> (18 * 2)) & 3) as u32 == L_LEGAL;
                 if !legal_duel {
@@ -374,12 +419,19 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
                 }
                 c.flags2 & F2_LEGCRE_ANY != 0
                     || (c.flags2 & F2_PW_ANY != 0 && c.flags2 & F2_CBC != 0)
-            });
+            }))
         }
+        _ => None,
+    }
+}
+
+/// partner:/companion:/party:/outlaw: group tags.
+fn is_group_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
+    match t {
         "partner" => {
             // partner-family abilities (keyword tag or canonical phrasings);
             // Doctor Who "two commanders" cards count (proven vs 228).
-            return scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 if c.flags2 & (F2_TOKEN | F2_HIDDEN) != 0 {
                     return false;
@@ -395,35 +447,47 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
                     || at.contains("second commander")
                     || at.contains("can have a partner")
                     || at.contains("as an additional commander")
-            });
+            }))
         }
         "companion" => {
             // Ikoria companion keyword on expansion/core prints only (10/10
             // exact; masters/funny "companion" prints are not tagged).
-            return scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 c.flags2 & F2_TOKEN == 0 && c.flags2 & F2_COMPANION != 0
-            });
+            }))
         }
         "party" => {
             // creature that can be cleric/warrior/rogue/wizard, including
             // changeling text ("is all creature types") — proven vs 3880.
-            return scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 c.flags2 & F2_TOKEN == 0
                     && c.flags2 & F2_CRE_MAIN != 0
                     && (c.flags2 & (F2_CLASS_PARTY | F2_ALLCT) != 0)
-            });
+            }))
         }
         "outlaw" => {
-            return scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 c.flags2 & F2_TOKEN == 0
                     && c.flags2 & F2_CRE_MAIN != 0
                     && (c.flags2 & (F2_CLASS_OUTLAW | F2_ALLCT) != 0)
-            });
+            }))
         }
-        "modal" => return scan(ix, |i| ix.oracle_lc(i).contains("choose one")),
+        _ => None,
+    }
+}
+
+/// The bulk promo_types tags (`in:set`, `promopack`, ...), matched on
+/// the visible pool like upstream.
+fn is_promo_type_tag(
+    t: &str,
+    tag: &str,
+    ix: &Index,
+    w: &mut Vec<String>,
+) -> Option<RoaringBitmap> {
+    match t {
         "datestamped" | "buyabox" | "boosterfun" | "fnm" | "judgegift" | "judge_gift"
         | "prerelease" | "inset" | "promopack" | "league" | "boxtopper" | "openrunner"
         | "bundle" | "planeswalkerdeck" | "planeswalker_deck" | "emergency" | "stamped"
@@ -438,79 +502,101 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
             let q = t.trim_end_matches('s').to_string();
             let q2 = t.to_string();
             let q3 = t.replace('_', "");
-            return ix
-                .ptype_idx
-                .get(q.as_str())
-                .or_else(|| ix.ptype_idx.get(q2.as_str()))
-                .or_else(|| ix.ptype_idx.get(q3.as_str()))
-                .cloned()
-                .unwrap_or_else(|| {
-                    w.push(format!("unknown is:{tag} (ignored)"));
-                    RoaringBitmap::new()
-                });
+            Some(
+                ix.ptype_idx
+                    .get(q.as_str())
+                    .or_else(|| ix.ptype_idx.get(q2.as_str()))
+                    .or_else(|| ix.ptype_idx.get(q3.as_str()))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        w.push(format!("unknown is:{tag} (ignored)"));
+                        RoaringBitmap::new()
+                    }),
+            )
         }
+        _ => None,
+    }
+}
+
+/// Set/game pool tags: planechase/alchemy/funny/arena/mtgo/paper.
+fn is_pool_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
+    match t {
         "planechase" => {
             let mut bm = ix.settype_idx.get("planechase").cloned().unwrap_or_default();
             if let Some(l) = ix.layout_idx.get("planar") {
                 bm |= l;
             }
-            return bm;
+            Some(bm)
         }
         "alchemy" => {
             // set_type alchemy printings, tokens and hidden custom sets out.
             // Known residual: upstream (855) additionally drops ~140 non-Arena
             // frame reprints (power-nine etc.) that bulk set_type still marks
             // alchemy; that pool membership is not derivable from this dump.
-            return scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 if c.flags2 & (F2_TOKEN | F2_HIDDEN) != 0 {
                     return false;
                 }
                 &ix.strings[c.set_type as usize] == "alchemy"
-            });
+            }))
         }
-        "funny" => return ix.settype_idx.get("funny").cloned().unwrap_or_else(RoaringBitmap::new),
-        "arena" => return ix.games_idx.get("arena").cloned().unwrap_or_else(RoaringBitmap::new),
-        "mtgo" => return ix.games_idx.get("mtgo").cloned().unwrap_or_else(RoaringBitmap::new),
-        "paper" => return ix.games_idx.get("paper").cloned().unwrap_or_else(RoaringBitmap::new),
-        "old" => return scan(ix, |i| matches!(ix.cards[i as usize].frame, FR_1993 | FR_1997)),
-        "new" => {
-            return scan(ix, |i| {
-                matches!(ix.cards[i as usize].frame, FR_2003 | FR_2015 | FR_FUTURE)
-            })
-        }
-        "borderless" => return scan(ix, |i| ix.cards[i as usize].border == BD_BORDERLESS),
-        "colorshifted" => {
-            return scan(ix, |i| {
-                ix.cards[i as usize].ffx
-                    & (1 << FFX_LIST.iter().position(|e| *e == "colorshifted").unwrap_or(13))
-                    != 0
-            })
-        }
+        "funny" => Some(ix.settype_idx.get("funny").cloned().unwrap_or_else(RoaringBitmap::new)),
+        "arena" => Some(ix.games_idx.get("arena").cloned().unwrap_or_else(RoaringBitmap::new)),
+        "mtgo" => Some(ix.games_idx.get("mtgo").cloned().unwrap_or_else(RoaringBitmap::new)),
+        "paper" => Some(ix.games_idx.get("paper").cloned().unwrap_or_else(RoaringBitmap::new)),
+        _ => None,
+    }
+}
+
+/// Frame/reprint/collector special tags: old/new/borderless/... .
+fn is_frame_collect_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
+    match t {
+        "old" => Some(scan(ix, |i| matches!(ix.cards[i as usize].frame, FR_1993 | FR_1997))),
+        "new" => Some(scan(ix, |i| {
+            matches!(ix.cards[i as usize].frame, FR_2003 | FR_2015 | FR_FUTURE)
+        })),
+        "borderless" => Some(scan(ix, |i| ix.cards[i as usize].border == BD_BORDERLESS)),
+        "colorshifted" => Some(scan(ix, |i| {
+            ix.cards[i as usize].ffx
+                & (1 << FFX_LIST.iter().position(|e| *e == "colorshifted").unwrap_or(13))
+                != 0
+        })),
         "unique" => {
             // visible oracle with NO reprint-flagged non-token printing.
             // Upstream full list: 16168 (rule reproduces 16949 pre-visibility
             // gate; residual is stale-dump reprint drift, see calibration).
-            return scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 let st = &ix.oracle_stats[ix.card_oracle[i as usize] as usize];
                 st.visible && !st.reprint && c.flags2 & F2_HIDDEN == 0
-            });
+            }))
         }
         "reprint" | "reprints" => {
             // visible oracle with >=1 reprint-flagged non-token printing.
-            return scan(ix, |i| {
+            Some(scan(ix, |i| {
                 let c = &ix.cards[i as usize];
                 let st = &ix.oracle_stats[ix.card_oracle[i as usize] as usize];
                 st.visible && st.reprint && c.flags2 & F2_HIDDEN == 0
-            });
+            }))
         }
-        "tranche" => return scan(ix, |i| !ix.cards[i as usize].defense.is_nan()),
-        "video" => return RoaringBitmap::new(),
-        "stamp" => return scan(ix, |i| ix.cards[i as usize].stamp != ST_NONE),
-        "convert" => return scan(ix, |i| ix.oracle_lc(i).contains("convert")),
-        "coordinate" => return scan(ix, |i| ix.oracle_lc(i).contains("coordinate")),
-        // land cycles: exact name sets loaded from data/land_cycles.json
+        "tranche" => Some(scan(ix, |i| !ix.cards[i as usize].defense.is_nan())),
+        "video" => Some(RoaringBitmap::new()),
+        "stamp" => Some(scan(ix, |i| ix.cards[i as usize].stamp != ST_NONE)),
+        "convert" => Some(scan(ix, |i| ix.oracle_lc(i).contains("convert"))),
+        "coordinate" => Some(scan(ix, |i| ix.oracle_lc(i).contains("coordinate"))),
+        _ => None,
+    }
+}
+
+/// Land-cycle tags: exact name sets loaded from data/land_cycles.json.
+fn is_land_cycle_tag(
+    t: &str,
+    tag: &str,
+    ix: &Index,
+    w: &mut Vec<String>,
+) -> Option<RoaringBitmap> {
+    match t {
         "dual" | "fetchland" | "shockland" | "pathway" | "painland" | "bounceland" | "karoo"
         | "triland" | "bikeland" | "checkland" | "fastland" | "scryland" | "surveilland"
         | "canopyland" | "tricycleland" | "shadowland"
@@ -519,73 +605,55 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
         // battleland are duplicated keys in land_cycles.json).
         | "bondland" | "crowdland" | "bbdland" | "battlebondland" | "creatureland"
         | "filterland" | "gainland" | "slowland" | "storageland" | "tangoland"
-        | "battleland" | "canland" => {
-            match ix.land_cycles.get(t) {
-                Some(names) => {
-                    return scan(ix, |i| {
-                        let n = ix.name_lc(i);
-                        names.iter().any(|x| x == &n)
-                    })
-                }
-                None => {
-                    w.push(format!("unknown is:{tag} (ignored)"));
-                    return RoaringBitmap::new();
-                }
+        | "battleland" | "canland" => match ix.land_cycles.get(t) {
+            Some(names) => Some(scan(ix, |i| {
+                let n = ix.name_lc(i);
+                names.iter().any(|x| x == &n)
+            })),
+            None => {
+                w.push(format!("unknown is:{tag} (ignored)"));
+                Some(RoaringBitmap::new())
             }
-        }
-        _ => {}
+        },
+        _ => None,
     }
-    // layout tags with token/custom exclusions + meld/split subdivisions
-    // (calibrated against upstream lists; tokens never carry these tags).
-    {
-        let c0 = |i: u32| &ix.cards[i as usize];
-        let layis = |i: u32, l: &str| &ix.strings[c0(i).layout as usize] == l;
-        match t {
-            "transform" | "tdfc" => {
-                return scan(ix, |i| {
-                    layis(i, "transform") && c0(i).flags2 & (F2_TOKEN | F2_HIDDEN) == 0
-                })
-            }
-            "mdfc" => {
-                return scan(ix, |i| {
-                    layis(i, "modal_dfc") && c0(i).flags2 & (F2_TOKEN | F2_HIDDEN) == 0
-                })
-            }
-            "flip" => {
-                return scan(ix, |i| {
-                    layis(i, "flip") && c0(i).flags2 & (F2_TOKEN | F2_HIDDEN) == 0
-                })
-            }
-            "leveler" => {
-                return scan(ix, |i| {
-                    layis(i, "leveler") && c0(i).flags2 & (F2_TOKEN | F2_HIDDEN) == 0
-                })
-            }
-            "meld" => return scan(ix, |i| layis(i, "meld") && c0(i).flags2 & F2_HIDDEN == 0),
-            "meldpart" => {
-                return scan(ix, |i| {
-                    layis(i, "meld")
-                        && c0(i).flags2 & F2_MELDTEXT != 0
-                        && c0(i).flags2 & F2_HIDDEN == 0
-                })
-            }
-            "meldresult" => {
-                return scan(ix, |i| {
-                    layis(i, "meld")
-                        && c0(i).flags2 & F2_MELDTEXT == 0
-                        && c0(i).flags2 & F2_HIDDEN == 0
-                })
-            }
-            "split" => {
-                return scan(ix, |i| {
-                    layis(i, "split") && c0(i).flags2 & (F2_TOKEN | F2_HIDDEN) == 0
-                })
-            }
-            _ => {}
-        }
+}
+
+/// Layout tags with token/custom exclusions + meld/split subdivisions
+/// (calibrated against upstream lists; tokens never carry these tags).
+fn is_layout_subdiv_tag(t: &str, ix: &Index) -> Option<RoaringBitmap> {
+    let c0 = |i: u32| &ix.cards[i as usize];
+    let layis = |i: u32, l: &str| &ix.strings[c0(i).layout as usize] == l;
+    match t {
+        "transform" | "tdfc" => Some(scan(ix, |i| {
+            layis(i, "transform") && c0(i).flags2 & (F2_TOKEN | F2_HIDDEN) == 0
+        })),
+        "mdfc" => Some(scan(ix, |i| {
+            layis(i, "modal_dfc") && c0(i).flags2 & (F2_TOKEN | F2_HIDDEN) == 0
+        })),
+        "flip" => Some(scan(ix, |i| {
+            layis(i, "flip") && c0(i).flags2 & (F2_TOKEN | F2_HIDDEN) == 0
+        })),
+        "leveler" => Some(scan(ix, |i| {
+            layis(i, "leveler") && c0(i).flags2 & (F2_TOKEN | F2_HIDDEN) == 0
+        })),
+        "meld" => Some(scan(ix, |i| layis(i, "meld") && c0(i).flags2 & F2_HIDDEN == 0)),
+        "meldpart" => Some(scan(ix, |i| {
+            layis(i, "meld") && c0(i).flags2 & F2_MELDTEXT != 0 && c0(i).flags2 & F2_HIDDEN == 0
+        })),
+        "meldresult" => Some(scan(ix, |i| {
+            layis(i, "meld") && c0(i).flags2 & F2_MELDTEXT == 0 && c0(i).flags2 & F2_HIDDEN == 0
+        })),
+        "split" => Some(scan(ix, |i| {
+            layis(i, "split") && c0(i).flags2 & (F2_TOKEN | F2_HIDDEN) == 0
+        })),
+        _ => None,
     }
-    // layout-based tags
-    let layout = match t {
+}
+
+/// Pure layout-name tags resolved directly via `layout_idx`.
+fn is_layout_name(t: &str) -> Option<&'static str> {
+    Some(match t {
         "token" => "token",
         "double_faced_token" | "dfctoken" => "double_faced_token",
         "emblem" => "emblem",
@@ -609,13 +677,36 @@ pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
         "split" => "split",
         "flip" => "flip",
         "meld" | "meldpart" | "meldresult" => "meld",
-        other => {
-            w.push(format!("unknown is:{other} (ignored)"));
-            return RoaringBitmap::new();
-        }
-    };
-    ix.layout_idx
-        .get(layout)
-        .cloned()
-        .unwrap_or_else(RoaringBitmap::new)
+        _ => return None,
+    })
+}
+
+pub(super) fn eval_is(tag: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+    let t = normalize_is_tag(tag);
+    macro_rules! stage {
+        ($e:expr) => {
+            if let Some(bm) = $e {
+                return bm;
+            }
+        };
+    }
+    stage!(is_plain_flag_tag(t, ix));
+    stage!(is_spell_permanent_tag(t, ix));
+    stage!(is_keyword_token_tag(t, ix));
+    stage!(is_shape_finish_tag(t, ix));
+    stage!(is_historic_manland_tag(t, ix));
+    stage!(is_french_vanilla_tag(t, ix));
+    stage!(is_commander_tag(t, ix));
+    stage!(is_variant_command_tag(t, ix));
+    stage!(is_group_tag(t, ix));
+    stage!(is_promo_type_tag(t, tag, ix, w));
+    stage!(is_pool_tag(t, ix));
+    stage!(is_frame_collect_tag(t, ix));
+    stage!(is_land_cycle_tag(t, tag, ix, w));
+    stage!(is_layout_subdiv_tag(t, ix));
+    if let Some(layout) = is_layout_name(t) {
+        return ix.layout_idx.get(layout).cloned().unwrap_or_else(RoaringBitmap::new);
+    }
+    w.push(format!("unknown is:{t} (ignored)"));
+    RoaringBitmap::new()
 }
