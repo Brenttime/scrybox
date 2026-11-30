@@ -10,6 +10,10 @@
 //! RED-BEFORE-GREEN: neuter `sets::handle` back to `authenticate`/inline
 //! `pool.get()` and every pin dies at `recv_timeout` with 'never completed'.
 
+#![expect(
+    clippy::unwrap_used, clippy::panic,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 use std::sync::mpsc;
 use std::sync::Arc;
 
@@ -22,7 +26,6 @@ use tower::ServiceExt;
 
 fn seed(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("bindarr.db");
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     std::fs::write(&path, []).expect("test fixture step succeeds");
     let conn = rusqlite::Connection::open(&path).expect("test db opens");
     conn.execute_batch(include_str!("schema_fixture.sql")).expect("test SQL runs");
@@ -35,7 +38,6 @@ fn seed(dir: &std::path::Path) -> std::path::PathBuf {
          INSERT INTO sets (id, name, series, printed_total, total, release_date, set_code, symbol_url, logo_url)
            VALUES ('mtg-fdn','Foundation','Foundation',235,275,'2024-11-15','fdn','https://c/fdn.svg','https://c/fdn.svg');",
     )
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     .expect("test SQL runs");
     path
 }
@@ -50,7 +52,6 @@ enum TreeFold {
 /// Fresh-timestamp (inside the 6h TTL) `scryfall_sets` memo with one
 /// expansion, one promo child, and one token child under `fdn`.
 fn stamp_tree_memo(st: &mut AppState) {
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock is after epoch")
@@ -83,8 +84,7 @@ struct PinnedRun {
 async fn run_pinned_request(run: PinnedRun) {
     let PinnedRun { db_path, pool, uri, token, tree, release_rx, tx } = run;
     let cfg = Config {
-        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-        bind: "127.0.0.1:0".parse().expect("static test value parses"),
+        bind: "127.0.0.1:0".parse().expect("static test addr parses"),
         node_upstream: String::new(),
         static_dir: None,
         rust_routes: ["sets".to_string()].into_iter().collect(),
@@ -106,26 +106,21 @@ async fn run_pinned_request(run: PinnedRun) {
     {
         let pool_for_holder = Arc::clone(&pool);
         tokio::spawn(async move {
-            // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
             let held = pool_for_holder.get().expect("pool checkout succeeds");
             held_tx.send(()).ok();
-            // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
-            release_rx.await.expect("release signal delivered");
+            release_rx.await.ok();
             drop(held);
         });
     }
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     held_rx.await.expect("slot holder announced itself");
 
     let mut request_builder = axum::http::Request::builder().method("GET").uri(uri.as_str());
     if let Some(session_token) = token {
         request_builder = request_builder.header("authorization", format!("Bearer {session_token}"));
     }
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let req = request_builder.body(axum::body::Body::empty()).expect("test request builds");
     let resp = router.oneshot(req).await.expect("router answers");
     let status = resp.status().as_u16();
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("response body collects").to_vec();
     tx.send((status, bytes)).ok();
 }
@@ -138,7 +133,6 @@ async fn run_pinned_request(run: PinnedRun) {
 /// Returns (status, body, pool).
 fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected: u16) -> (u16, Vec<u8>, Arc<scrybox_server::db::DbPool>) {
     let dir = std::env::temp_dir().join(format!("scrybox-setspark-{}", scrybox_server::auth_support::uuid_v4()));
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     std::fs::create_dir_all(&dir).expect("fixture files write");
     let db_path = seed(&dir);
 
@@ -147,7 +141,6 @@ fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected
             &db_path,
             scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
         )
-        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         .expect("pool with live cap opens"),
     );
 
@@ -158,7 +151,6 @@ fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected
     let uri_owned = uri.to_string();
 
     std::thread::spawn(move || {
-        // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime builds");
         rt.block_on(run_pinned_request(PinnedRun {
             db_path: db_for_rt,
@@ -177,20 +169,17 @@ fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected
     std::thread::sleep(std::time::Duration::from_millis(300));
     release_tx.send(()).ok();
 
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let received = rx.recv_timeout(std::time::Duration::from_secs(10));
     let park_failure = format!(
         "GET {uri} never completed: the handler parked the runtime worker on the DbPool live cap \
          (synchronous authenticate/pool.get() inline on the worker)"
     );
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let (status, bytes) = received.expect(&park_failure);
     assert_eq!(status, expected, "GET {uri} answered {status}, expected {expected}");
     (status, bytes, pool)
 }
 
 fn parse(bytes: &[u8]) -> Value {
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     serde_json::from_slice(bytes).expect("body is valid JSON")
 }
 
@@ -200,7 +189,6 @@ fn flat_list_never_parks_a_runtime_worker() {
     // hop), all with the pool's single live slot held by a runtime task.
     let (_status, bytes, pool) = parked_probe("/api/sets", Some("sess-1"), TreeFold::Off, 200);
     let value = parse(&bytes);
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let arr = value.as_array().expect("flat set list must survive the hops");
     assert_eq!(arr.len(), 1, "seeded set list expected, got {value}");
     assert_eq!(arr[0]["id"], json!("mtg-fdn"));
@@ -215,11 +203,9 @@ fn tree_fold_never_parks_a_runtime_worker() {
     // survives under fdn.
     let (_status, bytes, pool) = parked_probe("/api/sets?tree=1", Some("sess-1"), TreeFold::On, 200);
     let value = parse(&bytes);
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
     let arr = value.as_array().expect("tree set list expected");
     assert_eq!(arr.len(), 1);
-    let children = arr[0]["children"].as_array().expect("response JSON has the asserted shape");
-    // INFALLIBLE: test fixture step — the panic IS this test's failure report (RUST-STANDARDS tests policy).
+    let children = arr[0]["children"].as_array().expect("json field is an array");
     let codes: Vec<&str> = children.iter().map(|child| child["code"].as_str().expect("child code is a string")).collect();
     assert_eq!(codes, vec!["fdnp"], "token child must be excluded via the hopped app_settings read");
     assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
