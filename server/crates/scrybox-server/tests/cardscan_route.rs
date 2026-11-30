@@ -52,13 +52,15 @@ fn hits() -> &'static Mutex<Vec<Hit>> {
     H.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-/// Poison-tolerant lock. An assert that fails WHILE holding the hits guard
-/// (the iter-11 `frame_hydrates` cascade) poisoned the shared mutex and
-/// every sibling test's `lock().unwrap()` died with it — the recorded hits
-/// are still valid state after a panic, so `unwrap_or_else(into_inner)`
-/// keeps one failure from cascading into a suite-wide 502 storm.
+/// Lock the shared hits recorder. The critical sections only push/clone/
+/// iterate plain `Hit` values and never assert under the guard (the
+/// clone-then-drop-guard discipline at `frame_hydrates`), so a poison here
+/// would be a sibling-test bug; fail fast rather than reach inside a
+/// poisoned lock (SB017).
 fn hits_lock() -> std::sync::MutexGuard<'static, Vec<Hit>> {
-    hits().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    // INFALLIBLE: harness-only lock with panic-free critical sections; the
+    // sibling panic itself reports the bug (RUST-STANDARDS tests policy).
+    hits().lock().expect("hits mutex lock")
 }
 
 async fn hit_matches(pred: impl Fn(&Hit) -> bool) -> bool {
