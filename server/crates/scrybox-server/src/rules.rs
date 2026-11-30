@@ -608,8 +608,8 @@ pub enum RefreshPolicy {
 
 /// The memo value when it is present and fresh ([`fresh`] applies the TTL
 /// and age gates), else `None`.
-fn fresh_memo(mem: &Option<Value>) -> Option<Value> {
-    let m = mem.as_ref()?;
+fn fresh_memo(mem: Option<&Value>) -> Option<Value> {
+    let m = mem?;
     fresh(m).then(|| m.clone())
 }
 
@@ -655,7 +655,7 @@ pub async fn get_rules(st: &AppState, policy: RefreshPolicy) -> Result<Value, St
             *mem = read_cache(&st.rules_cache_path);
         }
         if !force {
-            if let Some(v) = fresh_memo(&mem) {
+            if let Some(v) = fresh_memo(mem.as_ref()) {
                 return Ok(v);
             }
         }
@@ -668,7 +668,7 @@ pub async fn get_rules(st: &AppState, policy: RefreshPolicy) -> Result<Value, St
     // has cleared.
     let _g = st.rules_build.lock().await;
     if !force {
-        if let Some(v) = fresh_memo(&st.rules_mem.guard()) {
+        if let Some(v) = fresh_memo(st.rules_mem.guard().as_ref()) {
             return Ok(v);
         }
     }
