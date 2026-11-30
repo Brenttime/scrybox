@@ -52,8 +52,17 @@ pub const INDEX_FILES: [&str; 5] =
 // build_client_index.py
 // ---------------------------------------------------------------------------
 
-/// `_card_meta()` row: (`frame`, `promo_types`, `full_art`, len(`finishes`)).
-pub type CardMeta = HashMap<Option<String>, (Option<String>, Vec<String>, bool, usize)>;
+/// `_card_meta()` row: `frame`, `promo_types`, `full_art`, len(`finishes`).
+#[derive(Clone, Debug)]
+pub struct MetaRow {
+    pub frame: Option<String>,
+    pub promo_types: Vec<String>,
+    pub full_art: bool,
+    pub finishes: usize,
+}
+
+/// `_card_meta()` keyed by printing id (which may be missing/null).
+pub type CardMeta = HashMap<Option<String>, MetaRow>;
 
 fn truthy(v: &Value) -> bool {
     match v {
@@ -64,6 +73,39 @@ fn truthy(v: &Value) -> bool {
         Value::Array(a) => !a.is_empty(),
         Value::Object(o) => !o.is_empty(),
     }
+}
+
+/// A `BufRead` over a jsonl file, transparently gunzip-ing `.gz` inputs.
+fn jsonl_reader(file: std::fs::File, path: &Path) -> Box<dyn BufRead> {
+    if path.extension().is_some_and(|e| e == "gz") {
+        Box::new(std::io::BufReader::with_capacity(1 << 20, flate2::read::MultiGzDecoder::new(file)))
+    } else {
+        Box::new(std::io::BufReader::with_capacity(1 << 20, file))
+    }
+}
+
+/// One default-cards row -> (printing id, flags row). Field semantics match
+/// Python `_card_meta()`: missing `finishes` counts 2, `promo_types` entries
+/// stringify non-strings, `full_art` uses Python truthiness.
+fn parse_meta_row(c: &Value) -> (Option<String>, MetaRow) {
+    let null = Value::Null;
+    let g = |k: &str| c.get(k).unwrap_or(&null);
+    let promo_types: Vec<String> = match g("promo_types") {
+        Value::Array(a) => a.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string)).collect(),
+        _ => vec![],
+    };
+    let finishes = match g("finishes") {
+        Value::Array(a) if !a.is_empty() => a.len(),
+        Value::String(s) if !s.is_empty() => s.chars().count(),
+        _ => 2,
+    };
+    let row = MetaRow {
+        frame: g("frame").as_str().map(str::to_string),
+        promo_types,
+        full_art: truthy(g("full_art")),
+        finishes,
+    };
+    (g("id").as_str().map(str::to_string), row)
 }
 
 /// `_card_meta()` over a default-cards jsonl(.gz). Missing file → empty
@@ -78,31 +120,18 @@ pub fn load_card_meta(path: &Path) -> Result<CardMeta, String> {
         tracing::warn!("client-scan index: {} missing; printing flags without frame/promo_types", path.display());
         return Ok(out);
     }
-    let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let rd: Box<dyn BufRead> = if path.extension().is_some_and(|e| e == "gz") {
-        Box::new(std::io::BufReader::with_capacity(1 << 20, flate2::read::MultiGzDecoder::new(f)))
-    } else {
-        Box::new(std::io::BufReader::with_capacity(1 << 20, f))
-    };
-    for line in rd.lines() {
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    for line in jsonl_reader(file, path).lines() {
         let line = line.map_err(|e| format!("{}: {e}", path.display()))?;
         let line = line.trim().trim_end_matches(',');
-        if !line.starts_with('{') {
+        // Python `line.startswith("{")`: byte prefix check keeps the brace
+        // out of a char literal (and a string pattern would trip clippy).
+        if !line.as_bytes().starts_with(b"{") {
             continue;
         }
         let c: Value = serde_json::from_str(line).map_err(|e| format!("{}: {e}", path.display()))?;
-        let null = Value::Null;
-        let g = |k: &str| c.get(k).unwrap_or(&null);
-        let promo: Vec<String> = match g("promo_types") {
-            Value::Array(a) => a.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), str::to_string)).collect(),
-            _ => vec![],
-        };
-        let finishes = match g("finishes") {
-            Value::Array(a) if !a.is_empty() => a.len(),
-            Value::String(s) if !s.is_empty() => s.chars().count(),
-            _ => 2,
-        };
-        out.insert(g("id").as_str().map(str::to_string), (g("frame").as_str().map(str::to_string), promo, truthy(g("full_art")), finishes));
+        let (id, row) = parse_meta_row(&c);
+        out.insert(id, row);
     }
     Ok(out)
 }
@@ -164,10 +193,11 @@ fn variant_flags(p: &PrintingCols, id: Option<&str>, meta: &CardMeta) -> i64 {
     // key here keeps this signature borrowed (one small alloc per row, on
     // the id-cached path).
     let key = id.map(str::to_string);
-    let (frame, promo, full_art, finishes) = match meta.get(&key) {
-        Some((f, pr, fa, fi)) => (f.as_deref(), pr.as_slice(), *fa, *fi),
-        None => (None, &[][..], false, 2),
-    };
+    let row = meta.get(&key);
+    let frame = row.and_then(|r| r.frame.as_deref());
+    let promo: &[String] = row.map_or(&[], |r| r.promo_types.as_slice());
+    let full_art = row.is_some_and(|r| r.full_art);
+    let finishes = row.map_or(2, |r| r.finishes);
     let mut flags = 0;
     if fx_hit || p.border_color.as_str() == Some("borderless") || full_art || has_treatment(promo) {
         flags |= 1;
