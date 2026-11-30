@@ -74,7 +74,7 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> Connection {
 }
 
 /// One field of `/proc/self/status` parsed as kB (`field` keeps its colon,
-/// e.g. "VmHWM:").
+/// e.g. ``VmHWM:``).
 fn proc_status_kb(field: &str) -> u64 {
     let status = fixture(std::fs::read_to_string("/proc/self/status"));
     let line = given(status.lines().find(|l| l.starts_with(field)));
@@ -112,7 +112,7 @@ fn seed_owned_collection(conn: &Connection) {
 }
 
 /// Identifier-driven mock: every POST `/cards/collection` answers from the
-/// request's own identifiers, so the chunk order sweep_rows picks (SQL
+/// request's own identifiers, so the chunk order `sweep_rows` picks (SQL
 /// order, not insertion order) cannot skew the pairing.
 fn script_mock(mock: &Arc<MockState>) {
     *shared(&mock.collection_generator) = Some(Arc::new(|id: &Value| {

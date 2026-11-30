@@ -14,7 +14,6 @@
 // One-line form: the custom linter reads the attribute head line only, so
 // `reason = ".."` must live on the same line as `#![expect(`.
 #![expect(clippy::unwrap_used, reason = "integration test crate: unwrap on fixed harness fixtures (RUST-STANDARDS: tests may unwrap)")]
-#![expect(clippy::panic, reason = "integration test crate: given_with/fixture_with wording and the bounded-poll panics are the harness' own red pins (RUST-STANDARDS tests policy)")]
 
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
@@ -49,15 +48,6 @@ fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
     result.expect("stats fixture")
 }
 
-/// Same as `fixture`, panicking with the harness' own failure wording so a
-/// red pin reads like the original `expect(&message)`.
-#[track_caller]
-fn fixture_with<T, E: std::fmt::Debug>(result: Result<T, E>, message: &str) -> T {
-    // INFALLIBLE: reached only from test-harness code; the message pins the
-    // contract the calling test asserts (RUST-STANDARDS tests policy).
-    result.unwrap_or_else(|_error| panic!("{message}"))
-}
-
 /// An absent `Option` here means the harness asserted against a shape it just
 /// asked the server to produce — the same programmer error `unwrap()`.
 #[track_caller]
@@ -65,20 +55,6 @@ fn given<T>(option: Option<T>) -> T {
     // INFALLIBLE: reached only from test-harness code; a panic here is the
     // harness asserting against a shape it just asked the server to produce.
     option.expect("stats expectation")
-}
-
-/// Same as `given`, panicking with the harness' own failure wording.
-#[track_caller]
-fn given_with<T>(option: Option<T>, message: &str) -> T {
-    // INFALLIBLE: reached only from test-harness code; the message pins the
-    // contract the calling test asserts (RUST-STANDARDS tests policy).
-    option.unwrap_or_else(|| panic!("{message}"))
-}
-
-/// A required response header, present + UTF-8 by the contract under test.
-#[track_caller]
-fn header_text(headers: &HeaderMap, name: header::HeaderName) -> String {
-    given(headers.get(name).and_then(|v| v.to_str().ok())).to_string()
 }
 
 fn seeded_stats_db(dir: &std::path::Path, name: &str) -> PathBuf {

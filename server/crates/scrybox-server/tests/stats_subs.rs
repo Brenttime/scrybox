@@ -71,7 +71,7 @@ fn given_with<T>(option: Option<T>, message: &str) -> T {
 
 /// A required response header, present + UTF-8 by the contract under test.
 #[track_caller]
-fn header_text(headers: &HeaderMap, name: header::HeaderName) -> String {
+fn header_text(headers: &HeaderMap, name: HeaderName) -> String {
     given(headers.get(name).and_then(|v| v.to_str().ok())).to_string()
 }
 
