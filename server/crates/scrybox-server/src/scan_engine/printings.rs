@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
+#[expect(clippy::partial_pub_fields, reason = "raw_off/raw_len are file spans set only by load(); the resolver reads the remaining fields directly")]
 pub struct Printing {
     /// Byte span of this printing's JSON object in the loaded index file.
     raw_off: u64,
@@ -46,13 +47,14 @@ pub type Pid = u32;
 /// The loaded `printing_index.json` (open handle; see module docs).
 pub struct RawSrc(std::fs::File);
 
+#[expect(clippy::partial_pub_fields, reason = "raw_src is a load-internal file handle; the index fields are read directly by the resolver")]
 #[derive(Default)]
 pub struct Printings {
     raw_src: Option<std::sync::Arc<RawSrc>>,
     pub list: Vec<Printing>,
     pub by_title: IndexMap<String, Vec<Pid>>,
     pub by_title_physical: HashMap<(String, String, String), Vec<Pid>>,
-    /// Insertion-ordered like Python's defaultdict (build_client_index.py
+    /// Insertion-ordered like Python's defaultdict (`build_client_index.py`
     /// serialises it in that order).
     pub unique_aliases: IndexMap<String, Vec<(String, Pid)>>,
     pub set_codes: Vec<String>,
@@ -63,7 +65,7 @@ pub struct Printings {
 }
 
 fn s_opt(v: Option<&Value>) -> Option<String> {
-    v.and_then(|x| x.as_str()).map(|s| s.to_string())
+    v.and_then(|x| x.as_str()).map(String::from)
 }
 
 // INFALLIBLE: constant regex literal; compiled on first use.
@@ -204,17 +206,16 @@ fn index_unique_aliases(p: &mut Printings) {
 
 /// `set_codes` from the index meta file, falling back to the index keys.
 fn load_set_codes(dir: &Path, keys_sets: Vec<String>) -> Result<Vec<String>, String> {
-    let mut codes: Vec<String> = match std::fs::read(dir.join("printing_index.meta.json")) {
-        Ok(b) => serde_json::from_slice::<Value>(&b)
+    let mut codes: Vec<String> = if let Ok(b) = std::fs::read(dir.join("printing_index.meta.json")) {
+        serde_json::from_slice::<Value>(&b)
             .map_err(|e| e.to_string())?
             .get("set_codes")
             .and_then(|a| a.as_array())
             .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
-            .unwrap_or_default(),
-        Err(_) => {
-            let s: IndexSet<String> = keys_sets.into_iter().collect();
-            s.into_iter().collect()
-        }
+            .unwrap_or_default()
+    } else {
+        let s: IndexSet<String> = keys_sets.into_iter().collect();
+        s.into_iter().collect()
     };
     codes.sort_by_key(|c| std::cmp::Reverse(c.chars().count())); // stable, like sorted(key=len, reverse=True)
     Ok(codes)
@@ -286,7 +287,7 @@ impl Printings {
         }
         let codes = load_set_codes(dir, keys_sets)?;
         p.set_lookup = codes.iter().cloned().collect();
-        let mut lens: Vec<usize> = codes.iter().map(|c| c.len()).collect::<HashSet<_>>().into_iter().collect();
+        let mut lens: Vec<usize> = codes.iter().map(String::len).collect::<HashSet<_>>().into_iter().collect();
         lens.sort_unstable_by(|a, b| b.cmp(a));
         p.set_lengths = lens;
         p.set_rank = codes.iter().enumerate().map(|(r, c)| (c.clone(), r)).collect();
@@ -307,7 +308,7 @@ impl Printings {
         let pr = &self.list[id as usize];
         let Some(src) = &self.raw_src else { return String::new() };
         let mut buf = vec![0u8; pr.raw_len as usize];
-        match src.0.read_exact_at(&mut buf, pr.raw_off).map_err(|e| e.to_string()).and_then(|_| String::from_utf8(buf).map_err(|e| e.to_string())) {
+        match src.0.read_exact_at(&mut buf, pr.raw_off).map_err(|e| e.to_string()).and_then(|()| String::from_utf8(buf).map_err(|e| e.to_string())) {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!("cardscan: printing {id} raw read failed: {e}");
@@ -330,7 +331,7 @@ impl Printings {
         m.get(key).cloned().unwrap_or(Value::Null)
     }
 
-    /// `dict(printing)` including the `_phys` tuple load_printings added.
+    /// `dict(printing)` including the `_phys` tuple `load_printings` added.
     pub fn dict(&self, id: Pid) -> Map<String, Value> {
         let pr = &self.list[id as usize];
         let mut m: Map<String, Value> = serde_json::from_str(&self.raw(id)).unwrap_or_default();
@@ -345,22 +346,10 @@ impl Printings {
         let mut result = self.dict(id);
         let wanted = norm_name(title);
         let full_name = result.get("name").cloned().unwrap_or(Value::Null);
-        if let Some(Value::Array(faces)) = result.get("faces").cloned() {
-            for face in faces {
-                let fname = face.get("name").map(py_str).unwrap_or_else(|| "None".into());
-                if norm_name(&fname) != wanted {
-                    continue;
-                }
-                if let Value::Object(f) = face {
-                    for (k, v) in f {
-                        if !v.is_null() {
-                            result.insert(k, v);
-                        }
-                    }
-                }
-                result.insert("full_name".into(), full_name);
-                return result;
-            }
+        if let Some(face) = Self::matching_face(&result, &wanted) {
+            Self::merge_face(&mut result, face);
+            result.insert("full_name".into(), full_name);
+            return result;
         }
         result.insert("full_name".into(), full_name);
         let pr = &self.list[id as usize];
@@ -368,6 +357,27 @@ impl Printings {
             result.insert("name".into(), Value::String(title.to_string()));
         }
         result
+    }
+
+    /// Copy the non-null entries of a matched face object into `result`
+    /// (Python's face-merge step). A non-object face merges nothing but the
+    /// caller still short-circuits, matching the Python loop's early return.
+    fn merge_face(result: &mut Map<String, Value>, face: Value) {
+        let Value::Object(f) = face else { return };
+        for (k, v) in f {
+            if !v.is_null() {
+                result.insert(k, v);
+            }
+        }
+    }
+
+    /// The first `faces` entry whose name norm-matches `wanted` (owned, so
+    /// the caller can merge it while `result` is borrowed mutably). A
+    /// non-object match is returned too: the Python loop returns without
+    /// merging in that case, which this preserves.
+    fn matching_face(result: &Map<String, Value>, wanted: &str) -> Option<Value> {
+        let Some(Value::Array(faces)) = result.get("faces") else { return None };
+        faces.iter().find(|face| norm_name(&face.get("name").map_or_else(|| "None".into(), py_str)) == wanted).cloned()
     }
 
     pub fn choice_evidence(&self, group: &[Pid]) -> Value {
@@ -387,7 +397,7 @@ impl Printings {
     }
 
     fn title_prints(&self, t: &str) -> &[Pid] {
-        self.by_title.get(t).map(|v| v.as_slice()).unwrap_or(&[])
+        self.by_title.get(t).map_or(&[], Vec::as_slice)
     }
 
     /// `physical_twins(title_norm, printing)`.
@@ -406,37 +416,61 @@ impl Printings {
         }
     }
 
+    /// A hits map resolves to a group only when all hits share one physical
+    /// identity; then the whole physical twin set of the first hit.
     fn group_of(&self, t: &str, hits: &IndexMap<Option<String>, Pid>) -> Option<Vec<Pid>> {
+        let first = hits.values().next().copied()?;
         let keys: HashSet<(String, String)> = hits.values().map(|&p| self.phys(p)).collect();
         if keys.len() != 1 {
             return None;
         }
-        // INFALLIBLE: keys.len() == 1 implies hits is non-empty.
-        Some(self.physical_twins(t, *hits.values().next().expect("non-empty hits")))
+        Some(self.physical_twins(t, first))
     }
 
     /// `_resolve_footer_group(title_norm, codes, numbers)`.
     pub fn resolve_footer_group(&self, t: &str, codes: &[String], numbers: &[String]) -> Option<Vec<Pid>> {
-        let tp = self.title_prints(t);
-        let mut exact: IndexMap<Option<String>, Pid> = IndexMap::new();
-        for code in codes {
-            for number in numbers {
-                let n = normalize_collector(number);
-                if let Some(v) = self.by_title_physical.get(&(t.to_string(), code.clone(), n.clone())) {
-                    for &p in v {
-                        if self.phys(p).1.to_lowercase() == n.to_lowercase() {
-                            exact.insert(self.list[p as usize].id.clone(), p);
-                        }
-                    }
-                }
-            }
-        }
+        let exact = self.exact_footer_hits(t, codes, numbers);
         if !exact.is_empty() {
             if let Some(g) = self.group_of(t, &exact) {
                 return Some(g);
             }
         }
+        let global = self.global_footer_hits(t, numbers);
+        if !global.is_empty() {
+            return self.group_of(t, &global);
+        }
+        None
+    }
+
+    /// Printings of `t` whose physical (set, collector) equals one of the
+    /// read (code, number) pairs; keyed by printing id so duplicates collapse.
+    fn exact_footer_hits(&self, t: &str, codes: &[String], numbers: &[String]) -> IndexMap<Option<String>, Pid> {
+        let mut exact: IndexMap<Option<String>, Pid> = IndexMap::new();
+        for code in codes {
+            for number in numbers {
+                let n = normalize_collector(number);
+                for p in self.physical_exact(t, code, &n) {
+                    exact.insert(self.list[p as usize].id.clone(), p);
+                }
+            }
+        }
+        exact
+    }
+
+    /// The physical bucket for (title, code, collector); Python's exact tier
+    /// also confirms the bucket's collector string, which both sides already
+    /// hold in `normalize_collector` form (lowercased), so a plain compare
+    /// matches the original case-folded check.
+    fn physical_exact(&self, t: &str, code: &str, n: &str) -> Vec<Pid> {
+        let Some(ids) = self.by_title_physical.get(&(t.to_string(), code.to_string(), n.to_string())) else { return vec![] };
+        ids.iter().copied().filter(|&p| self.phys(p).1 == n).collect()
+    }
+
+    /// Printings of `t` whose collector number matches a read number,
+    /// regardless of set code (Python's global tier).
+    fn global_footer_hits(&self, t: &str, numbers: &[String]) -> IndexMap<Option<String>, Pid> {
         let mut global: IndexMap<Option<String>, Pid> = IndexMap::new();
+        let tp = self.title_prints(t);
         for number in numbers {
             let n = normalize_collector(number);
             for &p in tp {
@@ -445,10 +479,7 @@ impl Printings {
                 }
             }
         }
-        if !global.is_empty() {
-            return self.group_of(t, &global);
-        }
-        None
+        global
     }
 
     /// The one printing of title `t` in a read set code, with NO collector
@@ -480,22 +511,28 @@ impl Printings {
         let mut codes: Vec<String> = vec![];
         for raw in raws {
             let compact: String = raw.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect();
-            let mut matches: Vec<&String> = vec![];
-            for pos in 0..compact.len().min(3) {
-                for &l in &self.set_lengths {
-                    let end = (pos + l).min(compact.len());
-                    if let Some(code) = self.set_lookup.get(&compact[pos..end]) {
-                        matches.push(code);
-                    }
-                }
-            }
-            if let Some(code) = matches.into_iter().min_by_key(|c| self.set_rank[*c]) {
+            if let Some(code) = self.best_code(&compact) {
                 if !codes.contains(code) {
                     codes.push(code.clone());
                 }
             }
         }
         codes
+    }
+
+    /// Highest-ranked known set code occurring at a start position < 3 of
+    /// `compact` (Python scans 0..min(len,3); rank order = `set_codes` order).
+    fn best_code(&self, compact: &str) -> Option<&String> {
+        let mut matches: Vec<&String> = vec![];
+        for pos in 0..compact.len().min(3) {
+            for &l in &self.set_lengths {
+                let end = (pos + l).min(compact.len());
+                if let Some(code) = self.set_lookup.get(&compact[pos..end]) {
+                    matches.push(code);
+                }
+            }
+        }
+        matches.into_iter().min_by_key(|c| self.set_rank[*c])
     }
 
     /// `_strong_conflict(title_norm, printing, raws, held)`.
@@ -554,7 +591,7 @@ impl Printings {
             .collect();
         found.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
         let &(score, index) = found.first()?;
-        let runner = found.get(1).map(|x| x.0).unwrap_or(0.0);
+        let runner = found.get(1).map_or(0.0, |x| x.0);
         if score < 90.0 && (q.len() < 12 || score - runner < 8.0) {
             return None;
         }
@@ -623,11 +660,11 @@ fn finditer_not_after<'t>(re: &Regex, text: &'t str, forbid: &dyn Fn(char) -> bo
         let prev = text[..m.start()].chars().next_back();
         if prev.is_some_and(forbid) {
             // resume at the next char after the rejected start
-            let next = m.start() + text[m.start()..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1);
+            let next = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
             start = next;
             continue;
         }
-        start = if m.end() == m.start() { m.end() + text[m.end()..].chars().next().map(|ch| ch.len_utf8()).unwrap_or(1) } else { m.end() };
+        start = if m.end() == m.start() { m.end() + text[m.end()..].chars().next().map_or(1, char::len_utf8) } else { m.end() };
         out.push(c);
     }
     out
@@ -637,7 +674,7 @@ fn py_int(s: &str) -> i64 {
     let mut n: i64 = 0;
     for c in s.chars() {
         if let Some(d) = c.to_digit(10).or_else(|| unicode_digit_value(c)) {
-            n = n.saturating_mul(10).saturating_add(d as i64);
+            n = n.saturating_mul(10).saturating_add(i64::from(d));
         }
     }
     n
@@ -678,7 +715,7 @@ pub fn footer_numbers(raws: &[String]) -> Vec<String> {
             tokens = NUM_COMPACT.captures_iter(&compact).map(|c| c[1].to_string()).collect();
         }
         for token in tokens {
-            let digits: String = token.chars().filter(|c| c.is_ascii_digit()).collect();
+            let digits: String = token.chars().filter(char::is_ascii_digit).collect();
             for cand in [token.clone(), digits] {
                 push(normalize_collector(&cand), &mut numbers);
             }
@@ -847,7 +884,7 @@ mod tests {
     use super::*;
 
     fn v(xs: &[&str]) -> Vec<String> {
-        xs.iter().map(|s| s.to_string()).collect()
+        xs.iter().map(ToString::to_string).collect()
     }
 
     #[test]
@@ -921,7 +958,7 @@ mod tests {
         std::fs::rename(&tmp, d.path().join("printing_index.json")).unwrap();
         assert_eq!(p.raw(1), objs[1]);
         let dict = p.dict(0);
-        let keys: Vec<&str> = dict.keys().map(|k| k.as_str()).collect();
+        let keys: Vec<&str> = dict.keys().map(String::as_str).collect();
         assert_eq!(&keys[..6], &["id", "name", "set", "num", "zeta", "alpha"], "key order kept");
         assert_eq!(dict["alpha"], Value::String("éé\"q".into()));
         assert_eq!(p.field(1, "num"), Value::from(128));
