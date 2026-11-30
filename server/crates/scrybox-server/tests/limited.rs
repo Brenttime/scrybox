@@ -3,24 +3,22 @@
 //! then route-level tests pinning the probe-verified middleware order
 //! (normalJson 500/413 BEFORE auth), the auth twins, the scryfall chunking
 //! (BATCH=75, 429 retry ladder, non-2xx → 502), the DFC front-name keying
-//! and the res.json shape (key order + ETag). GET rides the proxy verbatim.
+//! and the `res.json` shape (key order + `ETag`). GET rides the proxy verbatim.
 #![expect(
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{fmt::Write as _, net::SocketAddr, sync::Arc};
 
 use axum::{
-    body::Body,
     extract::Request,
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::IntoResponse,
     routing::any,
     Router,
 };
 use serde_json::{json, Value};
-use tower::ServiceExt;
 
 use scrybox_server::{auth_support::uuid_v4, AppState, Config};
 
@@ -108,6 +106,17 @@ fn auth() -> Vec<(&'static str, String)> {
 
 async fn post_json(fix: &Fix, body: &str) -> (StatusCode, HeaderMap, String) {
     request(&fix.router, peer_n(11), "POST", "/api/limited/analyze", &merge(&auth(), &json_ct()), Some(body.to_string())).await
+}
+
+/// The raw decklist text the JSON `list` field carries: one
+/// newline-terminated line per entry.
+fn decklist_text<I: IntoIterator<Item = String>>(lines: I) -> String {
+    let mut text = String::new();
+    for line in lines {
+        // INFALLIBLE: writing into a String never errors.
+        writeln!(text, "{line}").expect("String writes are infallible");
+    }
+    text
 }
 
 fn peer_n(n: u64) -> SocketAddr {
@@ -223,13 +232,13 @@ fn cost_pips_symbols() {
 // analyzeCards
 // ---------------------------------------------------------------------------
 
-fn card_slice(cards: Vec<(i64, Value)>) -> Value {
-    Value::Object(scrybox_server::limited::analyze_cards(&cards))
+fn card_slice(cards: &[(i64, Value)]) -> Value {
+    Value::Object(scrybox_server::limited::analyze_cards(cards))
 }
 
 #[test]
 fn analyze_basics_and_lands() {
-    let out = card_slice(vec![
+    let out = card_slice(&[
         (4, json!({"name": "Island", "type_line": "Basic Land — Island"})),
         (1, json!({"name": "Snow-Covered Plains", "type_line": "Basic Land — Plains"})),
         (
@@ -262,12 +271,12 @@ fn analyze_basics_and_lands() {
 fn analyze_spell_pips_and_colorcards() {
     // Two copies of a {W/U}{W/U} spell: 1.0 pip per color per card → 2/2,
     // and colorCards counts CARDS needing the color (2 each).
-    let out = card_slice(vec![(2, json!({"name": "Spell", "type_line": "Creature", "mana_cost": "{W/U}{W/U}"}))]);
+    let out = card_slice(&[(2, json!({"name": "Spell", "type_line": "Creature", "mana_cost": "{W/U}{W/U}"}))]);
     assert_eq!(out["pips"], json!({"W":2,"U":2,"B":0,"R":0,"G":0,"C":0}));
     assert_eq!(out["colorCards"], json!({"W":2,"U":2,"B":0,"R":0,"G":0,"C":0}));
     assert_eq!(out["spells"], json!(2));
     // Front face only: card_faces[0] carries the counted cost/type.
-    let out = card_slice(vec![(
+    let out = card_slice(&[(
         1,
         json!({
             "name": "Delver of Secrets // Insectile Aberration",
@@ -281,7 +290,7 @@ fn analyze_spell_pips_and_colorcards() {
     )]);
     assert_eq!(out["pips"]["U"], json!(1));
     // MDFC with a LAND front face counts as a land row, not a spell.
-    let out = card_slice(vec![(
+    let out = card_slice(&[(
         1,
         json!({
             "name": "Blasted Landscape",
@@ -301,7 +310,7 @@ fn analyze_spell_pips_and_colorcards() {
 fn analyze_land_flags() {
     // "unless" cancels the tapped credit; fetch lands get no fixing credit;
     // "enters tapped" (without "the battlefield") still counts.
-    let out = card_slice(vec![
+    let out = card_slice(&[
         (1, land("Karakas", "Legendary Land", "Tap: ... unless you control a Legend", &[])),
         (1, land("Flooded Strand", "Land", "Sacrifice Flooded Strand: Search your library for a Plains or Island card", &["W", "U"])),
         (1, land("Ghost Quarter", "Land", "Ghost Quarter enters tapped.", &["W"])),
@@ -311,7 +320,7 @@ fn analyze_land_flags() {
     assert_eq!(out["lands"][2]["tapped"], json!(true));
     // \bLand\b is case-sensitive ASCII word: "Legendary Land" matches, a
     // spell with "Land" inside a word does not.
-    let out = card_slice(vec![(1, json!({"name": "X", "type_line": "Enchantment — Landwalk", "mana_cost": "{G}"}))]);
+    let out = card_slice(&[(1, json!({"name": "X", "type_line": "Enchantment — Landwalk", "mana_cost": "{G}"}))]);
     assert_eq!(out["spells"], json!(1));
 }
 
@@ -401,14 +410,14 @@ async fn distinct_cap_and_batching() {
     let fix = build().await;
     // 121 distinct → 400 before any Scryfall call. (Quantities start at 1:
     // qty "0" lines are skipped by the parser, not counted.)
-    let list: String = (1..=121).map(|i| format!("{i} Fake Card {i}\n")).collect();
-    let (s, _, b) = post_json(&fix, &format!("{{\"list\":{:?}}}", list)).await;
+    let list = decklist_text((1..=121).map(|i| format!("{i} Fake Card {i}")));
+    let (s, _, b) = post_json(&fix, &format!("{{\"list\":{list:?}}}")).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(b, "{\"error\":\"Too many distinct cards (max 120)\"}");
-    assert!(fix.mock.hits_for("POST /cards/collection").is_empty());
+    assert!(fix.mock.hits_for("POST /cards/collection").is_empty(), "cap check must fire before any Scryfall call");
     // 120 distinct → two 75-sized batches, identifiers = first-seen names.
-    let list: String = (0..120).map(|i| format!("1 fake card {i}\nFake Card {i}\n")).collect();
-    let (s, _, _) = post_json(&fix, &format!("{{\"list\":{:?}}}", list)).await;
+    let list = decklist_text((0..120).map(|i| format!("1 fake card {i}\nFake Card {i}")));
+    let (s, _, _) = post_json(&fix, &format!("{{\"list\":{list:?}}}")).await;
     assert_eq!(s, StatusCode::OK);
     let hits = fix.mock.hits_for("POST /cards/collection");
     assert_eq!(hits.len(), 2);
