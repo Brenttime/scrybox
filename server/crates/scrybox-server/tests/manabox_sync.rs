@@ -81,12 +81,14 @@ fn list_row(row: &ListCells<'_>) -> String {
     )
 }
 
-/// Case-insensitive `.bak` extension check — the backup writer always creates
-/// lowercase extensions, but the assertions must not depend on that.
+/// Exact, case-sensitive `.bak` suffix check — mirrors the production check in
+/// `src/backup.rs`, which lists and serves only `name.ends_with(".bak")` files.
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "exact match is the point: production src/backup.rs ignores non-lowercase .bak files, so the tests must too"
+)]
 fn is_backup_file(file: &str) -> bool {
-    std::path::Path::new(file)
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("bak"))
+    file.ends_with(".bak")
 }
 
 /// Empty dynamic-parameter slice for rusqlite queries.
@@ -980,8 +982,17 @@ fn assert_apply_summary(s: &serde_json::Map<String, Value>) {
     assert_eq!(s["after"].as_i64().unwrap(), 6 - 2, "after = before 6 - removed 2 + added 0");
 }
 
+/// Ids of the four pre-seeded collection rows the apply test inspects.
+struct CollectionRowIds {
+    keep: i64,
+    gone: i64,
+    hand: i64,
+    other: i64,
+}
+
 /// Row-level state after apply: removals, survivors, and the redated row.
-fn assert_apply_collection_rows(conn: &Connection, keep: i64, gone: i64, hand: i64, other: i64) {
+fn assert_apply_collection_rows(conn: &Connection, ids: &CollectionRowIds) {
+    let CollectionRowIds { keep, gone, hand, other } = *ids;
     // Removed / kept / hand / other rows.
     assert!(one_row(conn, "SELECT id FROM collection WHERE id = ?", &[&gone]).is_none(), "the stale manabox row is removed");
     assert!(one_row(conn, "SELECT id FROM collection WHERE id = ?", &[&keep]).is_some(), "the surviving manabox row is kept");
@@ -1074,7 +1085,10 @@ async fn apply_writes_everything() {
     assert_apply_summary(s);
 
     let conn = Connection::open(&fx.path).unwrap();
-    assert_apply_collection_rows(&conn, keep, gone, hand, other);
+    assert_apply_collection_rows(
+        &conn,
+        &CollectionRowIds { keep, gone, hand, other },
+    );
     assert_apply_lists(&conn, &c);
     assert_apply_run_row(&conn, &body);
 

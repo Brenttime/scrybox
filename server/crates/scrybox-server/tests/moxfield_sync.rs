@@ -1299,12 +1299,6 @@ async fn body_of(resp: Response) -> Value {
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
-
-
-// ---------------------------------------------------------------------------
-// TOTORO review fixes: scheduler robustness, author delete, in_flight, curl cap
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 async fn routes_auth_ladder_and_status_shape() {
     let fx = seeded_db("routes.db");
@@ -1491,6 +1485,10 @@ async fn assert_unknown_route_404s(router: &Router) {
         .unwrap()
         .contains("not found"), "sync 404 mentions not found");
 }
+
+// ---------------------------------------------------------------------------
+// TOTORO review fixes: scheduler robustness, author delete, in_flight, curl cap
+// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn tick_without_db_is_a_noop() {
