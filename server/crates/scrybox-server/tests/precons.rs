@@ -9,7 +9,7 @@
 //! (qs array → JS join, String(undefined) → 'q is required'), the mirror
 //! lifecycle ({fetchedAt ISO, mtgjsonDate, decks} doc; cache serve with zero
 //! upstream hits; stale fallback; no-mirror failure → 502 'Precon index
-//! unavailable'), the SetList best-effort leg, PRECON_TYPES filtering, the
+//! unavailable'), the SetList best-effort leg, `PRECON_TYPES` filtering, the
 //! rankPrecons 0/1/2 score + _at + localeCompare ladder, the 50 cap, the
 //! fileName strip (sanitize-then-empty → 400), deck-fetch axios rejection →
 //! 500, malformed file → 502, the uniq/cardIdsByName folds, the
@@ -90,9 +90,9 @@ impl MtgjsonState {
 }
 
 async fn spawn_mtgjson(st: Arc<MtgjsonState>) -> SocketAddr {
-    let s = st.clone();
+    let s = Arc::clone(&st);
     let deck_list = get(move || {
-        let s = s.clone();
+        let s = Arc::clone(&s);
         async move {
             s.hits.lock().unwrap().push("decklist".into());
             if s.deck_list.lock().unwrap().is_null() {
@@ -101,9 +101,9 @@ async fn spawn_mtgjson(st: Arc<MtgjsonState>) -> SocketAddr {
             axum::Json(s.deck_list.lock().unwrap().clone()).into_response()
         }
     });
-    let s = st.clone();
+    let s = Arc::clone(&st);
     let set_list = get(move || {
-        let s = s.clone();
+        let s = Arc::clone(&s);
         async move {
             s.hits.lock().unwrap().push("setlist".into());
             if s.set_list.lock().unwrap().is_null() {
@@ -112,9 +112,9 @@ async fn spawn_mtgjson(st: Arc<MtgjsonState>) -> SocketAddr {
             axum::Json(s.set_list.lock().unwrap().clone()).into_response()
         }
     });
-    let s = st.clone();
+    let s = Arc::clone(&st);
     let deck = get(move || {
-        let s = s.clone();
+        let s = Arc::clone(&s);
         async move {
             s.hits.lock().unwrap().push("deck".into());
             let status = *s.deck_status.lock().unwrap();
@@ -167,31 +167,51 @@ struct Fix {
 }
 
 async fn fixture(routes: &[&str]) -> Fix {
-    fixture_mode(routes, false).await
+    fixture_mode(routes, NodeUpstream::Fake).await
 }
 
-/// `node_free` = SCRYBOX_NODE_UPSTREAM empty (production: no Node at all).
-async fn fixture_mode(routes: &[&str], node_free: bool) -> Fix {
-    let tmp = tempfile::tempdir().unwrap();
-    let db = seeded_db(tmp.path(), "precons.db");
+/// Whether the fixture points `Config::node_upstream` at the fake Node or
+/// leaves it empty (standalone deployment: no Node anywhere).
+#[derive(Clone, Copy)]
+enum NodeUpstream {
+    /// The fake Node serves /api/health; unmatched routes forward to it.
+    Fake,
+    /// Empty upstream: every route is answered by the Rust handlers.
+    Standalone,
+}
+
+impl NodeUpstream {
+    /// The `Config::node_upstream` value this mode selects.
+    fn config_value(self, fake_addr: SocketAddr) -> String {
+        match self {
+            NodeUpstream::Fake => format!("http://{fake_addr}"),
+            NodeUpstream::Standalone => String::new(),
+        }
+    }
+}
+
+/// The `SCRYBOX_NODE_UPSTREAM` posture the fixture boots with.
+async fn fixture_mode(routes: &[&str], upstream: NodeUpstream) -> Fix {
+    let work_dir = tempfile::tempdir().unwrap();
+    let db = seeded_db(work_dir.path(), "precons.db");
     let node = spawn_fake_node().await;
     let mtg = Arc::new(MtgjsonState::new());
-    let mtg_addr = spawn_mtgjson(mtg.clone()).await;
+    let mtg_addr = spawn_mtgjson(Arc::clone(&mtg)).await;
     let (scry_addr, scry) = mock_scryfall::spawn_mock().await;
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
-        node_upstream: if node_free { String::new() } else { format!("http://{node}") },
+        node_upstream: upstream.config_value(node),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db.clone()),
         sidecar_url: None,
     };
     let mut st = AppState::new(cfg);
     st.scry = Arc::new(mock_scryfall::scry_for(scry_addr, 0.0));
     st.mtgjson_base = format!("http://{mtg_addr}/api/v5");
-    let index_path = tmp.path().join("precons.json");
-    st.precons_index_path = index_path.clone();
-    Fix { router: app(st), mtg, scry, index_path, db_path: db, _tmp: tmp }
+    let index_path = work_dir.path().join("precons.json");
+    st.precons_index_path.clone_from(&index_path);
+    Fix { router: app(st), mtg, scry, index_path, db_path: db, _tmp: work_dir }
 }
 
 async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
@@ -277,7 +297,7 @@ fn rank_score_ladder_and_sort() {
     assert_eq!(names, vec!["Alpha", "alpha beta", "beta"]);
     // No match at all (no hay hit, no subsequence) → dropped.
     let decks = vec![idx_deck("Zzz", "z", "Commander Deck")];
-    assert!(precons::rank_precons(&decks, "qqq").is_empty());
+    assert_eq!(precons::rank_precons(&decks, "qqq"), [] as [Value; 0]);
 }
 
 // ---------------------------------------------------------------------------
@@ -328,7 +348,7 @@ async fn q_required_fold() {
     // 'zzz,alpha' searches for the joined needle (last-wins would match).
     let (s, _, b) = request(&f.router, "GET", "/api/precons?q=zzz&q=alpha", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert!(json_body(&b)["results"].as_array().unwrap().is_empty());
+    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), [] as [Value; 0]);
     // Single key behaves normally.
     let (s, _, b) = request(&f.router, "GET", "/api/precons?q=alpha", &ADMIN, None).await;
     assert_eq!(s, 200);
@@ -338,7 +358,7 @@ async fn q_required_fold() {
     // 200 with an empty result set, NOT a 400.
     let (s, _, b) = request(&f.router, "GET", "/api/precons?q=%zz", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert!(json_body(&b)["results"].as_array().unwrap().is_empty());
+    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), [] as [Value; 0]);
     // Bracket forms (live qs probe): `q[0]=` builds an array slot -> needle
     // 'alpha' matches; `q[k]=` is an object -> '[object Object]' searches
     // empty. Both 200.
@@ -347,7 +367,7 @@ async fn q_required_fold() {
     assert_eq!(json_body(&b)["results"].as_array().unwrap().len(), 1);
     let (s, _, b) = request(&f.router, "GET", "/api/precons?q%5Bk%5D=alpha", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert!(json_body(&b)["results"].as_array().unwrap().is_empty());
+    assert_eq!(json_body(&b)["results"].as_array().unwrap().as_slice(), [] as [Value; 0]);
 }
 
 #[tokio::test]
@@ -465,11 +485,11 @@ async fn stale_fallback_and_502() {
 // ---------------------------------------------------------------------------
 
 async fn ok_import_fix() -> Fix {
-    ok_import_fix_mode(false).await
+    ok_import_fix_mode(NodeUpstream::Fake).await
 }
 
-async fn ok_import_fix_mode(node_free: bool) -> Fix {
-    let f = fixture_mode(&["precons"], node_free).await;
+async fn ok_import_fix_mode(upstream: NodeUpstream) -> Fix {
+    let f = fixture_mode(&["precons"], upstream).await;
     // Uniq rows to resolve: (10e|1 qty 4+2), (m19|9 qty 'x'→1),
     // (m19|1 qty 1 commander). sideboard excluded by SECTIONS.
     *f.mtg.deck.lock().unwrap() = json!({"data":{
@@ -516,7 +536,7 @@ async fn import_happy_shape_and_db() {
     assert_eq!(body["message"], "Precon imported: 3 card types in the deck");
     assert_eq!(body["cards"], 3);
     assert_eq!(body["notFound"], 0);
-    let deck_id = body["id"].as_i64().expect(&format!("import forwarded: {body}"));
+    let deck_id = body["id"].as_i64().unwrap_or_else(|| panic!("import forwarded: {body}"));
     assert_eq!(deck_id, 1);
     let conn = Connection::open(&f.db_path).unwrap();
     let row: (String, String, String, Option<String>, String, i64, String) = conn
@@ -803,7 +823,7 @@ async fn import_batching_over_75() {
 
 #[tokio::test]
 async fn standalone_import_partial_miss_is_native_partial_deck() {
-    let f = ok_import_fix_mode(true).await;
+    let f = ok_import_fix_mode(NodeUpstream::Standalone).await;
     *f.scry.collection_batches.lock().unwrap() = vec![json!({
         "data": [mock_scryfall::raw_card("aaa", "Card A", "10e", "1", Some(1.0))],
         "not_found": [{"set":"m19","collector_number":"9"}, {"set":"m19","collector_number":"1"}]
@@ -822,7 +842,7 @@ async fn standalone_import_partial_miss_is_native_partial_deck() {
 
 #[tokio::test]
 async fn standalone_import_scryfall_client_error_is_route_catch() {
-    let f = ok_import_fix_mode(true).await;
+    let f = ok_import_fix_mode(NodeUpstream::Standalone).await;
     f.scry.statuses.lock().unwrap().insert("POST /cards/collection".into(), vec![503]);
     let (s, _h, b) = request(
         &f.router, "POST", "/api/precons/import", &ADMIN_JSON,

@@ -1,7 +1,7 @@
 //! TOTORO mono scan2: in-process cardscan endpoints vs the Python sidecar
-//! (cv2 5.0.0, image cardscan:local-scanspeed). Fixtures in
-//! tests/fixtures/scan_engine were captured from the throwaway reference
-//! container by bench/scan-engine/py_drive.py.
+//! (cv2 5.0.0, image `cardscan:local-scanspeed`). Fixtures in
+//! `tests/fixtures/scan_engine` were captured from the throwaway reference
+//! container by `bench/scan-engine/py_drive.py`.
 #![expect(
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
@@ -19,7 +19,7 @@ fn cases() -> Vec<Value> {
     serde_json::from_slice(&std::fs::read(fx("endpoints.json")).unwrap()).unwrap()
 }
 
-/// Exact JSON equality, except floats compare to 1e-12 relative: serde_json
+/// Exact JSON equality, except floats compare to 1e-12 relative: `serde_json`
 /// without `float_roundtrip` may parse a 17-digit Python repr 1 ulp off.
 fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
