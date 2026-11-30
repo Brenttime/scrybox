@@ -27,7 +27,7 @@
 //!   rejected price/moxfield/base-url arm returns 400 EARLY, after the
 //!   earlier arms already committed (Node runs each db.run as its own
 //!   autocommit statement — no transaction here, deliberately).
-//! - public_base_url: trim; truthy trimmed must match `/^https?:\/\//i`;
+//! - `public_base_url`: trim; truthy trimmed must match `/^https?:\/\//i`;
 //!   trailing '/' runs are stripped; an empty-after-trim value WRITES ''.
 //!   A non-string value is a `TypeError` in Node's `.trim()` — OUTSIDE the
 //!   route try — so Node dies (async-handler rejection is fatal on Node 22,
@@ -38,7 +38,7 @@
 //!   `check_failed`. Cache is keyed by the (overridable) releases URL so a
 //!   test pointing at its own mock never shares the entry.
 //!
-//! `GET /api/settings` on a DB whose app_settings row is MISSING is not an
+//! `GET /api/settings` on a DB whose `app_settings` row is MISSING is not an
 //! error on Node — every read is `row && ...`-guarded (price lands on 0 via
 //! Number(null)). The Rust twin mirrors the no-row fold exactly; only a
 //! missing TABLE answers the 500.
@@ -65,7 +65,8 @@ use crate::AppState;
 
 /// `settings.js` `RELEASES_API` (module const; `SCRYBOX_RELEASES_API_URL`
 /// overrides for tests only).
-pub const DEFAULT_RELEASES_API: &str = "https://api.github.com/repos/Brenttime/scrybox/releases/latest";
+pub const DEFAULT_RELEASES_API: &str =
+    "https://api.github.com/repos/Brenttime/scrybox/releases/latest";
 /// `settings.js` `RELEASES_PAGE` — the literal string in every body.
 pub const RELEASES_PAGE: &str = "https://github.com/Brenttime/scrybox/releases";
 /// `settings.js`: `const APP_VERSION = require('../../package.json').version`.
@@ -127,7 +128,7 @@ fn js_string(v: &Value) -> String {
     }
 }
 
-/// ECMAScript `String.prototype.trim` (WhiteSpace + LineTerminator set).
+/// ECMAScript `String.prototype.trim` (`WhiteSpace` + `LineTerminator` set).
 fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
@@ -151,7 +152,10 @@ fn parse_int_10(v: &Value) -> Option<f64> {
     if i == start {
         return None;
     }
-    t[start..i].parse::<f64>().ok().map(|f| if neg { -f } else { f })
+    t[start..i]
+        .parse::<f64>()
+        .ok()
+        .map(|f| if neg { -f } else { f })
 }
 
 /// JS `replace(/^v/i,'')` — strips ONE leading v/V.
@@ -183,7 +187,10 @@ pub fn is_newer(candidate: &Value, current: &str) -> bool {
         // unwrap_or(0.0) does not normalise it), which IEEE treats as equal
         // to 0.0 — so tag v1.-0.5 vs 1.0.4 must fall through to the next
         // part, while total_cmp would short-circuit Less and report false.
-        #[expect(clippy::float_cmp, reason = "JS !== semantics on parseInt outputs; -0.0 must equal 0.0")]
+        #[expect(
+            clippy::float_cmp,
+            reason = "JS !== semantics on parseInt outputs; -0.0 must equal 0.0"
+        )]
         if av != bv {
             return av > bv;
         }
@@ -191,7 +198,7 @@ pub fn is_newer(candidate: &Value, current: &str) -> bool {
     false
 }
 
-/// `Number.isFinite` + `Number.isInteger` on a js_number result.
+/// `Number.isFinite` + `Number.isInteger` on a `js_number` result.
 fn js_is_integer(n: f64) -> bool {
     n.is_finite() && n.fract() == 0.0
 }
@@ -213,6 +220,21 @@ use crate::util::json_error;
 fn internal_error(context: &str, e: impl std::fmt::Display) -> Response {
     tracing::error!(error = %e, "{context}");
     json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+}
+
+/// Boxed arm-helper error: `Response` is far larger than the `Result` word
+/// budget clippy allows, and every caller here derefs it straight back into
+/// its own `Response` return (so no call-site cost).
+type ArmError = Box<Response>;
+
+/// Same shape as [`internal_error`], boxed for the arm helpers.
+fn boxed_internal_error(context: &str, e: impl std::fmt::Display) -> ArmError {
+    Box::new(internal_error(context, e))
+}
+
+/// Boxed `json_error` for the arm helpers.
+fn boxed_json_error(status: StatusCode, message: &str) -> ArmError {
+    Box::new(json_error(status, message))
 }
 
 // ---------------------------------------------------------------------------
@@ -252,18 +274,28 @@ fn sql_value(v: rusqlite::types::Value) -> Value {
     }
 }
 
-fn get_effective_settings(pool: &DbPool, env: &SettingsEnv) -> Result<Map<String, Value>, String> {
-    let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
-    let row: Option<Vec<Value>> = conn
-        .prepare_cached(EFFECTIVE_SQL)
+/// The single `EFFECTIVE_SQL` read as raw SQLite values (one row, nine
+/// columns; `None` when the `app_settings` row is missing).
+fn effective_row(conn: &rusqlite::Connection) -> Result<Option<Vec<Value>>, String> {
+    conn.prepare_cached(EFFECTIVE_SQL)
         .map_err(|e| format!("{e}"))?
         .query_map([], |r| {
             Ok((0..9)
-                .map(|i| sql_value(r.get::<_, rusqlite::types::Value>(i).unwrap_or(rusqlite::types::Value::Null)))
+                .map(|i| {
+                    sql_value(
+                        r.get::<_, rusqlite::types::Value>(i)
+                            .unwrap_or(rusqlite::types::Value::Null),
+                    )
+                })
                 .collect())
         })
         .and_then(|mut rows| rows.next().transpose())
-        .map_err(|e| format!("{e}"))?;
+        .map_err(|e| format!("{e}"))
+}
+
+fn get_effective_settings(pool: &DbPool, env: &SettingsEnv) -> Result<Map<String, Value>, String> {
+    let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
+    let row = effective_row(&conn)?;
     let col = |i: usize| -> Value { row.as_ref().map_or(Value::Null, |r| r[i].clone()) };
 
     let mut map = Map::new();
@@ -282,7 +314,10 @@ fn get_effective_settings(pool: &DbPool, env: &SettingsEnv) -> Result<Map<String
     // Number(null)=0; `Number.isInteger(n) && n >= 0 ? n : 1`.
     let n = crate::decks_reads::js_number(Some(&col(1)));
     let days = if js_is_integer(n) && n >= 0.0 { n } else { 1.0 };
-    map.insert("price_refresh_days".into(), crate::collection::json_num(days));
+    map.insert(
+        "price_refresh_days".into(),
+        crate::collection::json_num(days),
+    );
 
     for (key, idx) in [
         ("scan_exclude_tokens", 2usize),
@@ -321,8 +356,10 @@ fn get_effective_settings(pool: &DbPool, env: &SettingsEnv) -> Result<Map<String
 // ---------------------------------------------------------------------------
 
 /// Shared HTTP client type for the GitHub releases fetch.
-type HttpsClient =
-    Client<hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>, String>;
+type HttpsClient = Client<
+    hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
+    String,
+>;
 
 /// Build the HTTP client for one fetch. `with_native_roots()` uses
 /// `rustls-native-certs` (Cargo.toml feature `rustls-native-certs`, NOT
@@ -364,7 +401,8 @@ async fn fetch_releases(url: &str) -> Result<Value, String> {
         .await
         .map_err(|e| format!("{url}: {e}"))?
         .to_bytes();
-    serde_json::from_slice::<Value>(&body).map_err(|e| format!("{url}: invalid JSON response ({e})"))
+    serde_json::from_slice::<Value>(&body)
+        .map_err(|e| format!("{url}: invalid JSON response ({e})"))
 }
 
 async fn check_for_update(env: &SettingsEnv) -> Result<Value, String> {
@@ -396,10 +434,17 @@ async fn check_for_update(env: &SettingsEnv) -> Result<Value, String> {
     let html = resp.get("html_url").cloned().unwrap_or(Value::Null);
     payload.insert(
         "release_url".into(),
-        if truthy(&html) { html } else { Value::String(RELEASES_PAGE.to_string()) },
+        if truthy(&html) {
+            html
+        } else {
+            Value::String(RELEASES_PAGE.to_string())
+        },
     );
     let pub_at = resp.get("published_at").cloned().unwrap_or(Value::Null);
-    payload.insert("published_at".into(), if truthy(&pub_at) { pub_at } else { Value::Null });
+    payload.insert(
+        "published_at".into(),
+        if truthy(&pub_at) { pub_at } else { Value::Null },
+    );
     let payload = Value::Object(payload);
     update_cache()
         .lock()
@@ -434,7 +479,10 @@ pub async fn route_settings(State(st): State<AppState>, req: Request) -> Respons
                 Ok(map) => json_response(StatusCode::OK, &map),
                 Err(e) => {
                     tracing::error!(error = %e, "settings: failed to retrieve settings");
-                    json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to retrieve settings")
+                    json_error(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Failed to retrieve settings",
+                    )
                 }
             }
         }
@@ -464,7 +512,10 @@ pub async fn route_version(State(st): State<AppState>, req: Request) -> Response
     let query = req.uri().query().map(str::to_string);
     let mut base = Map::new();
     base.insert("version".into(), Value::String(env.app_version.clone()));
-    base.insert("releases_url".into(), Value::String(RELEASES_PAGE.to_string()));
+    base.insert(
+        "releases_url".into(),
+        Value::String(RELEASES_PAGE.to_string()),
+    );
     if !check_param_is_one(query.as_deref()) {
         return json_response(StatusCode::OK, &base);
     }
@@ -485,8 +536,15 @@ pub async fn route_version(State(st): State<AppState>, req: Request) -> Response
     }
 }
 
-#[expect(clippy::result_large_err, reason = "Response is the shared auth error shape callers return verbatim; boxing would force a deref at every call site")]
-pub(crate) fn authenticate(pool: &DbPool, headers: &HeaderMap, is_get: bool) -> Result<auth::AuthUser, Response> {
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is the shared auth error shape callers return verbatim; boxing would force a deref at every call site"
+)]
+pub(crate) fn authenticate(
+    pool: &DbPool,
+    headers: &HeaderMap,
+    is_get: bool,
+) -> Result<auth::AuthUser, Response> {
     let token = auth::bearer_token(headers).map(str::to_string);
     auth::authenticate(pool, token.as_deref(), is_get)
 }
@@ -494,7 +552,10 @@ pub(crate) fn authenticate(pool: &DbPool, headers: &HeaderMap, is_get: bool) -> 
 /// M5 twin of [`authenticate`]: checks out through `DbPool::get_async`
 /// (see `auth::authenticate_async`), so a pool stall cannot freeze the
 /// runtime worker. Same token extraction, same SQL, same bodies.
-#[expect(clippy::result_large_err, reason = "Response is the shared auth error shape callers return verbatim; boxing would force a deref at every call site")]
+#[expect(
+    clippy::result_large_err,
+    reason = "Response is the shared auth error shape callers return verbatim; boxing would force a deref at every call site"
+)]
 pub(crate) async fn authenticate_async(
     pool: &Arc<DbPool>,
     headers: &HeaderMap,
@@ -530,7 +591,7 @@ async fn handle_put(st: &AppState, pool: Arc<DbPool>, req: Request) -> Response 
     let headers = req.headers().clone();
     let body = match read_json_body(req).await {
         Ok(b) => b,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     let user = match authenticate_async(&pool, &headers, false).await {
         Ok(u) => u,
@@ -559,40 +620,43 @@ async fn handle_put(st: &AppState, pool: Arc<DbPool>, req: Request) -> Response 
     // route; ordering matches Node's sequential db.run callbacks.
     if let Some(v) = gated("price_refresh_days") {
         if let Err(res) = apply_price_refresh_days(&conn, v) {
-            return res;
+            return *res;
         }
     }
     if let Err(res) = apply_scan_flags(&conn, &body) {
-        return res;
+        return *res;
     }
     if let Err(res) = apply_moxfield_intervals(&conn, &body) {
-        return res;
+        return *res;
     }
     if let Some(v) = gated("setup_complete") {
         if let Err(res) = apply_setup_complete(&conn, v) {
-            return res;
+            return *res;
         }
     }
     if let Some(v) = gated("public_base_url") {
         if let Err(res) = apply_public_base_url(&conn, v) {
-            return res;
+            return *res;
         }
     }
     match get_effective_settings(&pool, &env) {
         Ok(map) => json_response(StatusCode::OK, &map),
         Err(e) => {
             tracing::error!(error = %e, "settings: failed to load after update");
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update settings")
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to update settings",
+            )
         }
     }
 }
 
 /// PUT arm: `price_refresh_days` — reject (not clamp) non-integers and
 /// values outside 0..=30, then write. Err is the response to return.
-fn apply_price_refresh_days(conn: &rusqlite::Connection, v: &Value) -> Result<(), Response> {
+fn apply_price_refresh_days(conn: &rusqlite::Connection, v: &Value) -> Result<(), ArmError> {
     let n = crate::decks_reads::js_number(Some(v));
     if !js_is_integer(n) || n < 0.0 || n > 30.0 {
-        return Err(json_error(
+        return Err(boxed_json_error(
             StatusCode::BAD_REQUEST,
             "Price refresh interval must be a whole number of days from 0 (off) to 30.",
         ));
@@ -601,13 +665,13 @@ fn apply_price_refresh_days(conn: &rusqlite::Connection, v: &Value) -> Result<()
         "UPDATE app_settings SET price_refresh_days = ?1 WHERE id = 1",
         rusqlite::params![n as i64],
     )
-    .map_err(|e| internal_error("settings: price refresh update", e))
+    .map_err(|e| boxed_internal_error("settings: price refresh update", e))
     .map(|_| ())
 }
 
 /// PUT arms: the four `scan_exclude_*` booleans (Node writes each accepted
 /// one as its own autocommit UPDATE, in source order).
-fn apply_scan_flags(conn: &rusqlite::Connection, body: &Value) -> Result<(), Response> {
+fn apply_scan_flags(conn: &rusqlite::Connection, body: &Value) -> Result<(), ArmError> {
     for key in [
         "scan_exclude_tokens",
         "scan_exclude_art_cards",
@@ -619,7 +683,7 @@ fn apply_scan_flags(conn: &rusqlite::Connection, body: &Value) -> Result<(), Res
                 &format!("UPDATE app_settings SET {key} = ?1 WHERE id = 1"),
                 rusqlite::params![i64::from(truthy(v))],
             )
-            .map_err(|e| internal_error("settings: scan flag update", e))?;
+            .map_err(|e| boxed_internal_error("settings: scan flag update", e))?;
         }
     }
     Ok(())
@@ -627,7 +691,7 @@ fn apply_scan_flags(conn: &rusqlite::Connection, body: &Value) -> Result<(), Res
 
 /// PUT arms: the two moxfield interval keys — `parseInt(v,10)` prefix parse,
 /// whole number ≥ 1, capped at 24*60; rejected arm answers 400 EARLY.
-fn apply_moxfield_intervals(conn: &rusqlite::Connection, body: &Value) -> Result<(), Response> {
+fn apply_moxfield_intervals(conn: &rusqlite::Connection, body: &Value) -> Result<(), ArmError> {
     for (key, msg) in [
         (
             "moxfield_decklist_interval_min",
@@ -641,34 +705,34 @@ fn apply_moxfield_intervals(conn: &rusqlite::Connection, body: &Value) -> Result
         let Some(v) = body.get(key) else { continue };
         let n = match parse_int_10(v) {
             Some(n) if js_is_integer(n) && n >= 1.0 => n.min(24.0 * 60.0) as i64,
-            _ => return Err(json_error(StatusCode::BAD_REQUEST, msg)),
+            _ => return Err(boxed_json_error(StatusCode::BAD_REQUEST, msg)),
         };
         conn.execute(
             &format!("UPDATE app_settings SET {key} = ?1 WHERE id = 1"),
             rusqlite::params![n],
         )
-        .map_err(|e| internal_error("settings: moxfield interval update", e))?;
+        .map_err(|e| boxed_internal_error("settings: moxfield interval update", e))?;
     }
     Ok(())
 }
 
 /// PUT arm: the truthiness-folded 0/1 `setup_complete` flag column.
-fn apply_setup_complete(conn: &rusqlite::Connection, v: &Value) -> Result<(), Response> {
+fn apply_setup_complete(conn: &rusqlite::Connection, v: &Value) -> Result<(), ArmError> {
     conn.execute(
         "UPDATE app_settings SET setup_complete = ?1 WHERE id = 1",
         rusqlite::params![i64::from(truthy(v))],
     )
-    .map_err(|e| internal_error("settings: setup_complete update", e))
+    .map_err(|e| boxed_internal_error("settings: setup_complete update", e))
     .map(|_| ())
 }
 
 /// PUT arm: `public_base_url` — trim, http(s) scheme gate on the truthy
 /// trimmed value, strip a trailing slash run, write (possibly '').
-fn apply_public_base_url(conn: &rusqlite::Connection, v: &Value) -> Result<(), Response> {
+fn apply_public_base_url(conn: &rusqlite::Connection, v: &Value) -> Result<(), ArmError> {
     // Node: `public_base_url.trim()` outside the try — a non-string is
     // a TypeError => process death. Rust answers the route-catch 500.
     let Some(s) = v.as_str() else {
-        return Err(internal_error(
+        return Err(boxed_internal_error(
             "settings: public_base_url non-string (Node twin dies with .trim TypeError)",
             js_string(v),
         ));
@@ -677,7 +741,7 @@ fn apply_public_base_url(conn: &rusqlite::Connection, v: &Value) -> Result<(), R
     if !trimmed.is_empty() {
         let lower = trimmed.to_ascii_lowercase();
         if !lower.starts_with("http://") && !lower.starts_with("https://") {
-            return Err(json_error(
+            return Err(boxed_json_error(
                 StatusCode::BAD_REQUEST,
                 "Public base URL must start with http:// or https://",
             ));
@@ -690,68 +754,75 @@ fn apply_public_base_url(conn: &rusqlite::Connection, v: &Value) -> Result<(), R
         "UPDATE app_settings SET public_base_url = ?1 WHERE id = 1",
         rusqlite::params![cleaned],
     )
-    .map_err(|e| internal_error("settings: public_base_url update", e))
+    .map_err(|e| boxed_internal_error("settings: public_base_url update", e))
     .map(|_| ())
 }
 
 /// express.json(strict) twin for the PUT: only application/json bodies
 /// parse; everything else is the `{}` req.body default. Same shape as
-/// search_history.rs (limit check, empty shortcut, strict parse).
-async fn read_json_body(req: Request) -> Result<Value, Response> {
+/// `search_history.rs` (limit check, empty shortcut, strict parse).
+async fn read_json_body(req: Request) -> Result<Value, ArmError> {
     let is_json = req
         .headers()
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.to_ascii_lowercase().replace(' ', "").contains("application/json"))
-        .unwrap_or(false);
+        .is_some_and(|v| {
+            v.to_ascii_lowercase()
+                .replace(' ', "")
+                .contains("application/json")
+        });
     if !is_json {
-        return Ok(Value::Object(Default::default()));
+        return Ok(Value::Object(Map::new()));
     }
     let (b, too_big) = read_capped(req.into_body()).await;
     if too_big {
-        return Err(json_error(
+        return Err(boxed_json_error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "Upload too large. Try exporting/importing in smaller batches.",
         ));
     }
     if b.is_empty() {
-        return Ok(Value::Object(Default::default()));
+        return Ok(Value::Object(Map::new()));
     }
-    match serde_json::from_slice::<Value>(&b) {
-        Ok(v @ (Value::Object(_) | Value::Array(_))) => Ok(v),
-        _ => {
-            tracing::error!("settings: invalid JSON body");
-            Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"))
-        }
+    if let Ok(v @ (Value::Object(_) | Value::Array(_))) = serde_json::from_slice::<Value>(&b) {
+        return Ok(v);
     }
+    tracing::error!("settings: invalid JSON body");
+    Err(boxed_json_error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Internal server error",
+    ))
 }
 
 async fn read_capped(mut body: Body) -> (Vec<u8>, bool) {
     let mut buf: Vec<u8> = Vec::new();
-    loop {
-        match body.frame().await {
-            Some(Ok(f)) => {
-                if !f.is_data() {
-                    continue;
-                }
-                match f.into_data() {
-                    Ok(b) if buf.len() + b.len() <= BODY_LIMIT => buf.extend_from_slice(&b),
-                    _ => {
-                        let mut frames = 0usize;
-                        while body.frame().await.is_some() {
-                            frames += 1;
-                            if frames > 8192 {
-                                break;
-                            }
-                        }
-                        return (buf, true);
-                    }
-                }
+    while let Some(frame) = body.frame().await {
+        let Ok(f) = frame else { break };
+        if !f.is_data() {
+            continue;
+        }
+        match f.into_data() {
+            Ok(b) if buf.len() + b.len() <= BODY_LIMIT => buf.extend_from_slice(&b),
+            _ => {
+                drain_overflow(&mut body).await;
+                return (buf, true);
             }
-            Some(Err(_)) | None => break,
         }
     }
     (buf, false)
+}
+
+/// Node's body-parser keeps reading after the size cap trips; bound the
+/// drain so a hostile stream cannot keep us reading forever.
+async fn drain_overflow(body: &mut Body) {
+    const MAX_DRAIN_FRAMES: usize = 8192;
+    let mut frames = 0usize;
+    while body.frame().await.is_some() {
+        frames += 1;
+        if frames > MAX_DRAIN_FRAMES {
+            break;
+        }
+    }
 }
 
 /// qs/decodeURIComponent twin for simple scalars: percent-decode (invalid
@@ -768,15 +839,12 @@ fn qs_decode(s: &str) -> String {
             }
             b'%' if i + 2 < bytes.len() + 1 => {
                 let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
-                match u8::from_str_radix(hex, 16) {
-                    Ok(b) => {
-                        out.push(b);
-                        i += 3;
-                    }
-                    Err(_) => {
-                        out.push(b'%');
-                        i += 1;
-                    }
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
                 }
             }
             b => {
@@ -789,7 +857,7 @@ fn qs_decode(s: &str) -> String {
 }
 
 /// `req.query.check !== '1'`: a repeated simple key becomes an ARRAY in qs
-/// (String(['1','1']) === '1,1' !== '1'), so a scalar '1' requires exactly
+/// (`String(['1','1']) === '1,1' !== '1'`), so a scalar '1' requires exactly
 /// one occurrence whose decoded value is '1'.
 fn check_param_is_one(query: Option<&str>) -> bool {
     let Some(q) = query else { return false };
@@ -821,7 +889,10 @@ pub fn check_param_is_one_pub(q: Option<&str>) -> bool {
 }
 
 #[doc(hidden)]
-pub fn get_effective_settings_pub(pool: &DbPool, env: &SettingsEnv) -> Result<Map<String, Value>, String> {
+pub fn get_effective_settings_pub(
+    pool: &DbPool,
+    env: &SettingsEnv,
+) -> Result<Map<String, Value>, String> {
     get_effective_settings(pool, env)
 }
 

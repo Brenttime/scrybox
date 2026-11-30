@@ -5,13 +5,13 @@
 //! Live byte-vs-Node equality is bench/parity.mjs (sl_* cases). These tests
 //! pin the contract locally against the REAL routes/secretLair.js +
 //! utils/secretLair.js: kill-switch proxying, the mount-level auth gate, the
-//! search fold (SL_TYPE filter, byKey slot merge + first-wins, limit clamp
+//! search fold (SL_TYPE filter, `byKey` slot merge + first-wins, limit clamp
 //! 1..100 default 25, `_score`/`_at` strip, {results,total,stale,mtgjsonDate}
 //! key order, 502 'Precon index unavailable'), the preview record shape
-//! (getPreconCardList's name/isFoil-blindness — display name comes from
+//! (`getPreconCardList`'s name/isFoil-blindness — display name comes from
 //! Scryfall, isFoil is ALWAYS false, count floors to >=1, response-order
 //! dedupe by card.id), the owned-count fold (case-insensitive Map,
-//! Number(qty)||0), resolveFoilFileName (fileName-then-name lookup,
+//! Number(qty)||0), `resolveFoilFileName` (`fileName`-then-name lookup,
 //! baseName twin match, 422 twin-missing, already-foil passthrough), and the
 //! add route (early "No cards to add" 422 with message in THIRD key
 //! position, copies parseInt, strict-=== foil flag, {added,failed,name,
@@ -183,11 +183,11 @@ fn sl_deck_list() -> Value {
     })
 }
 
-/// getPreconCardList's view of a deck file — rows arrive with setCode,
+/// `getPreconCardList`'s view of a deck file — rows arrive with setCode,
 /// number, count, identifiers.scryfallId and NOTHING else (name/isFoil are
 /// dropped by getPreconCardList itself, so the Secret Lair fold always sees
 /// the blind shape).
-fn deck_body(main: Vec<Value>) -> Value {
+fn deck_body(main: &[Value]) -> Value {
     json!({ "data": {
         "name": "Test Drop", "code": "sl1", "type": "Secret Lair Drop",
         "releaseDate": "2024-05-01", "mainBoard": main, "commander": []
@@ -493,7 +493,7 @@ async fn preview_requires_file_name() {
 async fn preview_shape_records_and_owned() {
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     // One owned copy of mtg-aaa for the member (user 2), plus a DECOY row
     // for another user and a case-variant key to pin the lowercase fold.
@@ -562,7 +562,7 @@ async fn preview_dedupe_unresolved_and_count_floors() {
     // uniq first; a different-key row that Scryfall resolves to the same id
     // is dropped by the seenId fold), a count:0 row (→1), and a row that
     // answers not_found.
-    *shared(&f.mtg.deck) = deck_body(vec![
+    *shared(&f.mtg.deck) = deck_body(&[
         json!({"setCode":"10E","number":"1","count":4,"identifiers":{"scryfallId":"aaa"}}),
         json!({"setCode":"10e","number":"1","count":2,"identifiers":{"scryfallId":"AAA"}}),
         json!({"setCode":"M19","number":"9","count":0,"identifiers":{"scryfallId":"ccc"}}),
@@ -596,7 +596,7 @@ async fn preview_dedupe_unresolved_and_count_floors() {
 async fn preview_foil_twin_resolution_and_passthrough() {
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     // foil=1 on the BASE fileName → twin's fileName, resolvedFoil true, and
     // the deck fetch is the twin's cleaned file name.
@@ -699,7 +699,7 @@ async fn preview_upstream_failures() {
 async fn preview_scryfall_client_error_forwards() {
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     shared(&f.scry.statuses).insert("POST /cards/collection".to_string(), vec![500]);
     let (s, h, b) = request(
         &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
@@ -741,7 +741,7 @@ async fn add_requires_file_name_and_bad_body() {
 async fn add_early_422_nothing_resolved() {
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(vec![]);
+    *shared(&f.mtg.deck) = deck_body(&[]);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json"}"#),
@@ -765,7 +765,7 @@ async fn add_early_422_nothing_resolved() {
 async fn add_happy_db_writes_and_shape() {
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -816,7 +816,7 @@ async fn add_happy_db_writes_and_shape() {
 async fn add_foil_flag_is_strict_and_twin_422() {
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     // body.foil === '1' (string) is NOT one of the three strict forms.
     let (s, _, b) = request(
@@ -852,16 +852,16 @@ async fn add_foil_flag_is_strict_and_twin_422() {
 async fn add_scard_client_error_forwards() {
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     shared(&f.scry.statuses).insert("POST /cards/collection".to_string(), vec![500]);
-    let (s, h, b) = request(
+    let (status, headers, raw_body) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
         Some(r#"{"fileName":"test_drop_SL1.json"}"#),
     )
     .await;
-    assert_eq!(s, 200);
-    assert_eq!(given(h.get("x-node")), "1");
-    let body = json_body(&b);
+    assert_eq!(status, 200);
+    assert_eq!(given(headers.get("x-node")), "1");
+    let body = json_body(&raw_body);
     assert_eq!(body["method"], "POST");
     assert_eq!(body["pq"], "/api/secret-lair/add");
     assert!(given(body["body"].as_str()).contains("test_drop_SL1.json"));
@@ -884,7 +884,7 @@ async fn add_per_card_failure_shape_from_db() {
     // quirk every card is Normal, so holo is empty and index covers 0..n.
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -921,7 +921,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     // round(1.5) = 2 (Rust f64::round half-away-from-zero agrees at ≥0).
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, _) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -939,7 +939,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     // copies '999' → Math.min(999, 500) clamp → 4*500 / 1*500.
     let f2 = lair_fixture(&["secret_lair"]).await;
     warm(&f2).await;
-    *shared(&f2.mtg.deck) = deck_body(ok_cards());
+    *shared(&f2.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f2);
     let (s, _, _) = request(
         &f2.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -958,7 +958,7 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
     for raw in [r#""0""#, "0", "-5", "null", "true"] {
         let f3 = lair_fixture(&["secret_lair"]).await;
         warm(&f3).await;
-        *shared(&f3.mtg.deck) = deck_body(ok_cards());
+        *shared(&f3.mtg.deck) = deck_body(&ok_cards());
         script_ok_scry(&f3);
         let (s, _, _) = request(
             &f3.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -978,7 +978,7 @@ async fn add_printing_mode_and_condition_whitelists() {
     // card forced Holofoil even though the deck rows are isFoil-blind.
     let f = lair_fixture(&["secret_lair"]).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, _) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -994,7 +994,7 @@ async fn add_printing_mode_and_condition_whitelists() {
     // by the util's own whitelist (the core would otherwise store it raw).
     let f2 = lair_fixture(&["secret_lair"]).await;
     warm(&f2).await;
-    *shared(&f2.mtg.deck) = deck_body(ok_cards());
+    *shared(&f2.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f2);
     let (s, _, _) = request(
         &f2.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -1008,7 +1008,7 @@ async fn add_printing_mode_and_condition_whitelists() {
     // A VALID grade rides through untouched.
     let f3 = lair_fixture(&["secret_lair"]).await;
     warm(&f3).await;
-    *shared(&f3.mtg.deck) = deck_body(ok_cards());
+    *shared(&f3.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f3);
     let (s, _, _) = request(
         &f3.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -1051,7 +1051,7 @@ async fn search_name_key_run_collapse() {
 async fn standalone_preview_scryfall_error_is_route_catch() {
     let f = fixture_mode(&["secret_lair"], NodeUpstream::Absent).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     shared(&f.scry.statuses).insert("POST /cards/collection".to_string(), vec![500]);
     let (s, _h, b) = request(
         &f.router, "GET", "/api/secret-lair/preview?fileName=test_drop_SL1.json", &MEMBER, None,
@@ -1068,7 +1068,7 @@ async fn standalone_preview_scryfall_error_is_route_catch() {
 async fn standalone_add_scryfall_error_is_route_catch() {
     let f = fixture_mode(&["secret_lair"], NodeUpstream::Absent).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     shared(&f.scry.statuses).insert("POST /cards/collection".to_string(), vec![500]);
     let (s, _h, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
@@ -1086,14 +1086,14 @@ async fn standalone_add_scryfall_error_is_route_catch() {
 }
 
 /// Node-free: a localized printing absent from card_cache used to replay the
-/// whole add to Node (502 with no Node). Now the getPrintingInLang leg runs
+/// whole add to Node (502 with no Node). Now the `getPrintingInLang` leg runs
 /// natively (mock: no Japanese printing → 404 → English rows kept, filed
 /// with language Japanese — Node's own fallback).
 #[tokio::test]
 async fn standalone_add_localized_miss_hydrates_natively() {
     let f = fixture_mode(&["secret_lair"], NodeUpstream::Absent).await;
     warm(&f).await;
-    *shared(&f.mtg.deck) = deck_body(ok_cards());
+    *shared(&f.mtg.deck) = deck_body(&ok_cards());
     script_ok_scry(&f);
     let (s, _, b) = request(
         &f.router, "POST", "/api/secret-lair/add", &MEMBER_JSON,
