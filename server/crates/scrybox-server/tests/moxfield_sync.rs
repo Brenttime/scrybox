@@ -1335,7 +1335,7 @@ async fn assert_moxfield_gate_and_status(router: &Router) {
     assert!(native, "status must be native");
 }
 
-/// Authors POST auth ladder, username validation, PUT 404, proxy fallthrough.
+/// Authors POST auth ladder, then the body/PUT/proxy guards.
 async fn assert_author_route_guards(router: &Router) {
     // POST authors without a token -> 401; with an API key -> 403 read-only.
     let resp = router
@@ -1361,7 +1361,11 @@ async fn assert_author_route_guards(router: &Router) {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN, "api key POST authors is 403");
+    assert_author_body_put_and_proxy(router).await;
+}
 
+/// Authors POST username validation, PUT 404, proxy fallthrough.
+async fn assert_author_body_put_and_proxy(router: &Router) {
     // Missing username (authed) -> 400 'Moxfield username is required'.
     let resp = router
         .clone()

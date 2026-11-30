@@ -78,11 +78,7 @@ pub async fn fetch_and_cache_sets(
     scry: &Scry,
     force: impl Into<Force>,
 ) -> Result<usize, String> {
-    let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sets", [], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    if force.into() == Force::IfStale && count > 0 {
-        tracing::info!("MTG sets already populated ({count} sets). Skipping fetch.");
+    if sets_fetch_skipped(conn, force.into())? {
         return Ok(0);
     }
     tracing::info!("Fetching sets from Scryfall...");
@@ -92,6 +88,19 @@ pub async fn fetch_and_cache_sets(
     }
     tracing::info!("Cached {} MTG sets.", sets.len());
     Ok(sets.len())
+}
+
+/// The unforced skip gate of `fetchAndCacheSets`: true (logged) when the
+/// `sets` table is already populated.
+fn sets_fetch_skipped(conn: &Connection, force: Force) -> Result<bool, String> {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sets", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if force == Force::IfStale && count > 0 {
+        tracing::info!("MTG sets already populated ({count} sets). Skipping fetch.");
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// The `data` array of the Scryfall /sets list (missing/non-array -> empty).
@@ -351,8 +360,7 @@ pub async fn update_collection_prices_chunked(
     if cards.is_empty() {
         return Ok(SweepOutcome::default());
     }
-    if force.into() == Force::IfStale && !should_sweep_prices(conn, "mtg") {
-        tracing::info!("Skipping MTG price update: already swept within the interval (Scryfall updates prices daily).");
+    if sweep_not_due(conn, force.into()) {
         return Ok(SweepOutcome::default());
     }
     tracing::info!("Starting MTG price update for {} unique cards...", cards.len());
@@ -369,6 +377,16 @@ pub async fn update_collection_prices_chunked(
         estimates_changed: outcome.estimates_changed,
         floors_filled: outcome.floors_filled,
     })
+}
+
+/// The unforced interval gate (shouldSweepPrices): true (logged) when the
+/// last sweep is still within the admin's interval.
+fn sweep_not_due(conn: &Connection, force: Force) -> bool {
+    if force == Force::IfStale && !should_sweep_prices(conn, "mtg") {
+        tracing::info!("Skipping MTG price update: already swept within the interval (Scryfall updates prices daily).");
+        return true;
+    }
+    false
 }
 
 /// The fetch leg of the sweep; a failed bulk fetch is logged and propagated
