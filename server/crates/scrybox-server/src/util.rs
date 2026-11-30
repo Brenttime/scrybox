@@ -142,8 +142,8 @@ pub(crate) fn js_parse_int_nonsat(s: &str) -> Option<i64> {
     parse_int_core(s, Ws::Ascii, Ov::NaN)
 }
 
-/// Unicode whitespace + BOM trim, overflow NaN -> None (the mfx_payload core,
-/// fed by its `String(v)` pre-pass).
+/// Unicode whitespace + BOM trim, overflow NaN -> None (the `mfx_payload`
+/// core, fed by its `String(v)` pre-pass).
 pub(crate) fn js_parse_int_unicode(s: &str) -> Option<i64> {
     parse_int_core(s, Ws::UnicodeBom, Ov::NaN)
 }

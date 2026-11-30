@@ -8,7 +8,7 @@
 //! * Self-signed shape (selfSignedCert): CN=scrybox, 397-day validity
 //!   (Safari refuses >398 d), EC prime256v1, basicConstraints CA:false,
 //!   keyUsage digitalSignature+keyEncipherment (a0), extKeyUsage
-//!   serverAuth, SAN `DNS:localhost` + IP 127.0.0.1 + ::1 + every
+//!   `serverAuth`, SAN `DNS:localhost` + IP 127.0.0.1 + ::1 + every
 //!   non-internal host address (`os.networkInterfaces()` loop -> `if-addrs`).
 //!   Serial: 8 random bytes. Verified FIELD-for-FIELD against the
 //!   container's Node-generated cert (`openssl x509 -text`, re-pinned this
@@ -53,17 +53,8 @@ fn host_addresses() -> Vec<IpAddr> {
 /// TLS-failure surface: Err(String) mirrors the Error whose .message Node
 /// interpolates into `HTTPS listener failed to start: …`.
 pub fn load_or_create_cert(db_path: Option<&Path>) -> Result<(Vec<u8>, Vec<u8>), String> {
-    let cert_path = std::env::var("SSL_CERT_PATH").unwrap_or_default();
-    let key_path = std::env::var("SSL_KEY_PATH").unwrap_or_default();
-    if !cert_path.is_empty() || !key_path.is_empty() {
-        let k = std::fs::read(&key_path);
-        let c = std::fs::read(&cert_path);
-        return match (k, c) {
-            (Ok(k), Ok(c)) => Ok((k, c)),
-            (Err(e), _) | (Ok(_), Err(e)) => {
-                Err(format!("SSL_CERT_PATH/SSL_KEY_PATH set but unreadable: {e}"))
-            }
-        };
+    if operator_pair_configured() {
+        return load_operator_pair();
     }
     let Some(db) = db_path else {
         return Err("SCRYBOX_DB_PATH is required to generate the self-signed certificate (set SSL_CERT_PATH + SSL_KEY_PATH to use a real one)".into());
@@ -72,21 +63,74 @@ pub fn load_or_create_cert(db_path: Option<&Path>) -> Result<(Vec<u8>, Vec<u8>),
     let key_file = cert_dir.join("key.pem");
     let cert_file = cert_dir.join("cert.pem");
     if key_file.exists() && cert_file.exists() {
-        let key = std::fs::read(&key_file).map_err(|e| format!("TLS key read failed: {e}"))?;
-        let cert = std::fs::read(&cert_file).map_err(|e| format!("TLS certificate read failed: {e}"))?;
-        if !cert_expired(&cert) {
-            return Ok((key, cert));
-        }
-        tracing::info!("Self-signed certificate expired; generating a fresh one");
-        // Node: fs.rmSync(keyFile, { force: true }) — ENOENT tolerated.
-        if let Err(err) = std::fs::remove_file(&key_file) {
-            tracing::debug!(path = %key_file.display(), %err, "tls: stale key unlink failed");
+        match reuse_self_signed(&key_file, &cert_file) {
+            Ok(pair) => return Ok(pair),
+            // Expired cert: Node rmSync's the key and falls through to
+            // regeneration; log the unlink failure like the old inline code.
+            Err(Reuse::UnlinkFailed(err)) => {
+                tracing::debug!(path = %key_file.display(), %err, "tls: stale key unlink failed");
+            }
+            Err(Reuse::Regenerate) => {}
         }
     }
+    mint_self_signed(&cert_dir, &key_file, &cert_file)
+}
+
+/// True when either operator-override env var is set (Node checks both in
+/// one `if`).
+fn operator_pair_configured() -> bool {
+    !std::env::var("SSL_CERT_PATH").unwrap_or_default().is_empty()
+        || !std::env::var("SSL_KEY_PATH").unwrap_or_default().is_empty()
+}
+
+/// Read the operator-supplied `SSL_CERT_PATH` + `SSL_KEY_PATH` pair. Node
+/// reads BOTH files and fails whole-request on any read error.
+fn load_operator_pair() -> Result<(Vec<u8>, Vec<u8>), String> {
+    let cert_path = std::env::var("SSL_CERT_PATH").unwrap_or_default();
+    let key_path = std::env::var("SSL_KEY_PATH").unwrap_or_default();
+    let k = std::fs::read(&key_path);
+    let c = std::fs::read(&cert_path);
+    match (k, c) {
+        (Ok(k), Ok(c)) => Ok((k, c)),
+        (Err(e), _) | (Ok(_), Err(e)) => {
+            Err(format!("SSL_CERT_PATH/SSL_KEY_PATH set but unreadable: {e}"))
+        }
+    }
+}
+
+/// Outcome of the self-signed reuse ladder (why a regeneration is needed).
+enum Reuse {
+    /// Cert is expired; the stale key unlink failed — the caller logs it.
+    UnlinkFailed(std::io::Error),
+    /// Cert is expired or unparseable; regenerate.
+    Regenerate,
+}
+
+/// Read the stored self-signed pair; a parse failure or expiry means
+/// regenerate (Node's `notAfter <= now` rule, mirrored by [`cert_expired`]).
+fn reuse_self_signed(key_file: &Path, cert_file: &Path) -> Result<(Vec<u8>, Vec<u8>), Reuse> {
+    let key = std::fs::read(key_file).map_err(|e| format!("TLS key read failed: {e}"))?;
+    let cert = std::fs::read(cert_file).map_err(|e| format!("TLS certificate read failed: {e}"))?;
+    if !cert_expired(&cert) {
+        return Ok((key, cert));
+    }
+    tracing::info!("Self-signed certificate expired; generating a fresh one");
+    // Node: fs.rmSync(keyFile, { force: true }) — ENOENT tolerated.
+    std::fs::remove_file(key_file).map_err(Reuse::UnlinkFailed)?;
+    Err(Reuse::Regenerate)
+}
+
+/// Generate a fresh self-signed pair and persist it (key at 0600), exactly
+/// the old inline tail of `load_or_create_cert`.
+fn mint_self_signed(
+    cert_dir: &Path,
+    key_file: &Path,
+    cert_file: &Path,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
     let (key_pem, cert_pem) = generate_cert()?;
-    std::fs::create_dir_all(&cert_dir).map_err(|e| format!("TLS certificate generation failed: {e}"))?;
-    write_private(&key_file, &key_pem).map_err(|e| format!("TLS certificate generation failed: {e}"))?;
-    std::fs::write(&cert_file, &cert_pem).map_err(|e| format!("TLS certificate generation failed: {e}"))?;
+    std::fs::create_dir_all(cert_dir).map_err(|e| format!("TLS certificate generation failed: {e}"))?;
+    write_private(key_file, &key_pem).map_err(|e| format!("TLS certificate generation failed: {e}"))?;
+    std::fs::write(cert_file, &cert_pem).map_err(|e| format!("TLS certificate generation failed: {e}"))?;
     tracing::info!(dir = %cert_dir.display(), "Generated self-signed HTTPS certificate (trust it on each device, or set SSL_CERT_PATH + SSL_KEY_PATH)");
     Ok((key_pem, cert_pem))
 }
@@ -127,10 +171,10 @@ fn pem_to_der(bytes: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|err| format!("base64 decode of certificate body: {err}"))
 }
 
-/// selfSignedCert twin: CN=scrybox, 397 d, RSA-2048 + sha256WithRSA
+/// `selfSignedCert` twin: CN=scrybox, 397 d, RSA-2048 + `sha256WithRSA`
 /// (selfsigned keySize:2048/algorithm:sha256 — live-pinned against
 /// `openssl x509 -text` of the container's cert THIS iter), CA:false,
-/// `digitalSignature`+`keyEncipherment`, EKU serverAuth, SAN localhost +
+/// `digitalSignature`+`keyEncipherment`, EKU `serverAuth`, SAN localhost +
 /// 127.0.0.1 + ::1 + host addrs.
 #[expect(clippy::unwrap_in_result, reason = "the const-DNS-name try_into below is marked INFALLIBLE; a multi-line attr hides the reason from the SB005 linter")]
 fn generate_cert() -> Result<(Vec<u8>, Vec<u8>), String> {
