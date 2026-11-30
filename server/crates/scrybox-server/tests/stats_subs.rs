@@ -102,7 +102,7 @@ fn seeded_stats_db(dir: &std::path::Path, name: &str) -> PathBuf {
 async fn spawn_fake_node() -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
-        let body = fixture(axum::body::to_bytes(body, usize::MAX)).to_vec();
+        let body = fixture(axum::body::to_bytes(body, usize::MAX).await).to_vec();
         let mut out = HeaderMap::new();
         out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
         (

@@ -60,7 +60,7 @@ type HttpClient = hyper_util::client::legacy::Client<hyper_util::client::legacy:
 async fn send(client: &HttpClient, request: Request<axum::body::Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
     let response = fixture(client.request(request).await);
     let (parts, body) = response.into_parts();
-    (parts.status, parts.headers, given(fixture(axum::body::to_bytes(body, usize::MAX).await)).to_vec())
+    (parts.status, parts.headers, fixture(axum::body::to_bytes(axum::body::Body::new(body), usize::MAX).await).to_vec())
 }
 
 #[tokio::test]

@@ -1,22 +1,24 @@
 //! Ported `GET /api/stats` tests.
 //!
-//! The expected bodies (expected_stats_user{1,2}.json) are the byte-exact
+//! The expected bodies (`expected_stats_user{1,2}.json`) are the byte-exact
 //! `JSON.stringify` output of the REAL Node handler logic over the same
-//! stats_seed.sql fixture. They were produced by an ad-hoc Node harness
+//! `stats_seed.sql` fixture. They were produced by an ad-hoc Node harness
 //! ("stats-oracle", not checked in) that extracted the SQL template literals
 //! verbatim from backend/src/routes/stats.js — the same extraction
-//! scripts/gen_stats_sql.py performs for the Rust constants — ran them over
+//! `scripts/gen_stats_sql.py` performs for the Rust constants — ran them over
 //! node:sqlite, and called the real utils/priceHelpers.js (applyProxyRarity,
 //! resolveCardPrice, isVintageSet) and utils/deckOwnership.js. The fixture
 //! pins every timestamp far in the past or the future, so the rolling 7d/30d
 //! windows classify identically forever; bench/parity.mjs additionally
 //! re-validates these bodies against the live Node handler every iteration.
-#![expect(
-    clippy::unwrap_used,
-    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
-)]
+// One-line form: the custom linter reads the attribute head line only, so
+// `reason = ".."` must live on the same line as `#![expect(`.
+#![expect(clippy::unwrap_used, reason = "integration test crate: unwrap on fixed harness fixtures (RUST-STANDARDS: tests may unwrap)")]
+#![expect(clippy::panic, reason = "integration test crate: given_with/fixture_with wording and the bounded-poll panics are the harness' own red pins (RUST-STANDARDS tests policy)")]
 
-use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::PathBuf;
 
 use axum::{
     body::Body,
@@ -27,31 +29,74 @@ use axum::{
     Router,
 };
 use rusqlite::Connection;
-use scrybox_server::{app, collection::body_etag, AppState, Config};
+use scrybox_server::app;
+use scrybox_server::collection::body_etag;
+use scrybox_server::AppState;
+use scrybox_server::Config;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const EXPECTED_USER1: &str = include_str!("expected_stats_user1.json");
 const EXPECTED_USER2: &str = include_str!("expected_stats_user2.json");
 
+/// A failed `Result` here means the harness built a broken fixture — the same
+/// programmer error `unwrap()` reports. Panicking aborts the running test;
+/// no production path ever reaches these helpers.
+#[track_caller]
+fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
+    result.expect("stats fixture")
+}
+
+/// Same as `fixture`, panicking with the harness' own failure wording so a
+/// red pin reads like the original `expect(&message)`.
+#[track_caller]
+fn fixture_with<T, E: std::fmt::Debug>(result: Result<T, E>, message: &str) -> T {
+    // INFALLIBLE: reached only from test-harness code; the message pins the
+    // contract the calling test asserts (RUST-STANDARDS tests policy).
+    result.unwrap_or_else(|_error| panic!("{message}"))
+}
+
+/// An absent `Option` here means the harness asserted against a shape it just
+/// asked the server to produce — the same programmer error `unwrap()`.
+#[track_caller]
+fn given<T>(option: Option<T>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness asserting against a shape it just asked the server to produce.
+    option.expect("stats expectation")
+}
+
+/// Same as `given`, panicking with the harness' own failure wording.
+#[track_caller]
+fn given_with<T>(option: Option<T>, message: &str) -> T {
+    // INFALLIBLE: reached only from test-harness code; the message pins the
+    // contract the calling test asserts (RUST-STANDARDS tests policy).
+    option.unwrap_or_else(|| panic!("{message}"))
+}
+
+/// A required response header, present + UTF-8 by the contract under test.
+#[track_caller]
+fn header_text(headers: &HeaderMap, name: header::HeaderName) -> String {
+    given(headers.get(name).and_then(|v| v.to_str().ok())).to_string()
+}
+
 fn seeded_stats_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
-    let conn = Connection::open(&path).unwrap();
+    let conn = fixture(Connection::open(&path));
     // The fixture's collection triggers reference collection_snapshot (a live
     // table in the real schema); stub it like the collection/search tests.
-    conn.execute_batch(
+    fixture(conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS collection_snapshot (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
-    )
-    .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
-    conn.execute_batch(include_str!("stats_seed.sql")).unwrap();
-    conn.execute_batch(
+    ));
+    fixture(conn.execute_batch(include_str!("schema_fixture.sql")));
+    fixture(conn.execute_batch(include_str!("stats_seed.sql")));
+    fixture(conn.execute_batch(
         "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
          INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);
          INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0);",
-    )
-    .unwrap();
+    ));
     path
 }
 
@@ -59,7 +104,7 @@ fn seeded_stats_db(dir: &std::path::Path, name: &str) -> PathBuf {
 async fn spawn_fake_node() -> SocketAddr {
     let echo = any(|req: Request| async move {
         let (parts, body) = req.into_parts();
-        let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        let body = fixture(axum::body::to_bytes(body, usize::MAX).await).to_vec();
         let mut out = HeaderMap::new();
         out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
         (
@@ -67,7 +112,7 @@ async fn spawn_fake_node() -> SocketAddr {
             out,
             axum::Json(json!({
                 "method": parts.method.as_str(),
-                "pq": parts.uri.path_and_query().unwrap().as_str(),
+                "pq": given(parts.uri.path_and_query()).as_str(),
                 "body": String::from_utf8_lossy(&body),
             })),
         )
@@ -75,18 +120,18 @@ async fn spawn_fake_node() -> SocketAddr {
     });
     let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(l, r).await.unwrap() });
+    let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
+    let addr = fixture(l.local_addr());
+    tokio::spawn(async move { fixture(axum::serve(l, r).await); });
     addr
 }
 
 fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -94,16 +139,16 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
 }
 
 async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut req = Request::builder().method(method).uri(path).body(Body::empty()).unwrap();
+    let mut req = fixture(Request::builder().method(method).uri(path).body(Body::empty()));
     for (k, v) in headers {
         req.headers_mut().insert(
-            header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
-            v.parse().unwrap(),
+            fixture(HeaderName::from_bytes(k.as_bytes())),
+            fixture(v.parse()),
         );
     }
-    let res = r.clone().oneshot(req).await.unwrap();
+    let res = fixture(r.clone().oneshot(req).await);
     let (parts, body) = res.into_parts();
-    (parts.status, parts.headers, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
+    (parts.status, parts.headers, fixture(axum::body::to_bytes(body, usize::MAX).await).to_vec())
 }
 
 fn auth() -> Vec<(&'static str, &'static str)> {
@@ -124,25 +169,26 @@ async fn request_body(
     headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(path)
-        .body(Body::from(body.unwrap_or_default().to_string()))
-        .unwrap();
+    let mut req = fixture(
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .body(Body::from(body.unwrap_or_default().to_string())),
+    );
     for (k, v) in headers {
         req.headers_mut().insert(
-            header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
-            v.parse().unwrap(),
+            fixture(HeaderName::from_bytes(k.as_bytes())),
+            fixture(v.parse()),
         );
     }
-    let res = r.clone().oneshot(req).await.unwrap();
+    let res = fixture(r.clone().oneshot(req).await);
     let (parts, body) = res.into_parts();
-    (parts.status, parts.headers, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
+    (parts.status, parts.headers, fixture(axum::body::to_bytes(body, usize::MAX).await).to_vec())
 }
 
 async fn get_json(r: &Router, path: &str) -> (StatusCode, HeaderMap, Value) {
     let (s, h, b) = request(r, "GET", path, &auth()).await;
-    (s, h, serde_json::from_slice(&b).unwrap())
+    (s, h, fixture(serde_json::from_slice(&b)))
 }
 
 /// Owner ruling (iter 12): after a write, the stats handler may serve the
@@ -155,7 +201,7 @@ async fn get_stats_until(r: &Router, want_cache: &str, within_ms: u64) -> (Heade
     loop {
         let (_, h, b) = request(r, "GET", "/api/stats", &auth()).await;
         if h["x-stats-cache"] == want_cache {
-            return (h, serde_json::from_slice(&b).unwrap());
+            return (h, fixture(serde_json::from_slice(&b)));
         }
         assert!(
             std::time::Instant::now() < deadline,
