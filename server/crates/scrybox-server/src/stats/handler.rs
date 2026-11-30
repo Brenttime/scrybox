@@ -50,7 +50,7 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
     let inm = headers.get("if-none-match").and_then(|v| v.to_str().ok()).map(str::to_string);
     let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok()).map(str::to_string);
 
-    let (hit, entry) =
+    let (origin, entry) =
         match resolve_body(Arc::clone(&pool), Arc::clone(&st.stats_cache), user.id).await {
             Ok(v) => v,
             Err(e) => {
@@ -60,7 +60,15 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
             }
         };
 
-    serve(&entry, hit, inm.as_deref(), ae.as_deref())
+    serve(&entry, origin, inm.as_deref(), ae.as_deref())
+}
+
+/// Whether `/api/stats` served a cached body or computed one, feeding the
+/// `X-Stats-Cache` header exactly as Node's pre-`res.json` assignment did.
+#[derive(Copy, Clone)]
+enum CacheState {
+    Hit,
+    Miss,
 }
 
 /// statsCache.getOrCompute parity: probe the key, then on a miss run the
@@ -71,15 +79,17 @@ async fn resolve_body(
     pool: Arc<DbPool>,
     cache: Arc<StatsCache>,
     user_id: i64,
-) -> Result<(bool, Arc<StatsEntry>), String> {
+) -> Result<(CacheState, Arc<StatsEntry>), String> {
     // Phase 1: resolve the cache key and probe.
     let (hit, key) = probe_cache(&pool, &cache, user_id).await?;
     if let Some(entry) = hit {
-        return Ok((true, entry));
+        return Ok((CacheState::Hit, entry));
     }
     // Phase 2: coalesced regeneration — every concurrent miss on this
     // key awaits ONE build_body via the shared OnceCell slot.
-    rebuild_entry(pool, cache, key, user_id).await
+    rebuild_entry(pool, cache, key, user_id)
+        .await
+        .map(|entry| (CacheState::Miss, entry))
 }
 
 /// Phase 1 of `resolve_body`: the cheap hit leg.
@@ -164,9 +174,11 @@ async fn rebuild_entry(
 
 /// The response half of the Node handler: cache-hit header, then the
 /// Express freshness check (304 short-circuit), then conditional gzip.
-fn serve(entry: &StatsEntry, hit: bool, inm: Option<&str>, ae: Option<&str>) -> Response {
-    let cache_header: HeaderValue =
-        HeaderValue::from_static(if hit { "hit" } else { "miss" });
+fn serve(entry: &StatsEntry, origin: CacheState, inm: Option<&str>, ae: Option<&str>) -> Response {
+    let cache_header: HeaderValue = HeaderValue::from_static(match origin {
+        CacheState::Hit => "hit",
+        CacheState::Miss => "miss",
+    });
 
     // Express: res.json stamps the ETag, then the freshness check short-
     // circuits to 304 (X-Stats-Cache stays on the response — Node sets it

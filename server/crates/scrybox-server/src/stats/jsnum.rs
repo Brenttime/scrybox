@@ -34,10 +34,12 @@ fn js_to_fixed(x: f64, n: usize) -> String {
         bump_fraction(&mut frac_digits, &mut int_digits, n);
     }
     frac_digits.truncate(n);
-    // INFALLIBLE: both vectors only ever hold ASCII digit bytes — they are
+    // INFALLIBLE: int_digits only ever holds ASCII digit bytes — it is
     // built from the `{:.80}` rendering and the bump helpers below, which
     // write only b'0'..=b'9'.
     let int_str = String::from_utf8(int_digits).expect("ascii digits");
+    // INFALLIBLE: same as int_str — frac_digits starts from the `{:.80}`
+    // rendering and is only touched by bump_fraction's digit writes.
     let frac_str = String::from_utf8(frac_digits).expect("ascii digits");
     let mut out = String::with_capacity(1 + int_str.len() + n + 1);
     if neg {

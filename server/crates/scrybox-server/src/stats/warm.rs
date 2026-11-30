@@ -83,10 +83,12 @@ pub fn spawn_refresher(state: &AppState) {
                 let Some(key) = cache.refresh_due(user_id, rev.as_deref()) else { continue };
                 let (slot, guard) = crate::flight::slot_guarded(&cache, &key);
                 tokio::spawn(run_refresher_build(
-                    Arc::clone(&cache),
-                    Arc::clone(&pool),
-                    slot,
-                    guard,
+                    RefresherBuild {
+                        cache: Arc::clone(&cache),
+                        pool: Arc::clone(&pool),
+                        slot,
+                        guard,
+                    },
                     user_id,
                     key,
                 ));
@@ -95,17 +97,21 @@ pub fn spawn_refresher(state: &AppState) {
     });
 }
 
-/// One debounced pre-build for a single user: join the request-path
-/// single-flight slot for `key`, then settle the backoff on failure. The
-/// build runs on the blocking pool through the same budget as requests.
-async fn run_refresher_build(
+/// Everything one debounced pre-build needs beyond the user/key pair:
+/// the shared cache/pool, the single-flight slot it settles, and the
+/// flight guard that keeps the slot exclusive while the build runs.
+struct RefresherBuild {
     cache: Arc<StatsCache>,
     pool: Arc<DbPool>,
     slot: Arc<OnceCell<Result<Arc<StatsEntry>, String>>>,
     guard: crate::flight::SlotGuard<StatsCache>,
-    user_id: i64,
-    key: String,
-) {
+}
+
+/// One debounced pre-build for a single user: join the request-path
+/// single-flight slot for `key`, then settle the backoff on failure. The
+/// build runs on the blocking pool through the same budget as requests.
+async fn run_refresher_build(job: RefresherBuild, user_id: i64, key: String) {
+    let RefresherBuild { cache, pool, slot, guard } = job;
     let init_key = key.clone();
     let init_cache = Arc::clone(&cache);
     let init_pool = Arc::clone(&pool);
