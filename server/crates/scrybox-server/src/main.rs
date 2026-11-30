@@ -18,7 +18,7 @@ use tracing_subscriber::EnvFilter;
 /// capped pool cannot deadlock it), and every `spawn_blocking(...).await`
 /// hop in the tree is issued from async context.
 ///
-/// Owner bound (`MEMORY.md` #8): 8-16, "size it to the pool live_max". 16 =
+/// Owner bound (`MEMORY.md` #8): 8-16, "size it to the pool `live_max`". 16 =
 /// top of the sanctioned bound and 2× a 8-connection pool, so a DB waiter
 /// is never queued behind unrelated CPU work on a default (≤8-core) box.
 /// `SCRYBOX_BLOCKING_THREADS` pins the cap (garbage/0/negative/unset ->
@@ -318,42 +318,72 @@ async fn run() {
     //   scrybox-server build-client-index OUT_DIR [--model PATH]
     //   scrybox-server scan-index-refresh [--force]
     let argv: Vec<String> = std::env::args().collect();
-    if matches!(argv.get(1).map(String::as_str), Some("build-client-index" | "scan-index-refresh")) {
-        std::process::exit(match one_shot(&argv).await {
-            Ok(()) => 0,
-            Err(e) => {
-                tracing::error!("{e}");
-                1
-            }
-        });
+    exit_if_one_shot_requested(&argv).await;
+    let cfg = load_config_or_exit();
+    tracing::info!(bind = %cfg.bind, upstream = %cfg.node_upstream, static_dir = ?cfg.static_dir, rust_routes = ?cfg.rust_routes, "scrybox-server P0 starting");
+    run_rust_migrations(&cfg);
+    split_stacked_entries_at_boot(&cfg);
+    start_in_process_engines();
+    let state = scrybox_server::AppState::new(cfg.clone());
+    start_rust_jobs(&state, &cfg);
+    let listener = bind_or_exit(cfg.bind).await;
+    spawn_optional_warms(&state);
+    let router = scrybox_server::app(state);
+    spawn_https_listener(&router, &cfg);
+    serve_or_exit(listener, router).await;
+    tracing::info!("scrybox-server stopped");
+}
+
+/// Run the nightly one-shot CLI arm and exit when argv[1] selects one;
+/// returns without effect for plain server boots.
+async fn exit_if_one_shot_requested(argv: &[String]) {
+    if !matches!(argv.get(1).map(String::as_str), Some("build-client-index" | "scan-index-refresh")) {
+        return;
     }
-    let cfg = match Config::from_env() {
+    std::process::exit(match one_shot(argv).await {
+        Ok(()) => 0,
+        Err(e) => {
+            tracing::error!("{e}");
+            1
+        }
+    });
+}
+
+/// Config from the environment; a config error is fatal (exit 2).
+fn load_config_or_exit() -> Config {
+    match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
             tracing::error!("scrybox-server: config error: {e}");
             std::process::exit(2);
         }
-    };
-    tracing::info!(bind = %cfg.bind, upstream = %cfg.node_upstream, static_dir = ?cfg.static_dir, rust_routes = ?cfg.rust_routes, "scrybox-server P0 starting");
-    run_rust_migrations(&cfg);
-    split_stacked_entries_at_boot(&cfg);
+    }
+}
+
+/// TOTORO mono: boot the in-process engines (local Scryfall + cardscan).
+fn start_in_process_engines() {
     // TOTORO mono: the local Scryfall engine runs in-process (own runtime,
     // background index build + daily bulk refresh). No-op unless
     // SCRYBOX_LSF_DATA_DIR / SCRYFALL_DATA_DIR is set.
     scrybox_server::lsf::start_from_env();
     // TOTORO mono scan2: in-process cardscan (index build job; lazy engine).
     scrybox_server::scan_engine::boot();
-    let state = scrybox_server::AppState::new(cfg.clone());
-    start_rust_jobs(&state, &cfg);
-    let listener = match tokio::net::TcpListener::bind(cfg.bind).await {
+}
+
+/// Bind the front listener; a busy/unusable bind address is fatal the same
+/// way the old panic was — log through tracing (SB002) and exit 5.
+async fn bind_or_exit(bind: SocketAddr) -> tokio::net::TcpListener {
+    match tokio::net::TcpListener::bind(bind).await {
         Ok(listener) => listener,
-        // A busy/unusable bind address is fatal the same way the old panic
-        // was; log through tracing (SB002) instead of unwrapping.
         Err(e) => {
-            tracing::error!("scrybox-server: could not bind {}: {e}", cfg.bind);
+            tracing::error!("scrybox-server: could not bind {bind}: {e}");
             std::process::exit(5);
         }
-    };
+    }
+}
+
+/// Optional boot warms (cvscan model preload + /stats prewarm), both gated.
+fn spawn_optional_warms(state: &scrybox_server::AppState) {
     // Lane B unit 6b: server.js cvScan.warm twin — preload models + English
     // catalog when the lane owns scan-match (no-op without ORT_DYLIB_PATH or
     // built catalogs, so it never pays costs the lane won't use).
@@ -378,26 +408,27 @@ async fn run() {
     // Kept in main (NOT app()) so Router-building tests keep their
     // cold-cache contracts.
     if state.owns("stats") {
-        scrybox_server::stats::spawn_boot_warm(&state);
+        scrybox_server::stats::spawn_boot_warm(state);
     }
-    let router = scrybox_server::app(state);
-    spawn_https_listener(&router, &cfg);
+}
+
+/// Serve until the shutdown signal resolves; a serve failure after a
+/// successful bind is fatal (used to panic) — log through tracing (SB002)
+/// and exit 6.
+async fn serve_or_exit(listener: tokio::net::TcpListener, router: axum::Router) {
     let served = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
         .await;
     if let Err(e) = served {
-        // Serve failure after a successful bind is fatal (used to panic);
-        // log through tracing (SB002) and exit.
         tracing::error!("scrybox-server: server error: {e}");
         std::process::exit(6);
     }
-    tracing::info!("scrybox-server stopped");
 }
 
 /// Lane B unit 4: Rust-owned schema baseline + migrations (twin of
-/// backend/src/db.js initDb). Off unless RUST_MIGRATIONS=true; the test
-/// container pairs it with SCRYBOX_SKIP_DB_INIT=true on Node so exactly
-/// one side runs the ladder. Skips via PRAGMA user_version once applied.
+/// backend/src/db.js initDb). Off unless `RUST_MIGRATIONS=true`; the test
+/// container pairs it with `SCRYBOX_SKIP_DB_INIT=true` on Node so exactly
+/// one side runs the ladder. Skips via PRAGMA `user_version` once applied.
 fn run_rust_migrations(cfg: &Config) {
     if std::env::var("RUST_MIGRATIONS").unwrap_or_default() != "true" {
         return;
@@ -406,6 +437,13 @@ fn run_rust_migrations(cfg: &Config) {
         tracing::warn!("RUST_MIGRATIONS set but SCRYBOX_DB_PATH missing; migrations not run");
         return;
     };
+    let opts = migration_opts_from_env();
+    run_boot_migration_or_exit(&path, &opts);
+}
+
+/// Migration options from the environment (`DEFAULT_ADMIN_PASSWORD`,
+/// `CV_MODEL_DIR`).
+fn migration_opts_from_env() -> scrybox_server::migrations::MigOpts {
     let opts = scrybox_server::migrations::MigOpts {
         admin_password: std::env::var("DEFAULT_ADMIN_PASSWORD").ok().filter(|s| !s.is_empty()),
         model_dir: std::env::var_os("CV_MODEL_DIR").map(std::path::PathBuf::from),
@@ -423,7 +461,13 @@ fn run_rust_migrations(cfg: &Config) {
              /app/database/models)"
         );
     }
-    match scrybox_server::migrations::run_boot_migration(&path, &opts) {
+    opts
+}
+
+/// Run the boot migration ladder; a failure is fatal (exit 3), success logs
+/// the report counters.
+fn run_boot_migration_or_exit(path: &std::path::Path, opts: &scrybox_server::migrations::MigOpts) {
+    match scrybox_server::migrations::run_boot_migration(path, opts) {
         Ok(rep) => tracing::info!(
             db = %path.display(),
             skipped = rep.skipped,
@@ -442,7 +486,7 @@ fn run_rust_migrations(cfg: &Config) {
 /// server.js 274-277 boot twin of splitStackedEntries (lane-B iter-28,
 /// found by bench/manabox-db-diff.py): Node un-stacks every quantity>1
 /// collection row into qty-1 rows on EVERY boot, OUTSIDE initDb — so this
-/// runs unconditionally, not under RUST_MIGRATIONS (pair mode: both boots
+/// runs unconditionally, not under `RUST_MIGRATIONS` (pair mode: both boots
 /// perform it, idempotent; Node-free installs: Rust must). Failure is
 /// logged, not fatal — mirrors Node treating the split as a boot step.
 fn split_stacked_entries_at_boot(cfg: &Config) {
@@ -462,11 +506,11 @@ fn split_stacked_entries_at_boot(cfg: &Config) {
     }
 }
 
-/// Lane B background jobs (BRIEF-B): RUST_JOBS=scryfall takes the
+/// Lane B background jobs (BRIEF-B): `RUST_JOBS=scryfall` takes the
 /// weekly set-sync / hourly price-sweep timers from Node's server.js
-/// (which the test container disables via SCRYBOX_DISABLE_SETS_REFRESH /
-/// SCRYBOX_DISABLE_PRICE_SWEEP when this is on). Off unless set.
-/// Built before AppState so the weekly tick shares AppState.scryfall_sets
+/// (which the test container disables via `SCRYBOX_DISABLE_SETS_REFRESH` /
+/// `SCRYBOX_DISABLE_PRICE_SWEEP` when this is on). Off unless set.
+/// Built before `AppState` so the weekly tick shares `AppState.scryfall_sets`
 /// (REVIEW concurrency-jobs L4: no fresh per-tick memo).
 fn start_rust_jobs(state: &scrybox_server::AppState, cfg: &Config) {
     let jobs = scrybox_server::scry_jobs::JobSet::parse(
@@ -487,7 +531,7 @@ fn start_rust_jobs(state: &scrybox_server::AppState, cfg: &Config) {
 /// Lane B unit 5c: optional HTTPS listener (utils/tls.js twin). A failure
 /// — unreadable operator pair, no DB path, bind error — logs Node's line
 /// and the plain-HTTP front keeps serving; a TLS crash can never take it
-/// down. HTTPS_PORT unset (test harness default) = no listener, matching
+/// down. `HTTPS_PORT` unset (test harness default) = no listener, matching
 /// Node startHttps's early return.
 fn spawn_https_listener(router: &axum::Router, cfg: &Config) {
     let Some(raw) = std::env::var("HTTPS_PORT").ok().filter(|v| !v.is_empty()) else {
@@ -575,7 +619,10 @@ async fn one_shot(argv: &[String]) -> Result<(), String> {
         None => scrybox_server::scan_ocr::rec::model_dir().ok_or("no OCR model dir")?.join(scrybox_server::scan_ocr::rec::REC_MODEL_FILE),
     };
     let (oracle, printings) = scan_engine::load_indexes(&dir)?;
-    let meta_path = std::env::var("CARDSCAN_DEFAULT_CARDS").ok().filter(|s| !s.is_empty()).map(std::path::PathBuf::from).unwrap_or_else(|| dir.join("default-cards.jsonl.gz"));
+    let meta_path = std::env::var("CARDSCAN_DEFAULT_CARDS")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| dir.join("default-cards.jsonl.gz"), std::path::PathBuf::from);
     let meta = nightly::load_card_meta(&meta_path)?;
     let idx = nightly::build_client_index(&oracle, &printings, &meta)?;
     let rec = nightly::RecAssets::new(&model, &scrybox_server::scan_ocr::rec::model_character(&model)?)?;

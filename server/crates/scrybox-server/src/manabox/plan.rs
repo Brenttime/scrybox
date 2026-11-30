@@ -1,4 +1,4 @@
-//! Pure planning for the ManaBox sync: loads the current collection/lists
+//! Pure planning for the `ManaBox` sync: loads the current collection/lists
 //! state and folds the parsed CSV rows into add/remove plan entries. No HTTP,
 //! no SQL writes (the apply transaction lives in `routes`).
 
@@ -56,32 +56,110 @@ pub struct CollPlan {
     pub add: Vec<AddRow>,
 }
 
+/// Collection rows sharing one identity key (keyOf), as folded by
+/// `group_rows_by_key`.
+struct KeyGroup {
+    key: String,
+    /// Indexes into the input rows whose source is 'manabox'.
+    manabox_idxs: Vec<usize>,
+    /// Quantity sum over rows NOT sourced from `ManaBox`.
+    hand: i64,
+    /// Quantity sum over every row with this key.
+    total: i64,
+}
+
+/// Fold the collection rows into insertion-ordered identity groups (Node's
+/// `byKey[key] ??= {manabox: [], hand: 0, total: 0}` accumulation).
+fn group_rows_by_key(rows: &[CollRow]) -> (Vec<KeyGroup>, HashMap<String, usize>) {
+    let mut by_key: Vec<KeyGroup> = Vec::new();
+    let mut by_idx: HashMap<String, usize> = HashMap::new();
+    for (i, c) in rows.iter().enumerate() {
+        let k = key_of_row(c);
+        let gi = if let Some(x) = by_idx.get(&k) {
+            *x
+        } else {
+            by_key.push(KeyGroup { key: k.clone(), manabox_idxs: Vec::new(), hand: 0, total: 0 });
+            by_idx.insert(k.clone(), by_key.len() - 1);
+            by_key.len() - 1
+        };
+        let g = &mut by_key[gi];
+        g.total += c.quantity;
+        if c.source.as_deref() == Some("manabox") {
+            g.manabox_idxs.push(i);
+        } else {
+            g.hand += c.quantity;
+        }
+    }
+    (by_key, by_idx)
+}
+
+/// Read-only inputs shared by the per-key reconciliation in `plan_collection`.
+struct ReconcileCtx<'a> {
+    rows: &'a [CollRow],
+    owned: &'a [OwnedRow],
+    by_key: &'a [KeyGroup],
+    by_idx: &'a HashMap<String, usize>,
+    want: &'a HashMap<String, usize>,
+}
+
+/// Reconcile one identity key against what `ManaBox` owns: keep `owned` copies
+/// (ascending by id, consuming the `ManaBox` added dates), delete the surplus
+/// manabox rows, re-date the kept ones whose date drifted, and queue the
+/// missing copies for insertion.
+fn reconcile_key(plan: &mut CollPlan, ctx: &ReconcileCtx<'_>, k: &str) {
+    let ReconcileCtx { rows, owned, by_key, by_idx, want } = *ctx;
+    let gi = by_idx.get(k).copied();
+    let mut sorted: Vec<usize> = gi.map(|x| by_key[x].manabox_idxs.clone()).unwrap_or_default();
+    let total = gi.map_or(0, |x| by_key[x].total);
+    let o_idx = want.get(k).copied();
+    let owned_qty = o_idx.map_or(0, |x| owned[x].quantity);
+    let mut dates: Vec<Option<String>> = o_idx.map(|x| owned[x].dates.clone()).unwrap_or_default();
+    let mut keep = owned_qty;
+    sorted.sort_by_key(|&i| rows[i].id); // (a,b) => a.id - b.id, stable
+    let mut removed_qty_this_key: i64 = 0;
+    for &i in &sorted {
+        let c = &rows[i];
+        if keep >= c.quantity {
+            keep -= c.quantity;
+            let take = (c.quantity as usize).min(dates.len());
+            let d = dates.first().cloned().flatten();
+            dates.drain(..take);
+            if let Some(d) = d.filter(|d| Some(d) != c.added_at.as_ref()) {
+                plan.redate.push((c.id, d));
+            }
+        } else {
+            removed_qty_this_key += c.quantity;
+            plan.remove.push(c.clone());
+        }
+    }
+    let kept = total - removed_qty_this_key;
+    if let Some(oi) = o_idx {
+        let o = &owned[oi];
+        let mut n = kept;
+        while n < owned_qty {
+            plan.add.push(AddRow {
+                card_id: o.card_id.clone(),
+                printing: o.printing.clone(),
+                condition: o.condition.clone(),
+                language: o.language.clone(),
+                purchase_price: o.purchase_price,
+                added_at: if dates.is_empty() { None } else { dates.remove(0).filter(|s| !s.is_empty()) },
+            });
+            n += 1;
+        }
+    }
+}
+
+/// The diff between the collection (quantity>0) and the `ManaBox` owned set.
 pub fn plan_collection(rows: &[CollRow], owned: &[OwnedRow]) -> CollPlan {
     let mut want: HashMap<String, usize> = HashMap::new();
     for (i, o) in owned.iter().enumerate() {
         want.insert(o.key.clone(), i);
     }
-    let mut by_key: Vec<(String, Vec<usize>, i64, i64)> = Vec::new(); // key, manabox row-idxs, hand, total
-    let mut by_idx: HashMap<String, usize> = HashMap::new();
-    for (i, c) in rows.iter().enumerate() {
-        let k = key_of_row(c);
-        let gi = match by_idx.get(&k) {
-            Some(x) => *x,
-            None => {
-                by_key.push((k.clone(), Vec::new(), 0, 0));
-                by_idx.insert(k.clone(), by_key.len() - 1);
-                by_key.len() - 1
-            }
-        };
-        let g = &mut by_key[gi];
-        g.3 += c.quantity;
-        if c.source.as_deref() == Some("manabox") {
-            g.1.push(i);
-        } else {
-            g.2 += c.quantity;
-        }
-    }
-    let mut keys: Vec<String> = by_key.iter().map(|(k, ..)| k.clone()).collect();
+    let (by_key, by_idx) = group_rows_by_key(rows);
+    // Union: collection keys in first-row order, then owned-only keys in
+    // owned order (JS Set semantics).
+    let mut keys: Vec<String> = by_key.iter().map(|g| g.key.clone()).collect();
     let key_set: std::collections::HashSet<String> = keys.iter().cloned().collect();
     for o in owned {
         if !key_set.contains(&o.key) {
@@ -89,50 +167,9 @@ pub fn plan_collection(rows: &[CollRow], owned: &[OwnedRow]) -> CollPlan {
         }
     }
     let mut plan = CollPlan::default();
+    let ctx = ReconcileCtx { rows, owned, by_key: &by_key, by_idx: &by_idx, want: &want };
     for k in keys {
-        let gi = by_idx.get(&k).copied();
-        let manabox: Vec<usize> = gi.map(|x| by_key[x].1.clone()).unwrap_or_default();
-        let total = gi.map(|x| by_key[x].3).unwrap_or(0);
-        let o_idx = want.get(&k).copied();
-        let owned_qty = o_idx.map(|x| owned[x].quantity).unwrap_or(0);
-        let mut dates: Vec<Option<String>> = o_idx.map(|x| owned[x].dates.clone()).unwrap_or_default();
-        let mut keep = owned_qty;
-        let mut sorted = manabox.clone();
-        sorted.sort_by_key(|&i| rows[i].id); // (a,b) => a.id - b.id, stable
-        let mut removed_qty_this_key: i64 = 0;
-        for &i in &sorted {
-            let c = &rows[i];
-            if keep >= c.quantity {
-                keep -= c.quantity;
-                let take = (c.quantity as usize).min(dates.len());
-                let d = dates.first().cloned().flatten();
-                dates.drain(..take);
-                if let Some(d) = d {
-                    if Some(&d) != c.added_at.as_ref() {
-                        plan.redate.push((c.id, d));
-                    }
-                }
-            } else {
-                removed_qty_this_key += c.quantity;
-                plan.remove.push(c.clone());
-            }
-        }
-        let kept = total - removed_qty_this_key;
-        if let Some(oi) = o_idx {
-            let o = &owned[oi];
-            let mut n = kept;
-            while n < owned_qty {
-                plan.add.push(AddRow {
-                    card_id: o.card_id.clone(),
-                    printing: o.printing.clone(),
-                    condition: o.condition.clone(),
-                    language: o.language.clone(),
-                    purchase_price: o.purchase_price,
-                    added_at: if dates.is_empty() { None } else { dates.remove(0).filter(|s| !s.is_empty()) },
-                });
-                n += 1;
-            }
-        }
+        reconcile_key(&mut plan, &ctx, &k);
     }
     plan
 }
@@ -228,46 +265,60 @@ pub async fn cards_by_id(st: &AppState, ids: &[String]) -> Result<HashMap<String
     }
     let missing: Vec<String> = list.iter().filter(|id| !out.contains_key(*id)).cloned().collect();
     if !missing.is_empty() {
-        let mut fresh: Vec<Map<String, Value>> = Vec::new();
-        for chunk in missing.chunks(COLLECTION_BATCH) {
-            let identifiers: Vec<Value> = chunk
-                .iter()
-                .map(|id| match scryfall_uuid(Some(id)) {
-                    Some(uuid) => serde_json::json!({ "id": uuid }),
-                    None => serde_json::json!({ "name": "" }),
-                })
-                .collect();
-            let mut body = Map::new();
-            body.insert("identifiers".into(), Value::Array(identifiers));
-            let resp = st
-                .scry
-                // Node: scryPostRetried default retries = 4 attempts on 429.
-                .post_retried("/cards/collection", Value::Object(body), &ScryOpts::default(), 4)
-                .await
-                .map_err(|e| e.to_string())?;
-            if let Some(batch) = resp.as_ref().and_then(|v| v.get("data")).and_then(Value::as_array) {
-                fresh.extend(batch.iter().filter_map(|raw| normalize_card(raw, None).as_object().cloned()));
-            }
-        }
-        if !fresh.is_empty() {
-            let conn = pool.get().map_err(|e| e.to_string())?;
-            cache_normalized_cards(&conn, &fresh).map_err(|e| e.to_string())?;
-            for c in &fresh {
-                let id = text_of(c, "id").unwrap_or_default();
-                out.insert(
-                    id.clone(),
-                    CardRow {
-                        id,
-                        name: text_of(c, "name"),
-                        printed_name: text_of(c, "printed_name"),
-                        set_id: text_of(c, "set_id"),
-                        number: text_of(c, "number"),
-                    },
-                );
-            }
-        }
+        backfill_missing(st, pool, &missing, &mut out).await?;
     }
     Ok(out)
+}
+
+/// Fetch ids absent from `card_cache` via the Scryfall collection endpoint
+/// (Node's cardsById missing branch), cache the normalized rows, and merge
+/// them into `out`.
+async fn backfill_missing(
+    st: &AppState,
+    pool: &crate::db::DbPool,
+    missing: &[String],
+    out: &mut HashMap<String, CardRow>,
+) -> Result<(), String> {
+    let mut fresh: Vec<Map<String, Value>> = Vec::new();
+    for chunk in missing.chunks(COLLECTION_BATCH) {
+        let identifiers: Vec<Value> = chunk
+            .iter()
+            .map(|id| match scryfall_uuid(Some(id)) {
+                Some(uuid) => serde_json::json!({ "id": uuid }),
+                None => serde_json::json!({ "name": "" }),
+            })
+            .collect();
+        let mut body = Map::new();
+        body.insert("identifiers".into(), Value::Array(identifiers));
+        let resp = st
+            .scry
+            // Node: scryPostRetried default retries = 4 attempts on 429.
+            .post_retried("/cards/collection", Value::Object(body), &ScryOpts::default(), 4)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(batch) = resp.as_ref().and_then(|v| v.get("data")).and_then(Value::as_array) {
+            fresh.extend(batch.iter().filter_map(|raw| normalize_card(raw, None).as_object().cloned()));
+        }
+    }
+    if fresh.is_empty() {
+        return Ok(());
+    }
+    let conn = pool.get().map_err(|e| e.to_string())?;
+    cache_normalized_cards(&conn, &fresh).map_err(|e| e.to_string())?;
+    for c in &fresh {
+        let id = text_of(c, "id").unwrap_or_default();
+        out.insert(
+            id.clone(),
+            CardRow {
+                id,
+                name: text_of(c, "name"),
+                printed_name: text_of(c, "printed_name"),
+                set_id: text_of(c, "set_id"),
+                number: text_of(c, "number"),
+            },
+        );
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -333,7 +384,7 @@ pub enum IncludeLists {
     No,
 }
 
-/// report()'s APPLIED/PREVIEW header switch (SB011: enum over bool).
+/// The APPLIED/PREVIEW header switch for `report()` (SB011: enum over bool).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReportMode {
     Applied,
@@ -419,7 +470,7 @@ fn load_coll_rows(pool: &crate::db::DbPool, user_id: i64) -> Result<Vec<CollRow>
     Ok(rows)
 }
 
-/// Existing manabox-tagged lists folded through plan_lists against the CSV.
+/// Existing manabox-tagged lists folded through `plan_lists` against the CSV.
 fn load_lists_plan(pool: &crate::db::DbPool, user_id: i64, lists: &[(String, Vec<(String, ListEntry)>)]) -> Result<ListsPlan, String> {
     let conn = pool.get().map_err(|e| e.to_string())?;
     let mut stmt = conn
@@ -471,7 +522,7 @@ struct SummaryInput<'a> {
     rejected: &'a [Rejected],
 }
 
-/// Mirror of Node's summary object (key order lives in Summary::value).
+/// Mirror of Node's summary object (key order lives in `Summary::value`).
 fn summary_of(input: &SummaryInput<'_>) -> Summary {
     let SummaryInput { csv_rows, rows, owned, coll, lists_plan, rejected } = *input;
     let before: i64 = rows.iter().map(|r| r.quantity).sum();

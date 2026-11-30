@@ -1,4 +1,4 @@
-//! CSV parsing and row validation for the ManaBox sync (the pure half of the
+//! CSV parsing and row validation for the `ManaBox` sync (the pure half of the
 //! old `backend/src/utils/manaboxSync.js`): export rows, list entries,
 //! rejection reasons, and the identity mismatch check.
 
@@ -343,15 +343,14 @@ struct OwnedFold {
 /// Fold one owned CSV row into the running key -> `OwnedRow` accumulation,
 /// creating the row from `template` on first sight (Node's
 /// `byKey[key] ??= {...}` fold).
-fn upsert_owned<'a>(fold: &'a mut OwnedFold, template: OwnedRow) -> &'a mut OwnedRow {
+fn upsert_owned(fold: &mut OwnedFold, template: OwnedRow) -> &mut OwnedRow {
     let key = template.key.clone();
-    let idx = match fold.idx.get(&key) {
-        Some(&x) => x,
-        None => {
-            fold.rows.push(template);
-            fold.idx.insert(key, fold.rows.len() - 1);
-            fold.rows.len() - 1
-        }
+    let idx = if let Some(&x) = fold.idx.get(&key) {
+        x
+    } else {
+        fold.rows.push(template);
+        fold.idx.insert(key, fold.rows.len() - 1);
+        fold.rows.len() - 1
     };
     &mut fold.rows[idx]
 }
@@ -392,11 +391,9 @@ fn mapped_attrs_or_reject(
     line: i64,
     qty: i64,
     errors: &mut Vec<Rejected>,
-    printing: &HashMap<&'static str, &'static str>,
-    condition: &HashMap<&'static str, &'static str>,
-    language: &HashMap<&'static str, &'static str>,
+    maps: &AttrMaps<'_>,
 ) -> Option<(&'static str, &'static str, &'static str)> {
-    match map_export_attrs(cell, printing, condition, language) {
+    match map_export_attrs(cell, maps.printing, maps.condition, maps.language) {
         Ok(triple) => Some(triple),
         Err(miss) => {
             let (which, val) = match miss {
@@ -435,15 +432,9 @@ fn fold_owned_row(
     head: &RowHead,
     cell: &impl Fn(&str) -> Option<String>,
 ) {
-    let Some((printing_val, condition_val, language_val)) = mapped_attrs_or_reject(
-        cell,
-        head.line,
-        head.qty,
-        errors,
-        maps.printing,
-        maps.condition,
-        maps.language,
-    ) else {
+    let Some((printing_val, condition_val, language_val)) =
+        mapped_attrs_or_reject(cell, head.line, head.qty, errors, maps)
+    else {
         return;
     };
     let key = format!("{}|{printing_val}|{condition_val}|{language_val}", head.card_id);
