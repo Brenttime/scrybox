@@ -11,8 +11,10 @@ pub(super) enum XRequirement {
     NotRequired,
 }
 
-impl XRequirement {
-    pub(super) fn of(need_x: bool) -> Self {
+impl From<bool> for XRequirement {
+    /// Maps the parser's `need_x` flag onto whether an `{X}` symbol is
+    /// additionally required (`From<bool>` keeps bools out of signatures).
+    fn from(need_x: bool) -> Self {
         if need_x {
             Self::Required
         } else {
@@ -60,7 +62,7 @@ fn segment_pip_counts(segs: &[String]) -> ([u8; 5], u32) {
 
 /// True when every spec part is satisfied by `segs`/`pips`/`maxg`
 /// (independent containment; generic parts compare against the max).
-fn parts_satisfied(segs: &[String], pips: &[u8; 5], maxg: u32, parts: &[Mp]) -> bool {
+fn parts_satisfied(segs: &[String], pips: [u8; 5], maxg: u32, parts: &[Mp]) -> bool {
     let mut need = [0u8; 5];
     for p in parts {
         match p {
@@ -76,14 +78,12 @@ fn parts_satisfied(segs: &[String], pips: &[u8; 5], maxg: u32, parts: &[Mp]) -> 
                 }
             }
             Mp::Pip(m) => {
-                if m.count_ones() == 1 {
+                if m.is_power_of_two() {
                     need[m.trailing_zeros() as usize] += 1;
-                } else {
-                    for b in 0..5 {
-                        if m & (1 << b) != 0 && pips[b] < 1 {
-                            return false;
-                        }
-                    }
+                } else if !(0..5).all(|b| m & (1 << b) == 0 || pips[b] >= 1) {
+                    // multi-colour (gate/hybrid) pip: every colour in the
+                    // mask needs at least one pip.
+                    return false;
                 }
             }
             Mp::GenericMin(n) => {
@@ -97,7 +97,7 @@ fn parts_satisfied(segs: &[String], pips: &[u8; 5], maxg: u32, parts: &[Mp]) -> 
     need.iter().zip(pips.iter()).all(|(n, p)| *n <= *p)
 }
 
-pub(super) fn eval_symbols(parts: &[Mp], ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_symbols(parts: &[Mp], ix: &Index) -> RoaringBitmap {
     // parity w5 §6 (borrow report L73–79): containment counts the
     // UNION of mana_cost and every card_faces[].mana_cost per print;
     // spec parts must each appear (no adjacency requirement —
@@ -113,18 +113,11 @@ pub(super) fn eval_symbols(parts: &[Mp], ix: &Index, w: &mut Vec<String>) -> Roa
             return parts.is_empty();
         }
         let (pips, maxg) = segment_pip_counts(&segs);
-        parts_satisfied(&segs, &pips, maxg, parts)
+        parts_satisfied(&segs, pips, maxg, parts)
     })
 }
 
-pub(super) fn eval_mana_total(
-    need: &[(u8, u8)],
-    gc: &u8,
-    op: &Cmp,
-    ix: &Index,
-    w: &mut Vec<String>,
-) -> RoaringBitmap {
-    let (gc, op) = (*gc, *op);
+pub(super) fn eval_mana_total(need: &[(u8, u8)], gc: u8, op: Cmp, ix: &Index) -> RoaringBitmap {
     scan(ix, move |i| {
         let cost = ix.mana_norm(i);
         let (cc, pip) = mana_pips(cost);
@@ -132,7 +125,7 @@ pub(super) fn eval_mana_total(
             if *cnt == 0 {
                 continue;
             }
-            if cmask.count_ones() == 1 {
+            if cmask.is_power_of_two() {
                 let b = cmask.trailing_zeros() as usize;
                 if pip[b] < *cnt {
                     return false;
@@ -162,12 +155,7 @@ pub(super) fn eval_mana_total(
     })
 }
 
-pub(super) fn eval_mana_exact(
-    syms: &[String],
-    x_req: XRequirement,
-    ix: &Index,
-    w: &mut Vec<String>,
-) -> RoaringBitmap {
+pub(super) fn eval_mana_exact(syms: &[String], x_req: XRequirement, ix: &Index) -> RoaringBitmap {
     let need_x = x_req == XRequirement::Required;
     scan(ix, move |i| {
         let raw = ix.s(ix.cards[i as usize].mana_cost).to_ascii_lowercase();
@@ -176,18 +164,11 @@ pub(super) fn eval_mana_exact(
     })
 }
 
-pub(super) fn eval_mana_cover(
-    need: &[(u8, u8)],
-    gc: &u8,
-    op: &Cmp,
-    ix: &Index,
-    w: &mut Vec<String>,
-) -> RoaringBitmap {
+pub(super) fn eval_mana_cover(need: &[(u8, u8)], gc: u8, op: Cmp, ix: &Index) -> RoaringBitmap {
     // Containment semantics calibrated against upstream m: oracle
     // totals: card's PURE coloured pips must satisfy each required
     // colour count; hybrid/phyrexian symbols never satisfy a spec
     // colour; generic compare by op (m: / m>= -> >=, m> -> >, ...).
-    let (gc, op) = (*gc, *op);
     scan(ix, move |i| {
         let raw = ix.s(ix.cards[i as usize].mana_cost).to_ascii_lowercase();
         let mut d = [0u8; 5];
@@ -217,7 +198,7 @@ pub(super) fn eval_mana_cover(
         // not one green checked twice.
         let mut req = [0u8; 5];
         for (m, c) in need {
-            if m.count_ones() == 1 {
+            if m.is_power_of_two() {
                 req[m.trailing_zeros() as usize] += c;
             }
         }
@@ -236,13 +217,7 @@ pub(super) fn eval_mana_cover(
     })
 }
 
-pub(super) fn eval_devotion(
-    reqs: &[(u8, u8)],
-    total: &Option<u8>,
-    ix: &Index,
-    w: &mut Vec<String>,
-) -> RoaringBitmap {
-    let total = *total;
+pub(super) fn eval_devotion(reqs: &[(u8, u8)], total: Option<&u8>, ix: &Index) -> RoaringBitmap {
     // bare numeric devotion (devotion>=5 / devotion:5): upstream treats
     // any threshold as a has-coloured-pips gate (proven: 0 and 99 give
     // the same total), so filter to cards with >=1 coloured pip.
@@ -257,7 +232,7 @@ pub(super) fn eval_devotion(
                 return false;
             }
         }
-        if let Some(t) = total {
+        if let Some(&t) = total {
             if (0..5).map(|b| ix.pip_b(i, b)).sum::<u8>() < t {
                 return false;
             }
@@ -265,4 +240,3 @@ pub(super) fn eval_devotion(
         true
     })
 }
-

@@ -6,16 +6,16 @@ use crate::prints;
 use crate::query::{Cmp, NumField};
 use roaring::RoaringBitmap;
 pub(super) fn eval_compare_field(
-    field: &NumField,
-    op: &Cmp,
-    val: &f32,
+    field: NumField,
+    op: Cmp,
+    val: f32,
     ix: &Index,
     w: &mut Vec<String>,
 ) -> RoaringBitmap {
-    let v = *val;
+    let v = val;
     if v.is_nan() {
         if matches!(
-            *field,
+            field,
             NumField::Pt
                 | NumField::Power
                 | NumField::Toughness
@@ -30,11 +30,11 @@ pub(super) fn eval_compare_field(
         w.push("ignored numeric filter with non-numeric value".into());
         return ix.universe.clone();
     }
-    let o = *op;
+    let o = op;
     // parity w5 §6: pow/tou/loyalty/defense comparisons satisfy on the
     // top-level value OR any card_faces[] value (packed), '*'
     // satisfies every inequality; pt: keeps "either" semantics.
-    match *field {
+    match field {
         NumField::Pt => scan(ix, move |i| {
             let c = &ix.cards[i as usize];
             num_any(c.power, c.face_pow, o, v) || num_any(c.toughness, c.face_tou, o, v)
@@ -73,8 +73,8 @@ pub(super) fn eval_compare_field(
 }
 
 /// ∃-over-all-printings range scan for `date:`/`year:` (w7 model).
-fn date_year_range_bitmap(ix: &Index, field: &NumField, o: Cmp, v: f32) -> RoaringBitmap {
-    let is_year = matches!(*field, NumField::Year);
+fn date_year_range_bitmap(ix: &Index, field: NumField, o: Cmp, v: f32) -> RoaringBitmap {
+    let is_year = matches!(field, NumField::Year);
     let today = ix.today;
     let mut bm = scan(ix, move |i| {
         let c = &ix.cards[i as usize];
@@ -104,8 +104,7 @@ fn date_year_range_bitmap(ix: &Index, field: &NumField, o: Cmp, v: f32) -> Roari
 }
 
 /// Own-value price/numeric scan with the side-print fallback (w6a model).
-fn price_compare_bitmap(ix: &Index, field: &NumField, o: Cmp, v: f32) -> RoaringBitmap {
-    let f = *field;
+fn price_compare_bitmap(ix: &Index, field: NumField, o: Cmp, v: f32) -> RoaringBitmap {
     // Parity w6a: price comparisons are ∃-over-printings —
     // own printing OR any all_cards side print (variant/
     // promo/foreign rows carry prices the default dump
@@ -115,7 +114,7 @@ fn price_compare_bitmap(ix: &Index, field: &NumField, o: Cmp, v: f32) -> Roaring
     // considered; own-value semantics stay closer upstream.
     let rescue_high = matches!(o, Cmp::Gt | Cmp::Ge) && v >= 2.0;
     let pk = if ix.side.loaded && !matches!(o, Cmp::Ne | Cmp::Eq) {
-        match price_kind(f) {
+        match price_kind(field) {
             // usd_etched has no own-row slot: always side.
             Some(5) => Some(5),
             // other kinds: side fallback is off unless
@@ -133,33 +132,25 @@ fn price_compare_bitmap(ix: &Index, field: &NumField, o: Cmp, v: f32) -> Roaring
         None
     };
     scan(ix, move |i| {
-        let x = num_field(ix, i as usize, f);
-        if !x.is_nan() {
+        let own = num_field(ix, i as usize, field);
+        if !own.is_nan() {
             // Own printing carries the price field: it is
             // authoritative (w5 model). w6a calibration:
             // letting side prints rescue a FAILING own price
             // pushed usd>0.25 to 21365 vs upstream 21115 —
             // upstream prices the DISPLAYED printing.
-            return cmp_f(x, o, v);
+            return cmp_f(own, o, v);
         }
         match pk {
-            Some(k) => side_price_any(ix, i, k, |y| cmp_f(y, o, v)),
+            Some(k) => side_price_any(ix, i, k, |sp| cmp_f(sp, o, v)),
             None => false,
         }
     })
 }
 
-pub(super) fn eval_compare_range(
-    field: &NumField,
-    lo: &f32,
-    hi: &f32,
-    ix: &Index,
-    w: &mut Vec<String>,
-) -> RoaringBitmap {
-    let (lo, hi) = (*lo, *hi);
-    let f = *field;
+pub(super) fn eval_compare_range(field: NumField, lo: f32, hi: f32, ix: &Index) -> RoaringBitmap {
     let pk = if ix.side.loaded {
-        match price_kind(f) {
+        match price_kind(field) {
             Some(5) => Some(5),
             Some(k) if prints::side_prices_enabled() => Some(k),
             _ => None,
@@ -168,7 +159,7 @@ pub(super) fn eval_compare_range(
         None
     };
     scan(ix, |i| {
-        let x = num_field(ix, i as usize, f);
+        let x = num_field(ix, i as usize, field);
         if !x.is_nan() {
             return x >= lo && x <= hi;
         }
@@ -179,25 +170,18 @@ pub(super) fn eval_compare_range(
     })
 }
 
-pub(super) fn eval_compare_cross(
-    a: &NumField,
-    op: &Cmp,
-    b: &NumField,
-    ix: &Index,
-    w: &mut Vec<String>,
-) -> RoaringBitmap {
-    let (a, o, b) = (*a, *op, *b);
-    scan(ix, |i| {
+pub(super) fn eval_compare_cross(a: NumField, op: Cmp, b: NumField, ix: &Index) -> RoaringBitmap {
+    scan(ix, move |i| {
         let va = num_field(ix, i as usize, a);
         let vb = num_field(ix, i as usize, b);
-        !va.is_nan() && !vb.is_nan() && cmp_f(va, o, vb)
+        !va.is_nan() && !vb.is_nan() && cmp_f(va, op, vb)
     })
 }
 
-pub(super) fn eval_rarity(r: &u8, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    if *r as usize >= 8 {
+pub(super) fn eval_rarity(r: u8, ix: &Index) -> RoaringBitmap {
+    if r as usize >= 8 {
         RoaringBitmap::new()
-    } else if *r == 6 && ix.side.loaded {
+    } else if r == 6 && ix.side.loaded {
         // Parity w6a: rarity:timeshifted — the timeshifted prints
         // (Time Shift-style special drops) exist only in the
         // all_cards bulk: default-cards gave 0 vs upstream 347.
@@ -207,7 +191,6 @@ pub(super) fn eval_rarity(r: &u8, ix: &Index, w: &mut Vec<String>) -> RoaringBit
                 || ix.side.rar_or[ix.card_oracle[i as usize] as usize] & bit != 0
         })
     } else {
-        ix.rarity_idx[*r as usize].clone()
+        ix.rarity_idx[r as usize].clone()
     }
 }
-

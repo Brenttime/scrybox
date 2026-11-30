@@ -673,23 +673,23 @@ fn eval_filter(f: &Filter, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
         Filter::Artist(v) => text::eval_filter_artist(v, ix, w),
         Filter::Regex { field, pat } => text::eval_filter_regex(field, pat, ix, w),
         Filter::Colors { mask, op, identity } => {
-            color::eval_colors(mask, op, ColorBasis::of(*identity), ix, w)
+            color::eval_colors(*mask, *op, ColorBasis::from(*identity), ix)
         }
         Filter::ColorSpecial { identity, kind } => {
-            color::eval_color_special(ColorBasis::of(*identity), kind, ix, w)
+            color::eval_color_special(ColorBasis::from(*identity), *kind, ix)
         }
         Filter::Id(v) => color::eval_card_id(v, ix, w),
-        Filter::Cmp { field, op, val } => numeric::eval_compare_field(field, op, val, ix, w),
-        Filter::CmpRange { field, lo, hi } => numeric::eval_compare_range(field, lo, hi, ix, w),
-        Filter::CrossCmp { a, op, b } => numeric::eval_compare_cross(a, op, b, ix, w),
-        Filter::Rarity(r) => numeric::eval_rarity(r, ix, w),
-        Filter::ManaSyms(parts) => mana::eval_symbols(parts, ix, w),
-        Filter::Mana2 { need, gc, op } => mana::eval_mana_total(need, gc, op, ix, w),
+        Filter::Cmp { field, op, val } => numeric::eval_compare_field(*field, *op, *val, ix, w),
+        Filter::CmpRange { field, lo, hi } => numeric::eval_compare_range(*field, *lo, *hi, ix),
+        Filter::CrossCmp { a, op, b } => numeric::eval_compare_cross(*a, *op, *b, ix),
+        Filter::Rarity(r) => numeric::eval_rarity(*r, ix),
+        Filter::ManaSyms(parts) => mana::eval_symbols(parts, ix),
+        Filter::Mana2 { need, gc, op } => mana::eval_mana_total(need, *gc, *op, ix),
         Filter::ManaExact { syms, need_x } => {
-            mana::eval_mana_exact(syms, XRequirement::of(*need_x), ix, w)
+            mana::eval_mana_exact(syms, XRequirement::from(*need_x), ix)
         }
-        Filter::ManaCover { need, gc, op } => mana::eval_mana_cover(need, gc, op, ix, w),
-        Filter::Devotion { reqs, total } => mana::eval_devotion(reqs, total, ix, w),
+        Filter::ManaCover { need, gc, op } => mana::eval_mana_cover(need, *gc, *op, ix),
+        Filter::Devotion { reqs, total } => mana::eval_devotion(reqs, total.as_ref(), ix),
         Filter::CnCmp { op, num, full } => print_attrs::eval_collector_number(op, num, full, ix, w),
         Filter::HasField(kind) => print_attrs::eval_has_field(kind, ix, w),
         Filter::PriceExists(kind) => print_attrs::eval_price_exists(kind, ix, w),
@@ -699,18 +699,18 @@ fn eval_filter(f: &Filter, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
         Filter::Parity(even) => print_attrs::eval_cmc_parity(CmcParity::of(*even), ix, w),
         Filter::NotVal(v) => print_attrs::eval_not_value(v, ix, w),
         Filter::NewKind(mask) => print_attrs::eval_new_kind(mask, ix, w),
-        Filter::Set(v) => sets::eval_set(v, ix, w),
+        Filter::Set(v) => sets::eval_set(v, ix),
         Filter::SetType(v) => sets::eval_set_type(v, ix, w),
         Filter::InVal(v) => sets::eval_in_value(v, ix, w),
         Filter::Block(v) => sets::eval_block(v, ix, w),
         Filter::Group(v) => sets::eval_group(v, ix, w),
         Filter::Games(v) => sets::eval_games(v, ix, w),
         Filter::Lang(v) => sets::eval_lang(v, ix, w),
-        Filter::Format(fi) => eval_format(*fi, ix),
-        Filter::Banned(fi) => eval_banned(*fi, ix),
-        Filter::Restricted(fi) => eval_restricted(*fi, ix),
-        Filter::Released(op, v) => sets::eval_released(op, v, ix, w),
-        Filter::InField { kind, value } => sets::eval_in_field(kind, value, ix, w),
+        Filter::Format(fi) => sets::eval_format(*fi, ix),
+        Filter::Banned(fi) => sets::eval_banned(*fi, ix),
+        Filter::Restricted(fi) => sets::eval_restricted(*fi, ix),
+        Filter::Released(op, v) => sets::eval_released(*op, v, ix, w),
+        Filter::InField { kind, value } => sets::eval_in_field(*kind, value, ix, w),
         Filter::Is(tag) => is_tags::eval_is(tag, ix, w),
     }
 }
