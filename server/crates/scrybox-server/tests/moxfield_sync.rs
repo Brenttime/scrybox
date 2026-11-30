@@ -585,7 +585,7 @@ fn assert_deck_mirrors(conn: &Connection) -> Value {
     )
     .unwrap();
     assert_eq!(db_["target_size"], json!(75));
-    da
+    Value::Object(da)
 }
 
 /// deckA cards: Alpha x2 (main) + commander x1 = 2 rows.
