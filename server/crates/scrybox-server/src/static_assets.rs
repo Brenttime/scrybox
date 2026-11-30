@@ -17,18 +17,20 @@
 //!   absolute URL rewrite for buffered text bodies (streamed bodies and
 //!   !ok responses pass through untouched), 502 twin when the sidecar is
 //!   down, and `CSP/CSP-RO/COEP` stripped for proxied content only
-//!   (ProxiedContent marker -> secheaders::guard).
+//!   (`ProxiedContent` marker -> `secheaders::guard`).
 //!
 //! send/etag/compression fidelity:
 //! * etag package weak form for files: W/"{size:x}-{mtimeMs:x}" (observed
 //!   W/"a2-1a16e6bc518" for the 162-byte manifest).
-//! * send's conditional GET: `If-None-Match` exact/comma/* (shared etag_matches
-//!   semantics) and `If-Modified-Since` at the 1-second floor; the 304 carries
+//! * send's conditional GET: `If-None-Match` exact/comma/* (shared
+//!   `etag_matches` semantics) and `If-Modified-Since` at the 1-second floor;
+//!   the 304 carries
 //!   `Cache-Control` + `Accept-Ranges` + `Last-Modified` + `ETag` and nothing else.
 //! * non-GET/HEAD on scan-assets -> send methodError: 405, Allow: GET, HEAD,
 //!   `Content-Length`: 0, no `Content-Type` (pinned live).
-//! * percent-decoding mirrors decodeURIComponent (form_urlencoded::partial_-
-//!   decode, '+' NOT a space), and like send, '.'/'..' segments are dropped
+//! * percent-decoding mirrors decodeURIComponent
+//!   (`form_urlencoded::partial_decode`, '+' NOT a space), and like send,
+//!   '.'/'..' segments are dropped
 //!   during normalization rather than rejected — traversal flattens instead of
 //!   escaping; any dot-prefixed SEGMENT (not just basename) trips dotfiles:deny.
 //! * Range requests: send supports them; this twin does NOT (the client and
@@ -164,8 +166,8 @@ pub(crate) struct StaticServe<'a> {
     pub(crate) miss: MissMode,
 }
 
-/// The miss arm both mounts share: ServerError => the generic-error 500
-/// twin, Empty404 => the sendFile empty 404 twin.
+/// The miss arm both mounts share: `ServerError` => the generic-error 500
+/// twin, `Empty404` => the sendFile empty 404 twin.
 fn miss_reply(miss: MissMode) -> Response<Body> {
     match miss {
         MissMode::ServerError => express_json(StatusCode::INTERNAL_SERVER_ERROR, "{\"error\":\"Internal server error\"}"),
@@ -187,9 +189,11 @@ fn method_not_allowed() -> Response<Body> {
 /// normalize drops '.'/'..' segments; any '.'-prefixed segment trips
 /// dotfiles:deny; directory or missing file is ENOENT => the miss arm.
 /// Ok carries the file path with the stat that proved it is a file.
-fn resolve_static_file(root: &Path, path_below: &str, miss: MissMode) -> Result<(PathBuf, std::fs::Metadata), Response<Body>> {
+/// The miss reply is boxed: a whole axum Response is far larger than the
+/// (`PathBuf`, `Metadata`) ok-arm, and clippy counts size, not frequency.
+fn resolve_static_file(root: &Path, path_below: &str, miss: MissMode) -> Result<(PathBuf, std::fs::Metadata), Box<Response<Body>>> {
     let Some(decoded) = crate::shared::percent_decode(path_below.as_bytes()) else {
-        return Err(miss_reply(miss));
+        return Err(Box::new(miss_reply(miss)));
     };
     let segs: Vec<&str> = decoded.split('/').collect();
     // serve-static's normalize() drops '.'/'..' segments BEFORE the
@@ -202,10 +206,10 @@ fn resolve_static_file(root: &Path, path_below: &str, miss: MissMode) -> Result<
         file.push(p);
     }
     let any = !segs.is_empty();
-    let meta = if any && !dot { std::fs::metadata(&file).ok().filter(|m| m.is_file()) } else { None };
+    let meta = if any && !dot { std::fs::metadata(&file).ok().filter(std::fs::Metadata::is_file) } else { None };
     match meta {
         Some(meta) => Ok((file, meta)),
-        None => Err(miss_reply(miss)),
+        None => Err(Box::new(miss_reply(miss))),
     }
 }
 
@@ -218,7 +222,7 @@ fn stat_mtime_ms(meta: &std::fs::Metadata) -> u128 {
 }
 
 /// send's conditional-GET gate: If-None-Match exact/comma/* (shared
-/// etag_matches semantics) and If-Modified-Since at the 1-second floor; an
+/// `etag_matches` semantics) and If-Modified-Since at the 1-second floor; an
 /// absent header reads "fresh", the 304 needs BOTH to be fresh.
 fn not_modified(headers_in: &HeaderMap, tag: &str, lm_secs: i64) -> bool {
     let inm = headers_in.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok());
@@ -226,7 +230,7 @@ fn not_modified(headers_in: &HeaderMap, tag: &str, lm_secs: i64) -> bool {
     if inm.is_none() && ims.is_none() {
         return false;
     }
-    let inm_fresh = inm.map_or(true, |v| etag_matches(Some(v), tag));
+    let inm_fresh = inm.is_none_or(|v| etag_matches(Some(v), tag));
     let ims_fresh = ims.and_then(parse_http_date).is_none_or(|t| t >= lm_secs);
     inm_fresh && ims_fresh
 }
@@ -238,7 +242,7 @@ pub(crate) fn serve_reply(req: &StaticServe<'_>) -> Response<Body> {
     }
     let (file, meta) = match resolve_static_file(req.root, req.path_below, req.miss) {
         Ok(found) => found,
-        Err(miss) => return miss,
+        Err(miss) => return *miss,
     };
     let size = meta.len();
     let mtime_ms = stat_mtime_ms(&meta);
@@ -542,6 +546,55 @@ fn texty(ct: &str) -> bool {
     lc.starts_with("text/html") || lc.starts_with("text/css") || lc.contains("javascript") || lc.starts_with("application/json")
 }
 
+/// Upstream Uri for one portal request: sidecar base + subpath + query.
+/// None when the assembled URL is unparsable — reads as sidecar-down,
+/// exactly as Node's failed fetch did.
+fn portal_target(sub: &str, qs: &str) -> Option<Uri> {
+    format!("{}{}{}", portal_upstream_base(), sub, qs).parse().ok()
+}
+
+/// Build the sidecar GET (Node's fetch headers) and await it under Node's
+/// fetch AbortSignal.timeout(10000), which covers header arrival only; body
+/// streaming itself stays untimed on both sides (honest approximation).
+/// Err carries the 502 twin to return (boxed: a whole axum Response dwarfs
+/// the ok-arm, and clippy counts size, not frequency).
+async fn fetch_portal_upstream(st: &AppState, target: &Uri, accept: &str) -> Result<Response<Body>, Box<Response<Body>>> {
+    let upstream_req = Request::get(target.clone())
+        .header("User-Agent", "Scrybox/1.0")
+        .header(header::ACCEPT, accept)
+        .header(header::ACCEPT_ENCODING, "identity")
+        .body(Body::empty());
+    let Ok(upstream_req) = upstream_req else { return Err(Box::new(portal_unavailable())) };
+    if let Ok(Ok(r)) = tokio::time::timeout(Duration::from_secs(10), crate::lsf::send(&st.client, upstream_req)).await {
+        Ok(r)
+    } else {
+        tracing::warn!(target = %target, "scryfall-portal: upstream unreachable");
+        Err(Box::new(portal_unavailable()))
+    }
+}
+
+/// The sidecar headers the proxy forwards: Content-Type/Cache-Control
+/// verbatim, and for 3xx the Location with its root-absolute prefix rewrite.
+/// Returns them plus the CT string the buffered/stream decision uses.
+fn portal_forward_headers(upstream: &Response<Body>) -> (HeaderMap, String) {
+    let mut headers = HeaderMap::new();
+    if let Some(v) = upstream.headers().get(header::CONTENT_TYPE).cloned() {
+        headers.insert(header::CONTENT_TYPE, v);
+    }
+    if let Some(v) = upstream.headers().get(header::CACHE_CONTROL).cloned() {
+        headers.insert(header::CACHE_CONTROL, v);
+    }
+    if upstream.status().is_redirection() {
+        copy_prefix_rewritten_location(upstream.headers(), &mut headers);
+    }
+    let ct_str = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    (headers, ct_str)
+}
+
 pub async fn handle_portal(State(st): State<AppState>, req: Request) -> Response<Body> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
@@ -559,9 +612,8 @@ pub async fn handle_portal(State(st): State<AppState>, req: Request) -> Response
     let sub = &path[PORTAL_PREFIX.len()..];
     let sub = if sub.is_empty() { "/" } else { sub };
     let qs = req.uri().query().map(|q| format!("?{q}")).unwrap_or_default();
-    let target: Uri = match format!("{}{}{}", portal_upstream_base(), sub, qs).parse() {
-        Ok(u) => u,
-        Err(_) => return portal_unavailable(),
+    let Some(target) = portal_target(sub, &qs) else {
+        return portal_unavailable();
     };
     let accept = req
         .headers()
@@ -569,38 +621,12 @@ pub async fn handle_portal(State(st): State<AppState>, req: Request) -> Response
         .and_then(|v| v.to_str().ok())
         .unwrap_or("*/*")
         .to_string();
-    let upstream_req = Request::get(target.clone())
-        .header("User-Agent", "Scrybox/1.0")
-        .header(header::ACCEPT, accept)
-        .header(header::ACCEPT_ENCODING, "identity")
-        .body(Body::empty());
-    let Ok(upstream_req) = upstream_req else { return portal_unavailable() };
-    // Node's fetch AbortSignal.timeout(10000) covers header arrival; body
-    // streaming itself stays untimed on both sides (honest approximation).
-    let upstream = match tokio::time::timeout(Duration::from_secs(10), crate::lsf::send(&st.client, upstream_req)).await {
-        Ok(Ok(r)) => r,
-        _ => {
-            tracing::warn!(target = %target, "scryfall-portal: upstream unreachable");
-            return portal_unavailable();
-        }
+    let Ok(upstream) = fetch_portal_upstream(&st, &target, &accept).await else {
+        return portal_unavailable();
     };
 
     let status = upstream.status();
-    let mut headers = HeaderMap::new();
-    if let Some(v) = upstream.headers().get(header::CONTENT_TYPE).cloned() {
-        headers.insert(header::CONTENT_TYPE, v);
-    }
-    if let Some(v) = upstream.headers().get(header::CACHE_CONTROL).cloned() {
-        headers.insert(header::CACHE_CONTROL, v);
-    }
-    if status.is_redirection() {
-        copy_prefix_rewritten_location(upstream.headers(), &mut headers);
-    }
-    let ct_str = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
+    let (headers, ct_str) = portal_forward_headers(&upstream);
 
     // !ok or non-text: stream through untouched (see stream_proxy_response).
     if !status.is_success() || !texty(&ct_str) {
@@ -636,7 +662,7 @@ fn portal_method_reply(method: &Method, path: &str) -> Response<Body> {
 /// Bare prefix: `res.redirect(301, target)` — Vary: Accept (express's own
 /// leg, merged after UA/Origin by the guard), CT text/plain; charset=utf-8
 /// and body `{reason}. Redirecting to {target}` — live-pinned on :3312
-/// (51 bytes, Content-Length set, no ETag).
+/// (51 bytes, Content-Length set, no `ETag`).
 fn prefix_redirect() -> Response<Body> {
     let target = format!("{PORTAL_PREFIX}/");
     let body = format!("Moved Permanently. Redirecting to {target}");
