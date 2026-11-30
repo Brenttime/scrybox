@@ -690,15 +690,17 @@ fn eval_filter(f: &Filter, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
         }
         Filter::ManaCover { need, gc, op } => mana::eval_mana_cover(need, *gc, *op, ix),
         Filter::Devotion { reqs, total } => mana::eval_devotion(reqs, total.as_ref(), ix),
-        Filter::CnCmp { op, num, full } => print_attrs::eval_collector_number(op, num, full, ix, w),
-        Filter::HasField(kind) => print_attrs::eval_has_field(kind, ix, w),
-        Filter::PriceExists(kind) => print_attrs::eval_price_exists(kind, ix, w),
+        Filter::CnCmp { op, num, full } => {
+            print_attrs::eval_collector_number(*op, *num, full.as_deref(), ix)
+        }
+        Filter::HasField(kind) => print_attrs::eval_has_field(*kind, ix),
+        Filter::PriceExists(kind) => print_attrs::eval_price_exists(*kind, ix),
         Filter::Layout(v) => print_attrs::eval_layout(v, ix, w),
-        Filter::Watermark(v) => print_attrs::eval_watermark(v, ix, w),
-        Filter::Produces(kind) => print_attrs::eval_produces(kind, ix, w),
-        Filter::Parity(even) => print_attrs::eval_cmc_parity(CmcParity::of(*even), ix, w),
+        Filter::Watermark(v) => print_attrs::eval_watermark(v, ix),
+        Filter::Produces(kind) => print_attrs::eval_produces(*kind, ix),
+        Filter::Parity(even) => print_attrs::eval_cmc_parity(CmcParity::from(*even), ix),
         Filter::NotVal(v) => print_attrs::eval_not_value(v, ix, w),
-        Filter::NewKind(mask) => print_attrs::eval_new_kind(mask, ix, w),
+        Filter::NewKind(mask) => print_attrs::eval_new_kind(*mask, ix),
         Filter::Set(v) => sets::eval_set(v, ix),
         Filter::SetType(v) => sets::eval_set_type(v, ix, w),
         Filter::InVal(v) => sets::eval_in_value(v, ix, w),

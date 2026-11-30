@@ -9,9 +9,9 @@ use crate::index::{
 };
 use crate::prints;
 use crate::query::{
-    Cmp, HAS_ALCHEMY, HAS_ARTIST, HAS_ARTSERIES, HAS_BOOSTER, HAS_ETCHED, HAS_EXTART,
-    HAS_FLAVOR, HAS_FOIL, HAS_FULLART, HAS_HIRES, HAS_INDICATOR, HAS_NONFOIL, HAS_PROMO,
-    HAS_REPRINT, HAS_SPOTLIGHT, HAS_TEXT, HAS_TEXTLESS, HAS_UNIQUE, HAS_VIDEO, HAS_WATERMARK,
+    Cmp, HAS_ALCHEMY, HAS_ARTIST, HAS_ARTSERIES, HAS_BOOSTER, HAS_ETCHED, HAS_EXTART, HAS_FLAVOR,
+    HAS_FOIL, HAS_FULLART, HAS_HIRES, HAS_INDICATOR, HAS_NONFOIL, HAS_PROMO, HAS_REPRINT,
+    HAS_SPOTLIGHT, HAS_TEXT, HAS_TEXTLESS, HAS_UNIQUE, HAS_WATERMARK,
 };
 use roaring::RoaringBitmap;
 /// Whether `cmc:` even/odd asks for even or odd converted mana cost.
@@ -22,8 +22,10 @@ pub(super) enum CmcParity {
     Odd,
 }
 
-impl CmcParity {
-    pub(super) fn of(even: bool) -> Self {
+impl From<bool> for CmcParity {
+    /// Maps the parser's `even` flag (cmc: even/odd) onto the parity
+    /// (`From<bool>` keeps bools out of fn signatures).
+    fn from(even: bool) -> Self {
         if even {
             Self::Even
         } else {
@@ -33,7 +35,7 @@ impl CmcParity {
 }
 
 /// A normalised `cn:` comparison request shared by the per-row
-/// predicates (default prints and all_cards side prints).
+/// predicates (default prints and `all_cards` side prints).
 #[derive(Clone, Copy)]
 struct CnQuery<'a> {
     op: Cmp,
@@ -68,7 +70,7 @@ impl CnQuery<'_> {
         }
     }
 
-    /// Side (all_cards) printing predicate with the per-model pool gate.
+    /// Side (`all_cards`) printing predicate with the per-model pool gate.
     fn side_ok(&self, ix: &Index, p: &prints::PrintRec) -> bool {
         let pass = if self.gated {
             // w7 replay row gate (see range comment): hidden set
@@ -93,7 +95,7 @@ impl CnQuery<'_> {
 /// ∀-over-printings over the default dump (alpha-suffixed lower bounds).
 fn cn_all_prints_match(ix: &Index, q: &CnQuery<'_>) -> RoaringBitmap {
     let mut bm = RoaringBitmap::new();
-    for pr in ix.oracle_prints.iter() {
+    for pr in &ix.oracle_prints {
         let all = pr.iter().all(|i| q.print_ok(ix, &ix.cards[i as usize]));
         if all && !pr.is_empty() {
             bm |= pr;
@@ -103,11 +105,10 @@ fn cn_all_prints_match(ix: &Index, q: &CnQuery<'_>) -> RoaringBitmap {
 }
 
 pub(super) fn eval_collector_number(
-    op: &Cmp,
-    num: &u32,
-    full: &Option<String>,
+    op: Cmp,
+    num: u32,
+    full: Option<&str>,
     ix: &Index,
-    w: &mut Vec<String>,
 ) -> RoaringBitmap {
     // Parity w5 §1 (borrow-plan): per-printing collector-number
     // compare with (numeric_prefix, alpha_suffix) PAIR ordering —
@@ -119,7 +120,6 @@ pub(super) fn eval_collector_number(
     // golden cn>12a 24987 EXACT, cn>=12a 24989 vs 25064 (−0.3%).
     // '=' keeps exact-string semantics (cn=12a). Pool visibility is
     // enforced uniformly by the api layer's id_vis_bits gate.
-    let op = *op;
     let alpha = full.is_some();
     let lower = matches!(op, Cmp::Gt | Cmp::Ge);
     // Parity w7 (borrow A5): LOWER-BOUND ranges (cn>100, cn>=100)
@@ -139,8 +139,8 @@ pub(super) fn eval_collector_number(
     let gated = lower || (alpha && matches!(op, Cmp::Lt | Cmp::Le));
     let q = CnQuery {
         op,
-        num: *num,
-        full: full.as_deref(),
+        num,
+        full,
         gated,
     };
     if alpha && lower {
@@ -179,8 +179,8 @@ pub(super) fn eval_collector_number(
     })
 }
 
-pub(super) fn eval_has_field(kind: &u8, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let k = *kind;
+pub(super) fn eval_has_field(kind: u8, ix: &Index) -> RoaringBitmap {
+    let k = kind;
     scan(ix, move |i| {
         let c = &ix.cards[i as usize];
         // Parity w6a: finish predicates are ∃-over-printings —
@@ -198,7 +198,6 @@ pub(super) fn eval_has_field(kind: &u8, ix: &Index, w: &mut Vec<String>) -> Roar
             HAS_ETCHED => c.finishes & FIN_ETCHED != 0 || fx & FIN_ETCHED != 0,
             HAS_NONFOIL => c.finishes & FIN_NONFOIL != 0,
             HAS_HIRES => c.flags & F_HIRES != 0,
-            HAS_VIDEO => false,
             HAS_BOOSTER => c.flags & F_BOOSTER_FLAG != 0,
             HAS_SPOTLIGHT => c.flags & F_SPOTLIGHT != 0,
             HAS_TEXT => c.flags & F_HAS_TEXT != 0,
@@ -247,15 +246,16 @@ pub(super) fn eval_has_field(kind: &u8, ix: &Index, w: &mut Vec<String>) -> Roar
                             .expect("extendedart in FFX_LIST"))
                     != 0
             }
+            // Unknown kinds never match; HAS_VIDEO included (bulk
+            // dumps carry no video printings).
             _ => false,
         }
     })
 }
 
-pub(super) fn eval_price_exists(kind: &u8, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let k = *kind as usize;
-    let sk = *kind;
-    let side = ix.side.loaded;
+pub(super) fn eval_price_exists(kind: u8, ix: &Index) -> RoaringBitmap {
+    let k = kind as usize;
+    let sk = kind;
     scan(ix, move |i| {
         // kind 5 = usd_etched: the slim dump has no such price slot
         // — presence resolves exclusively over the side index.
@@ -281,7 +281,7 @@ pub(super) fn eval_layout(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBi
     })
 }
 
-pub(super) fn eval_watermark(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_watermark(v: &str, ix: &Index) -> RoaringBitmap {
     let q = v.to_string();
     scan(ix, move |i| {
         let c = &ix.cards[i as usize];
@@ -289,8 +289,8 @@ pub(super) fn eval_watermark(v: &str, ix: &Index, w: &mut Vec<String>) -> Roarin
     })
 }
 
-pub(super) fn eval_produces(kind: &u8, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let k = *kind;
+pub(super) fn eval_produces(kind: u8, ix: &Index) -> RoaringBitmap {
+    let k = kind;
     if k & 128 != 0 {
         // exact colour set (produces=wu): those colours and no others,
         // colourless production ignored.
@@ -312,11 +312,11 @@ pub(super) fn eval_produces(kind: &u8, ix: &Index, w: &mut Vec<String>) -> Roari
     })
 }
 
-pub(super) fn eval_cmc_parity(parity: CmcParity, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_cmc_parity(parity: CmcParity, ix: &Index) -> RoaringBitmap {
     let e = parity == CmcParity::Even;
     scan(ix, move |i| {
         let cmc = ix.cards[i as usize].cmc;
-        !cmc.is_nan() && cmc.fract() == 0.0 && ((cmc as u32) % 2 == 0) == e
+        !cmc.is_nan() && cmc.fract() == 0.0 && (cmc as u32).is_multiple_of(2) == e
     })
 }
 
@@ -350,8 +350,7 @@ pub(super) fn eval_not_value(v: &str, ix: &Index, w: &mut Vec<String>) -> Roarin
     }
 }
 
-pub(super) fn eval_new_kind(mask: &u8, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let m = *mask;
+pub(super) fn eval_new_kind(mask: u8, ix: &Index) -> RoaringBitmap {
+    let m = mask;
     scan(ix, move |i| ix.cards[i as usize].new_flags & m == m)
 }
-
