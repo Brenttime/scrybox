@@ -1,29 +1,11 @@
 //! Nightly scan-index refresh: skip / never-smaller / atomic swap /
 //! rollback-on-failure, plus the `build_client_index.py` byte format.
 //!
-//! Compiled only under `cfg(test)` (declared as such by `nightly.rs`); the
-//! attribute below restates that so the linter treats the whole file as
-//! test code, where `unwrap` is the house idiom (docs/RUST-STANDARDS.md).
-
-#[cfg(test)]
+//! Compiled only under `cfg(test)` (declared as such by `nightly.rs`),
+//! where `unwrap` is the house idiom (docs/RUST-STANDARDS.md).
 use super::*;
 use serde_json::json;
 use std::io::Read;
-
-/// Whether [`Fx::cfg`] builds a forced pass (enum over bool).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Force {
-    // Mirrors RunCfg::force; kept for symmetry — no current test forces a pass.
-    #[expect(dead_code, reason = "models RunCfg::force; no current test exercises the forced arm")]
-    Yes,
-    No,
-}
-
-impl Force {
-    fn is_on(self) -> bool {
-        matches!(self, Force::Yes)
-    }
-}
 
 fn card(name: &str, id: &str, set: &str, num: &str) -> Value {
     json!({"object":"card","games":["paper"],"layout":"normal","type_line":"Creature — Elf",
@@ -72,7 +54,7 @@ impl Fx {
             oracle_src: o,
             printing_src: p,
             rec: Some(RecAssets::new(&self.model, "a\nb\nc").unwrap()),
-            force: force.is_on(),
+            force,
         }
     }
     fn snapshot(&self) -> Vec<(String, Vec<u8>)> {
