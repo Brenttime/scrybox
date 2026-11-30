@@ -473,10 +473,7 @@ struct RunJobArgs {
 
 /// server.js `autoUpdateCatalogs` twin — runs at the weekly sets-refresh tick
 /// (`scry_jobs::weekly_loop`); one behind-catalog kick per tick.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "pub signature is the scry_jobs caller's contract (other lane's file); the Arc handles are cloned per kick, not consumed"
-)]
+#[expect(clippy::needless_pass_by_value, reason = "pub signature is the scry_jobs caller's contract (other lane's file); the Arc handles are cloned per kick, not consumed")]
 pub fn auto_update_tick(db: &Path, scry: std::sync::Arc<Scry>, memo: ScryfallSetsMemo) {
     if std::env::var("CATALOG_AUTO_UPDATE").ok().as_deref() == Some("0") {
         return;
@@ -780,10 +777,7 @@ impl EmbedRun {
         self.summary_of(true)
     }
 
-    #[expect(
-        clippy::fn_params_excessive_bools,
-        reason = "single private helper for the two named summary constructors below — a bool parameter here is the clearest form"
-    )]
+    #[expect(clippy::fn_params_excessive_bools, reason = "private helper behind the two named summary constructors — a bool parameter here is the clearest form")]
     fn summary_of(&self, wrote: bool) -> EmbedSummary {
         EmbedSummary {
             built: self.built,
@@ -1004,10 +998,9 @@ fn image_client() -> &'static ImgClient {
     use std::sync::OnceLock;
     static C: OnceLock<ImgClient> = OnceLock::new();
     C.get_or_init(|| {
-        // INFALLIBLE in practice: platform trust store roots are present on
-        // every supported target; a failure here would make ALL outbound TLS
-        // impossible, matching how every other rustls connector in this
-        // crate is built.
+        // INFALLIBLE in practice: native-roots failure would mean no platform
+        // trust store at all (every outbound TLS would die, not just this
+        // route); built the same way as every other rustls connector here.
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_native_roots()
             .expect("native roots")
@@ -1137,7 +1130,7 @@ async fn parse_body_like_node(st: &AppState, req: Request) -> Result<(Value, Req
 }
 
 /// `router.use(authenticateToken)` half of the admin gate. Err carries the
-/// `authenticate` response for the caller's node_exact (the requireAdmin
+/// `authenticate` response for the caller's `node_exact` (the `requireAdmin`
 /// 403s stay in the caller so the invalidate-on-write keeps its Node
 /// position between the two middlewares).
 #[expect(clippy::result_large_err, reason = "route-edge error type: the Response is what the caller returns anyway")]
