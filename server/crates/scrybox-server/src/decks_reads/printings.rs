@@ -48,7 +48,7 @@ pub(crate) fn root_collator() -> CollatorBorrowed<'static> {
 #[expect(clippy::float_cmp, reason = "exact f64 equality mirrors Node's === zero test")]
 fn preferred_candidate<'c>(
     coll: &CollatorBorrowed<'_>,
-    best: &(Value, f64),
+    best: &'c (Value, f64),
     other: &'c (Value, f64),
 ) -> &'c (Value, f64) {
     if other.1 > best.1
