@@ -1,4 +1,5 @@
 use crate::harness::{burst, cqc_row, fixture, get, get_json, given, now_ms, q_row_keys, router_for, router_for_idx_owned_sidecar, router_for_sidecar_mode, seed_cqc, seeded_db, shared, sidecar_router, sidecar_state};
+use crate::harness::{CqcSeed, IdxOwned};
 use crate::stubs::{spawn_fake_node, spawn_fake_sidecar};
 use axum::http::StatusCode;
 use axum::routing::any;
@@ -15,7 +16,7 @@ async fn collq_durable_hit_serves_native_shape_and_headers() {
     let path = seeded_db(dir.path());
     // Durable entry: the match list Node's walk would have produced. No
     // sidecar is wired at all — a walk attempt would show as an x-node hop.
-    seed_cqc(path.as_path(), "sol ring", "en", r#"["sol ring"]"#, 4, 1, now_ms());
+    seed_cqc(path.as_path(), &CqcSeed { query: "sol ring", lang: "en", names: r#"["sol ring"]"#, total: 4, complete: 1, resolved_at: now_ms() });
     let upstream = spawn_fake_node().await;
     // Sidecar mode: the durable/walk contract is the LOCAL_SCRYFALL parity
     // arm — upstream mode answers this query via the iter-14 SQLite legs.
@@ -43,7 +44,7 @@ async fn collq_durable_hit_serves_native_shape_and_headers() {
     assert_eq!(rows[1]["entry_id"], 2);
     assert_eq!(rows[2]["entry_id"], 3);
     assert_eq!(given(
-        rows[0].as_object()).keys().map(|s| s.as_str()).collect::<Vec<_>>(),
+        rows[0].as_object()).keys().map(String::as_str).collect::<Vec<_>>(),
         q_row_keys()
     );
     // price_trend override: cc1 price_trend 4.01 (normal path of resolveCardPrice).
@@ -61,7 +62,7 @@ async fn collq_durable_hit_serves_native_shape_and_headers() {
 /// Node verifies the caller's token against the CURRENT
 /// `remote:{membershipVersion}:{revision}` on EVERY request (fresh build or
 /// cached replay — the token is not part of the response-cache key) and
-/// throws CATALOG_SNAPSHOT_CHANGED on mismatch; the route answers
+/// throws `CATALOG_SNAPSHOT_CHANGED` on mismatch; the route answers
 /// 409 `{error: 'CATALOG_SNAPSHOT_CHANGED'}` (collection.js:221). Falsy
 /// `snapshot` (route line 140: typeof !== 'string' for a duplicated key →
 /// null) skips the check and never proxies.
@@ -69,7 +70,7 @@ async fn collq_durable_hit_serves_native_shape_and_headers() {
 async fn collq_walk_snapshot_contract() {
     let dir = fixture(tempfile::tempdir());
     let path = seeded_db(dir.path());
-    seed_cqc(path.as_path(), "sol ring", "en", r#"["sol ring"]"#, 4, 1, now_ms());
+    seed_cqc(path.as_path(), &CqcSeed { query: "sol ring", lang: "en", names: r#"["sol ring"]"#, total: 4, complete: 1, resolved_at: now_ms() });
     let upstream = spawn_fake_node().await;
     let r = router_for_sidecar_mode(path.clone(), &["search"], &format!("http://{upstream}"));
 
@@ -142,7 +143,7 @@ async fn collq_walk_snapshot_contract() {
 async fn collq_structured_queries_and_params_proxy() {
     let dir = fixture(tempfile::tempdir());
     let path = seeded_db(dir.path());
-    seed_cqc(path.as_path(), "sol ring", "en", r#"["sol ring"]"#, 4, 1, now_ms());
+    seed_cqc(path.as_path(), &CqcSeed { query: "sol ring", lang: "en", names: r#"["sol ring"]"#, total: 4, complete: 1, resolved_at: now_ms() });
     let upstream = spawn_fake_node().await;
     // Sidecar mode (LOCAL_SCRYFALL parity): anything outside the proven walk
     // subset proxies. In upstream mode several of these are answered by the
@@ -192,10 +193,12 @@ async fn collq_walk_resolves_persists_and_joins_single_flight() {
         let v: Value = fixture(serde_json::from_slice(b));
         assert_eq!(given(v.as_array()).len(), 3);
     }
-    let g = shared(&seen);
-    let walked: Vec<_> = g.iter().filter(|(q, _)| q == "sol ring unique:cards").collect();
+    let walked: Vec<(String, i64)> = shared(&seen)
+        .iter()
+        .filter(|(q, _)| q == "sol ring unique:cards")
+        .cloned()
+        .collect();
     assert_eq!(walked.len(), 1, "burst of 8 must pay exactly ONE sidecar walk");
-    drop(g);
     // Durable upsert with Node's row shape.
     let (names, total, complete) =given( cqc_row(&path, "sol ring", "en"));
     assert_eq!(names, r#"["sol ring"]"#);
@@ -311,34 +314,32 @@ async fn collq_operator_conjunction_walks_persists_and_serves_natively() {
     let upstream = spawn_fake_node().await;
     let (sidecar, seen) = spawn_fake_sidecar().await;
     let st = sidecar_state(path.clone(), &format!("http://{upstream}"), &sidecar);
-    let r = app(st.clone());
+    let router = app(st.clone());
 
     // Cold burst on the operator query: served NATIVELY (no x-node hop), one
     // single-flight walk, on the byte-exact toScryfall spelling Node uses —
     // keyword lowercased, value verbatim, ' unique:cards' scope appended.
-    let hits = burst(&r, "/api/search?scope=collection&q=T%3ACreature%20c%3AG&limit=60&page=1").await;
-    for (s, h, b) in &hits {
-        assert_eq!(*s, StatusCode::OK);
-        assert!(h.get("x-node").is_none(), "operator conjunction must not proxy");
-        assert_eq!(h["x-catalog-cache"], "resolved");
-        assert_eq!(h["x-source"], "sidecar");
-        assert_eq!(h["x-total-count"], "3");
-        let v: Value = fixture(serde_json::from_slice(b));
+    let hits = burst(&router, "/api/search?scope=collection&q=T%3ACreature%20c%3AG&limit=60&page=1").await;
+    for (status, headers, body) in &hits {
+        assert_eq!(*status, StatusCode::OK);
+        assert!(headers.get("x-node").is_none(), "operator conjunction must not proxy");
+        assert_eq!(headers["x-catalog-cache"], "resolved");
+        assert_eq!(headers["x-source"], "sidecar");
+        assert_eq!(headers["x-total-count"], "3");
+        let v: Value = fixture(serde_json::from_slice(body));
         let rows =given( v.as_array());
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0]["name"], "Sol Ring");
         assert_eq!(given(
-            rows[0].as_object()).keys().map(|s| s.as_str()).collect::<Vec<_>>(),
+            rows[0].as_object()).keys().map(String::as_str).collect::<Vec<_>>(),
             q_row_keys()
         );
     }
-    let g = shared(&seen);
     assert_eq!(
-        g.iter().filter(|(q, _)| q == "t:Creature c:G unique:cards").count(),
+        shared(&seen).iter().filter(|(q, _)| q == "t:Creature c:G unique:cards").count(),
         1,
         "burst pays exactly ONE walk, on the Node-identical query"
     );
-    drop(g);
     // Durable row lands under Node's own key (same bytes → shared answer).
     let (names, total, complete) =given( cqc_row(&path, "t:Creature c:G", "en"));
     assert_eq!(names, r#"["sol ring"]"#);
@@ -347,28 +348,24 @@ async fn collq_operator_conjunction_walks_persists_and_serves_natively() {
     assert_eq!(st.collq_cache.walks(), 1);
 
     // Warm burst: memory hit, zero new sidecar traffic.
-    let hits2 = burst(&r, "/api/search?scope=collection&q=T%3ACreature%20c%3AG&limit=60&page=1").await;
+    let hits2 = burst(&router, "/api/search?scope=collection&q=T%3ACreature%20c%3AG&limit=60&page=1").await;
     assert_eq!(hits2[0].1["x-catalog-cache"], "fresh");
     assert_eq!(hits2[0].1["x-source"], "sidecar");
-    let g2 = shared(&seen);
-    assert_eq!(g2.iter().filter(|(q, _)| q == "t:Creature c:G unique:cards").count(), 1);
-    drop(g2);
+    assert_eq!(shared(&seen).iter().filter(|(q, _)| q == "t:Creature c:G unique:cards").count(), 1);
 
     // The 'and'-elision spelling normalizes the keyword away; values keep
     // their typed case (Node's leafToScryfall is verbatim on values), so
     // this lowercase spelling is a SEPARATE durable key that pays its own
     // single walk — and the walked string proves 'and' never reaches the
     // sidecar.
-    let (s, h, b) = get_json(&r, "/api/search?scope=collection&q=t%3Acreature%20and%20c%3Ag&limit=60&page=1").await;
-    assert_eq!(s, StatusCode::OK);
-    assert!(h.get("x-node").is_none());
-    assert_eq!(h["x-catalog-cache"], "resolved");
-    assert_eq!(h["x-total-count"], "3");
-    assert_eq!(given(b.as_array()).len(), 3);
-    let g3 = shared(&seen);
-    assert_eq!(g3.iter().filter(|(q, _)| q.starts_with("t:creature and")).count(), 0);
-    assert_eq!(g3.iter().filter(|(q, _)| q == "t:creature c:g unique:cards").count(), 1);
-    drop(g3);
+    let (status, headers, body) = get_json(&router, "/api/search?scope=collection&q=t%3Acreature%20and%20c%3Ag&limit=60&page=1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get("x-node").is_none());
+    assert_eq!(headers["x-catalog-cache"], "resolved");
+    assert_eq!(headers["x-total-count"], "3");
+    assert_eq!(given(body.as_array()).len(), 3);
+    assert_eq!(shared(&seen).iter().filter(|(q, _)| q.starts_with("t:creature and")).count(), 0);
+    assert_eq!(shared(&seen).iter().filter(|(q, _)| q == "t:creature c:g unique:cards").count(), 1);
     // And it lands its own Node-shaped durable row under that key.
     let (names, total, complete) =given( cqc_row(&path, "t:creature c:g", "en"));
     assert_eq!(names, r#"["sol ring"]"#);
@@ -409,7 +406,7 @@ async fn collq_engine_422_is_400_invalid_query_and_stays_uncached() {
     assert_eq!(b, json!({ "error": "INVALID_QUERY" }));
     assert!(cqc_row(&path, "invalidq name", "en").is_none(), "400 must not persist an entry");
     // Node re-walks on every retry (its catch caches nothing) — so must we.
-    let _ = get_json(&r, "/api/search?scope=collection&q=invalidq%20name").await;
+    drop(get_json(&r, "/api/search?scope=collection&q=invalidq%20name").await);
     let n = shared(&seen).iter().filter(|(q, _)| q.starts_with("invalidq name")).count();
     assert_eq!(n, 2, "invalid answers are never cached");
 }
@@ -433,8 +430,7 @@ async fn collq_transport_failure_and_missing_sidecar_proxy() {
         path.clone(),
         &["search"],
         &format!("http://{upstream}"),
-        NameIndex::new(),
-        OwnedCache::new(),
+        IdxOwned { idx: NameIndex::new(), owned: OwnedCache::new() },
         Some(sidecar.clone()),
     );
     let (_s, h2, _) = get_json(&r2, "/api/search?scope=collection&q=some%20cold%20name").await;
@@ -445,7 +441,7 @@ async fn collq_transport_failure_and_missing_sidecar_proxy() {
 async fn collq_window_semantics_and_stale_bounds() {
     let dir = fixture(tempfile::tempdir());
     let path = seeded_db(dir.path());
-    seed_cqc(path.as_path(), "sol ring", "en", r#"["sol ring"]"#, 4, 1, now_ms());
+    seed_cqc(path.as_path(), &CqcSeed { query: "sol ring", lang: "en", names: r#"["sol ring"]"#, total: 4, complete: 1, resolved_at: now_ms() });
     let upstream = spawn_fake_node().await;
     let r = router_for(path.clone(), &["search"], &format!("http://{upstream}"));
 
@@ -464,7 +460,7 @@ async fn collq_window_semantics_and_stale_bounds() {
     assert_eq!(given(b3.as_array()).len(), 3, "page='' → parseInt NaN → 1 → full window fits");
 
     // Incomplete + older than the stale bound (7d) → re-walk required.
-    seed_cqc(path.as_path(), "plains", "en", "[]", 1, 0, now_ms() - 8 * 24 * 3600 * 1000);
+    seed_cqc(path.as_path(), &CqcSeed { query: "plains", lang: "en", names: "[]", total: 1, complete: 0, resolved_at: now_ms() - 8 * 24 * 3600 * 1000 });
     let (sidecar, seen) = spawn_fake_sidecar().await;
     let r2 = sidecar_router(path.clone(), &format!("http://{upstream}"), &sidecar);
     let (s, _h, _b) = get_json(&r2, "/api/search?scope=collection&q=plains").await;
@@ -472,7 +468,7 @@ async fn collq_window_semantics_and_stale_bounds() {
     assert!(shared(&seen).iter().any(|(q, _)| q == "plains unique:cards"), "expired-incomplete entry must re-walk");
 
     // Incomplete but within the stale bound → served immediately ('stale').
-    seed_cqc(path.as_path(), "swamp", "en", r#"["swamp"]"#, 1, 0, now_ms() - 8 * 3600 * 1000);
+    seed_cqc(path.as_path(), &CqcSeed { query: "swamp", lang: "en", names: r#"["swamp"]"#, total: 1, complete: 0, resolved_at: now_ms() - 8 * 3600 * 1000 });
     let (s2, h2, _b2) = get_json(&r2, "/api/search?scope=collection&q=swamp").await;
     assert_eq!(s2, StatusCode::OK);
     assert_eq!(h2["x-catalog-cache"], "stale");

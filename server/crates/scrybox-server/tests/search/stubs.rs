@@ -57,33 +57,58 @@ pub(crate) fn raw_card(id: &str, name: &str, collector: &str, n: i64) -> Value {
     })
 }
 
+/// (total, page-size) the fake sidecar serves per query family; `None` is
+/// the empty-list default.
+fn fake_sidecar_totals(q: &str) -> Option<(u64, u64)> {
+    if q.starts_with("Kodama of the West Tree") {
+        Some((7, 7))
+    } else if q.starts_with("Kodama unique") {
+        Some((41, 41)) // the real sidecar's total for the first-word fallback
+    } else if q.starts_with("Elvish Mystic") {
+        Some((200, 75))
+    } else if q.starts_with("sol ring")
+        || q.starts_with("t:creature c:g")
+        || q.starts_with("t:Creature c:G")
+    {
+        // collection walk (4 unique:cards printings of one name) and the
+        // operator-conjunction walk (green printings of an owned name).
+        Some((4, 4))
+    } else if q.starts_with("fire // ice") || q.starts_with("dfcwalk") {
+        // one DFC — the walk must add full + both faces; dfcwalk reaches the
+        // same card via a gated name query.
+        Some((1, 1))
+    } else {
+        None
+    }
+}
+
+/// The card name the fake sidecar echoes for a query family.
+fn fake_sidecar_name(q: &str) -> String {
+    if q.starts_with("sol ring")
+        || q.starts_with("t:Creature c:G")
+        || q.starts_with("t:creature c:g")
+    {
+        "Sol Ring".to_string()
+    } else if q.starts_with("fire // ice") || q.starts_with("dfcwalk") {
+        "Fire // Ice".to_string()
+    } else {
+        q.split_whitespace().next().unwrap_or("Card").to_string()
+    }
+}
+
 /// Fake scryfall-local. Pages at 75 like the real sidecar (the walk's
 /// 175-window math must ride whatever the sidecar does). Every received
 /// (q, page) pair is recorded for the pagination assertions.
 pub(crate) async fn spawn_fake_sidecar() -> (String, Arc<Mutex<Vec<(String, i64)>>>) {
     let seen: Arc<Mutex<Vec<(String, i64)>>> = Arc::new(Mutex::new(vec![]));
-    let seen2 = seen.clone();
+    let seen2 = Arc::clone(&seen);
     let search = axum::routing::get(move |Query(params): Query<std::collections::HashMap<String, String>>| {
-        let seen = seen2.clone();
+        let seen = Arc::clone(&seen2);
         async move {
             let q = params.get("q").cloned().unwrap_or_default();
             let page: i64 = params.get("page").and_then(|p| p.parse().ok()).unwrap_or(1);
             shared(&seen).push((q.clone(), page));
-            let (total, size): (u64, u64) = if q.starts_with("Kodama of the West Tree") {
-                (7, 7)
-            } else if q.starts_with("Kodama unique") {
-                (41, 41) // the real sidecar's total for the first-word fallback
-            } else if q.starts_with("Elvish Mystic") {
-                (200, 75)
-            } else if q.starts_with("sol ring") {
-                (4, 4) // collection walk: 4 unique:cards printings, one name
-            } else if q.starts_with("t:creature c:g") || q.starts_with("t:Creature c:G") {
-                (4, 4) // operator-conjunction walk: green printings of an owned name
-            } else if q.starts_with("fire // ice") {
-                (1, 1) // one DFC — the walk must add full + both faces
-            } else if q.starts_with("dfcwalk") {
-                (1, 1) // match list containing a DFC, reached by a gated name query
-            } else if q.contains("boom") {
+            if q.contains("boom") {
                 return (StatusCode::INTERNAL_SERVER_ERROR, "").into_response();
             } else if q.contains("invalidq") {
                 // The engine's own syntax verdict → INVALID_QUERY 400, uncached.
@@ -91,27 +116,16 @@ pub(crate) async fn spawn_fake_sidecar() -> (String, Arc<Mutex<Vec<(String, i64)
             } else if q.contains("nomatch") {
                 // Scryfall "no cards found" family — tryQuery's 404/422 catch.
                 return (StatusCode::NOT_FOUND, "").into_response();
-            } else {
-                (0, 0)
-            };
+            }
+            let (total, size) = fake_sidecar_totals(&q).unwrap_or((0, 0));
             let start = (page as u64 - 1) * size;
             let n = total.saturating_sub(start).min(size);
-            let data: Vec<Value> = (0..n)
+            let cards: Vec<Value> = (0..n)
                 .map(|i| {
                     let idx = start + i;
-                    let card_name = if q.starts_with("sol ring")
-                        || q.starts_with("t:Creature c:G")
-                        || q.starts_with("t:creature c:g")
-                    {
-                        "Sol Ring".to_string()
-                    } else if q.starts_with("fire // ice") || q.starts_with("dfcwalk") {
-                        "Fire // Ice".to_string()
-                    } else {
-                        q.split_whitespace().next().unwrap_or("Card").to_string()
-                    };
                     raw_card(
                         &format!("sid-{q}-p{page}-{i}"),
-                        &card_name,
+                        &fake_sidecar_name(&q),
                         &format!("{}", idx + 1),
                         (idx % 8) as i64,
                     )
@@ -120,7 +134,7 @@ pub(crate) async fn spawn_fake_sidecar() -> (String, Arc<Mutex<Vec<(String, i64)
             let has_more = start + n < total;
             axum::Json(json!({
                 "object": "list", "type": "card", "context": "search",
-                "data": data, "cards": data, "total_cards": total, "total": total,
+                "data": cards, "cards": cards, "total_cards": total, "total": total,
                 "page": page, "page_size": size, "per_page": size, "offset": start,
                 "has_more": has_more,
             }))

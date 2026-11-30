@@ -12,8 +12,26 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+/// Poll until the fire-and-forget background refresh has cacheCards-written
+/// `id` into `card_cache` (100 x 50ms grace, matching the old inline loop).
+async fn refresh_landed(db: &std::path::Path, id: &str) -> bool {
+    for _ in 0..100 {
+        let conn = fixture(Connection::open(db));
+        if conn
+            .query_row("SELECT last_updated FROM card_cache WHERE id = ?1", [id], |r| {
+                r.get::<_, String>(0)
+            })
+            .is_ok()
+        {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
 /// Node's queryLocal stale leg (scryfallApi.js:756): rows older than
-/// CACHE_AGE_LIMIT_MS (3 days) are answered from cache immediately AND
+/// `CACHE_AGE_LIMIT_MS` (3 days) are answered from cache immediately AND
 /// re-fetched fire-and-forget through bulkFetchByIdentifier → cacheCards.
 /// F3-TC8 drives the same contract over HTTP; this pins the internals: the
 /// batch shape (identifier pick), the cache write, and that fresh rows are
@@ -70,19 +88,7 @@ async fn stale_rows_trigger_background_refresh() {
 
     // The background refresh lands: cacheCards wrote the mock's normalized
     // card (normalizeCard prefixes 'mtg-').
-    let mut landed = false;
-    for _ in 0..100 {
-        let conn = fixture(Connection::open(&db));
-        landed = conn
-            .query_row("SELECT last_updated FROM card_cache WHERE id = 'mtg-stale1'", [], |r| {
-                r.get::<_, String>(0)
-            })
-            .is_ok();
-        if landed {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    let landed = refresh_landed(&db, "mtg-stale1").await;
     assert!(landed, "background refresh must cacheCards the stale rows");
 
     let hits = scry.hits_for("POST /cards/collection");

@@ -48,7 +48,7 @@ pub(crate) fn shared<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_
     mutex.lock().expect("search stub lock")
 }
 
-/// card_cache columns in fixture table order, plus the appended owned_qty.
+/// `card_cache` columns in fixture table order, plus the appended `owned_qty`.
 pub(crate) fn card_keys() -> Vec<&'static str> {
     vec![
         "id", "name", "supertype", "subtypes", "types", "rarity", "set_id", "set_name", "number",
@@ -129,7 +129,7 @@ pub(crate) fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> R
         bind: fixture("127.0.0.1:0".parse()),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -141,7 +141,7 @@ pub(crate) fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> R
     app(st)
 }
 
-/// router_for pinned to sidecar mode (LOCAL_SCRYFALL parity): the collq
+/// `router_for` pinned to sidecar mode (`LOCAL_SCRYFALL` parity): the collq
 /// walk/durable legs answer, and the iter-14 upstream-mode SQLite answer legs
 /// (answerLocally / Oracle-Tag-local) stand down — they are Node-parity arms
 /// for the mode WITHOUT a sidecar. Collq tests that pin walk behaviour
@@ -151,7 +151,7 @@ pub(crate) fn router_for_sidecar_mode(db_path: PathBuf, routes: &[&str], upstrea
         bind: fixture("127.0.0.1:0".parse()),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -161,14 +161,14 @@ pub(crate) fn router_for_sidecar_mode(db_path: PathBuf, routes: &[&str], upstrea
     app(st)
 }
 
-/// Like router_for, but pins Scry to a mock — the iter-10 live merge leg
+/// Like `router_for`, but pins Scry to a mock — the iter-10 live merge leg
 /// talks to st.scry and must never touch api.scryfall.com from the suite.
 pub(crate) fn router_for_live(db_path: PathBuf, routes: &[&str], upstream: &str, scry: scrybox_server::scryfall::Scry) -> Router {
     let cfg = Config {
         bind: fixture("127.0.0.1:0".parse()),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -207,7 +207,7 @@ pub(crate) async fn get_json(r: &Router, path: &str) -> (StatusCode, HeaderMap, 
 
 /// The handlers take `ConnectInfo` (searchLimiter keys by client IP since
 /// lane-B iter-5's 6e24334); oneshot requests must carry it explicitly
-/// (scan_match_route.rs precedent). A fresh address per request also gives
+/// (`scan_match_route.rs` precedent). A fresh address per request also gives
 /// every request its own process-global searchLimiter bucket, so tests
 /// never race each other's 300/15min window.
 pub(crate) fn next_peer() -> SocketAddr {
@@ -278,6 +278,12 @@ pub(crate) fn router_for_idx(db_path: PathBuf, routes: &[&str], upstream: &str, 
     router_for_idx_owned(db_path, routes, upstream, idx, OwnedCache::new())
 }
 
+/// Pinned name index + owned cache pair for routers that need both.
+pub(crate) struct IdxOwned {
+    pub(crate) idx: NameIndex,
+    pub(crate) owned: OwnedCache,
+}
+
 pub(crate) fn router_for_idx_owned(
     db_path: PathBuf,
     routes: &[&str],
@@ -285,15 +291,14 @@ pub(crate) fn router_for_idx_owned(
     idx: NameIndex,
     owned: OwnedCache,
 ) -> Router {
-    router_for_idx_owned_sidecar(db_path, routes, upstream, idx, owned, None)
+    router_for_idx_owned_sidecar(db_path, routes, upstream, IdxOwned { idx, owned }, None)
 }
 
 pub(crate) fn router_for_idx_owned_sidecar(
     db_path: PathBuf,
     routes: &[&str],
     upstream: &str,
-    idx: NameIndex,
-    owned: OwnedCache,
+    pins: IdxOwned,
     sidecar_url: Option<String>,
 ) -> Router {
     let is_sidecar = sidecar_url.is_some();
@@ -301,7 +306,7 @@ pub(crate) fn router_for_idx_owned_sidecar(
         bind: fixture("127.0.0.1:0".parse()),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url,
     };
@@ -312,8 +317,8 @@ pub(crate) fn router_for_idx_owned_sidecar(
     // outage-fallback only. Upstream mode (no sidecar) gets the SQLite answer
     // legs (collq local rows / Oracle-Tag-local).
     st.local_scrayfall = is_sidecar;
-    st.name_index = Arc::new(idx);
-    st.owned_index = Arc::new(owned);
+    st.name_index = Arc::new(pins.idx);
+    st.owned_index = Arc::new(pins.owned);
     app(st)
 }
 
@@ -322,8 +327,7 @@ pub(crate) fn sidecar_router(path: PathBuf, upstream: &str, sidecar: &str) -> Ro
         path,
         &["search", "search_sidecar"],
         upstream,
-        NameIndex::new(),
-        OwnedCache::new(),
+        IdxOwned { idx: NameIndex::new(), owned: OwnedCache::new() },
         Some(sidecar.to_string()),
     )
 }
@@ -356,8 +360,8 @@ pub(crate) async fn burst(r: &Router, url: &str) -> Vec<(StatusCode, HeaderMap, 
             let req = fixture(Request::builder()
                 .method("GET")
                 .uri(u)
-                .extension(axum::extract::connect_info::ConnectInfo(fixture(
-                    "127.0.0.1:55555".parse::<std::net::SocketAddr>()),
+                .extension(ConnectInfo(fixture(
+                    "127.0.0.1:55555".parse::<SocketAddr>()),
                 ))
                 .header("authorization", "Bearer tok-session")
                 .extension(ConnectInfo(next_peer()))
@@ -379,8 +383,19 @@ pub(crate) async fn burst(r: &Router, url: &str) -> Vec<(StatusCode, HeaderMap, 
     hits
 }
 
-/// Seed one durable collection_query_cache row (Node's own upsert shape).
-pub(crate) fn seed_cqc(path: &std::path::Path, query: &str, lang: &str, names: &str, total: i64, complete: i64, resolved_at: i64) {
+/// One durable `collection_query_cache` row to seed (see `seed_cqc`).
+pub(crate) struct CqcSeed<'a> {
+    pub(crate) query: &'a str,
+    pub(crate) lang: &'a str,
+    pub(crate) names: &'a str,
+    pub(crate) total: i64,
+    pub(crate) complete: i64,
+    pub(crate) resolved_at: i64,
+}
+
+/// Seed one durable `collection_query_cache` row (Node's own upsert shape).
+pub(crate) fn seed_cqc(path: &std::path::Path, seed: &CqcSeed<'_>) {
+    let CqcSeed { query, lang, names, total, complete, resolved_at } = *seed;
     let conn = fixture(Connection::open(path));fixture(
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS collection_query_cache (
@@ -430,7 +445,7 @@ pub(crate) fn cqc_row(path: &std::path::Path, query: &str, lang: &str) -> Option
 }
 
 /// The exact response key order of the q leg (ownedByNames projection +
-/// base_rarity). oracle_id/price_etched distinguish it from /api/collection.
+/// `base_rarity`). `oracle_id/price_etched` distinguish it from /api/collection.
 pub(crate) fn q_row_keys() -> Vec<&'static str> {
     vec![
         "entry_id", "card_id", "quantity", "condition", "printing", "language", "purchase_price",
@@ -443,7 +458,7 @@ pub(crate) fn q_row_keys() -> Vec<&'static str> {
 }
 
 /// Extra rows the collection leg exercises: a Japanese printing that matches
-/// ONLY via printed_name (the leg must ignore `lang` — owners see every
+/// ONLY via `printed_name` (the leg must ignore `lang` — owners see every
 /// language they own), a promo pair whose collector numbers both CAST to 0
 /// (the numberClause guard from the #regression), and a zero-quantity row.
 pub(crate) fn owned_extra_db(dir: &std::path::Path) -> PathBuf {
