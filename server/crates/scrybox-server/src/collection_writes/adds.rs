@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use axum::extract::{Path, Request, State};
+use axum::http::request::Parts;
+use axum::http::HeaderMap;
 use axum::http::Method;
 use axum::response::Response;
 use rusqlite::types::Value as SqlValue;
@@ -10,6 +12,7 @@ use serde_json::{json, Map, Value};
 use crate::auth::authenticate_async;
 use crate::auth::bearer_token;
 use crate::db::DbPool;
+use crate::db::OwnedConn;
 use crate::stats;
 use crate::AppState;
 
@@ -59,7 +62,7 @@ use axum::http::StatusCode;
 //   - bulk-add plans every entry (validation + cache probes) before any
 //     write, so a Forward decision cannot strand already-inserted cards.
 
-/// JS falsiness of a body value: `!card_id` — a missing key (undefined),
+/// `JS` falsiness of a body value: `!card_id` — a missing key (undefined),
 /// null, false, 0/NaN and "" are falsy; every array/object is truthy.
 pub(crate) fn js_falsy(v: Option<&Value>) -> bool {
     match v {
@@ -68,9 +71,9 @@ pub(crate) fn js_falsy(v: Option<&Value>) -> bool {
     }
 }
 
-/// Input for `languages.toName`/`resolve` from a JSON/sqlite value: JS
-/// String()-coerces inside resolve(), and null/undefined take the falsy
-/// DEFAULT (English) path, modelled as None.
+/// Input for `languages.toName`/`resolve` from a `JSON`/sqlite value: `JS`
+/// `String()`-coerces inside `resolve()`, and `null`/`undefined` take the falsy
+/// `DEFAULT` (English) path, modelled as `None`.
 fn lang_input(v: Option<&Value>) -> Option<String> {
     match v {
         None | Some(Value::Null) => None,
@@ -81,14 +84,11 @@ fn lang_input(v: Option<&Value>) -> Option<String> {
 
 /// Read-only phase of one `addCardToCollection` call: everything up to (but
 /// not including) the INSERTs, decided from the merged body. `Reject` is the
-/// only caller-visible AddCardError the native path can reach (both throws
-/// in addCardToCollection are 400; the 404 requires the Scryfall fetch,
+/// only caller-visible `AddCardError` the native path can reach (both throws
+/// in `addCardToCollection` are 400; the 404 requires the Scryfall fetch,
 /// which is a `Forward` here).
 #[derive(Clone)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Ready is the common shape; boxing it would add an allocation to every add"
-)]
+#[expect(clippy::large_enum_variant, reason = "Ready is the common shape; boxing it would add an allocation to every add")]
 pub(crate) enum AddPlan {
     Ready {
         card_id: SqlValue,
@@ -102,7 +102,7 @@ pub(crate) enum AddPlan {
         price: Value,
     },
     Reject(String),
-    /// card_cache miss on a STRING id (unit 7c): Node runs
+    /// `card_cache` miss on a STRING id (unit 7c): Node runs
     /// `cardApi.getCardById` — a Scryfall GET `/cards/{rawId}` +
     /// `cacheCards([norm])` — and only then continues (or 404s
     /// `Card ID {id} not found.`). getCardById is lane B's scryfallApi
@@ -125,9 +125,9 @@ enum LocLookup {
     Exhausted,
 }
 
-/// Pure-read twin of addCardToCollection's pre-insert block (hydration is a
-/// no-op since v3). Node-strict order: card_id → printing → cache lookup →
-/// printingInLanguage → quantity/stack/pricing defaults.
+/// Pure-read twin of `addCardToCollection`'s pre-insert block (hydration is
+/// a no-op since v3. Node-strict order: `card_id` → printing → cache lookup →
+/// `printingInLanguage` → quantity/stack/pricing defaults.
 pub(crate) fn plan_add(conn: &Connection, merged: &Map<String, Value>) -> Result<AddPlan, WriteError> {
     plan_add_ex(conn, merged, LocLookup::Pending)
 }
@@ -151,19 +151,18 @@ fn plan_add_ex(
         )));
     }
 
-    let mut row = match get_row_map(
+    let Some(mut row) = get_row_map(
         conn,
         "SELECT * FROM card_cache WHERE id = ?1",
         &[json_to_sql(card_id_v)?],
-    )? {
-        Some(r) => r,
+    )? else {
         // Node would cardApi.getCardById() → Scryfall. A string id names
         // that leg exactly (FetchCard); anything else (number, object)
         // Node answers through its own coercion ladder — not Rust's to do.
-        None => match card_id_v {
-            Some(Value::String(s)) => return Ok(AddPlan::FetchCard(s.clone())),
-            _ => return Ok(AddPlan::Forward),
-        },
+        return Ok(match card_id_v {
+            Some(Value::String(s)) => AddPlan::FetchCard(s.clone()),
+            _ => AddPlan::Forward,
+        });
     };
 
     let language_default = Value::String("English".into());
@@ -187,7 +186,7 @@ fn plan_add_ex(
         None => 1,
         Some(v) => js_parse_int_v(Some(v)).unwrap_or(1).max(1),
     };
-    let stack = merged.get("stackable").map_or(false, truthy);
+    let stack = merged.get("stackable").is_some_and(truthy);
     let purchase_price = match merged.get("purchase_price") {
         Some(v) if truthy(v) => v.clone(),
         _ => Value::from(0),
@@ -368,7 +367,7 @@ pub(crate) fn execute_add(conn: &Connection, user_id: i64, plan: &AddPlan) -> Re
 /// (`NotFound` = getCardById saw the engine's own 404 — Node's null either
 /// way, kept to document the two transport shapes).
 enum FetchCardOutcome {
-    Ready(AddPlan),
+    Ready(Box<AddPlan>),
     NotFound,
     Unusable,
 }
@@ -412,12 +411,9 @@ async fn fetch_card_then_replan(
         tracing::error!(error=%e, "add card: getCardById cache write failed");
         return FetchCardOutcome::Unusable;
     }
-    let conn = match pool.get_async().await {
-        Ok(c) => c,
-        Err(_) => return FetchCardOutcome::Unusable,
-    };
+    let Ok(conn) = pool.get_async().await else { return FetchCardOutcome::Unusable };
     match plan_add(&conn, merged) {
-        Ok(p @ AddPlan::Ready { .. }) => FetchCardOutcome::Ready(p),
+        Ok(p @ AddPlan::Ready { .. }) => FetchCardOutcome::Ready(Box::new(p)),
         // Still not ownable (localized printing, defensive): the
         // pre-7c contract — Node authors the rest.
         _ => FetchCardOutcome::Unusable,
@@ -432,18 +428,19 @@ fn pool_bind_error<E: std::fmt::Debug>(e: E) -> WriteError {
     WriteError::Bind
 }
 
-/// Standalone (no Node upstream) outcome of one addCardToCollection plan.
+/// Standalone (no Node upstream) outcome of one `addCardToCollection` plan.
+#[expect(clippy::large_enum_variant, reason = "Plan(AddPlan) is the common shape and AddPlan's own size is already justified above; boxing would push Box churn onto the cross-module consumers in orders.rs and secret_lair.rs")]
 pub(crate) enum StandalonePlan {
     Plan(AddPlan),
-    /// `AddCardError(404, `Card ID ${card_id} not found.`)`.
+    /// `AddCardError(404, 'Card ID ${card_id} not found.')`.
     NotFound(String),
 }
 
-/// Standalone twin of addCardToCollection's pre-insert block INCLUDING its
+/// Standalone twin of `addCardToCollection`'s pre-insert block INCLUDING its
 /// network legs (`cardApi.getCardById` and `printingInLanguage` →
 /// `getPrintingInLang`), so no plan ever needs a Node to forward to.
-/// Never returns `AddPlan::Forward`/`FetchCard`. A non-string card_id that
-/// misses card_cache is Node's `cardId.startsWith` TypeError → `Err`
+/// Never returns `AddPlan::Forward`/`FetchCard`. A non-string `card_id` that
+/// misses `card_cache` is Node's `cardId.startsWith` `TypeError` → `Err`
 /// (the routes' generic 500 / per-entry 'Failed to add card').
 pub(crate) async fn plan_add_standalone(
     st: &AppState,
@@ -523,15 +520,9 @@ pub async fn handle_add(State(st): State<AppState>, req: Request) -> Response {
     let Some(pool) = st.db.clone() else {
         return crate::proxy(State(st), req).await;
     };
-    let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
-    if oversize && is_json_ct(&parts.headers) {
-        return too_large();
-    }
-    let headers = parts.headers.clone();
-    let body = match parse_body(&headers, &bytes) {
-        BodyOutcome::Parsed(b) => b,
-        BodyOutcome::Invalid => return internal_error(),
-        BodyOutcome::TooLarge => return too_large(),
+    let (parts, bytes, headers, body) = match read_add_request(req).await {
+        Ok(t) => t,
+        Err(reply) => return *reply,
     };
     let token = bearer_token(&headers).map(ToString::to_string);
     let user = match authenticate_async(&pool, token.as_deref(), false).await {
@@ -543,41 +534,97 @@ pub async fn handle_add(State(st): State<AppState>, req: Request) -> Response {
     // arrays there).
     let empty = Map::new();
     let m = body.as_object().unwrap_or(&empty);
-    let conn = match pool.get_async().await {
+    let conn = match add_conn(&pool).await {
         Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error=?e, "add card pool failure");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to add card");
-        }
+        Err(reply) => return *reply,
     };
     // First planning pass is sync DB reads (the borrow ends before any
     // await — Connection is not Sync). Standalone answers its own
     // Scryfall-leg questions; hybrid keeps Node canonical via forwards.
     let initial = if st.cfg.node_upstream.is_empty() {
-        match plan_add_standalone(&st, &pool, m).await {
-            Ok(StandalonePlan::Plan(p)) => p,
-            Ok(StandalonePlan::NotFound(card_id)) => {
-                return json_error(StatusCode::NOT_FOUND, &format!("Card ID {card_id} not found."));
-            }
-            Err(e) => {
-                tracing::error!(error=?e, "add card failed");
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to add card");
-            }
+        match plan_standalone_add(&st, &pool, m).await {
+            Ok(plan) => plan,
+            Err(reply) => return *reply,
         }
     } else {
-        match plan_add(&conn, m) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::error!(error=?e, "add card failed");
-                return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to add card");
-            }
+        match plan_hybrid_add(&conn, m) {
+            Ok(plan) => plan,
+            Err(reply) => return *reply,
         }
     };
     let plan = match resolve_single_add(&st, &pool, m, RawRequest { parts, bytes }, initial).await {
         Ok(plan) => plan,
-        Err(reply) => return reply,
+        Err(reply) => return *reply,
     };
-    let resp = match execute_add(&conn, user.id, &plan) {
+    let resp = add_card_reply(&conn, user.id, &plan);
+    if resp.status().is_success() {
+        stats::on_proxied_write(&st, &Method::POST, "/api/collection", &headers);
+    }
+    resp
+}
+
+/// Check out the write-pool connection for a single add.
+async fn add_conn(pool: &Arc<DbPool>) -> Result<OwnedConn, Box<Response>> {
+    pool.get_async().await.map_err(|e| {
+        tracing::error!(error=?e, "add card pool failure");
+        Box::new(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to add card"))
+    })
+}
+
+/// Read and parse the JSON write body shared by `POST /collection` and
+/// `POST /collection/bulk-add`. `Err(boxed reply)` is the oversize/invalid
+/// outcome the handler must return verbatim.
+async fn read_add_request(req: Request) -> Result<(Parts, Vec<u8>, HeaderMap, Value), Box<Response>> {
+    let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
+    if oversize && is_json_ct(&parts.headers) {
+        return Err(Box::new(too_large()));
+    }
+    let headers = parts.headers.clone();
+    match parse_body(&headers, &bytes) {
+        BodyOutcome::Parsed(b) => Ok((parts, bytes, headers, b)),
+        BodyOutcome::Invalid => Err(Box::new(internal_error())),
+        BodyOutcome::TooLarge => Err(Box::new(too_large())),
+    }
+}
+
+/// Standalone first planning pass of `POST /collection`: answers its own
+/// Scryfall-leg questions (no pool connection may cross the awaits —
+/// Connection is not Sync). `Err(boxed reply)` is exactly what the handler
+/// must return.
+async fn plan_standalone_add(
+    st: &AppState,
+    pool: &Arc<DbPool>,
+    m: &Map<String, Value>,
+) -> Result<AddPlan, Box<Response>> {
+    match plan_add_standalone(st, pool, m).await {
+        Ok(StandalonePlan::Plan(p)) => Ok(p),
+        Ok(StandalonePlan::NotFound(card_id)) => Err(Box::new(json_error(
+            StatusCode::NOT_FOUND,
+            &format!("Card ID {card_id} not found."),
+        ))),
+        Err(e) => {
+            tracing::error!(error=?e, "add card failed");
+            Err(Box::new(json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to add card",
+            )))
+        }
+    }
+}
+
+/// Hybrid first planning pass of `POST /collection`: pure reads; any
+/// Scryfall-leg decision forwards the whole request via the `Forward`
+/// plan. `Err(boxed reply)` is exactly what the handler must return.
+fn plan_hybrid_add(conn: &Connection, m: &Map<String, Value>) -> Result<AddPlan, Box<Response>> {
+    plan_add(conn, m).map_err(|e| {
+        tracing::error!(error=?e, "add card failed");
+        Box::new(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to add card"))
+    })
+}
+
+/// The INSERT leg of `POST /collection` and its caller-visible reply.
+fn add_card_reply(conn: &Connection, user_id: i64, plan: &AddPlan) -> Response {
+    match execute_add(conn, user_id, plan) {
         Ok((last, ids)) => json_response(
             StatusCode::OK,
             &json!({ "message": "Card added to collection", "id": last, "ids": ids }),
@@ -586,35 +633,32 @@ pub async fn handle_add(State(st): State<AppState>, req: Request) -> Response {
             tracing::error!(error=?e, "add card failed");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to add card")
         }
-    };
-    if resp.status().is_success() {
-        stats::on_proxied_write(&st, &Method::POST, "/api/collection", &headers);
     }
-    resp
 }
 
 /// A whole request kept for a possible late proxy forward: the original
 /// head (minus the body) plus the buffered bytes.
 struct RawRequest {
-    parts: axum::http::request::Parts,
+    parts: Parts,
     bytes: Vec<u8>,
 }
 
 /// Resolve a first-pass plan for `POST /collection`: the legs that need
-/// Scryfall or Node, plus the caller-visible replies. `Err(response)` is
-/// exactly what the handler must return (400/404 or a whole-request proxy
-/// forward). No `&Connection` crosses an await here (rusqlite's Connection
-/// is not Sync); DB re-reads check out their own pooled connections.
+/// Scryfall or Node, plus the caller-visible replies. `Err(boxed response)`
+/// is exactly what the handler must return (400/404 or a whole-request proxy
+/// forward; boxed to keep the Result narrow). No `&Connection` crosses an
+/// await here (rusqlite's Connection is not Sync); DB re-reads check out
+/// their own pooled connections.
 async fn resolve_single_add(
     st: &AppState,
     pool: &Arc<DbPool>,
     m: &Map<String, Value>,
     raw: RawRequest,
     plan: AddPlan,
-) -> Result<AddPlan, Response> {
+) -> Result<AddPlan, Box<Response>> {
     match plan {
         p @ AddPlan::Ready { .. } => Ok(p),
-        AddPlan::Reject(msg) => Err(json_error(StatusCode::BAD_REQUEST, &msg)),
+        AddPlan::Reject(msg) => Err(Box::new(json_error(StatusCode::BAD_REQUEST, &msg))),
         AddPlan::FetchCard(card_id) => {
             // Node's cache-miss leg is cardApi.getCardById → scryGet
             // `/cards/{rawId}` → cacheCards([normalizeCard(data)]), then the
@@ -624,31 +668,32 @@ async fn resolve_single_add(
             // fetch (hybrid mode keeps byte-parity by proxying) — falls
             // back to the pre-7c Forward behavior.
             match fetch_card_then_replan(st, pool, &card_id, m).await {
-                FetchCardOutcome::Ready(p) => Ok(p),
+                FetchCardOutcome::Ready(p) => Ok(*p),
                 FetchCardOutcome::NotFound | FetchCardOutcome::Unusable => {
                     if !st.cfg.node_upstream.is_empty() {
-                        return Err(crate::proxy(State(st.clone()), rebuild(raw.parts, &raw.bytes)).await);
+                        return Err(Box::new(
+                            crate::proxy(State(st.clone()), rebuild(raw.parts, &raw.bytes)).await,
+                        ));
                     }
                     // Standalone: Node's getCardById catch → null →
                     // AddCardError(404, `Card ID ${card_id} not found.`).
-                    Err(json_error(
+                    Err(Box::new(json_error(
                         StatusCode::NOT_FOUND,
                         &format!("Card ID {card_id} not found."),
-                    ))
+                    )))
                 }
             }
         }
-        AddPlan::Forward => Err(crate::proxy(State(st.clone()), rebuild(raw.parts, &raw.bytes)).await),
+        AddPlan::Forward => Err(Box::new(
+            crate::proxy(State(st.clone()), rebuild(raw.parts, &raw.bytes)).await,
+        )),
     }
 }
 
 /// One pass-1 outcome per bulk-add entry. `Failed` carries the per-entry
 /// report body; `Forward` (any of them) forwards the WHOLE request, since
 /// Node must author the Scryfall fetches (and their side effects) itself.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Fetch/Forward carry the merged body so the standalone leg can re-plan; boxing adds churn to every entry"
-)]
+#[expect(clippy::large_enum_variant, reason = "Fetch/Forward carry the merged body so the standalone leg can re-plan; boxing adds churn to every entry")]
 enum BulkEntry {
     Ready { plan: AddPlan, card_id: Option<Value>, index: usize },
     Failed { error: String, card_id: Option<Value>, index: usize },
@@ -661,7 +706,7 @@ enum BulkEntry {
     Forward { merged: Map<String, Value>, card_id: Option<Value>, index: usize },
 }
 
-/// routes/collection.js bulkAddToCollection + its route (BULK_ADD_MAX=250).
+/// routes/collection.js `bulkAddToCollection` + its route (`BULK_ADD_MAX`=250).
 pub async fn handle_bulk_add(State(st): State<AppState>, req: Request) -> Response {
     if req.method() != Method::POST {
         // Express: `PUT|DELETE /collection/:id` also matches this literal
@@ -674,15 +719,9 @@ pub async fn handle_bulk_add(State(st): State<AppState>, req: Request) -> Respon
     let Some(pool) = st.db.clone() else {
         return crate::proxy(State(st), req).await;
     };
-    let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
-    if oversize && is_json_ct(&parts.headers) {
-        return too_large();
-    }
-    let headers = parts.headers.clone();
-    let body = match parse_body(&headers, &bytes) {
-        BodyOutcome::Parsed(b) => b,
-        BodyOutcome::Invalid => return internal_error(),
-        BodyOutcome::TooLarge => return too_large(),
+    let (parts, bytes, headers, body) = match read_add_request(req).await {
+        Ok(t) => t,
+        Err(reply) => return *reply,
     };
     let token = bearer_token(&headers).map(ToString::to_string);
     let user = match authenticate_async(&pool, token.as_deref(), false).await {
@@ -691,29 +730,13 @@ pub async fn handle_bulk_add(State(st): State<AppState>, req: Request) -> Respon
     };
     // `const { card_ids = [], ...shared } = req.body` — null/non-array and
     // a missing key both take the falsy 400 branch.
-    let body_map = body.as_object().cloned();
-    let card_ids: Vec<Value> = match body_map.as_ref().and_then(|m| m.get("card_ids")) {
-        Some(Value::Array(a)) => a.clone(),
-        _ => return json_error(StatusCode::BAD_REQUEST, "card_ids is required"),
+    let (card_ids, shared) = match bulk_add_shared(body.as_object().cloned()) {
+        Ok(pair) => pair,
+        Err(reply) => return *reply,
     };
-    if card_ids.is_empty() {
-        return json_error(StatusCode::BAD_REQUEST, "card_ids is required");
-    }
-    if card_ids.len() > 250 {
-        return json_error(
-            StatusCode::BAD_REQUEST,
-            "Cannot add more than 250 cards at once.",
-        );
-    }
-    let mut shared = body_map.unwrap_or_default();
-    shared.remove("card_ids");
-
-    let conn = match pool.get_async().await {
+    let conn = match bulk_add_conn(&pool).await {
         Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error=?e, "bulk add pool failure");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
-        }
+        Err(reply) => return *reply,
     };
 
     // Pass 1 — pure reads: the {...shared, ...perCard, card_id} merge and
@@ -735,12 +758,9 @@ pub async fn handle_bulk_add(State(st): State<AppState>, req: Request) -> Respon
         // Hybrid: Node authors the fetches itself (pre-7c Forward behavior).
         return crate::proxy(State(st), rebuild(parts, &bytes)).await;
     }
-    let conn = match pool.get_async().await {
+    let conn = match bulk_add_conn(&pool).await {
         Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error=?e, "bulk add pool failure");
-            return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
-        }
+        Err(reply) => return *reply,
     };
 
     // Pass 2 — sequential writes in request order, per-entry transactions
@@ -748,28 +768,73 @@ pub async fn handle_bulk_add(State(st): State<AppState>, req: Request) -> Respon
     // autocommits never ran; Rust rolls back only that entry's tx).
     let (added, failed) = bulk_write_entries(&conn, user.id, outcomes);
 
-    let qty = match shared.get("quantity") {
-        Some(v) => js_parse_int_v(Some(v)).unwrap_or(1).max(1),
-        None => 1,
+    let qty = shared
+        .get("quantity")
+        .and_then(|v| js_parse_int_v(Some(v)))
+        .unwrap_or(1)
+        .max(1);
+    let resp = bulk_add_reply(added, failed, card_ids.len(), qty);
+    if resp.status().is_success() {
+        stats::on_proxied_write(&st, &Method::POST, "/api/collection/bulk-add", &headers);
+    }
+    resp
+}
+
+/// Check out the write-pool connection for bulk-add (shared by both the
+/// plan pass and the write pass).
+async fn bulk_add_conn(pool: &Arc<DbPool>) -> Result<OwnedConn, Box<Response>> {
+    pool.get_async().await.map_err(|e| {
+        tracing::error!(error=?e, "bulk add pool failure");
+        Box::new(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"))
+    })
+}
+
+/// The `(card_ids, shared)` split of a bulk-add body.
+type BulkShared = (Vec<Value>, Map<String, Value>);
+
+/// Split the bulk-add body into `(card_ids, shared)`, applying Node's
+/// falsy/limit 400 branches.
+fn bulk_add_shared(body_map: Option<Map<String, Value>>) -> Result<BulkShared, Box<Response>> {
+    let card_ids: Vec<Value> = match body_map.as_ref().and_then(|m| m.get("card_ids")) {
+        Some(Value::Array(a)) => a.clone(),
+        _ => return Err(Box::new(json_error(StatusCode::BAD_REQUEST, "card_ids is required"))),
     };
-    let status = if !failed.is_empty() && added.is_empty() {
+    if card_ids.is_empty() {
+        return Err(Box::new(json_error(StatusCode::BAD_REQUEST, "card_ids is required")));
+    }
+    if card_ids.len() > 250 {
+        return Err(Box::new(json_error(
+            StatusCode::BAD_REQUEST,
+            "Cannot add more than 250 cards at once.",
+        )));
+    }
+    let mut shared = body_map.unwrap_or_default();
+    shared.remove("card_ids");
+    Ok((card_ids, shared))
+}
+
+/// Node's bulkAddToCollection reply: 500 only when every entry failed,
+/// otherwise 200 with the added/failed report.
+fn bulk_add_reply(added: Vec<Value>, failed: Vec<Value>, card_ids_len: usize, qty: i64) -> Response {
+    let all_failed = !failed.is_empty() && added.is_empty();
+    let status = if all_failed {
         StatusCode::INTERNAL_SERVER_ERROR
     } else {
         StatusCode::OK
     };
-    let message = if !failed.is_empty() {
-        format!(
-            "Added {} of {} cards; {} failed.",
-            added.len(),
-            card_ids.len(),
-            failed.len()
-        )
-    } else {
+    let message = if failed.is_empty() {
         format!(
             "Added {} card{}{} to collection.",
             added.len(),
             if added.len() == 1 { "" } else { "s" },
             if qty > 1 { format!(" (x{qty} each)") } else { String::new() }
+        )
+    } else {
+        format!(
+            "Added {} of {} cards; {} failed.",
+            added.len(),
+            card_ids_len,
+            failed.len()
         )
     };
     let mut out = Map::new();
@@ -777,11 +842,7 @@ pub async fn handle_bulk_add(State(st): State<AppState>, req: Request) -> Respon
     out.insert("added".into(), json!(added.len()));
     out.insert("entries".into(), Value::Array(added));
     out.insert("failed".into(), Value::Array(failed));
-    let resp = json_response(status, &Value::Object(out));
-    if resp.status().is_success() {
-        stats::on_proxied_write(&st, &Method::POST, "/api/collection/bulk-add", &headers);
-    }
-    resp
+    json_response(status, &Value::Object(out))
 }
 
 /// Pass 1 of bulk-add: merge each entry over `shared` and plan it (pure
@@ -812,7 +873,7 @@ fn bulk_plan_entries(conn: &Connection, shared: &Map<String, Value>, card_ids: &
 }
 
 /// `{...shared, ...perCard, card_id}` for one `card_ids` element, returning
-/// the merged map and the entry's card_id (its own value when the element is
+/// the merged map and the entry's `card_id` (its own value when the element is
 /// not a keyed object).
 fn merge_bulk_entry(shared: &Map<String, Value>, entry: &Value) -> (Map<String, Value>, Option<Value>) {
     // `entry && typeof entry === 'object'` — null is NOT keyed; arrays
@@ -900,11 +961,11 @@ fn bulk_write_entries(conn: &Connection, user_id: i64, outcomes: Vec<BulkEntry>)
                 }
                 Err(e) => {
                     tracing::error!(error=?e, "bulk add card failed");
-                    failed.push(fail_obj(&card_id, "Failed to add card", index));
+                    failed.push(fail_obj(card_id.as_ref(), "Failed to add card", index));
                 }
             },
             BulkEntry::Failed { error, card_id, index } => {
-                failed.push(fail_obj(&card_id, &error, index));
+                failed.push(fail_obj(card_id.as_ref(), &error, index));
             }
             // Resolved by the sequential fetch legs above (standalone) or
             // short-circuited into a whole-request forward (hybrid).
@@ -925,8 +986,8 @@ fn bulk_write_entries(conn: &Connection, user_id: i64, outcomes: Vec<BulkEntry>)
     (added, failed)
 }
 
-/// One `failed[]` report body: card_id (when present), error, index.
-fn fail_obj(card_id: &Option<Value>, error: &str, index: usize) -> Value {
+/// One `failed[]` report body: `card_id` (when present), error, index.
+fn fail_obj(card_id: Option<&Value>, error: &str, index: usize) -> Value {
     let mut m = Map::new();
     if let Some(v) = card_id {
         m.insert("card_id".into(), v.clone());
