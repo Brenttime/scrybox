@@ -191,9 +191,9 @@ pub(super) fn eval_restricted(fi: &usize, ix: &Index, w: &mut Vec<String>) -> Ro
     ix.format_restricted[*fi].clone()
 }
 
-pub(super) fn eval_released(op: &Cmp, v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let (o, q) = (*op, v.clone());
-    let th: Option<u32> = if q == "now" || q == "today" {
+/// Resolve a `released:`/`date:` query value to a YYYYMMDD threshold.
+fn released_threshold(q: &str, o: Cmp, ix: &Index) -> Option<u32> {
+    if q == "now" || q == "today" {
         Some(ix.today)
     } else if q == "yesterday" {
         Some(ix.today.saturating_sub(1))
@@ -219,62 +219,77 @@ pub(super) fn eval_released(op: &Cmp, v: &str, ix: &Index, w: &mut Vec<String>) 
             .map(|i| ix.cards[i as usize].released)
     } else {
         None
-    };
+    }
+}
+
+/// ∃-over-all-printings range scan for `released:`/`date:` (w7 model).
+fn released_range_bitmap(ix: &Index, o: Cmp, t: u32) -> RoaringBitmap {
+    // Parity w7 (borrow A1): range date:/released: are
+    // ∃-over-all-printings (DEF rows ∪ side all_cards rows),
+    // pool-gated, excluding rows that are BOTH preview:true
+    // AND unreleased (released_at > today). Upstream has NO
+    // today-clamp otherwise: a non-preview unreleased print
+    // (trk 300, rel 2026-11-13, preview:false) legitimately
+    // answers date>2020-01-01. w7 replay 22,375 vs upstream
+    // 22,094 (residual = post-dump growth), date<2010-06-15
+    // 11,146 vs 11,143. Eq/Ne keep the legacy own-row model.
+    let today = ix.today;
+    let mut bm = scan(ix, move |i: u32| -> bool {
+        let c = &ix.cards[i as usize];
+        let pass = |r: u32| -> bool {
+            r != 0
+                && match o {
+                    Cmp::Lt => r < t,
+                    Cmp::Le => r <= t,
+                    Cmp::Gt => r > t,
+                    _ => r >= t,
+                }
+        };
+        let own = pass(c.released);
+        own || prints::recs(ix, i).iter().any(|p| {
+            // Side (all_cards) rows contribute only once
+            // actually released: unreleased side prints are
+            // preview-pending upstream even when the dump's
+            // preview key lags. Released preview rows DO
+            // count (sld 2840 rel 2026-10-12 evidence).
+            p.released != 0 && p.released <= today && pass(p.released)
+        })
+    });
+    bm &= &ix.id_vis_bits;
+    bm
+}
+
+/// Legacy own-row Eq/Ne semantics for `released:`/`date:`.
+fn released_eq_bitmap(ix: &Index, o: Cmp, t: u32) -> RoaringBitmap {
+    scan(ix, move |i: u32| -> bool {
+        let r = ix.cards[i as usize].released;
+        if r == 0 {
+            return false;
+        }
+        match o {
+            Cmp::Eq => {
+                r / 10_000 == t / 10_000 && t % 10_000 != 0 && (t % 10_000) < 100
+                    || (t % 10_000 >= 100 && r == t)
+                    || (t % 10_000 == 0 && r / 10_000 == t / 10_000)
+            }
+            Cmp::Ne => r != t,
+            _ => false,
+        }
+    })
+}
+
+pub(super) fn eval_released(op: &Cmp, v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+    let o = *op;
+    let th = released_threshold(v, o, ix);
     match th {
         None => {
             w.push(format!("unknown released: value '{v}'"));
             RoaringBitmap::new()
         }
         Some(t) if matches!(o, Cmp::Gt | Cmp::Ge | Cmp::Lt | Cmp::Le) => {
-            // Parity w7 (borrow A1): range date:/released: are
-            // ∃-over-all-printings (DEF rows ∪ side all_cards rows),
-            // pool-gated, excluding rows that are BOTH preview:true
-            // AND unreleased (released_at > today). Upstream has NO
-            // today-clamp otherwise: a non-preview unreleased print
-            // (trk 300, rel 2026-11-13, preview:false) legitimately
-            // answers date>2020-01-01. w7 replay 22,375 vs upstream
-            // 22,094 (residual = post-dump growth), date<2010-06-15
-            // 11,146 vs 11,143. Eq/Ne keep the legacy own-row model.
-            let today = ix.today;
-            let mut bm = scan(ix, move |i: u32| -> bool {
-                let c = &ix.cards[i as usize];
-                let pass = |r: u32| -> bool {
-                    r != 0
-                        && match o {
-                            Cmp::Lt => r < t,
-                            Cmp::Le => r <= t,
-                            Cmp::Gt => r > t,
-                            _ => r >= t,
-                        }
-                };
-                let own = pass(c.released);
-                own || prints::recs(ix, i).iter().any(|p| {
-                    // Side (all_cards) rows contribute only once
-                    // actually released: unreleased side prints are
-                    // preview-pending upstream even when the dump's
-                    // preview key lags. Released preview rows DO
-                    // count (sld 2840 rel 2026-10-12 evidence).
-                    p.released != 0 && p.released <= today && pass(p.released)
-                })
-            });
-            bm &= &ix.id_vis_bits;
-            bm
+            released_range_bitmap(ix, o, t)
         }
-        Some(t) => scan(ix, move |i: u32| -> bool {
-            let r = ix.cards[i as usize].released;
-            if r == 0 {
-                return false;
-            }
-            match o {
-                Cmp::Eq => {
-                    r / 10_000 == t / 10_000 && t % 10_000 != 0 && (t % 10_000) < 100
-                        || (t % 10_000 >= 100 && r == t)
-                        || (t % 10_000 == 0 && r / 10_000 == t / 10_000)
-                }
-                Cmp::Ne => r != t,
-                _ => false,
-            }
-        }),
+        Some(t) => released_eq_bitmap(ix, o, t),
     }
 }
 
