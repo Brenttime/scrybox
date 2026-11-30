@@ -22,7 +22,7 @@ use crate::collection_writes::{
     json_response, node_exact, parse_body, read_parts, sql_is_basic_land_expr, too_large, tr,
     BodyOutcome, WriteError, BODY_NORMAL,
 };
-use crate::db::{DbPool, PoolConfig};
+use crate::db::DbPool;
 use crate::decks_reads::{coverage_sql, js_number, rows_map, sql_card_key};
 use crate::AppState;
 use serde_json::{json, Map, Value};
@@ -257,6 +257,17 @@ fn checkout_conflict_response(conn: &Connection, id: &str, user_id: i64) -> Resp
             "This deck contains cards whose details are unavailable. Refresh or re-import it before checkout.",
         );
     }
+    checkout_shortfall_response(conn, id, user_id)
+}
+
+/// The coverage-diagnostics leg of the conflict explanation: per-card
+/// shortfall details (400) or the lost-race conflict (409).
+fn checkout_shortfall_response(conn: &Connection, id: &str, user_id: i64) -> Response {
+    const FAILED: &str = "Failed to checkout deck";
+    let fail = |e: &dyn std::fmt::Debug| {
+        tracing::error!("decks checkout: {e:?}");
+        json_error(StatusCode::INTERNAL_SERVER_ERROR, FAILED)
+    };
     let details = match coverage_shortfall_details(conn, id, user_id) {
         Ok(v) => v,
         Err(e) => return fail(&e),
@@ -324,7 +335,7 @@ fn coverage_shortfall_details(
     Ok(details)
 }
 
-/// `Number(x || 0)` — the diagnostics' falsy-collapse before Number().
+/// `Number(x || 0)` — the diagnostics' falsy-collapse before `Number()`.
 fn js_or_number(v: Option<&Value>) -> f64 {
     match v {
         Some(x) if truthy(x) => js_number(Some(x)),
@@ -406,6 +417,8 @@ async fn return_deck(pool: &Arc<DbPool>, id: &str, user_id: i64) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::PoolConfig;
+    use rusqlite::Connection;
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn checkout_deck_never_holds_a_checkout_across_alloc_lock() {
         // H3/M3 (REVIEW-writes): pre-fix, checkout_deck took the pool's
@@ -420,7 +433,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.db");
         {
-            let setup = rusqlite::Connection::open(&path).unwrap();
+            let setup = Connection::open(&path).unwrap();
             setup
                 .execute_batch(include_str!("../../tests/schema_fixture.sql"))
                 .unwrap();
