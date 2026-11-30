@@ -82,23 +82,6 @@
  "server/crates/scrybox-server/src/cvscan/match_pipeline.rs": {
   "SB010": 1
  },
- "server/crates/scrybox-server/src/decks_writes/mod.rs": {
-  "clippy::doc_markdown": 29,
-  "clippy::map_unwrap_or": 3,
-  "clippy::needless_pass_by_value": 1,
-  "clippy::redundant_clone": 2,
-  "clippy::result_large_err": 4,
-  "clippy::single_match_else": 1,
-  "clippy::too_many_lines": 2,
-  "clippy::unnecessary_semicolon": 1
- },
- "server/crates/scrybox-server/src/lsf_data.rs": {
-  "SB002": 1
- },
- "server/crates/scrybox-server/src/marketplace/client.rs": {
-  "clippy::doc_markdown": 2,
-  "clippy::items_after_statements": 1
- },
  "server/crates/scrybox-server/src/marketplace/handlers.rs": {
   "clippy::cognitive_complexity": 1,
   "clippy::doc_markdown": 6,
