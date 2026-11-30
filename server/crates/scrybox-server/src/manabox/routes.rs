@@ -17,6 +17,7 @@ use crate::stats;
 use crate::AppState;
 
 use crate::cards_tags::{json_error, json_response, read_body};
+use super::export::ListEntry;
 use super::plan::{
     build_plan, q, report, BuildOutcome, IncludeLists, Plan, ReportMode,
 };
@@ -85,7 +86,7 @@ fn js_number(v: &Value) -> f64 {
 /// The router mounts only the global authenticateToken (server.js
 /// `app.use('/api', authenticateToken)`) — /api/manabox-sync has NO
 /// requireAdmin: any logged-in session may sync their own collection.
-/// Response is large; the Err payload is boxed (clippy::result_large_err).
+/// Response is large; the Err payload is boxed (`clippy::result_large_err`).
 fn authed(st: &AppState, headers: &HeaderMap, access: Access) -> Result<crate::auth::AuthUser, Box<Response>> {
     let pool = st.db.as_ref().ok_or_else(|| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"))?;
     let token = bearer_token(headers).map(ToString::to_string);
@@ -153,30 +154,31 @@ enum PayloadSize {
 }
 
 /// One authenticated ManaBox-sync POST: auth gate -> bigJson(40mb) parse ->
-/// `includeLists !== false` switch. Err carries the exact Node response.
+/// `includeLists !== false` switch. Err carries the exact Node response; the
+/// payload is boxed (`clippy::result_large_err`).
 async fn gate_sync_request(
     st: &AppState,
     headers: &HeaderMap,
     bytes: &[u8],
     size: PayloadSize,
-) -> Result<SyncRequest, Response> {
+) -> Result<SyncRequest, Box<Response>> {
     let user = match authed(st, headers, Access::Write) {
         Ok(u) => u,
-        Err(res) => return Err(node_exact(*res).await),
+        Err(res) => return Err(Box::new(node_exact(*res).await)),
     };
     // bigJson (40mb, server.js:464) mounts AFTER the auth gate: oversize
     // JSON answers the parser's 413 only once authenticateToken passed.
     // Non-JSON content-types skip the parser entirely — empty body is the
     // equivalent (content-length was cleared with the abandoned stream).
     if size == PayloadSize::Oversize && is_json_ct(headers) {
-        return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches."));
+        return Err(Box::new(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches.")));
     }
     let body = match parse_body_40mb(headers, bytes) {
         BigOutcome::TooLarge => {
-            return Err(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches."))
+            return Err(Box::new(json_error(StatusCode::PAYLOAD_TOO_LARGE, "Upload too large. Try exporting/importing in smaller batches.")))
         }
         BigOutcome::Invalid => {
-            return Err(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error"))
+            return Err(Box::new(json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")))
         }
         BigOutcome::Parsed(v) => v,
     };
@@ -206,7 +208,7 @@ pub async fn handle_preview(State(st): State<AppState>, req: Request) -> Respons
         if oversize { PayloadSize::Oversize } else { PayloadSize::Within },
     ).await {
         Ok(g) => g,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match build_plan(&st, gate.user.id, gate.body.get("csv").cloned().unwrap_or(Value::Null), gate.include_lists).await {
         BuildOutcome::BadRequest(e) => json_response(StatusCode::BAD_REQUEST, &err_body(&e)),
@@ -243,9 +245,15 @@ pub async fn handle_apply(State(st): State<AppState>, req: Request) -> Response 
         if oversize { PayloadSize::Oversize } else { PayloadSize::Within },
     ).await {
         Ok(g) => g,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
-    let plan = match build_plan(&st, gate.user.id, gate.body.get("csv").cloned().unwrap_or(Value::Null), gate.include_lists).await {
+    apply_synced_plan(&st, gate, &headers).await
+}
+
+/// The apply body past the auth gate: plan build, stale-preview check, the
+/// off-runtime transaction, and the response.
+async fn apply_synced_plan(st: &AppState, gate: SyncRequest, headers: &HeaderMap) -> Response {
+    let plan = match build_plan(st, gate.user.id, gate.body.get("csv").cloned().unwrap_or(Value::Null), gate.include_lists).await {
         BuildOutcome::BadRequest(e) => return json_response(StatusCode::BAD_REQUEST, &err_body(&e)),
         BuildOutcome::ServerError(e) => {
             tracing::error!("[manabox-sync] apply {e}");
@@ -253,25 +261,54 @@ pub async fn handle_apply(State(st): State<AppState>, req: Request) -> Response 
         }
         BuildOutcome::Plan(p) => p,
     };
-    if let Some(eb) = gate.body.get("expectBefore").filter(|v| !v.is_null()) {
-        let n = js_number(eb);
-        // Twin of Node's `Number(expectBefore) !== before`: IEEE `!=` is the
-        // exact complement of `==`, so NaN stays unequal to everything.
-        #[expect(clippy::float_cmp, reason = "JS !== parity: NaN must compare unequal (Node twin)")]
-        if n != plan.summary.before as f64 {
-            return json_response(
-                StatusCode::CONFLICT,
-                &err_body("The collection changed since the preview. Preview again."),
-            );
-        }
+    if stale_expectation(gate.body.get("expectBefore"), plan.summary.before) {
+        return json_response(
+            StatusCode::CONFLICT,
+            &err_body("The collection changed since the preview. Preview again."),
+        );
     }
     let md = report(&plan, ReportMode::Applied, gate.body.get("fileName"));
     let summary_json = serde_json::to_string(&plan.summary.value()).unwrap_or_else(|_| "{}".into());
     let Some(pool) = st.db.clone() else {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
     };
-    let uid = gate.user.id;
     // Review exec-sync M2: thousands of synchronous writes run off the runtime.
+    let (plan, md) = match apply_off_runtime(pool, gate.user.id, *plan, summary_json, md).await {
+        Ok(done) => done,
+        Err(e) => {
+            tracing::error!("[manabox-sync] apply {e}");
+            return json_response(StatusCode::INTERNAL_SERVER_ERROR, &err_body("Sync failed; nothing was changed."));
+        }
+    };
+    let mut m = Map::new();
+    m.insert("summary".into(), plan.summary.value());
+    m.insert("report".into(), Value::String(md));
+    let resp = json_response(StatusCode::OK, &Value::Object(m));
+    stats::on_proxied_write(st, &Method::POST, "/api/manabox-sync/apply", headers);
+    resp
+}
+
+/// Node: `req.body?.expectBefore != null && Number(expectBefore) !== before`.
+/// IEEE `!=` is the exact complement of `==`, so NaN stays unequal to
+/// everything (including `before`).
+#[expect(clippy::float_cmp, reason = "JS !== parity: NaN must compare unequal (Node twin)")]
+fn stale_expectation(expect_before: Option<&Value>, before: i64) -> bool {
+    expect_before
+        .filter(|v| !v.is_null())
+        .is_some_and(|eb| js_number(eb) != before as f64)
+}
+
+/// Run the apply transaction on the blocking pool. A panic inside the
+/// blocking task is resumed on the caller (Node's unhandled-rejection twin),
+/// so the `JoinError` arm never becomes a plain error string. On success the
+/// plan (for the response summary) and the report markdown come back.
+async fn apply_off_runtime(
+    pool: std::sync::Arc<crate::db::DbPool>,
+    uid: i64,
+    plan: Plan,
+    summary_json: String,
+    md: String,
+) -> Result<(Plan, String), String> {
     let (applied, plan, md) = match tokio::task::spawn_blocking(move || {
         let r = match pool.get() {
             Ok(conn) => apply_plan(&conn, uid, &plan, &summary_json, &md),
@@ -284,83 +321,18 @@ pub async fn handle_apply(State(st): State<AppState>, req: Request) -> Response 
         Ok(t) => t,
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     };
-    if let Err(e) = applied {
-        tracing::error!("[manabox-sync] apply {e}");
-        return json_response(StatusCode::INTERNAL_SERVER_ERROR, &err_body("Sync failed; nothing was changed."));
-    }
-    let mut m = Map::new();
-    m.insert("summary".into(), plan.summary.value());
-    m.insert("report".into(), Value::String(md));
-    let resp = json_response(StatusCode::OK, &Value::Object(m));
-    stats::on_proxied_write(&st, &Method::POST, "/api/manabox-sync/apply", &headers);
-    resp
+    applied.map(|()| (plan, md))
 }
 
 fn apply_plan(conn: &Connection, uid: i64, plan: &Plan, summary_json: &str, md: &str) -> Result<(), String> {
     let mut tx = Tx::begin(conn).map_err(|e| format!("{e:?}"))?;
     let r = (|| -> Result<(), String> {
-        for r in &plan.coll.remove {
-            conn.execute(
-                "DELETE FROM collection WHERE id = ? AND user_id = ?",
-                q(&[SqlValue::Integer(r.id), SqlValue::Integer(uid)]),
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        for (id, d) in &plan.coll.redate {
-            conn.execute(
-                "UPDATE collection SET added_at = ? WHERE id = ? AND user_id = ?",
-                q(&[SqlValue::Text(d.clone()), SqlValue::Integer(*id), SqlValue::Integer(uid)]),
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        for a in &plan.coll.add {
-            conn.execute(
-                "INSERT INTO collection (user_id, card_id, quantity, condition, printing, language, purchase_price, added_at, source)
-                 VALUES (?, ?, 1, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), 'manabox')",
-                q(&[
-                    SqlValue::Integer(uid),
-                    SqlValue::Text(a.card_id.clone()),
-                    SqlValue::Text(a.condition.clone()),
-                    SqlValue::Text(a.printing.clone()),
-                    SqlValue::Text(a.language.clone()),
-                    a.purchase_price.map_or(SqlValue::Null, SqlValue::Real),
-                    a.added_at.as_ref().map_or(SqlValue::Null, |s| SqlValue::Text(s.clone())),
-                ]),
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        for (name, cards) in &plan.lists.create {
-            conn.execute(
-                "INSERT INTO card_lists (user_id, name, description, source) VALUES (?, ?, 'Synced from ManaBox', 'manabox')",
-                q(&[SqlValue::Integer(uid), SqlValue::Text(name.clone())]),
-            )
-            .map_err(|e| e.to_string())?;
-            let list_id = conn.last_insert_rowid();
-            for c in cards {
-                conn.execute(
-                    "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (?, ?, ?)",
-                    q(&[SqlValue::Integer(list_id), SqlValue::Text(c.card_id.clone()), SqlValue::Integer(c.quantity)]),
-                )
-                .map_err(|e| e.to_string())?;
-            }
-        }
-        for (id, _, cards) in &plan.lists.update {
-            conn.execute("DELETE FROM list_cards WHERE list_id = ?", q(&[SqlValue::Integer(*id)]))
-                .map_err(|e| e.to_string())?;
-            for c in cards {
-                conn.execute(
-                    "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (?, ?, ?)",
-                    q(&[SqlValue::Integer(*id), SqlValue::Text(c.card_id.clone()), SqlValue::Integer(c.quantity)]),
-                )
-                .map_err(|e| e.to_string())?;
-            }
-        }
-        conn.execute(
-            "INSERT INTO manabox_sync_runs (user_id, summary, report) VALUES (?, ?, ?)",
-            q(&[SqlValue::Integer(uid), SqlValue::Text(summary_json.to_string()), SqlValue::Text(md.to_string())]),
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
+        delete_removed_rows(conn, uid, plan)?;
+        redate_kept_rows(conn, uid, plan)?;
+        insert_added_rows(conn, uid, plan)?;
+        create_synced_lists(conn, uid, plan)?;
+        rewrite_updated_lists(conn, plan)?;
+        record_sync_run(conn, uid, summary_json, md)
     })();
     match r {
         Ok(()) => {
@@ -372,6 +344,91 @@ fn apply_plan(conn: &Connection, uid: i64, plan: &Plan, summary_json: &str, md: 
             Err(e)
         }
     }
+}
+
+fn delete_removed_rows(conn: &Connection, uid: i64, plan: &Plan) -> Result<(), String> {
+    for r in &plan.coll.remove {
+        conn.execute(
+            "DELETE FROM collection WHERE id = ? AND user_id = ?",
+            q(&[SqlValue::Integer(r.id), SqlValue::Integer(uid)]),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn redate_kept_rows(conn: &Connection, uid: i64, plan: &Plan) -> Result<(), String> {
+    for (id, d) in &plan.coll.redate {
+        conn.execute(
+            "UPDATE collection SET added_at = ? WHERE id = ? AND user_id = ?",
+            q(&[SqlValue::Text(d.clone()), SqlValue::Integer(*id), SqlValue::Integer(uid)]),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn insert_added_rows(conn: &Connection, uid: i64, plan: &Plan) -> Result<(), String> {
+    for a in &plan.coll.add {
+        conn.execute(
+            "INSERT INTO collection (user_id, card_id, quantity, condition, printing, language, purchase_price, added_at, source)
+             VALUES (?, ?, 1, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), 'manabox')",
+            q(&[
+                SqlValue::Integer(uid),
+                SqlValue::Text(a.card_id.clone()),
+                SqlValue::Text(a.condition.clone()),
+                SqlValue::Text(a.printing.clone()),
+                SqlValue::Text(a.language.clone()),
+                a.purchase_price.map_or(SqlValue::Null, SqlValue::Real),
+                a.added_at.as_ref().map_or(SqlValue::Null, |s| SqlValue::Text(s.clone())),
+            ]),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn create_synced_lists(conn: &Connection, uid: i64, plan: &Plan) -> Result<(), String> {
+    for (name, cards) in &plan.lists.create {
+        conn.execute(
+            "INSERT INTO card_lists (user_id, name, description, source) VALUES (?, ?, 'Synced from ManaBox', 'manabox')",
+            q(&[SqlValue::Integer(uid), SqlValue::Text(name.clone())]),
+        )
+        .map_err(|e| e.to_string())?;
+        let list_id = conn.last_insert_rowid();
+        insert_list_cards(conn, list_id, cards)?;
+    }
+    Ok(())
+}
+
+fn rewrite_updated_lists(conn: &Connection, plan: &Plan) -> Result<(), String> {
+    for (id, _, cards) in &plan.lists.update {
+        conn.execute("DELETE FROM list_cards WHERE list_id = ?", q(&[SqlValue::Integer(*id)]))
+            .map_err(|e| e.to_string())?;
+        insert_list_cards(conn, *id, cards)?;
+    }
+    Ok(())
+}
+
+/// Insert one list's planned cards in plan order.
+fn insert_list_cards(conn: &Connection, list_id: i64, cards: &[ListEntry]) -> Result<(), String> {
+    for c in cards {
+        conn.execute(
+            "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (?, ?, ?)",
+            q(&[SqlValue::Integer(list_id), SqlValue::Text(c.card_id.clone()), SqlValue::Integer(c.quantity)]),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn record_sync_run(conn: &Connection, uid: i64, summary_json: &str, md: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO manabox_sync_runs (user_id, summary, report) VALUES (?, ?, ?)",
+        q(&[SqlValue::Integer(uid), SqlValue::Text(summary_json.to_string()), SqlValue::Text(md.to_string())]),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub async fn handle_runs(State(st): State<AppState>, req: Request) -> Response {
