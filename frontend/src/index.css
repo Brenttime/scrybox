@@ -2562,9 +2562,12 @@ a.dash-art { color: inherit; text-decoration: none; }
 .pc-head { position: absolute; top: max(env(safe-area-inset-top), 12px); left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; padding: 0 1rem; color: var(--text-secondary); font-size: .85rem; font-weight: 700; }
 .pc-msg { color: var(--text-muted); text-align: center; font-size: .9rem; }
 .pc-stage { position: relative; display: flex; align-items: center; }
-.pc-track { flex: 1; display: flex; gap: 14px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; padding: 8px calc(50% - min(32vw, 150px)); overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
+/* Slide width matches the full-screen card zoom (88vw, capped at the 488px
+   Scryfall image), leaving room for the set info and button below. */
+.pc-stage { --pc-w: min(88vw, 488px, calc((100dvh - 12rem) * .718)); }
+.pc-track { flex: 1; display: flex; gap: 14px; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; padding: 8px calc(50% - var(--pc-w) / 2); overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; }
 .pc-track::-webkit-scrollbar { display: none; }
-.pc-slide { flex: 0 0 min(64vw, 300px); scroll-snap-align: center; background: none; border: 0; padding: 0; cursor: pointer; border-radius: 4.5%/3.3%; transform: scale(.86) translateZ(0); opacity: .5; transition: transform .18s ease-out, opacity .18s ease-out; will-change: transform; contain: layout paint; }
+.pc-slide { flex: 0 0 var(--pc-w); scroll-snap-align: center; background: none; border: 0; padding: 0; cursor: pointer; border-radius: 4.5%/3.3%; transform: scale(.86) translateZ(0); opacity: .5; transition: transform .18s ease-out, opacity .18s ease-out; will-change: transform; contain: layout paint; }
 .pc-slide.is-active { transform: scale(1) translateZ(0); opacity: 1; }
 .pc-slide img, .pc-ph { width: 100%; aspect-ratio: .718; display: block; border-radius: 4.5%/3.3%; }
 .pc-slide.is-active img { box-shadow: 0 10px 28px rgba(0,0,0,.55); }
