@@ -13,19 +13,24 @@ use scrybox_server::scan_ocr::names::Oracle;
 use scrybox_server::scan_ocr::pil::Rgb;
 use scrybox_server::scan_ocr::rec;
 use serde_json::{json, Value};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 /// Harness failures surface on stderr with a non-zero exit (previously panics).
+/// Diagnostics go through `writeln!(stderr)` — stdout is the machine-readable
+/// JSON contract (SB012 exemption realised structurally, not by lint waiver).
 type EvalResult<T> = Result<T, String>;
 
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            #[expect( clippy::print_stderr, reason = "differential harness: stderr is the diagnostics channel (stdout is the JSON contract); docs/RUST-STANDARDS.md exempts src/bin/*" )]
-            eprintln!("scan-ocr-eval: {e}");
+            // A failure to emit the diagnostic cannot change the exit code we
+            // are already reporting, so the write error is not worth a second
+            // error channel.
+            drop(writeln!(std::io::stderr(), "scan-ocr-eval: {e}"));
             ExitCode::FAILURE
         }
     }
@@ -44,7 +49,12 @@ fn run() -> EvalResult<()> {
     warm_engine(&eng)?;
     let mut strips = StripParity::default();
     let mut out: Vec<Value> = Vec::new();
-    let harness = Harness { corpus: &corpus, refdir: &refdir, eng: &eng, oracle };
+    let harness = Harness {
+        corpus: &corpus,
+        refdir: &refdir,
+        eng: &eng,
+        oracle,
+    };
     for (frame_idx, item) in manifest.iter().enumerate() {
         out.push(evaluate_frame(&harness, frame_idx, item, &mut strips)?);
     }
@@ -52,8 +62,8 @@ fn run() -> EvalResult<()> {
     let resize = check_cv_resize(&refdir)?;
     resize.report();
     let rendered = serde_json::to_string(&out).map_err(|e| format!("serialize output: {e}"))?;
-    #[expect( clippy::print_stdout, reason = "stdout is the machine-readable rust.json contract consumed by the differential harness" )]
-    println!("{rendered}");
+    writeln!(std::io::stdout(), "{rendered}")
+        .map_err(|e| format!("write rust.json to stdout: {e}"))?;
     Ok(())
 }
 
@@ -64,7 +74,7 @@ fn read_manifest(corpus: &Path) -> EvalResult<Vec<Value>> {
     serde_json::from_slice(&raw).map_err(|e| format!("parse {}: {e}", manifest_path.display()))
 }
 
-/// Warm the recognizer once like init_ocr does.
+/// Warm the recognizer once like `init_ocr` does.
 fn warm_engine(eng: &rec::RecEngine) -> EvalResult<()> {
     let blank = Rgb {
         w: 512,
@@ -105,11 +115,15 @@ impl StripParity {
     }
 
     fn report(self) {
-        #[expect( clippy::print_stderr, reason = "differential harness parity summary on stderr (stdout is the JSON contract)" )]
-        eprintln!(
+        // Best-effort parity summary on stderr (stdout is the JSON contract);
+        // a failed diagnostic cannot fail the harness.
+        drop(writeln!(
+            std::io::stderr(),
             "strips byte-identical {}/{} (max channel diff {})",
-            self.equal, self.compared, self.max_diff
-        );
+            self.equal,
+            self.compared,
+            self.max_diff
+        ));
     }
 }
 
@@ -178,8 +192,9 @@ fn evaluate_frame(
         .collect::<Result<Vec<_>, String>>()
         .map_err(|e| format!("single recognize: {e}"))?;
     let t2 = Instant::now();
-    let titles = scan_ocr::batch_scene_titles(&crops, harness.oracle, &|x| harness.eng.recognize(x))
-        .map_err(|e| format!("batch_scene_titles: {e}"))?;
+    let titles =
+        scan_ocr::batch_scene_titles(&crops, harness.oracle, &|x| harness.eng.recognize(x))
+            .map_err(|e| format!("batch_scene_titles: {e}"))?;
     let t3 = Instant::now();
     Ok(json!({
         "frame": item["frame"],
@@ -215,7 +230,7 @@ fn parse_boxes(item: &Value, image: &Rgb) -> EvalResult<Vec<Rgb>> {
         .collect()
 }
 
-/// OpenCV `INTER_LINEAR` parity on the Python strips (`ref/cv/<b>_{a,l,u}.png`).
+/// `OpenCV` `INTER_LINEAR` parity on the Python strips (`ref/cv/<b>_{a,l,u}.png`).
 #[derive(Default)]
 struct ResizeParity {
     equal: u32,
@@ -231,17 +246,20 @@ impl ResizeParity {
         if diff == 0 {
             self.equal += 1;
         } else if self.compared - self.equal <= 3 {
-            #[expect( clippy::print_stderr, reason = "differential harness diff report on stderr (stdout is the JSON contract)" )]
-            eprintln!("cv diff {label} max {diff}");
+            // Best-effort diff report on stderr (stdout is the JSON contract).
+            drop(writeln!(std::io::stderr(), "cv diff {label} max {diff}"));
         }
     }
 
     fn report(self) {
-        #[expect( clippy::print_stderr, reason = "differential harness parity summary on stderr (stdout is the JSON contract)" )]
-        eprintln!(
+        // Best-effort parity summary on stderr (stdout is the JSON contract).
+        drop(writeln!(
+            std::io::stderr(),
             "cv2.resize byte-identical {}/{} (max channel diff {})",
-            self.equal, self.compared, self.max_diff
-        );
+            self.equal,
+            self.compared,
+            self.max_diff
+        ));
     }
 }
 

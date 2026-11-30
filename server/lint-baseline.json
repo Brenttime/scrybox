@@ -76,28 +76,6 @@
  "server/crates/scrybox-server/src/admin_users.rs": {
   "clippy::too_many_arguments": 1
  },
- "server/crates/scrybox-server/src/auth_routes.rs": {
-  "SB010": 1,
-  "clippy::cognitive_complexity": 1,
-  "clippy::doc_markdown": 15,
-  "clippy::result_large_err": 3
- },
- "server/crates/scrybox-server/src/backup.rs": {
-  "clippy::cognitive_complexity": 3,
-  "clippy::doc_markdown": 2,
-  "clippy::redundant_closure_for_method_calls": 1
- },
- "server/crates/scrybox-server/src/bin/scan_engine_eval.rs": {
-  "clippy::print_stderr": 3,
-  "clippy::print_stdout": 2,
-  "unused_attributes": 5
- },
- "server/crates/scrybox-server/src/bin/scan_ocr_eval.rs": {
-  "clippy::doc_markdown": 2,
-  "clippy::print_stderr": 4,
-  "clippy::print_stdout": 1,
-  "unused_attributes": 5
- },
  "server/crates/scrybox-server/src/card_sets.rs": {
   "SB010": 1
  },
