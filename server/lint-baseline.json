@@ -464,45 +464,8 @@
  "server/crates/scrybox-server/src/scan_engine/jobs.rs": {
   "clippy::doc_markdown": 2
  },
- "server/crates/scrybox-server/src/scan_engine/mod.rs": {
-  "clippy::doc_markdown": 3,
-  "clippy::partial_pub_fields": 1
- },
  "server/crates/scrybox-server/src/scan_engine/nightly.rs": {
-  "SB008": 2,
-  "SB015": 1,
-  "clippy::borrow_as_ptr": 3,
-  "clippy::cognitive_complexity": 2,
-  "clippy::disallowed_names": 4,
-  "clippy::doc_markdown": 6,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::format_collect": 1,
-  "clippy::format_push_string": 2,
-  "clippy::ignored_unit_patterns": 1,
-  "clippy::items_after_statements": 2,
-  "clippy::let_underscore_must_use": 10,
-  "clippy::map_unwrap_or": 8,
-  "clippy::multiple_unsafe_ops_per_block": 1,
-  "clippy::ptr_cast_constness": 1,
-  "clippy::redundant_closure_for_method_calls": 2,
-  "clippy::ref_option": 1,
-  "clippy::single_match_else": 1,
-  "clippy::unnecessary_wraps": 1,
-  "let_underscore_drop": 10,
-  "unused_qualifications": 1
- },
- "server/crates/scrybox-server/src/scan_engine/nightly/tests.rs": {
-  "clippy::doc_markdown": 1,
-  "clippy::excessive_nesting": 1,
-  "clippy::fn_params_excessive_bools": 1,
-  "clippy::format_collect": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::unnecessary_wraps": 1,
-  "clippy::unreadable_literal": 3
- },
- "server/crates/scrybox-server/src/scan_engine/num.rs": {
-  "clippy::inconsistent_digit_grouping": 1,
-  "clippy::uninlined_format_args": 1
+  "SB008": 1
  },
  "server/crates/scrybox-server/src/scan_engine/printings.rs": {
   "clippy::cast_lossless": 1,
