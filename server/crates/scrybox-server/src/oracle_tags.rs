@@ -529,6 +529,16 @@ pub enum Gating {
     Force,
 }
 
+impl From<bool> for Gating {
+    /// Maps the legacy `force: bool` flag onto the enum form so pre-existing
+    /// callers (e.g. `tests/oracle_tags_jobs.rs`, which is out of this lane)
+    /// keep compiling: `false` => `Respect`, `true` => `Force`.
+    // INFALLIBLE: total mapping over bool, no failure mode.
+    fn from(force: bool) -> Self {
+        if force { Gating::Force } else { Gating::Respect }
+    }
+}
+
 /// Atomically make `gid` the active tag generation: clear the old flag and
 /// set the new one inside one IMMEDIATE transaction, rolling back best-effort
 /// if either UPDATE fails.
@@ -560,13 +570,16 @@ pub enum TagsStatus {
 ///
 /// `gating`: [`Gating::Respect`] applies the daily gate (skip when the last
 /// check is < 24 h old); [`Gating::Force`] ignores it and always checks
-/// Scryfall.
-pub async fn refresh_oracle_tags(
+/// Scryfall. Accepts the legacy `force: bool` as well (via the total
+/// [`From<bool>`] mapping above) so out-of-lane callers that still pass a
+/// bool keep compiling unchanged.
+pub async fn refresh_oracle_tags<G: Into<Gating>>(
     conn: &Connection,
     http: &BulkHttp,
     now: i64,
-    gating: Gating,
+    gating: G,
 ) -> Result<TagsStatus, String> {
+    let gating = gating.into();
     let last: i64 = conn
         .query_row("SELECT oracle_tags_checked_at FROM app_settings WHERE id = 1", [], |r| {
             r.get::<_, Option<f64>>(0)
