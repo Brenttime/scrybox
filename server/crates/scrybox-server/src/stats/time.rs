@@ -25,7 +25,7 @@ pub(crate) fn iso_utc_ms(ms: i64) -> String {
 }
 
 /// `priceHelpers.parseSqliteUtc`, ported for the formats SQLite produces. The
-/// /stats body itself never runs added_at through it (rows go out raw — see
+/// /stats body itself never runs `added_at` through it (rows go out raw — see
 /// stats.js line 252, the map only applies applyProxyRarity + resolveCardPrice),
 /// but /stats/history/networth do and the unit tests pin the semantics:
 /// falsy → invalid date; Z / ±HH:MM suffix → absolute instant; bare

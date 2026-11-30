@@ -74,7 +74,7 @@ enum CacheState {
 /// statsCache.getOrCompute parity: probe the key, then on a miss run the
 /// coalesced build (with the stale-while-revalidate branch). Node computes
 /// (gen, rev) at request start; a bump racing the computation lands on the
-/// NEXT request's key, exactly like Node's cached() wrapper.
+/// NEXT request's key, exactly like Node's `cached()` wrapper.
 async fn resolve_body(
     pool: Arc<DbPool>,
     cache: Arc<StatsCache>,
@@ -94,7 +94,7 @@ async fn resolve_body(
 
 /// Phase 1 of `resolve_body`: the cheap hit leg.
 async fn probe_cache(
-    pool: &DbPool,
+    pool: &Arc<DbPool>,
     cache: &StatsCache,
     user_id: i64,
 ) -> Result<(Option<Arc<StatsEntry>>, String), String> {
@@ -117,7 +117,7 @@ async fn probe_cache(
 /// Phase 2 of `resolve_body`: the coalesced miss leg.
 ///
 /// Stale-while-revalidate (iter 12): if the user has a body computed
-/// within STALE_GRACE (the common case — a write just bumped the rev
+/// within `STALE_GRACE` (the common case — a write just bumped the rev
 /// counter), serve it immediately and rebuild this key in the background.
 /// The ~0.6 s dashboard aggregate never lands on a request's critical
 /// path again until the grace window expires or the cache is cold, at

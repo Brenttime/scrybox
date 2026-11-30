@@ -3,7 +3,7 @@
 //! /stats/* routes stay on Node).
 //!
 //! Parity contract (BRIEF rule 1): byte-identical body for the same DB
-//! state, so the Express default ETag matches and `If-None-Match` replays 304.
+//! state, so the Express default `ETag` matches and `If-None-Match` replays 304.
 //! The body is assembled as an insertion-ordered `serde_json` Map mirroring
 //! stats.js's object-literal key order, and every JS numeric step
 //! (`Number.prototype.toFixed` → `parseFloat`, `Math.round`, `Math.min`,

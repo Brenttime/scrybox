@@ -95,6 +95,9 @@ impl StatsEntry {
     pub(crate) fn raw(&self) -> &Bytes {
         &self.raw
     }
+    // `&Option<&Bytes>`-style ref_option rewrite would change the accessor
+    // shape out-of-lane callers (stats_subs.rs) destructure, so it stays.
+    #[expect(clippy::ref_option, reason = "out-of-lane caller clones the &Option<Bytes> directly")]
     pub(crate) fn gz(&self) -> &Option<Bytes> {
         &self.gz
     }

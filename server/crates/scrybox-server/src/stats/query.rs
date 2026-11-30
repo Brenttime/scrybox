@@ -54,7 +54,7 @@ pub struct QueryRows {
     pub ownership: Vec<Map<String, Value>>,
 }
 
-/// Legs fetch_all spawns, each checking out its own connection. Kept next to
+/// Legs `fetch_all` spawns, each checking out its own connection. Kept next to
 /// the spawn site and pinned against `db::STATS_BUILD_LEGS` (the build-gate
 /// sizing constant) by a test — if they drift, the gate's progress proof is
 /// void.
@@ -248,9 +248,9 @@ fn set_progress(sets_arr: &[Value]) -> Vec<Map<String, Value>> {
     progress
 }
 
-/// `decks` (count/built/needCards): checked_out truthiness mirrors Node's
+/// `decks` (count/built/needCards): `checked_out` truthiness mirrors Node's
 /// `!!d.checked_out`, and only non-checked-out decks with a truthy
-/// missing_copies entry count toward needCards.
+/// `missing_copies` entry count toward needCards.
 fn deck_stats(deck_rows: &[Map<String, Value>], ownership_rows: Vec<Map<String, Value>>) -> Map<String, Value> {
     let mut ownership: HashMap<i64, f64> = HashMap::new();
     if !deck_rows.is_empty() {
@@ -370,8 +370,8 @@ fn unavailable_change() -> Value {
 }
 
 /// sets top-8 (stats.js 303-308): value DESC, stable (Array.sort is stable
-/// in V8 since ES2019; Rust's sort_by is stable too — input order is the
-/// json_group_array's first_order sequence on both sides).
+/// in V8 since ES2019; Rust's `sort_by` is stable too — input order is the
+/// `json_group_array`'s `first_order` sequence on both sides).
 fn top_sets(sets_arr: &[Value]) -> Result<Vec<Value>, String> {
     let mut top_sets: Vec<Map<String, Value>> = Vec::new();
     for set in sets_arr {
@@ -407,8 +407,8 @@ mod query_tests {
 
 #[cfg(test)]
 mod starvation_tests {
-    //! iter-83 ALL_mixed freeze pins (white-box: uses the pool's
-    //! cfg(test)-only after_checkout_hook, hence lives in-crate).
+    //! iter-83 `ALL_mixed` freeze pins (white-box: uses the pool's
+    //! `cfg(test)`-only `after_checkout_hook`, hence lives in-crate).
     use super::*;
     use crate::db::{DbPool, PoolConfig};
 

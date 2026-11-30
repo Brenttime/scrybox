@@ -172,7 +172,7 @@ pub(crate) fn js_to_num(v: &Value) -> f64 {
 /// JSON.parse → `res.json` cycle would emit `12`. `serde_json` keeps the 12.0
 /// form, so integral floats are normalized to integers to reproduce Node's
 /// re-serialized bytes (types/rarities are SUMs — integers — but `color_values`
-/// runs through ROUND() and `sets.value` is a SUM of REALs).
+/// runs through `ROUND()` and `sets.value` is a SUM of REALs).
 pub(super) fn js_parse_json_array(v: &Value, name: &str) -> Result<Value, String> {
     let text = match v {
         Value::Null => "[]".to_string(),

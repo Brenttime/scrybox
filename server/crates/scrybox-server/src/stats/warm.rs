@@ -20,7 +20,7 @@ use super::REFRESH_ACTIVE;
 use super::REFRESH_TICK;
 
 /// One cache entry computed on a blocking thread: run the five queries,
-/// render the body, stamp the ETag, pre-gzip for the `Accept-Encoding` branch
+/// render the body, stamp the `ETag`, pre-gzip for the `Accept-Encoding` branch
 /// (the compression middleware's 1024-byte threshold lives in
 /// `wants_encoding`), store under `key` + record as the user's newest body.
 pub(super) fn compute_and_store(
@@ -132,12 +132,14 @@ async fn run_refresher_build(job: RefresherBuild, user_id: i64, key: String) {
     // A compute failure lands as Ok(Err(..)) (the error is
     // the stored value) or Err(JoinError); both must engage
     // the backoff or the poller retries every tick.
-    match slot.get_or_try_init(init).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) | Err(e) => {
-            tracing::warn!(user_id, error = %e, "stats refresher build failed");
-            cache.refresh_failed(user_id);
-        }
+    let failure = match slot.get_or_try_init(init).await {
+        Ok(Ok(_)) => None,
+        Ok(Err(e)) => Some(e.clone()),
+        Err(e) => Some(e),
+    };
+    if let Some(e) = failure {
+        tracing::warn!(user_id, error = %e, "stats refresher build failed");
+        cache.refresh_failed(user_id);
     }
     drop(guard);
 }
@@ -147,7 +149,7 @@ async fn run_refresher_build(job: RefresherBuild, user_id: i64, key: String) {
 /// compute is 573 ms (matches Node's ~0.6 s aggregate), but the cold-start
 /// storm probe records ~1360 ms — the extra ~800 ms is the build queueing
 /// behind the simultaneous first-200 storm on the other hot routes (4 cores;
-/// the 27MB collection_full response alone pins a gzip thread). A body built
+/// the 27MB `collection_full` response alone pins a gzip thread). A body built
 /// at boot takes the first real client off the compute path entirely, exactly
 /// like the collection prewarm this complements. Costs are bounded the same
 /// way: at most `BOOT_WARM_MAX_USERS` serial builds on blocking threads, keys
@@ -162,7 +164,7 @@ const BOOT_WARM_MAX_USERS: usize = 4;
 /// exists because the warm is the ONLY eager boot-path work left after
 /// cvscan went opt-in (iter-23) and the pool page-cache right-sizing
 /// (iter-78): up to 4 serial stats-body builds + a scratch pool open at
-/// boot, which pins the pre-traffic VmHWM above Gate D's <66 MB idle floor.
+/// boot, which pins the pre-traffic `VmHWM` above Gate D's <66 MB idle floor.
 #[derive(PartialEq, Eq, Debug)]
 pub enum BootWarmMode {
     /// Iter-58 shape: warm at boot, before any traffic.
@@ -178,7 +180,7 @@ pub enum BootWarmMode {
     Off,
 }
 
-/// Kill-switch + gate, mirrors cvscan's warm_requested shape:
+/// Kill-switch + gate, mirrors cvscan's `warm_requested` shape:
 /// `SCRYBOX_STATS_PREWARM` = `0|false|off|none` -> Off;
 /// `boot|eager|1|true` -> Eager (iter-58 restore);
 /// `unset/anything-else` -> Traffic (deferred until first real request).
@@ -221,7 +223,7 @@ pub fn spawn_boot_warm(state: &AppState) {
 }
 
 /// Background half of `spawn_boot_warm`: optionally park on the traffic
-/// gate, open the scratch twin, then build at most BOOT_WARM_MAX_USERS
+/// gate, open the scratch twin, then build at most `BOOT_WARM_MAX_USERS`
 /// bodies serially.
 async fn run_boot_warm(
     pool: Arc<DbPool>,
@@ -250,7 +252,7 @@ async fn run_boot_warm(
 /// first, id order within tiers — /stats is meaningful for collectors (the
 /// storm/bench token belongs to the 25k-row user), while a zero-collection
 /// user's body is near-empty and cheap-but-pointless as a warm target.
-/// Same BOOT_WARM_MAX_USERS cap; parity untouched (bodies identical).
+/// Same `BOOT_WARM_MAX_USERS` cap; parity untouched (bodies identical).
 async fn warm_targets(pool: Arc<DbPool>) -> Option<Vec<i64>> {
     tokio::task::spawn_blocking(move || {
         let conn = pool.get().ok()?;
