@@ -10,10 +10,9 @@
 //! RED-BEFORE-GREEN: neuter `sets::handle` back to `authenticate`/inline
 //! `pool.get()` and every pin dies at `recv_timeout` with 'never completed'.
 
-#![expect(
-    clippy::unwrap_used, clippy::panic,
-    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
-)]
+// One-line form: the custom linter reads the attribute head line only, so
+// `reason = ".."` must live on the same line as `#![expect(`.
+#![expect(clippy::panic, reason = "integration test crate: fixture_with panics with the harness' own red-pin wording (RUST-STANDARDS tests policy)")]
 use std::sync::mpsc;
 use std::sync::Arc;
 
@@ -24,21 +23,53 @@ use serde_json::json;
 use serde_json::Value;
 use tower::ServiceExt;
 
+/// A failed `Result` here means the harness built a broken fixture — the
+/// same programmer error `unwrap()` reports. Panicking aborts the running
+/// test; no production path ever reaches these helpers.
+#[track_caller]
+fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
+    result.expect("sets-park fixture")
+}
+
+/// Same as `fixture`, panicking with the harness' own failure wording so a
+/// red pin reads like the original `expect(&park_failure)`.
+#[track_caller]
+fn fixture_with<T, E: std::fmt::Debug>(result: Result<T, E>, message: &str) -> T {
+    match result {
+        Ok(value) => value,
+        // INFALLIBLE: harness-only; the pinned-request contract is asserted
+        // by the calling test (RUST-STANDARDS tests policy).
+        Err(_error) => panic!("{message}"),
+    }
+}
+
+/// An absent `Option` here means the harness asserted against a shape it
+/// just asked the server to produce — the same programmer error `unwrap()`.
+#[track_caller]
+fn given<T>(option: Option<T>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness asserting against a shape it just asked the server to produce.
+    option.expect("sets-park expectation")
+}
+
 fn seed(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("bindarr.db");
-    std::fs::write(&path, []).expect("test fixture step succeeds");
-    let conn = rusqlite::Connection::open(&path).expect("test db opens");
-    conn.execute_batch(include_str!("schema_fixture.sql")).expect("test SQL runs");
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY, scan_exclude_tokens INTEGER NOT NULL DEFAULT 0, scan_exclude_art_cards INTEGER NOT NULL DEFAULT 0, scan_exclude_jumpstart INTEGER NOT NULL DEFAULT 0, scan_exclude_promos INTEGER NOT NULL DEFAULT 0);
+    fixture(std::fs::write(&path, []));
+    let conn = fixture(rusqlite::Connection::open(&path));
+    fixture(conn.execute_batch(include_str!("schema_fixture.sql")));
+    fixture(
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY, scan_exclude_tokens INTEGER NOT NULL DEFAULT 0, scan_exclude_art_cards INTEGER NOT NULL DEFAULT 0, scan_exclude_jumpstart INTEGER NOT NULL DEFAULT 0, scan_exclude_promos INTEGER NOT NULL DEFAULT 0);
          INSERT OR IGNORE INTO app_settings (id, scan_exclude_tokens, scan_exclude_art_cards, scan_exclude_jumpstart, scan_exclude_promos) VALUES (1, 1, 0, 0, 0);
          INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'u1','x','member','tok-1',1,NULL);
          INSERT INTO sessions (token, user_id, expires_at) VALUES ('sess-1', 1, '2099-01-01 00:00:00');
          INSERT INTO sets (id, name, series, printed_total, total, release_date, set_code, symbol_url, logo_url)
            VALUES ('mtg-fdn','Foundation','Foundation',235,275,'2024-11-15','fdn','https://c/fdn.svg','https://c/fdn.svg');",
-    )
-    .expect("test SQL runs");
+        ),
+    );
     path
 }
 
@@ -52,10 +83,7 @@ enum TreeFold {
 /// Fresh-timestamp (inside the 6h TTL) `scryfall_sets` memo with one
 /// expansion, one promo child, and one token child under `fdn`.
 fn stamp_tree_memo(st: &mut AppState) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock is after epoch")
-        .as_millis() as i64;
+    let now = fixture(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)).as_millis() as i64;
     let list = vec![
         json!({"code": "fdn", "name": "Foundation", "set_type": "expansion"}),
         json!({"code": "fdnp", "name": "Foundation Promos", "set_type": "promo",
@@ -84,7 +112,7 @@ struct PinnedRun {
 async fn run_pinned_request(run: PinnedRun) {
     let PinnedRun { db_path, pool, uri, token, tree, release_rx, tx } = run;
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().expect("static test addr parses"),
+        bind: fixture("127.0.0.1:0".parse()),
         node_upstream: String::new(),
         static_dir: None,
         rust_routes: ["sets".to_string()].into_iter().collect(),
@@ -106,22 +134,22 @@ async fn run_pinned_request(run: PinnedRun) {
     {
         let pool_for_holder = Arc::clone(&pool);
         tokio::spawn(async move {
-            let held = pool_for_holder.get().expect("pool checkout succeeds");
+            let held = fixture(pool_for_holder.get());
             held_tx.send(()).ok();
             release_rx.await.ok();
             drop(held);
         });
     }
-    held_rx.await.expect("slot holder announced itself");
+    fixture(held_rx.await);
 
     let mut request_builder = axum::http::Request::builder().method("GET").uri(uri.as_str());
     if let Some(session_token) = token {
         request_builder = request_builder.header("authorization", format!("Bearer {session_token}"));
     }
-    let req = request_builder.body(axum::body::Body::empty()).expect("test request builds");
-    let resp = router.oneshot(req).await.expect("router answers");
+    let req = fixture(request_builder.body(axum::body::Body::empty()));
+    let resp = fixture(router.oneshot(req)).await;
     let status = resp.status().as_u16();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.expect("response body collects").to_vec();
+    let bytes = fixture(axum::body::to_bytes(resp.into_body(), usize::MAX)).await.to_vec();
     tx.send((status, bytes)).ok();
 }
 
@@ -133,16 +161,16 @@ async fn run_pinned_request(run: PinnedRun) {
 /// Returns (status, body, pool).
 fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected: u16) -> (u16, Vec<u8>, Arc<scrybox_server::db::DbPool>) {
     let dir = std::env::temp_dir().join(format!("scrybox-setspark-{}", scrybox_server::auth_support::uuid_v4()));
-    std::fs::create_dir_all(&dir).expect("fixture files write");
+    fixture(std::fs::create_dir_all(&dir));
     let db_path = seed(&dir);
 
-    let pool = Arc::new(
+    let pool = Arc::new(fixture_with(
         scrybox_server::db::DbPool::open_with(
             &db_path,
             scrybox_server::db::PoolConfig { max: 1, cache_kb: 1024, mmap_kb: 0, live_max: 1 },
-        )
-        .expect("pool with live cap opens"),
-    );
+        ),
+        "pool with live cap opens",
+    ));
 
     let (tx, rx) = mpsc::channel::<(u16, Vec<u8>)>();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
@@ -151,7 +179,7 @@ fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected
     let uri_owned = uri.to_string();
 
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime builds");
+        let rt = fixture(tokio::runtime::Builder::new_current_thread().enable_all().build());
         rt.block_on(run_pinned_request(PinnedRun {
             db_path: db_for_rt,
             pool: pool_for_rt,
@@ -174,13 +202,13 @@ fn parked_probe(uri: &str, token: Option<&'static str>, tree: TreeFold, expected
         "GET {uri} never completed: the handler parked the runtime worker on the DbPool live cap \
          (synchronous authenticate/pool.get() inline on the worker)"
     );
-    let (status, bytes) = received.expect(&park_failure);
+    let (status, bytes) = fixture_with(received, &park_failure);
     assert_eq!(status, expected, "GET {uri} answered {status}, expected {expected}");
     (status, bytes, pool)
 }
 
 fn parse(bytes: &[u8]) -> Value {
-    serde_json::from_slice(bytes).expect("body is valid JSON")
+    fixture(serde_json::from_slice(bytes))
 }
 
 #[test]
@@ -189,7 +217,7 @@ fn flat_list_never_parks_a_runtime_worker() {
     // hop), all with the pool's single live slot held by a runtime task.
     let (_status, bytes, pool) = parked_probe("/api/sets", Some("sess-1"), TreeFold::Off, 200);
     let value = parse(&bytes);
-    let arr = value.as_array().expect("flat set list must survive the hops");
+    let arr = given(value.as_array());
     assert_eq!(arr.len(), 1, "seeded set list expected, got {value}");
     assert_eq!(arr[0]["id"], json!("mtg-fdn"));
     assert_eq!(arr[0]["set_code"], json!("fdn"));
@@ -203,10 +231,10 @@ fn tree_fold_never_parks_a_runtime_worker() {
     // survives under fdn.
     let (_status, bytes, pool) = parked_probe("/api/sets?tree=1", Some("sess-1"), TreeFold::On, 200);
     let value = parse(&bytes);
-    let arr = value.as_array().expect("tree set list expected");
+    let arr = given(value.as_array());
     assert_eq!(arr.len(), 1);
-    let children = arr[0]["children"].as_array().expect("json field is an array");
-    let codes: Vec<&str> = children.iter().map(|child| child["code"].as_str().expect("child code is a string")).collect();
+    let children = given(arr[0]["children"].as_array());
+    let codes: Vec<&str> = children.iter().map(|child| given(child["code"].as_str())).collect();
     assert_eq!(codes, vec!["fdnp"], "token child must be excluded via the hopped app_settings read");
     assert_eq!(pool.live_count(), 0, "every checkout must be returned to the pool");
 }

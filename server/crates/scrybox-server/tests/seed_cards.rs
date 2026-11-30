@@ -324,9 +324,9 @@ async fn seed_end_to_end_shape() {
 async fn scryfall_429_ladder_then_failure_falls_back_to_cache() {
     let fix = build().await;
     // 429, 429, 200 — fetchFromScryfall retries ONLY on 429 (3 attempts).
-    *fix.mock.search = search_body();
-    fix.mock.statuses.insert("GET /cards/search".into(), vec![429, 200]);
-    *fix.mock.retry_after = Some("0".into());
+    *shared(&fix.mock.search) = search_body();
+    shared(&fix.mock.statuses).insert("GET /cards/search".into(), vec![429, 200]);
+    *shared(&fix.mock.retry_after) = Some("0".into());
     let (s, _, _) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 3); // 1 retry, then success, then mh3 first-try
@@ -334,9 +334,9 @@ async fn scryfall_429_ladder_then_failure_falls_back_to_cache() {
     // All-429 → both sets yield [] → card_cache fallback (fixture rows incl
     // brc → brc rows ARE in seedSetIds and get deleted).
     let fix = build().await;
-    *fix.mock.search = search_body();
-    fix.mock.statuses.insert("GET /cards/search".into(), vec![429]);
-    *fix.mock.retry_after = Some("0".into());
+    *shared(&fix.mock.search) = search_body();
+    shared(&fix.mock.statuses).insert("GET /cards/search".into(), vec![429]);
+    *shared(&fix.mock.retry_after) = Some("0".into());
     let (s, _, _) = post(&fix, admin(), Some("{}")).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(fix.mock.hits_for("GET /cards/search").len(), 6); // 3 attempts × 2 sets
@@ -375,7 +375,7 @@ async fn empty_pool_and_empty_cache_is_502() {
 #[tokio::test]
 async fn allocation_conflict_409_rolls_everything_back() {
     let fix = build().await;
-    *fix.mock.search = search_body();
+    *shared(&fix.mock.search) = search_body();
     // Checked-out deck pulls the lea row: owned 2, removing 2, locked 1 ⇒
     // 2 - 2 < 1 ⇒ ALLOCATION_CONFLICT.
     fixture(fixture(fix.pool.get()).execute_batch(
@@ -404,7 +404,7 @@ async fn allocation_conflict_409_rolls_everything_back() {
 #[tokio::test]
 async fn body_is_ignored_but_must_parse() {
     let fix = build().await;
-    *fix.mock.search = search_body();
+    *shared(&fix.mock.search) = search_body();
     // Array bodies are valid JSON (req.body unused by the handler) → 200.
     let (s, _, _) = post(&fix, admin(), Some("[1,2,3]")).await;
     assert_eq!(s, StatusCode::OK);
