@@ -1,12 +1,12 @@
 //! Lane B unit 5b route-level proof: /scan-assets/*, /models/cornelius.onnx
-//! and /scryfall-portal[/…] answer NATIVELY under RUST_ROUTES=static_assets
+//! and /scryfall-portal[/…] answer NATIVELY under `RUST_ROUTES=static_assets`
 //! — proven by a dead Node upstream (a proxy leak can only surface as a
 //! connect error, never as the pinned twin headers) plus the secheaders
 //! guard's twin headers riding every native reply. The portal arms run
 //! against a mock scryfall-local sidecar on localhost.
 //!
-//! The portal env gate (LOCAL_WEB_PORTAL_ENABLED at router build,
-//! LOCAL_SCRYFALL_URL per request) is process-global; all portal asserts
+//! The portal env gate (`LOCAL_WEB_PORTAL_ENABLED` at router build,
+//! `LOCAL_SCRYFALL_URL` per request) is process-global; all portal asserts
 //! therefore live in ONE test function that mutates env sequentially.
 #![expect(
     clippy::unwrap_used,
@@ -41,13 +41,15 @@ fn router_for(routes: &[&str], model: Option<PathBuf>) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: dead_upstream(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes.iter().map(ToString::to_string).collect::<BTreeSet<_>>(),
         db_path: Some(d.path().join("t.db")),
         sidecar_url: None,
     };
     let mut st = AppState::new(cfg);
     st.model_dir = model;
-    std::mem::forget(d);
+    // The router (and its SQLite handle) outlives this helper; leak the tree
+    // instead of relying on TempDir's Drop timing.
+    let _keep_tree_alive: &'static tempfile::TempDir = Box::leak(Box::new(d));
     app(st)
 }
 
@@ -315,16 +317,9 @@ async fn spawn_sidecar() -> SocketAddr {
     addr
 }
 
-#[tokio::test]
-async fn portal_suite_all_arms_against_mock_sidecar() {
-    let addr = spawn_sidecar().await;
-    std::env::set_var("LOCAL_WEB_PORTAL_ENABLED", "true");
-    std::env::set_var("LOCAL_SCRYFALL_URL", format!("http://{addr}"));
-    let d = scan_tree();
-    let r = router_for(&["static_assets"], Some(d.path().to_path_buf()));
-
-    // Bare prefix: express res.redirect twin (live-pinned 51-byte body,
-    // text/plain, Vary carries express's Accept leg).
+/// Portals' express-redirect twin for the bare prefix (live-pinned 51-byte
+/// body, text/plain, Vary carries express's Accept leg).
+async fn assert_bare_prefix_redirect(r: &Router) {
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal").body(Body::empty()).unwrap())
@@ -338,12 +333,14 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
     let (res, body) = text(res).await;
     assert_eq!(body, "Moved Permanently. Redirecting to /scryfall-portal/");
     assert!(res.headers().get(header::ETAG).is_none());
+}
 
-    // Trailing-slash-only tail: express's app.get('/scryfall-portal/*')
-    // matches an EMPTY star tail; matchit's catch-all does not, so under
-    // static_spa the SPA wildcard used to swallow this exact path (found by
-    // the live :3312-vs-:3320 diff — parity pt_index). Pinned by an explicit
-    // "/scryfall-portal/" exact registration; must reach the sidecar's '/'.
+/// Trailing-slash-only tail: express's app.get('/scryfall-portal/*')
+/// matches an EMPTY star tail; matchit's catch-all does not, so under
+/// static_spa the SPA wildcard used to swallow this exact path (found by
+/// the live :3312-vs-:3320 diff — parity pt_index). Pinned by an explicit
+/// "/scryfall-portal/" exact registration; must reach the sidecar's '/'.
+async fn assert_root_index_proxied(r: &Router) {
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/").body(Body::empty()).unwrap())
@@ -352,9 +349,11 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
     assert_eq!(res.status(), StatusCode::OK);
     let (_, body) = text(res).await;
     assert_eq!(body, "root-index");
+}
 
-    // Buffered text (html): CT copied + charset appended, rewrite, weak etag,
-    // CSP/CSP-RO/COEP trio stripped for proxied content only.
+/// Buffered text (html): CT copied + charset appended, rewrite, weak etag,
+/// CSP/CSP-RO/COEP trio stripped for proxied content only.
+async fn assert_index_html_rewritten(r: &Router) {
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/index.html").body(Body::empty()).unwrap())
@@ -376,8 +375,10 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
         body,
         "<a href=\"/scryfall-portal/sets.html\"><script src=\"/scryfall-portal/app.js\"></script> <img src=\"/scryfall-portal/card.png\"></a>"
     );
+}
 
-    // JSON buffered VERBATIM (no rewrite), sidecar Cache-Control copied.
+/// JSON buffered VERBATIM (no rewrite), sidecar Cache-Control copied.
+async fn assert_json_buffered_verbatim(r: &Router) {
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/data.json").body(Body::empty()).unwrap())
@@ -388,8 +389,10 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
     assert_eq!(res.headers()[header::CACHE_CONTROL], "public, max-age=30");
     let (_, body) = text(res).await;
     assert_eq!(body, "{\"href\":\"/x\",\"src\":\"/y\"}");
+}
 
-    // Non-text: piped untouched — no ETag, no explicit CL (chunked).
+/// Non-text: piped untouched — no ETag, no explicit CL (chunked).
+async fn assert_binary_piped_untouched(r: &Router) {
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/font.bin").body(Body::empty()).unwrap())
@@ -399,8 +402,10 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
     assert_eq!(res.headers()[header::CONTENT_TYPE], "application/octet-stream");
     assert!(res.headers().get(header::ETAG).is_none());
     assert!(res.headers().get(header::CONTENT_LENGTH).is_none());
+}
 
-    // !ok streams through with sidecar status (no ETag stamp).
+/// !ok streams through with sidecar status (no ETag stamp).
+async fn assert_missing_streams_sidecar_status(r: &Router) {
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/missing").body(Body::empty()).unwrap())
@@ -410,8 +415,10 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
     assert!(res.headers().get(header::ETAG).is_none());
     let (_, body) = text(res).await;
     assert_eq!(body, "nope");
+}
 
-    // 3xx Location rewritten under the prefix.
+/// 3xx Location rewritten under the prefix.
+async fn assert_3xx_location_rewritten(r: &Router) {
     let res = r
         .clone()
         .oneshot(Request::get("/scryfall-portal/redir").body(Body::empty()).unwrap())
@@ -419,9 +426,13 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::MOVED_PERMANENTLY);
     assert_eq!(res.headers()[header::LOCATION], "/scryfall-portal/sets.html");
+}
 
-    // HEAD on a mounted path: app.get matches, the handler's method gate
-    // answers 405 BEFORE the removeHeaders trio (twin headers retained).
+/// HEAD on a mounted path: app.get matches, the handler's method gate
+/// answers 405 BEFORE the removeHeaders trio (twin headers retained).
+/// POST never matches app.get -> express default 404 (finalhandler twin,
+/// helmet trio retained).
+async fn assert_head_and_post_gates(r: &Router) {
     let res = r
         .clone()
         .oneshot(Request::head("/scryfall-portal/index.html").body(Body::empty()).unwrap())
@@ -430,11 +441,9 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
     assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(res.headers()[header::CONTENT_TYPE], "application/json; charset=utf-8");
     assert_eq!(res.headers()[header::CONTENT_LENGTH], "63");
-    assert_eq!(res.headers()["cross-origin-embedder-policy"].to_str().unwrap().len() > 0, true);
+    assert!(!res.headers()["cross-origin-embedder-policy"].to_str().unwrap().is_empty());
     assert!(res.headers().get("content-security-policy-report-only").is_some());
 
-    // POST never matches app.get -> express default 404 (finalhandler twin,
-    // helmet trio retained).
     let res = r
         .clone()
         .oneshot(Request::post("/scryfall-portal/index.html").body(Body::empty()).unwrap())
@@ -443,6 +452,24 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     assert_eq!(res.headers()["content-security-policy"], "default-src 'none'");
     assert!(res.headers().get("cross-origin-embedder-policy").is_some());
+}
+
+#[tokio::test]
+async fn portal_suite_all_arms_against_mock_sidecar() {
+    let addr = spawn_sidecar().await;
+    std::env::set_var("LOCAL_WEB_PORTAL_ENABLED", "true");
+    std::env::set_var("LOCAL_SCRYFALL_URL", format!("http://{addr}"));
+    let d = scan_tree();
+    let r = router_for(&["static_assets"], Some(d.path().to_path_buf()));
+
+    assert_bare_prefix_redirect(&r).await;
+    assert_root_index_proxied(&r).await;
+    assert_index_html_rewritten(&r).await;
+    assert_json_buffered_verbatim(&r).await;
+    assert_binary_piped_untouched(&r).await;
+    assert_missing_streams_sidecar_status(&r).await;
+    assert_3xx_location_rewritten(&r).await;
+    assert_head_and_post_gates(&r).await;
 
     // Sidecar down: JSON 502 twin (returns BEFORE the removes).
     std::env::set_var("LOCAL_SCRYFALL_URL", "http://127.0.0.1:9");
