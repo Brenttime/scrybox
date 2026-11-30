@@ -47,7 +47,7 @@ use crate::stats::parse_sqlite_utc;
 /// The node-pinned slug corpus vector table (lane-B iter-11 fix set). A
 /// const item rather than a returning fn: the table is data, so its length
 /// must not read as a too-many-lines function body.
-const SLUG_CORPUS_VECTORS: &'static [(&'static str, &'static str)] = &[
+const SLUG_CORPUS_VECTORS: &[(&str, &str)] = &[
         ("Adéwalé, Breaker of Chains", "adewale-breaker-of-chains"),
         ("Adéwalé, Breaker of Chains // Adéwalé, Breaker of Chains", "adewale-breaker-of-chains"),
         ("Altaïr Ibn-La'Ahad", "altair-ibn-laahad"),
