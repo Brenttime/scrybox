@@ -473,7 +473,7 @@ struct RunJobArgs {
 
 /// server.js `autoUpdateCatalogs` twin — runs at the weekly sets-refresh tick
 /// (`scry_jobs::weekly_loop`); one behind-catalog kick per tick.
-#[expect(clippy::needless_pass_by_value, reason = "pub signature is the scry_jobs caller's contract (other lane's file); the Arc handles are cloned per kick, not consumed")]
+#[expect(clippy::needless_pass_by_value, reason = "pub signature is the scry_jobs caller's contract (other lane's file); the Arc handles are cloned per kick, not consumed. FOLLOW-UP: change to &Arc<Scry> and &ScryfallSetsMemo when the scry_jobs lane lands and update that caller.")]
 pub fn auto_update_tick(db: &Path, scry: std::sync::Arc<Scry>, memo: ScryfallSetsMemo) {
     if std::env::var("CATALOG_AUTO_UPDATE").ok().as_deref() == Some("0") {
         return;
@@ -769,25 +769,28 @@ impl EmbedRun {
     /// `rows` is None whenever no vectors made it into the bin (Node
     /// returns before writing).
     fn summary_unwritten(&self) -> EmbedSummary {
-        self.summary_of(false)
+        self.summary_of(Wrote::No)
     }
 
     /// The summary Node's embedPhase returns after a successful write.
     fn summary_written(&self) -> EmbedSummary {
-        self.summary_of(true)
+        self.summary_of(Wrote::Yes)
     }
 
-    #[expect(clippy::fn_params_excessive_bools, reason = "private helper behind the two named summary constructors — a bool parameter here is the clearest form")]
-    fn summary_of(&self, wrote: bool) -> EmbedSummary {
+    fn summary_of(&self, wrote: Wrote) -> EmbedSummary {
         EmbedSummary {
             built: self.built,
             reused: self.reused,
             failed: self.failed,
-            wrote,
+            wrote: matches!(wrote, Wrote::Yes),
             rows: if self.vecs.is_empty() { None } else { Some(self.ids.len()) },
         }
     }
 }
+
+/// Private two-variant flag for [`EmbedRun::summary_of`] (enum over bool).
+#[derive(Debug, Clone, Copy)]
+enum Wrote { Yes, No }
 
 /// The `card_cache` image rows for this pass (scoped = only the requested
 /// sets, derived from `ctx.sets`), opened fresh so no Connection is ever
@@ -994,28 +997,29 @@ type ImgClient = hyper_util::client::legacy::Client<
     String,
 >;
 
-fn image_client() -> &'static ImgClient {
+/// Built once; a native-roots failure (e.g. slim container without
+/// ca-certificates) is cached and surfaces as a per-image fetch error.
+fn image_client() -> Result<&'static ImgClient, String> {
     use std::sync::OnceLock;
-    static C: OnceLock<ImgClient> = OnceLock::new();
+    static C: OnceLock<Result<ImgClient, String>> = OnceLock::new();
     C.get_or_init(|| {
-        // INFALLIBLE in practice: native-roots failure would mean no platform
-        // trust store at all (every outbound TLS would die, not just this
-        // route); built the same way as every other rustls connector here.
         let https = hyper_rustls::HttpsConnectorBuilder::new()
             .with_native_roots()
-            .expect("native roots")
+            .map_err(|e| format!("native TLS roots unavailable: {e}"))?
             .https_or_http()
             .enable_http1()
             .build();
-        hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+        Ok(hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
             .pool_idle_timeout(std::time::Duration::from_secs(30))
-            .build(https)
+            .build(https))
     })
+    .as_ref()
+    .map_err(Clone::clone)
 }
 
 async fn fetch_image(url: String) -> Result<Vec<u8>, String> {
     let fut = async {
-        let client = image_client();
+        let client = image_client()?;
         let mut url = url;
         for _ in 0..10 {
             let uri = url.parse::<Uri>().map_err(|e| e.to_string())?;
