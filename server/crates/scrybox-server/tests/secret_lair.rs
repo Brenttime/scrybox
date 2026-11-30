@@ -5,7 +5,7 @@
 //! Live byte-vs-Node equality is bench/parity.mjs (sl_* cases). These tests
 //! pin the contract locally against the REAL routes/secretLair.js +
 //! utils/secretLair.js: kill-switch proxying, the mount-level auth gate, the
-//! search fold (SL_TYPE filter, //! `byKey` slot merge + first-wins, limit clamp`byKey` slot merge + first-wins, limit clamp
+//! search fold (SL_TYPE filter, `byKey` slot merge + first-wins, limit clamp
 //! 1..100 default 25, `_score`/`_at` strip, {results,total,stale,mtgjsonDate}
 //! key order, 502 'Precon index unavailable'), the preview record shape
 //! (`getPreconCardList`'s name/isFoil-blindness — display name comes from
