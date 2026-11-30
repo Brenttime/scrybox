@@ -180,7 +180,7 @@ fn assess_candidate(image: &Rgb, number: usize, cand: &Cand, iw: i64, ih: i64) -
         None => crop(image, x, y, w, h),
     };
     let signals = card_signals(&card);
-    let clipped = candidate_clipped(&cand.quad, [x, y, w, h], iw, ih);
+    let clipped = candidate_clipped(cand.quad.as_ref(), [x, y, w, h], iw, ih);
     let eligible = !clipped && signals.sharpness >= AUTO_SHARP_FLOOR;
     let warnings = candidate_warnings(clipped, &signals);
     let mut m = cand.json.clone();
@@ -224,7 +224,7 @@ fn card_signals(card: &Rgb) -> CardSignals {
 
 /// True when the candidate touches the frame-edge band: quad corners when the
 /// detector returned one, the axis box otherwise.
-fn candidate_clipped(quad: &Option<[[f64; 2]; 4]>, [x, y, w, h]: [i64; 4], iw: i64, ih: i64) -> bool {
+fn candidate_clipped(quad: Option<&[[f64; 2]; 4]>, [x, y, w, h]: [i64; 4], iw: i64, ih: i64) -> bool {
     let ex = detect::EDGE_BAND_MIN_PX.max((detect::EDGE_BAND_FRACTION * iw as f64) as i64);
     let ey = detect::EDGE_BAND_MIN_PX.max((detect::EDGE_BAND_FRACTION * ih as f64) as i64);
     match quad {
