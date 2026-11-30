@@ -9,7 +9,7 @@ pub(super) fn eval_node(node: &Node, ix: &Index, w: &mut Vec<String>) -> Roaring
         Node::All => ix.universe.clone(),
         Node::And(parts) => {
             let mut bm: Vec<RoaringBitmap> = parts.iter().map(|p| eval_node(p, ix, w)).collect();
-            bm.sort_by_key(|b| b.len());
+            bm.sort_by_key(RoaringBitmap::len);
             let mut it = bm.into_iter();
             match it.next() {
                 None => ix.universe.clone(),
@@ -134,7 +134,7 @@ fn eval_phrase(phrase: &str, ix: &Index) -> RoaringBitmap {
                             a
                         }
                     });
-                    if acc.as_ref().map_or(false, |a| a.is_empty()) {
+                    if acc.as_ref().is_some_and(RoaringBitmap::is_empty) {
                         return Some(RoaringBitmap::new());
                     }
                 }
@@ -187,7 +187,7 @@ pub(super) fn prefix_union(
         return bm;
     }
     let mut count = 0u64;
-    for (k, v) in map.iter() {
+    for (k, v) in map {
         if k.len() > w.len() && k.starts_with(w) {
             bm |= v;
             count += v.len();

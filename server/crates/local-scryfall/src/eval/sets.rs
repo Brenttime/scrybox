@@ -5,13 +5,13 @@ use crate::index::{Index, NFORMATS};
 use crate::prints;
 use crate::query::Cmp;
 use roaring::RoaringBitmap;
-pub(super) fn eval_set(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+pub(super) fn eval_set(v: &str, ix: &Index) -> RoaringBitmap {
     if let Some(b) = ix.set_idx.get(v) {
         return b.clone();
     }
     // code prefix (e.g. s:fin)
     let mut bm = RoaringBitmap::new();
-    for (k, b) in ix.set_idx.iter() {
+    for (k, b) in &ix.set_idx {
         if k.starts_with(v) {
             bm |= b;
         }
@@ -166,29 +166,27 @@ pub(super) fn eval_lang(v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitm
     if let Some(b) = ix.oracle_lang_idx.get(q) {
         return b.clone();
     }
-    match ix.lang_idx.get(q) {
-        Some(b) => b.clone(),
-        None => {
-            w.push(format!("unknown lang '{v}'"));
-            RoaringBitmap::new()
-        }
+    if let Some(b) = ix.lang_idx.get(q) {
+        return b.clone();
     }
+    w.push(format!("unknown lang '{v}'"));
+    RoaringBitmap::new()
 }
 
-pub(super) fn eval_format(f: &usize, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    if *f < NFORMATS {
-        ix.format_legal[*f].clone()
+pub(super) fn eval_format(f: usize, ix: &Index) -> RoaringBitmap {
+    if f < NFORMATS {
+        ix.format_legal[f].clone()
     } else {
         RoaringBitmap::new()
     }
 }
 
-pub(super) fn eval_banned(fi: &usize, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    ix.format_banned[*fi].clone()
+pub(super) fn eval_banned(fi: usize, ix: &Index) -> RoaringBitmap {
+    ix.format_banned[fi].clone()
 }
 
-pub(super) fn eval_restricted(fi: &usize, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    ix.format_restricted[*fi].clone()
+pub(super) fn eval_restricted(fi: usize, ix: &Index) -> RoaringBitmap {
+    ix.format_restricted[fi].clone()
 }
 
 /// Resolve a `released:`/`date:` query value to a YYYYMMDD threshold.
@@ -201,7 +199,7 @@ fn released_threshold(q: &str, o: Cmp, ix: &Index) -> Option<u32> {
         let n: u32 = x.trim().parse().unwrap_or(0);
         let y = (ix.today / 10_000).saturating_sub(n);
         Some(y * 10_000 + ix.today % 10_000)
-    } else if q.len() == 4 && q.chars().all(|c| c.is_ascii_digit()) {
+    } else if q.len() == 4 && q.chars().all(char::is_ascii_digit) {
         // INFALLIBLE: q is exactly 4 ASCII digits (checked above), fits u32.
         let y: u32 = q.parse().expect("4 ascii digits");
         match o {
@@ -209,10 +207,10 @@ fn released_threshold(q: &str, o: Cmp, ix: &Index) -> Option<u32> {
             Cmp::Gt | Cmp::Ge => Some(y * 10_000 + 12_31),
             _ => Some(y * 10_000 + 6_15),
         }
-    } else if q.matches(|c: char| c == '-').count() == 2 {
-        let digits: String = q.chars().filter(|c| c.is_ascii_digit()).collect();
+    } else if q.matches('-').count() == 2 {
+        let digits: String = q.chars().filter(char::is_ascii_digit).collect();
         digits.parse().ok()
-    } else if (q.len() == 3 || q.len() == 4) && q.chars().all(|c| c.is_ascii_alphanumeric()) {
+    } else if (q.len() == 3 || q.len() == 4) && q.chars().all(char::is_alphanumeric) {
         ix.set_idx
             .get(q)
             .and_then(|b| b.iter().next())
@@ -268,9 +266,13 @@ fn released_eq_bitmap(ix: &Index, o: Cmp, t: u32) -> RoaringBitmap {
         }
         match o {
             Cmp::Eq => {
-                r / 10_000 == t / 10_000 && t % 10_000 != 0 && (t % 10_000) < 100
-                    || (t % 10_000 >= 100 && r == t)
-                    || (t % 10_000 == 0 && r / 10_000 == t / 10_000)
+                // A month/day-less value (MMDD < 100) resolves to the
+                // whole year; a full date value matches exactly.
+                if t % 10_000 < 100 {
+                    r / 10_000 == t / 10_000
+                } else {
+                    r == t
+                }
             }
             Cmp::Ne => r != t,
             _ => false,
@@ -278,8 +280,8 @@ fn released_eq_bitmap(ix: &Index, o: Cmp, t: u32) -> RoaringBitmap {
     })
 }
 
-pub(super) fn eval_released(op: &Cmp, v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
-    let o = *op;
+pub(super) fn eval_released(op: Cmp, v: &str, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
+    let o = op;
     let th = released_threshold(v, o, ix);
     match th {
         None => {
@@ -294,14 +296,14 @@ pub(super) fn eval_released(op: &Cmp, v: &str, ix: &Index, w: &mut Vec<String>) 
 }
 
 pub(super) fn eval_in_field(
-    kind: &u8,
+    kind: u8,
     value: &str,
     ix: &Index,
     w: &mut Vec<String>,
 ) -> RoaringBitmap {
     let q = match (kind, value) {
-        (0, "no-border") | (0, "noborder") => "borderless",
-        (1, "futureseries") | (1, "future-series") => "future",
+        (0, "no-border" | "noborder") => "borderless",
+        (1, "futureseries" | "future-series") => "future",
         // frame:retro (cached theirs 7289): bulk has no frame
         // "retro" value; the retro-frame printings are exactly the
         // frame_effects "inverted" population (Kamigawa-style
@@ -322,7 +324,7 @@ pub(super) fn eval_in_field(
     }
     // frame: values that are actually frame *effects* (tombstone,
     // legendary, inverted, ...) resolve against the ffx index.
-    if *kind == 1 {
+    if kind == 1 {
         if let Some(b) = ix.ffx_idx.get(q.as_str()) {
             return b.clone();
         }
@@ -330,4 +332,3 @@ pub(super) fn eval_in_field(
     w.push(format!("unknown value '{value}' (field {kind})"));
     RoaringBitmap::new()
 }
-
