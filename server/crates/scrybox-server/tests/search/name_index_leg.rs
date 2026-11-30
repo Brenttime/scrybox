@@ -12,6 +12,7 @@ use scrybox_server::name_index::NameIndex;
 use scrybox_server::name_index::OwnedCache;
 use scrybox_server::name_index;
 use serde_json::Value;
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -115,7 +116,7 @@ async fn index_serves_rows_written_after_invalidations() {
     // Cold: zero rows → proxy, exactly like the plain path.
     let (s, h, _) = get(&r, "/api/search?name=Newthing", &auth()).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(given(given(h.get("x-node")).to_str()), "1", "zero rows must proxy");
+    assert_eq!(fixture(given(h.get("x-node")).to_str()), "1", "zero rows must proxy");
 
     // Node-style write + trigger bump, then the entry must go native.
     {
@@ -146,7 +147,7 @@ async fn index_serves_rows_written_after_invalidations() {
     }
     let (s, h, _) = get(&r, "/api/search?name=Newthing", &auth()).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(given(given(h.get("x-node")).to_str()), "1", "deleted row must fall back to proxy");
+    assert_eq!(fixture(given(h.get("x-node")).to_str()), "1", "deleted row must fall back to proxy");
 }
 
 /// `_` is LIKE's single-char wildcard — patterns containing it must keep the

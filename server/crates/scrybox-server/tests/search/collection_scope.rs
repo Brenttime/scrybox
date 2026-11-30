@@ -3,6 +3,7 @@ use crate::stubs::{spawn_fake_node};
 use axum::http::StatusCode;
 use axum::http::header;
 use serde_json::Value;
+use serde_json::json;
 
 #[tokio::test]
 async fn collection_scope_shape_headers_and_cross_language() {
@@ -12,7 +13,7 @@ async fn collection_scope_shape_headers_and_cross_language() {
 
     let (s, h, body) = get_json(&r, "/api/search?scope=collection&name=Sol%20Ring").await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(given(given(
+    assert_eq!(fixture(given(
         h.get(header::CONTENT_TYPE)).to_str()),
         "application/json; charset=utf-8"
     );
@@ -39,7 +40,7 @@ async fn collection_scope_shape_headers_and_cross_language() {
     }
 
     // ETag replays as 304, WITHOUT the X-Source/expose headers.
-    let etag =given(given( h.get(header::ETAG)).to_str()).to_string();
+    let etag =fixture(given( h.get(header::ETAG)).to_str()).to_string();
     let (s304, h304, b304) = get(
         &r,
         "/api/search?scope=collection&name=Sol%20Ring",
@@ -131,5 +132,5 @@ async fn collection_scope_prints_inert_and_image_proxies() {
         "/api/search?scope=collection&name=Plains&image=Zm9v",
     )
     .await;
-    assert_eq!(given(given(h.get("x-node")).to_str()), "1", "image must hop to Node");
+    assert_eq!(fixture(given(h.get("x-node")).to_str()), "1", "image must hop to Node");
 }

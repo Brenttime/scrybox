@@ -1,10 +1,13 @@
+use crate::harness::next_peer;
 use crate::harness::{auth, fixture, get, given, json_ct, post, router_for, seeded_db, shared};
 use crate::stubs::{spawn_fake_node};
+use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::http::header;
 use serde_json::Value;
+use serde_json::json;
 use std::net::SocketAddr;
 use tower::ServiceExt;
 
@@ -16,10 +19,10 @@ async fn post_body_name_served_natively() {
 
     let (s, h, body) = post(&r, "/api/search", &json_ct(), r#"{"name":"Sol Ring"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(given(given(h.get("x-source")).to_str()), "cache");
+    assert_eq!(fixture(given(h.get("x-source")).to_str()), "cache");
     assert!(h.get("x-node").is_none(), "must not hop to Node");
     assert!(h.get(header::ETAG).is_some(), "res.json sets the body ETag on POST too");
-    assert_eq!(given(given(h.get("ratelimit-limit")).to_str()), "300");
+    assert_eq!(fixture(given(h.get("ratelimit-limit")).to_str()), "300");
     let cards = fixture(serde_json::from_slice::<Value>(&body));
     assert_eq!(given(cards.as_array()).len(), 3);
     // Byte-identical to the GET serving the same merged params (shared cache).
@@ -55,7 +58,7 @@ async fn post_body_overrides_query_params() {
 
     // Without the body override the duplicate stays exotic → proxy.
     let req_dup = post(&r, "/api/search?name=a&name=b", &json_ct(), "{}").await;
-    assert_eq!(given(given(req_dup.1.get("x-node")).to_str()), "1");
+    assert_eq!(fixture(given(req_dup.1.get("x-node")).to_str()), "1");
 }
 
 #[tokio::test]
@@ -76,7 +79,7 @@ async fn post_gated_bodies_proxy_with_body_preserved() {
     ] {
         let (s, h, echo) = post(&r, "/api/search", &json_ct(), body).await;
         assert_eq!(s, StatusCode::OK, "{why}");
-        assert_eq!(given(given(h.get("x-node")).to_str()), "1", "{why} must proxy");
+        assert_eq!(fixture(given(h.get("x-node")).to_str()), "1", "{why} must proxy");
         // The consumed body must arrive at Node byte-exact.
         let e: Value = fixture(serde_json::from_slice(&echo));
         assert_eq!(given(e["body"].as_str()), body, "{why} body must survive rebuild");
@@ -183,7 +186,7 @@ async fn post_auth_gate_before_body_parse() {
     // And the limiter headers on a good request prove it ran after parse.
     let (s, h, _) = post(&r, "/api/search", &json_ct(), r#"{"name":"Sol Ring"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(given(given(h.get("ratelimit-limit")).to_str()), "300");
+    assert_eq!(fixture(given(h.get("ratelimit-limit")).to_str()), "300");
 }
 
 #[tokio::test]
@@ -268,7 +271,7 @@ async fn post_number_and_falsy_coercions() {
         r#"{"name":"Sol Ring","set":{"a":1}}"#,
     ] {
         let (_, h, _) = post(&r, "/api/search", &json_ct(), body).await;
-        assert_eq!(given(given(
+        assert_eq!(fixture(given(
             h.get("x-node")).to_str()), "1",
             "truthy non-string must forward whole-request: {body}"
         );
@@ -285,13 +288,13 @@ async fn post_never_replays_304_but_gets_the_same_etag() {
     let r = router_for(seeded_db(dir.path()), &["search"], &format!("http://{upstream}"));
 
     let (_, gh, _) = get(&r, "/api/search?name=Sol%20Ring", &auth()).await;
-    let etag =given(given( gh.get(header::ETAG)).to_str()).to_string();
+    let etag =fixture(given( gh.get(header::ETAG)).to_str()).to_string();
 
     let mut hs = json_ct();
     hs.push(("if-none-match", Box::leak(etag.clone().into_boxed_str())));
     let (s, h, body) = post(&r, "/api/search?name=Sol%20Ring", &hs, "{}").await;
     assert_eq!(s, StatusCode::OK, "conditional revalidation is GET/HEAD-only");
-    assert_eq!(given(given(h.get(header::ETAG)).to_str()), etag);
+    assert_eq!(fixture(given(h.get(header::ETAG)).to_str()), etag);
     assert!(!body.is_empty());
 
     // The GET twin DOES replay 304 with the same tag.
@@ -307,7 +310,7 @@ async fn post_kill_switch_off_proxies_everything() {
 
     let (s, h, echo) = post(&r, "/api/search", &json_ct(), r#"{"name":"Sol Ring"}"#).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(given(given(h.get("x-node")).to_str()), "1");
+    assert_eq!(fixture(given(h.get("x-node")).to_str()), "1");
     let e: Value = fixture(serde_json::from_slice(&echo));
     assert_eq!(given(e["body"].as_str()), r#"{"name":"Sol Ring"}"#);
 }
@@ -327,7 +330,7 @@ async fn post_other_methods_still_proxy() {
             .body(Body::empty())
             );
         let res = fixture(r.clone().oneshot(req).await);
-        assert_eq!(given(given(res.headers().get("x-node")).to_str()), "1", "{m}");
+        assert_eq!(fixture(given(res.headers().get("x-node")).to_str()), "1", "{m}");
     }
 }
 
@@ -338,7 +341,7 @@ async fn kill_switch_off_proxies_everything() {
     let r = router_for(seeded_db(dir.path()), &[], &format!("http://{upstream}"));
 
     let (_, h, _) = get(&r, "/api/search?name=Sol%20Ring", &auth()).await;
-    assert_eq!(given(given(h.get("x-node")).to_str()), "1");
+    assert_eq!(fixture(given(h.get("x-node")).to_str()), "1");
 }
 
 #[tokio::test]

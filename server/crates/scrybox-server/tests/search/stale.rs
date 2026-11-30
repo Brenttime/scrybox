@@ -8,6 +8,7 @@ use scrybox_server::AppState;
 use scrybox_server::Config;
 use scrybox_server::app;
 use serde_json::Value;
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

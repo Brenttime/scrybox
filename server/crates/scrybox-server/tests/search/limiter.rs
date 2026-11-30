@@ -1,9 +1,11 @@
 use crate::harness::{auth, burst, fixture, get, given, router_for, seeded_db};
 use crate::stubs::{spawn_fake_node};
+use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::extract::Request;
 use axum::http::StatusCode;
 use serde_json::Value;
+use serde_json::json;
 use std::net::SocketAddr;
 use tower::ServiceExt;
 
@@ -44,16 +46,16 @@ async fn search_limiter_blocks_after_300_per_ip_in_window() {
         let (s, h, _) = hit(i).await;
         assert_ne!(s, StatusCode::TOO_MANY_REQUESTS, "request {i} must not be limited yet");
         assert_eq!(
-            h.get("ratelimit-limit").map(|v|given( v.to_str())),
+            h.get("ratelimit-limit").map(|v|fixture( v.to_str())),
             Some("300"),
             "every authenticated search response carries the limiter headers (request {i})"
         );
         assert_eq!(
-            h.get("ratelimit-remaining").map(|v|given( v.to_str())),
+            h.get("ratelimit-remaining").map(|v|fixture( v.to_str())),
             Some((300 - i).to_string().as_str()),
             "bucket advances on every request, including cache hits (request {i})"
         );
-        assert_eq!(h.get("ratelimit-policy").map(|v|given( v.to_str())), Some("300;w=900"));
+        assert_eq!(h.get("ratelimit-policy").map(|v|fixture( v.to_str())), Some("300;w=900"));
     }
 
     let (s, h, b) = hit(301).await;
@@ -62,7 +64,7 @@ async fn search_limiter_blocks_after_300_per_ip_in_window() {
         serde_json::from_slice::<Value>(&b)),
         json!({ "error": "Too many searches. Please slow down and try again shortly." })
     );
-    assert_eq!(h.get("ratelimit-remaining").map(|v|given( v.to_str())), Some("0"));
+    assert_eq!(h.get("ratelimit-remaining").map(|v|fixture( v.to_str())), Some("0"));
     let retry_after: Option<String> = h.get("retry-after").and_then(|v| v.to_str().ok()).map(str::to_string);
     let ratelimit_reset: Option<String> = h.get("ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
     assert_eq!(retry_after, ratelimit_reset, "retry-after mirrors ratelimit-reset");

@@ -1,3 +1,6 @@
+use crate::harness::fixture;
+use crate::harness::given;
+use crate::harness::shared;
 use axum::Router;
 use axum::extract::Query;
 use axum::extract::Request;
@@ -8,6 +11,7 @@ use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::any;
 use serde_json::Value;
+use serde_json::json;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -24,7 +28,7 @@ pub(crate) async fn spawn_fake_node() -> SocketAddr {
             StatusCode::OK,
             out,
             axum::Json(json!({
-                "pq": given(parts.uri.path_and_query().as_str()),
+                "pq": given(parts.uri.path_and_query()).as_str(),
                 "body": String::from_utf8_lossy(&body),
             })),
         )

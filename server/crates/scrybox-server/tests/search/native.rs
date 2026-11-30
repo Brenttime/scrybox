@@ -6,6 +6,7 @@ use axum::http::header;
 use axum::routing::any;
 use rusqlite::Connection;
 use serde_json::Value;
+use serde_json::json;
 
 #[tokio::test]
 async fn db_name_search_shape_and_headers() {
@@ -15,12 +16,12 @@ async fn db_name_search_shape_and_headers() {
 
     let (s, h, body) = get_json(&r, "/api/search?scope=database&name=Sol%20Ring").await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(given(given(
+    assert_eq!(fixture(given(
         h.get(header::CONTENT_TYPE)).to_str()),
         "application/json; charset=utf-8"
     );
-    assert_eq!(given(given(h.get("x-source")).to_str()), "cache");
-    assert_eq!(given(given(
+    assert_eq!(fixture(given(h.get("x-source")).to_str()), "cache");
+    assert_eq!(fixture(given(
         h.get("access-control-expose-headers")).to_str()),
         "X-Total-Count, X-Source"
     );
@@ -97,7 +98,7 @@ async fn set_and_lang_and_pagination() {
     // A blank q is trimmed to '' by Node and behaves as absent — native.
     let (s, h, _) = get(&r, "/api/search?name=Sol%20Ring&q=%20", &auth()).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(given(given(h.get("x-source")).to_str()), "cache");
+    assert_eq!(fixture(given(h.get("x-source")).to_str()), "cache");
     assert!(h.get("x-node").is_none());
 }
 
@@ -108,14 +109,14 @@ async fn etag_is_express_body_tag_and_replays_304() {
     let r = router_for(seeded_db(dir.path()), &["search"], &format!("http://{upstream}"));
 
     let (_, h, body) = get(&r, "/api/search?name=Sol%20Ring", &auth()).await;
-    let tag =given(given( h.get(header::ETAG)).to_str()).to_string();
+    let tag =fixture(given( h.get(header::ETAG)).to_str()).to_string();
     let etag = scrybox_server::collection::body_etag(&body);
     assert_eq!(tag, etag, "route tag must be the Express default body tag");
 
     let (s, h, b) = get(&r, "/api/search?name=Sol%20Ring", &[("authorization", "Bearer tok-session"), ("if-none-match", tag.as_str())]).await;
     assert_eq!(s, StatusCode::NOT_MODIFIED);
     assert!(b.is_empty());
-    assert_eq!(given(given(h.get(header::ETAG)).to_str()), tag);
+    assert_eq!(fixture(given(h.get(header::ETAG)).to_str()), tag);
 }
 
 #[tokio::test]
@@ -159,7 +160,7 @@ async fn zero_rows_live_merge_answers_empty() {
     assert_eq!(h.get("x-node"), None, "must NOT have gone through Node");
     let cards: Value = fixture(serde_json::from_slice(&body));
     assert_eq!(given(cards.as_array()).len(), 0);
-    assert_eq!(given(given(h.get("x-source")).to_str()), "cache", "empty merge = cache source");
+    assert_eq!(fixture(given(h.get("x-source")).to_str()), "cache", "empty merge = cache source");
     assert_eq!(h.get("x-total-count"), None, "no meta on the empty answer");
     // The broad leg was actually asked, with Node's exact suffix.
     let asked = ms.hits_for("GET /cards/search").iter().any(|(k, _)| {
@@ -181,7 +182,7 @@ async fn zero_rows_upstream_error_proxies() {
     let r = router_for_live(seeded_db(dir.path()), &["search"], &format!("http://{upstream}"), mock_scryfall::scry_for(mock, 0.0));
     let (s, h, _b) = get(&r, "/api/search?scope=database&name=ZzqxGone&page=1&limit=20", &auth()).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(given(given(h.get("x-node")).to_str()), "1", "merge failure must proxy to Node");
+    assert_eq!(fixture(given(h.get("x-node")).to_str()), "1", "merge failure must proxy to Node");
 }
 
 #[tokio::test]
@@ -205,7 +206,7 @@ async fn gated_queries_proxy_to_node() {
     ] {
         let (s, h, _) = get(&r, q, &auth()).await;
         assert_eq!(s, StatusCode::OK, "{q}");
-        assert_eq!(given(given(h.get("x-node")).to_str()), "1", "{q} must proxy");
+        assert_eq!(fixture(given(h.get("x-node")).to_str()), "1", "{q} must proxy");
     }
     // scope=collection + name NO LONGER proxies: it is the native
     // cardSearchSql.collectionQuery leg (F8-TC5) — see the

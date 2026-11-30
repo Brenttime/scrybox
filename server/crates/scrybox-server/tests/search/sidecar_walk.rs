@@ -9,6 +9,7 @@ use scrybox_server::app;
 use scrybox_server::name_index::NameIndex;
 use scrybox_server::name_index::OwnedCache;
 use serde_json::Value;
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

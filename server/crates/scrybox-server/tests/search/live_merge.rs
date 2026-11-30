@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::routing::any;
 use rusqlite::Connection;
 use serde_json::Value;
+use serde_json::json;
 
 #[tokio::test]
 async fn live_merge_set_number_pinned_skips_broad() {

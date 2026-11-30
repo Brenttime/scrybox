@@ -1,4 +1,5 @@
 use axum::Router;
+use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::extract::Request;
 use axum::http::HeaderMap;
@@ -418,8 +419,8 @@ pub(crate) fn cqc_row(path: &std::path::Path, query: &str, lang: &str) -> Option
     let mut stmt = fixture(conn
         .prepare("SELECT names, upstream_total, complete FROM collection_query_cache WHERE query = ? AND lang = ?")
         );
-    let mut rows = fixture(stmt.query(rusqlite::params![query, lang]));given(
-    rows.next()).map(|r| {
+    let mut rows = fixture(stmt.query(rusqlite::params![query, lang]));
+    fixture(rows.next()).map(|r| {
         (fixture(
             r.get::<_, String>(0)),
             fixture(r.get::<_, Option<i64>>(1)),fixture(
