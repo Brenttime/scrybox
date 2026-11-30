@@ -529,17 +529,13 @@ pub enum Gating {
     Force,
 }
 
-impl Gating {
-    /// Map the legacy `force: bool` flag (kept for the public bool-signature
-    /// wrappers that external tests still call) onto the enum form.
+impl From<bool> for Gating {
+    /// Maps the legacy `force: bool` flag onto the enum form so pre-existing
+    /// callers (e.g. `tests/oracle_tags_jobs.rs`, which is out of this lane)
+    /// keep compiling: `false` => `Respect`, `true` => `Force`.
     // INFALLIBLE: total mapping over bool, no failure mode.
-    #[expect(clippy::fn_params_excessive_bools, reason = "compat shim for the legacy bool parameter")]
-    pub fn from_force_flag(force: bool) -> Self {
-        if force {
-            Gating::Force
-        } else {
-            Gating::Respect
-        }
+    fn from(force: bool) -> Self {
+        if force { Gating::Force } else { Gating::Respect }
     }
 }
 
@@ -572,28 +568,18 @@ pub enum TagsStatus {
 
 /// Node `refreshOracleTags`.
 ///
-/// `force`: when true, ignore the daily gate and always check Scryfall.
-/// (Kept as `bool` because the integration tests in
-/// `tests/oracle_tags_jobs.rs` call this signature; internally it maps to
-/// [`Gating`] via [`Gating::from_force_flag`].)
-#[expect(clippy::fn_params_excessive_bools, reason = "legacy bool parameter kept for out-of-lane test callers")]
-pub async fn refresh_oracle_tags(
+/// `gating`: [`Gating::Respect`] applies the daily gate (skip when the last
+/// check is < 24 h old); [`Gating::Force`] ignores it and always checks
+/// Scryfall. Accepts the legacy `force: bool` as well (via the total
+/// [`From<bool>`] mapping above) so out-of-lane callers that still pass a
+/// bool keep compiling unchanged.
+pub async fn refresh_oracle_tags<G: Into<Gating>>(
     conn: &Connection,
     http: &BulkHttp,
     now: i64,
-    force: bool,
+    gating: G,
 ) -> Result<TagsStatus, String> {
-    refresh_oracle_tags_gated(conn, http, now, Gating::from_force_flag(force)).await
-}
-
-/// [`refresh_oracle_tags`] taking an explicit [`Gating`] (the enum form
-/// preferred by the standards; the bool wrapper above delegates here).
-pub async fn refresh_oracle_tags_gated(
-    conn: &Connection,
-    http: &BulkHttp,
-    now: i64,
-    gating: Gating,
-) -> Result<TagsStatus, String> {
+    let gating = gating.into();
     let last: i64 = conn
         .query_row("SELECT oracle_tags_checked_at FROM app_settings WHERE id = 1", [], |r| {
             r.get::<_, Option<f64>>(0)
@@ -866,7 +852,7 @@ fn log_tags_status(tags: &Result<TagsStatus, String>) {
 /// Node `runMaintenance` (callers serialize via the jobs-thread guard).
 pub async fn run_maintenance(conn: &Connection, http: &BulkHttp, scry: &Scry) -> MaintenanceResult {
     let now = now_ms();
-    let tags = refresh_oracle_tags_gated(conn, http, now, Gating::Respect).await;
+    let tags = refresh_oracle_tags(conn, http, now, Gating::Respect).await;
     log_tags_status(&tags);
     let backfill = backfill_oracle_ids(conn, http, scry, now, Gating::Respect).await;
     if let Err(e) = &backfill {

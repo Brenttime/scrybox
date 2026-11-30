@@ -409,8 +409,8 @@ fn cached_fields(cached: &Value) -> (Vec<Value>, Value) {
     (decks, mtgjson_date)
 }
 
-/// getPreconIndex: serve a fresh mirror; else download DeckList.json +
-/// SetList.json in parallel (`Promise.all`, SetList best-effort), rewrite
+/// getPreconIndex: serve a fresh mirror; else download `DeckList.json` +
+/// `SetList.json` in parallel (`Promise.all`, `SetList` best-effort), rewrite
 /// the mirror, fall back to the mirror on ANY failure, else 502.
 pub async fn get_precon_index(base: &str, index_path: &Path) -> Result<IndexOutcome, PreconError> {
     let cached = read_index(index_path);
@@ -646,7 +646,7 @@ fn find_row_index(by_key: &[(String, usize)], raw: &Value, normm: &Map<String, V
 }
 
 /// The same twin with caller-chosen `ScryOpts` — `mergeSearchPrices` pins
-/// `{upstream: true}` (TCGplayer quotes only exist on the real API; the
+/// `{upstream: true}` (`TCGplayer` quotes only exist on the real API; the
 /// sidecar answers price-less).
 pub(crate) async fn bulk_fetch_by_identifier_opts(
     st: &AppState,
@@ -857,19 +857,16 @@ fn fold_unique_rows(rows_all: Vec<Map<String, Value>>) -> Vec<Map<String, Value>
             js_string(r.get("set_id").unwrap_or(&Value::Null)).to_lowercase(),
             js_string(r.get("number").unwrap_or(&Value::Null)).to_lowercase()
         );
-        match index.get(&key) {
-            Some(&i) => {
-                let lead = &mut uniq[i];
-                let summed = js_num(lead.get("quantity")) + js_num(r.get("quantity"));
-                lead.insert("quantity".into(), num_out(summed));
-                let merged = truthy(lead.get("commander").unwrap_or(&Value::Bool(false)))
-                    || truthy(r.get("commander").unwrap_or(&Value::Bool(false)));
-                lead.insert("commander".into(), Value::Bool(merged));
-            }
-            None => {
-                index.insert(key, uniq.len());
-                uniq.push(r);
-            }
+        if let Some(&i) = index.get(&key) {
+            let lead = &mut uniq[i];
+            let summed = js_num(lead.get("quantity")) + js_num(r.get("quantity"));
+            lead.insert("quantity".into(), num_out(summed));
+            let merged = truthy(lead.get("commander").unwrap_or(&Value::Bool(false)))
+                || truthy(r.get("commander").unwrap_or(&Value::Bool(false)));
+            lead.insert("commander".into(), Value::Bool(merged));
+        } else {
+            index.insert(key, uniq.len());
+            uniq.push(r);
         }
     }
     uniq
@@ -880,36 +877,46 @@ fn fold_unique_rows(rows_all: Vec<Map<String, Value>>) -> Vec<Map<String, Value>
 /// uniq rows are states where Node answers PARTIALLY (notFound>0) or with
 /// its own axios message — Rust replays the WHOLE untouched request to Node
 /// instead of approximating; nothing local has been written yet, so the
-/// replay is clean. Err carries the response the route must answer with.
+/// replay is clean. Err carries the response the route must answer with
+/// (boxed: `Response` is far larger than the success arm, clippy
+/// `result_large_err`).
 async fn resolve_bulk_import(
     st: &AppState,
     headers: &HeaderMap,
     body_req: &Value,
     uniq: &[Map<String, Value>],
-) -> Result<BulkOut, Response> {
+) -> Result<BulkOut, Box<Response>> {
     let bulk = match bulk_fetch_by_identifier(st, uniq).await {
         Ok(b) => b,
-        Err(e) => {
-            if st.cfg.node_upstream.is_empty() {
-                // Node-free: the route catch's own answer — the axios error
-                // has no `.status`, so 500 with `err.notFound || 0`.
-                tracing::warn!("precons import: scryfall bulk fetch failed ({e})");
-                return Err(import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e, Value::from(0)));
-            }
-            tracing::warn!("precons import: scryfall bulk fetch failed ({e}); forwarding to Node");
-            return Err(forward_import(st.clone(), headers, body_req).await);
-        }
+        Err(e) => return Err(Box::new(bulk_fetch_failure(st, headers, body_req, &e).await)),
     };
-    let matched: std::collections::HashSet<usize> = bulk.pairs.iter().map(|(i, _)| *i).collect();
-    // Node-free: an unmatched printing is simply absent from `pairs` and
-    // counted in Scryfall's not_found — the native fold below is Node's
-    // importPreconCardsIntoDeck verbatim (partial deck, notFound>0, or the
-    // 422 when nothing resolved), so only hybrid mode replays.
-    if !st.cfg.node_upstream.is_empty() && uniq.iter().enumerate().any(|(i, _)| !matched.contains(&i)) {
+    if !st.cfg.node_upstream.is_empty() && has_unmatched_printing(&bulk, uniq) {
         tracing::debug!("precons import: unresolvable printing, forwarding to Node");
-        return Err(forward_import(st.clone(), headers, body_req).await);
+        return Err(Box::new(forward_import(st.clone(), headers, body_req).await));
     }
     Ok(bulk)
+}
+
+/// The route answer for a failed `bulkFetchByIdentifier`: Node-free mode
+/// answers the route catch's own 500 (the axios error has no `.status`, so
+/// `err.notFound || 0`), hybrid mode replays the whole request to Node.
+async fn bulk_fetch_failure(st: &AppState, headers: &HeaderMap, body_req: &Value, e: &str) -> Response {
+    if st.cfg.node_upstream.is_empty() {
+        tracing::warn!("precons import: scryfall bulk fetch failed ({e})");
+        return import_failed(StatusCode::INTERNAL_SERVER_ERROR, e, Value::from(0));
+    }
+    tracing::warn!("precons import: scryfall bulk fetch failed ({e}); forwarding to Node");
+    forward_import(st.clone(), headers, body_req).await
+}
+
+/// True when some uniq row has no matched printing in `bulk.pairs`.
+/// Node-free: an unmatched printing is simply absent from `pairs` and
+/// counted in Scryfall's `not_found` — the native fold below is Node's
+/// importPreconCardsIntoDeck verbatim (partial deck, notFound>0, or the
+/// 422 when nothing resolved), so only hybrid mode replays.
+fn has_unmatched_printing(bulk: &BulkOut, uniq: &[Map<String, Value>]) -> bool {
+    let matched: std::collections::HashSet<usize> = bulk.pairs.iter().map(|(i, _)| *i).collect();
+    uniq.iter().enumerate().any(|(i, _)| !matched.contains(&i))
 }
 
 /// cacheCards input: cards BEFORE any deck write (importPreconCardsIntoDeck
@@ -1026,8 +1033,8 @@ fn insert_precon_deck(conn: &rusqlite::Connection, meta: &PreconDeckMeta, user_i
     Ok(conn.last_insert_rowid())
 }
 
-/// One deck_cards row per resolved canonical name (upsert fold, Node's ON
-/// CONFLICT ladder).
+/// One `deck_cards` row per resolved canonical name (upsert fold, Node's
+/// `ON CONFLICT` ladder).
 fn insert_precon_deck_cards(
     conn: &rusqlite::Connection,
     deck_id: i64,
@@ -1056,35 +1063,82 @@ struct ImportCommit<'a> {
     not_found: f64,
 }
 
-/// Write phase of the import: mirror the printings into card_cache, insert
-/// the decks row, fold the resolved canonical names into deck_cards, and
-/// build the 201 body — all in Node's importPreconCardsIntoDeck order
+/// Write phase of the import: mirror the printings into `card_cache`, insert
+/// the decks row, fold the resolved canonical names into `deck_cards`, and
+/// build the 201 body — all in Node's `importPreconCardsIntoDeck` order
 /// (autocommit, no transaction).
 fn commit_imported_deck(conn: &rusqlite::Connection, plan: &ImportCommit<'_>) -> Response {
     let ImportCommit { fresh, meta, by_name, user_id, not_found } = *plan;
+    match stage_imported_deck(conn, fresh, meta, by_name, user_id) {
+        Ok(deck_id) => imported_deck_response(deck_id, by_name, not_found),
+        Err(failure) => *failure,
+    }
+}
+
+/// The three writes in Node's order; every failure answers the route's
+/// 500 `{error, notFound: 0}` shape (db.run autocommits per statement,
+/// exactly like Node — no rollback exists on either side). The response
+/// error arm is boxed per clippy `result_large_err`.
+fn stage_imported_deck(
+    conn: &rusqlite::Connection,
+    fresh: &[Map<String, Value>],
+    meta: &PreconDeckMeta,
+    by_name: &[(String, String, f64, bool)],
+    user_id: i64,
+) -> Result<i64, Box<Response>> {
     if !fresh.is_empty() {
-        if let Err(e) = cache_normalized_cards(conn, fresh) {
-            tracing::error!("precons import: cacheCards failed: {e}");
-            return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0));
-        }
+        cache_normalized_cards(conn, fresh).map_err(|e| Box::new(import_write_500("cacheCards", &e)))?;
     }
-    let deck_id = match insert_precon_deck(conn, meta, user_id) {
-        Ok(id) => id,
-        Err(e) => {
-            tracing::error!("precons import: deck insert failed: {e}");
-            return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0));
-        }
-    };
-    if let Err(e) = insert_precon_deck_cards(conn, deck_id, by_name) {
-        tracing::error!("precons import: deck_cards insert failed: {e}");
-        return import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0));
-    }
+    let deck_id = insert_precon_deck(conn, meta, user_id).map_err(|e| Box::new(import_write_500("deck insert", &e)))?;
+    insert_precon_deck_cards(conn, deck_id, by_name).map_err(|e| Box::new(import_write_500("deck_cards insert", &e)))?;
+    Ok(deck_id)
+}
+
+/// Logged 500 for a failed import write stage (`err.notFound || 0` → 0).
+fn import_write_500(stage: &str, e: &dyn std::error::Error) -> Response {
+    tracing::error!("precons import: {stage} failed: {e}");
+    import_failed(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), Value::from(0))
+}
+
+/// The 201 `{message, id, cards, notFound}` body, Node's key order.
+fn imported_deck_response(deck_id: i64, by_name: &[(String, String, f64, bool)], not_found: f64) -> Response {
     let mut out = Map::new();
     out.insert("message".into(), Value::String(format!("Precon imported: {} card types in the deck", by_name.len())));
     out.insert("id".into(), Value::from(deck_id));
     out.insert("cards".into(), Value::from(by_name.len()));
     out.insert("notFound".into(), num_out(not_found));
     json_response(StatusCode::CREATED, &out)
+}
+
+/// The `fileName` body check + extraction (missing / non-string / empty all
+/// answer the same 400). Error boxed for clippy `result_large_err`.
+fn file_name_from_body(body_obj: &Map<String, Value>) -> Result<String, Box<Response>> {
+    match body_obj.get("fileName") {
+        Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),
+        _ => Err(Box::new(json_error(StatusCode::BAD_REQUEST, "fileName is required"))),
+    }
+}
+
+/// getPreconCardList with the route's error fold: AxiosError.status forwards,
+/// everything else is the 500, both as the `import_failed` shape. Error
+/// boxed for clippy `result_large_err`.
+async fn card_list_or_failed(base: &str, file_name: &str) -> Result<Value, Box<Response>> {
+    get_precon_card_list(base, file_name)
+        .await
+        .map_err(|e| {
+            let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            Box::new(import_failed(status, &e.message, Value::from(0)))
+        })
+}
+
+/// `includeCommander = true` destructuring default fires only on
+/// undefined; an explicit null is falsy.
+fn include_commander_from(body_obj: &Map<String, Value>) -> IncludeCommander {
+    match body_obj.get("includeCommander") {
+        None => IncludeCommander::Yes,
+        Some(v) if truthy(v) => IncludeCommander::Yes,
+        Some(_) => IncludeCommander::No,
+    }
 }
 
 /// POST /api/precons/import — routes/precons.js POST /import plus
@@ -1107,38 +1161,23 @@ pub async fn route_import(State(st): State<AppState>, req: Request) -> Response 
         Err(res) => return res,
     };
     let body_obj = body_req.as_object().cloned().unwrap_or_default();
-    match body_obj.get("fileName") {
-        Some(Value::String(s)) if !s.is_empty() => {}
-        _ => return json_error(StatusCode::BAD_REQUEST, "fileName is required"),
-    }
-    let file_name = match body_obj.get("fileName") {
-        Some(Value::String(s)) => s.clone(),
-        // Guarded by the match immediately above.
-        _ => return json_error(StatusCode::BAD_REQUEST, "fileName is required"),
+    let file_name = match file_name_from_body(&body_obj) {
+        Ok(name) => name,
+        Err(res) => return *res,
     };
     let base = st.mtgjson_base.clone();
 
-    let list = match get_precon_card_list(&base, &file_name).await {
+    let list = match card_list_or_failed(&base, &file_name).await {
         Ok(v) => v,
-        Err(e) => {
-            let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            return import_failed(status, &e.message, Value::from(0));
-        }
+        Err(res) => return *res,
     };
 
-    // `includeCommander = true` destructuring default fires only on
-    // undefined; an explicit null is falsy.
-    let include_commander = match body_obj.get("includeCommander") {
-        None => IncludeCommander::Yes,
-        Some(v) if truthy(v) => IncludeCommander::Yes,
-        Some(_) => IncludeCommander::No,
-    };
-    let rows_all = import_rows_from_list(&list, include_commander);
+    let rows_all = import_rows_from_list(&list, include_commander_from(&body_obj));
     let uniq = fold_unique_rows(rows_all);
 
     let bulk = match resolve_bulk_import(&st, &headers, &body_req, &uniq).await {
         Ok(b) => b,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     let fresh = fresh_card_rows(&bulk.cards);
     let by_name = fold_card_ids_by_name(&bulk.pairs, &uniq);
@@ -1249,10 +1288,9 @@ async fn forward_import(st: AppState, headers: &HeaderMap, body: &Value) -> Resp
     crate::proxy(State(st), req).await
 }
 
-/// `PathBuf` re-export for AppState wiring without importing `PathBuf` here.
+/// `PathBuf` re-export for `AppState` wiring without importing `PathBuf` here.
 pub fn default_index_path(db_path: Option<&PathBuf>) -> PathBuf {
     db_path
         .and_then(|p| p.parent())
-        .map(|d| d.join("precons.json"))
-        .unwrap_or_else(|| PathBuf::from("precons.json"))
+        .map_or_else(|| PathBuf::from("precons.json"), |d| d.join("precons.json"))
 }
