@@ -41,8 +41,8 @@
 //!   exactly the four freshness headers; HEAD keeps every header, no body;
 //!   compression gzips >1 KB compressible bodies and replaces Content-Length
 //!   with chunked (compression deletes the CL — mirrored via a size-hint-less
-//!   StreamBody so hyper can never stamp one).
-//! * non-GET/HEAD never matches (serve-static fallthrough next() + app.get)
+//!   `StreamBody` so hyper can never stamp one).
+//! * `non-GET/HEAD` never matches (serve-static fallthrough `next()` + `app.get`)
 //!   => the finalhandler default 404 (`Cannot POST /collection`).
 //! * missing index.html => res.sendFile error => generic 500 JSON arm.
 //! * KNOWN GAP (fleet-wide, pre-5c): Node runs compression@1.8.1, which also
@@ -148,20 +148,21 @@ pub(crate) fn serve(root: &Path, path: &str, method: &Method, headers_in: &Heade
             };
         }
     }
-    match meta.filter(|m| m.is_file()) {
+    match meta.filter(std::fs::Metadata::is_file) {
         Some(m) => static_reply(&file, &m, method, headers_in),
         None => index_reply(root, method, headers_in),
     }
 }
 
+/// stat-derived identity of one on-disk file: the weak entity tag from the
+/// etag package, its RFC1123 Last-Modified string, and its byte size.
 fn stat_tag(m: &std::fs::Metadata) -> (String, String, u64) {
     let size = m.len();
     let mtime_ms = m
         .modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_millis());
     let lm = chrono::DateTime::from_timestamp((mtime_ms / 1000) as i64, 0)
         .map(|d| d.format("%a, %d %b %Y %H:%M:%S GMT").to_string())
         .unwrap_or_default();
@@ -174,14 +175,14 @@ fn conditional(headers_in: &HeaderMap, tag: &str, lm_secs: i64) -> bool {
     if inm.is_none() && ims.is_none() {
         return false;
     }
-    let inm_fresh = inm.map(|v| etag_matches(Some(v), tag)).unwrap_or(true);
-    let ims_fresh = ims.and_then(parse_http_date).map(|t| t >= lm_secs).unwrap_or(true);
+    let inm_fresh = inm.is_none_or(|v| etag_matches(Some(v), tag));
+    let ims_fresh = ims.and_then(parse_http_date).is_none_or(|t| t >= lm_secs);
     inm_fresh && ims_fresh
 }
 
-/// The express.static hit arm: setHeaders has ALREADY stamped Cache-Control
+/// The express.static hit arm: `setHeaders` has ALREADY stamped Cache-Control
 /// (before send's setHeader emits Accept-Ranges), so the header order is
-/// Cache-Control, Accept-Ranges, Last-Modified, ETag, Content-Type.
+/// `Cache-Control`, `Accept-Ranges`, `Last-Modified`, `ETag`, `Content-Type`.
 fn static_reply(file: &Path, m: &std::fs::Metadata, method: &Method, headers_in: &HeaderMap) -> Response<Body> {
     let hashed = file.to_string_lossy().replace('\\', "/").contains("/assets/");
     let cc = if hashed { "public, max-age=31536000, immutable" } else { "no-cache" };
@@ -195,7 +196,15 @@ fn static_reply(file: &Path, m: &std::fs::Metadata, method: &Method, headers_in:
     h.insert(header::LAST_MODIFIED, HeaderValue::from_str(&lm).expect("last-modified header"));
     // INFALLIBLE: body/stat ETags are quoted hex/base64 (visible ASCII), always valid header values
     h.insert(header::ETAG, HeaderValue::from_str(&tag).expect("etag header"));
-    finish(file, m, method, headers_in, h, &tag, lm_secs, mime_of(file.file_name().and_then(|n| n.to_str()).unwrap_or("")))
+    finish(SendReply {
+        file,
+        method,
+        headers_in,
+        headers: h,
+        tag: &tag,
+        lm_secs,
+        ct: mime_of(file.file_name().and_then(|n| n.to_str()).unwrap_or("")),
+    })
 }
 
 /// The catch-all res.sendFile(index.html) arm: send's own order, Accept-Ranges
@@ -218,7 +227,15 @@ fn index_reply(root: &Path, method: &Method, headers_in: &HeaderMap) -> Response
     h.insert(header::LAST_MODIFIED, HeaderValue::from_str(&lm).expect("last-modified header"));
     // INFALLIBLE: body/stat ETags are quoted hex/base64 (visible ASCII), always valid header values
     h.insert(header::ETAG, HeaderValue::from_str(&tag).expect("etag header"));
-    finish(&file, &m, method, headers_in, h, &tag, lm_secs, "text/html; charset=UTF-8")
+    finish(SendReply {
+        file: &file,
+        method,
+        headers_in,
+        headers: h,
+        tag: &tag,
+        lm_secs,
+        ct: "text/html; charset=UTF-8",
+    })
 }
 
 /// Last-Modified string back to epoch seconds (1-s floor) for IMS compare.
@@ -226,18 +243,21 @@ fn lm_len_secs(lm: &str) -> i64 {
     parse_http_date(lm).unwrap_or(0)
 }
 
-#[expect(clippy::too_many_arguments, reason = "mirrors send()'s option bag")] // mirrors send()'s option bag (path, m, method, range?, …)
-fn finish(
-    file: &Path,
-    m: &std::fs::Metadata,
-    method: &Method,
-    headers_in: &HeaderMap,
-    mut h: HeaderMap,
-    tag: &str,
+/// Named inputs for the shared send tail (`finish`): eight positional
+/// arguments (five borrowed, one moved) read worse than named fields, and
+/// the `m` slot the Node twin carries is unused here.
+struct SendReply<'a> {
+    file: &'a Path,
+    method: &'a Method,
+    headers_in: &'a HeaderMap,
+    headers: HeaderMap,
+    tag: &'a str,
     lm_secs: i64,
-    ct: &str,
-) -> Response<Body> {
-    let _ = m;
+    ct: &'a str,
+}
+
+fn finish(reply: SendReply<'_>) -> Response<Body> {
+    let SendReply { file, method, headers_in, headers: mut h, tag, lm_secs, ct } = reply;
     if conditional(headers_in, tag, lm_secs) {
         let mut parts = Response::new(Body::empty()).into_parts().0;
         parts.status = StatusCode::NOT_MODIFIED;
@@ -291,7 +311,8 @@ fn finish(
 /// order live-pinned: Content-Type, Content-Length, Content-Security-Policy,
 /// Location.
 pub(crate) fn dir_redirect(path: &str) -> Response<Body> {
-    let loc = collapse_leading_slashes(path).to_string() + "/";
+    let mut loc = collapse_leading_slashes(path).to_string();
+    loc.push('/');
     let doc = redirect_doc(&loc);
     let mut h = HeaderMap::new();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=UTF-8"));
@@ -440,7 +461,7 @@ mod tests {
         let d = tree();
         let r0 = serve(d.path(), "/collection", &Method::GET, &hm(&[]));
         let tag = r0.headers()["etag"].to_str().unwrap().to_string();
-        let r = serve(d.path(), "/collection", &Method::GET, &hm(&[("if-none-match", tag.clone())]));
+        let r = serve(d.path(), "/collection", &Method::GET, &hm(&[("if-none-match", tag)]));
         assert_eq!(r.status(), 304);
         let ks: Vec<String> = r.headers().keys().map(|k| k.as_str().to_string()).collect();
         assert_eq!(ks, vec!["accept-ranges", "cache-control", "last-modified", "etag"]);
@@ -469,7 +490,7 @@ mod tests {
     async fn gzip_replaces_content_length_with_chunked_stream() {
         let d = tree();
         // 2 KB of compressible HTML: above compression's 1 KB threshold.
-        std::fs::write(d.path().join("index.html"), "<html>".to_string() + &"a".repeat(2048) + "</html>").unwrap();
+        std::fs::write(d.path().join("index.html"), format!("<html>{}</html>", "a".repeat(2048))).unwrap();
         let r = serve(d.path(), "/deep", &Method::GET, &hm(&[("accept-encoding", "gzip".to_string())]));
         assert_eq!(r.status(), 200);
         assert_eq!(r.headers()["content-encoding"], "gzip");
