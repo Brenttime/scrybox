@@ -76,7 +76,7 @@ struct ListCells<'a> {
 
 fn list_row(row: &ListCells<'_>) -> String {
     format!(
-        "{},list,{},{},{},normal,{}, {},near_mint,en,2024-01-01T00:00:00.000Z",
+        "{},list,{},{},{},normal,{},{},near_mint,en,2024-01-01T00:00:00.000Z",
         row.binder, row.name, row.set, row.num, row.qty, row.sid
     )
 }
@@ -522,14 +522,14 @@ fn plan_collection_fold() {
         &rows,
         &[owned_row(&a, 2, vec![Some("2024-01-01 00:00:00".into()), Some("2024-02-01 00:00:00".into())])],
     );
-    assert_empty!(plan.remove, "nothing to remove in this plan");
+    assert!(plan.remove.is_empty(), "nothing to remove in this plan");
     assert_eq!(plan.redate, vec![(3, "2024-01-01 00:00:00".to_string()), (5, "2024-02-01 00:00:00".to_string())]);
-    assert_empty!(plan.add, "nothing to add in this plan");
+    assert!(plan.add.is_empty(), "nothing to add in this plan");
 
     // owned 1: keep id 3, remove id 5 (kept=3 total-1 removed >= ownedQty=1 -> no add).
     let plan = plan_collection(&rows, &[owned_row(&a, 1, vec![Some("2024-01-01 00:00:00".into())])]);
     assert_eq!(plan.remove.iter().map(|r| r.id).collect::<Vec<_>>(), vec![5]);
-    assert_empty!(plan.add, "nothing to add in this plan");
+    assert!(plan.add.is_empty(), "nothing to add in this plan");
     assert_eq!(plan.redate, vec![(3, "2024-01-01 00:00:00".to_string())]);
 
     // owned 4: keep 2 manabox, 1 hand counts towards kept -> 1 add, dates
@@ -538,7 +538,7 @@ fn plan_collection_fold() {
         &rows,
         &[owned_row(&a, 4, vec![Some("2024-01-01 00:00:00".into()), Some("2024-02-01 00:00:00".into())])],
     );
-    assert_empty!(plan.remove, "nothing to remove in this plan");
+    assert!(plan.remove.is_empty(), "nothing to remove in this plan");
     assert_eq!(plan.add.len(), 1);
     assert_eq!(plan.add[0].card_id, a);
     assert_eq!(plan.add[0].added_at, None);
@@ -554,7 +554,7 @@ fn plan_collection_fold() {
     // Redate only when the date differs from the row's added_at.
     let rows = vec![coll_row(1, &a, 1, Some("manabox"), Some("2024-01-01 00:00:00"))];
     let plan = plan_collection(&rows, &[owned_row(&a, 1, vec![Some("2024-01-01 00:00:00".into())])]);
-    assert_empty!(plan.redate, "an unchanged date must not schedule a redate");
+    assert!(plan.redate.is_empty(), "an unchanged date must not schedule a redate");
     // Null DB added_at still redate-pairs with a CSV date.
     let rows = vec![coll_row(2, &a, 1, Some("manabox"), None)];
     let plan = plan_collection(&rows, &[owned_row(&a, 1, vec![Some("2024-03-03 00:00:00".into())])]);
@@ -1352,7 +1352,7 @@ async fn backup_routes_body() {
     let bogus = std::path::PathBuf::from("/proc/definitely-not-writable/x.db");
     let conn = Connection::open(&fx.path).unwrap();
     let err = create_backup(&bogus, &conn).unwrap_err();
-    assert_not_empty!(err, "an unwritable backup target must report a non-empty error");
+    assert!(!err.is_empty(), "an unwritable backup target must report a non-empty error");
 }
 
 /// The admin backups auth ladder: anon 401, member 403, api key 403.

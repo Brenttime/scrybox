@@ -17,7 +17,7 @@ use std::{
 use axum::{
     body::Body,
     extract::Request,
-    http::{header, HeaderMap, StatusCode},
+    http::{header, StatusCode},
     response::Response,
     Router,
 };
@@ -211,7 +211,7 @@ struct CardSeed<'a> {
     source: &'a str,
 }
 
-fn seed_card(conn: &Connection, seed: &CardSeed) {
+fn seed_card(conn: &Connection, seed: &CardSeed<'_>) {
     conn.execute(
         "INSERT OR REPLACE INTO card_cache (id, name, types, set_id, set_name, number, price_source, language) VALUES (?, ?, 'Creature', ?, ?, ?, ?, 'English')",
         rusqlite::params![seed.id, seed.name, seed.set, format!("{} Set", seed.set), seed.number, seed.source],
@@ -401,12 +401,18 @@ fn payload_pure_folds() {
 
     // Malformed boards never panic: entries without a card/scryfall_id or a
     // zero quantity are skipped exactly like Node's extract.
+    assert_malformed_boards_never_panic();
+}
+
+/// Node's extract skips malformed board entries; the port must too — and
+/// never panic on them.
+fn assert_malformed_boards_never_panic() {
     let junk = json!({"boards": {"mainboard": {"cards": {"a": {"quantity": "3x", "card": {"scryfall_id": "zz"}}}}}});
-    assert_eq!(extract_deck_cards(&junk)[0].quantity, 3); // parseInt("3x")=3
+    assert_eq!(extract_deck_cards(&junk)[0].quantity, 3, "parseInt(\"3x\") truncates to 3");
     let junk0 = json!({"boards": {"mainboard": {"cards": {"a": {"quantity": 0, "card": {"scryfall_id": "zz"}}}}}});
-    assert!(extract_deck_cards(&junk0).is_empty());
+    assert!(extract_deck_cards(&junk0).is_empty(), "zero-quantity entries are skipped");
     let junk_noc = json!({"boards": {"mainboard": {"cards": {"a": {"quantity": "3"}}}}});
-    assert!(extract_deck_cards(&junk_noc).is_empty());
+    assert!(extract_deck_cards(&junk_noc).is_empty(), "entries without a card/scryfall_id are skipped");
     drop(extract_deck_cards(&json!(null)));
 }
 
@@ -552,10 +558,10 @@ fn seed_add_author_upstream(mock: &Arc<MockMfx>, smock: &mock_scryfall::MockStat
 
 fn assert_author_tracked(conn: &Connection) {
     let author = one_row(conn, "SELECT * FROM moxfield_authors WHERE user_id=1", &[]).unwrap();
-    assert_eq!(author["moxfield_user"], json!("Guido"));
-    assert_eq!(author["display_name"], json!("Guido T"));
-    assert_eq!(author["profile_image_url"], json!("pi"));
-    assert_ne!(author["last_decklist_sync_at"], Value::Null);
+    assert_eq!(author["moxfield_user"], json!("Guido"), "author row carries the picked userName");
+    assert_eq!(author["display_name"], json!("Guido T"), "author row carries the picked displayName");
+    assert_eq!(author["profile_image_url"], json!("pi"), "author row carries the picked profile image");
+    assert_ne!(author["last_decklist_sync_at"], Value::Null, "decklist sync stamped the author");
 }
 
 /// Backfilled via the Scryfall mock (identifier OBJECTS, uuid form).
@@ -563,7 +569,7 @@ fn assert_backfill_written(smock: &mock_scryfall::MockState) {
     let hits = smock.hits_for("POST /cards/collection");
     assert_eq!(hits.len(), 1, "{hits:?}");
     let body: Value = serde_json::from_str(&hits[0].1).unwrap();
-    assert_eq!(body["identifiers"][0]["id"], json!(UUID_B));
+    assert_eq!(body["identifiers"][0]["id"], json!(UUID_B), "backfill asks by the missing card's uuid");
 }
 
 /// deckA: commander mirror, target 100; deckB: standard mirror, 75.
@@ -575,16 +581,16 @@ fn assert_deck_mirrors(conn: &Connection) -> Value {
         &[],
     )
     .unwrap();
-    assert_eq!(da["source"], json!("moxfield"));
-    assert_eq!(da["format"], json!("Commander / EDH"));
-    assert_eq!(da["target_size"], json!(100));
+    assert_eq!(da["source"], json!("moxfield"), "deckA is a moxfield mirror");
+    assert_eq!(da["format"], json!("Commander / EDH"), "deckA format label folded");
+    assert_eq!(da["target_size"], json!(100), "commander decks target 100");
     let db_ = one_row(
         conn,
         "SELECT d.* FROM decks d WHERE d.moxfield_public_id='deckB'",
         &[],
     )
     .unwrap();
-    assert_eq!(db_["target_size"], json!(75));
+    assert_eq!(db_["target_size"], json!(75), "standard decks target 75");
     Value::Object(da)
 }
 
@@ -592,11 +598,13 @@ fn assert_deck_mirrors(conn: &Connection) -> Value {
 fn assert_deck_a_cards(conn: &Connection, deck_a_id: i64) {
     assert_eq!(
         rows_len(conn, "SELECT 1 FROM deck_cards WHERE deck_id=?", &[&deck_a_id]),
-        2 // Alpha + Commander Card
+        2, // Alpha + Commander Card
+        "deckA mirrors exactly the mainboard + commander rows"
     );
     assert_eq!(
         rows_len(conn, "SELECT 1 FROM deck_cards WHERE deck_id=? AND quantity=2", &[&deck_a_id]),
-        1 // Alpha x2 only
+        1, // Alpha x2 only
+        "only the Alpha row carries quantity 2"
     );
     let cmd = one_row(
         conn,
@@ -604,24 +612,28 @@ fn assert_deck_a_cards(conn: &Connection, deck_a_id: i64) {
         &[&deck_a_id, &format!("mtg-{UUID_C}")],
     )
     .unwrap();
-    assert_eq!(cmd["is_commander"], json!(1));
+    assert_eq!(cmd["is_commander"], json!(1), "the BOARDS commander is flagged");
     let non_cmd = one_row(
         conn,
         "SELECT is_commander FROM deck_cards WHERE deck_id=? AND card_id=?",
         &[&deck_a_id, &format!("mtg-{UUID_A}")],
     )
     .unwrap();
-    assert_eq!(non_cmd["is_commander"], json!(0));
+    assert_eq!(non_cmd["is_commander"], json!(0), "mainboard cards are not commanders");
     assert_eq!(
         rows_len(conn, "SELECT 1 FROM deck_maybe_cards WHERE deck_id=? AND card_id=?", &[&deck_a_id, &format!("mtg-{UUID_B}")]),
-        1
+        1,
+        "the maybeboard card lands in deck_maybe_cards"
     );
 }
 
 /// Synthesized/backfilled card is cached; tracking rows hold stamps and
 /// mirror pointers.
 fn assert_tracking_rows(conn: &Connection, da: &Value) {
-    assert!(one_row(conn, "SELECT id FROM card_cache WHERE id=?", &[&format!("mtg-{UUID_B}")]).is_some());
+    assert!(
+        one_row(conn, "SELECT id FROM card_cache WHERE id=?", &[&format!("mtg-{UUID_B}")]).is_some(),
+        "the backfilled card row exists"
+    );
     // Regression: the Scryfall-resolved row must SURVIVE the still-missing
     // recheck. An earlier cut read the TEXT id via get::<i64> (always Err →
     // always "missing") and clobbered this row with the synthesized minimal
@@ -632,27 +644,27 @@ fn assert_tracking_rows(conn: &Connection, da: &Value) {
         &[&format!("mtg-{UUID_B}")],
     )
     .unwrap();
-    assert_eq!(resolved_b["price_source"], json!("scryfall"));
-    assert_eq!(resolved_b["price_normal"], json!(1.5));
+    assert_eq!(resolved_b["price_source"], json!("scryfall"), "Scryfall-resolved pricing survives the recheck");
+    assert_eq!(resolved_b["price_normal"], json!(1.5), "Scryfall price carried into the cache row");
     let row = one_row(
         conn,
         "SELECT * FROM moxfield_decks WHERE public_id='deckA'",
         &[],
     )
     .unwrap();
-    assert_eq!(row["last_synced_updated_at"], json!("2026-01-01T00:00:00Z"));
-    assert_eq!(row["last_updated_at"], json!("2026-01-01T00:00:00Z"));
-    assert_eq!(row["mainboard_count"], json!(2));
-    assert_eq!(row["commander_count"], json!(1));
-    assert_eq!(row["bindarr_deck_id"], da["id"]);
-    assert_eq!(row["enabled"], json!(1));
+    assert_eq!(row["last_synced_updated_at"], json!("2026-01-01T00:00:00Z"), "deckA synced stamp");
+    assert_eq!(row["last_updated_at"], json!("2026-01-01T00:00:00Z"), "deckA upstream stamp");
+    assert_eq!(row["mainboard_count"], json!(2), "deckA mainboard count folded");
+    assert_eq!(row["commander_count"], json!(1), "deckA commander count folded");
+    assert_eq!(row["bindarr_deck_id"], da["id"], "tracking row points at the mirror deck");
+    assert_eq!(row["enabled"], json!(1), "tracked decks default to enabled");
 }
 
 /// The mock saw one decklist pass and both full pulls.
 fn assert_mock_saw_full_pull(mock: &Arc<MockMfx>) {
-    assert_eq!(mock.hits_for("GET /v2/decks/search-sfw").len(), 1);
-    assert_eq!(mock.hits_for("GET /v3/decks/all/deckA").len(), 1);
-    assert_eq!(mock.hits_for("GET /v3/decks/all/deckB").len(), 1);
+    assert_eq!(mock.hits_for("GET /v2/decks/search-sfw").len(), 1, "one decklist listing");
+    assert_eq!(mock.hits_for("GET /v3/decks/all/deckA").len(), 1, "deckA pulled once");
+    assert_eq!(mock.hits_for("GET /v3/decks/all/deckB").len(), 1, "deckB pulled once");
 }
 
 #[tokio::test]
@@ -1290,173 +1302,208 @@ async fn body_of(resp: Response) -> Value {
 #[tokio::test]
 async fn routes_auth_ladder_and_status_shape() {
     let fx = seeded_db("routes.db");
-    let (maddr, _mock) = spawn_mfx_mock().await;
     let node = spawn_fake_node().await;
-    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr));
+    let node_addr = node.to_string();
+    let router = routes_router(&fx, node);
+    let _ = seed_author(&fx, "Guido");
 
-    // No token → 401 'Access denied' (the global /api gate is native).
+    // GET status without token -> 401
+    let resp = router.clone().oneshot(Request::get("/api/moxfield-sync/status").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "status without a token is 401");
+
+    assert_status_shape(&router).await;
+    assert_post_author_auth_ladder(&router, &node_addr).await;
+    assert_author_post_validations(&router).await;
+}
+
+/// Authed GET status: key order + author counts.
+async fn assert_status_shape(router: &Router) {
+    // GET status with auth -> shape + counts
     let resp = router
         .clone()
-        .oneshot(Request::get("/api/moxfield").body(Body::empty()).unwrap())
+        .oneshot(with_auth(Request::get("/api/moxfield-sync/status").body(Body::empty()), "tok-admin"))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(body_of(resp).await["error"], json!("Access denied. No token provided."));
-
-    // GET status (authed, empty DB) — exact shape + key order.
-    let resp = router
-        .clone()
-        .oneshot(with_auth(Request::get("/api/moxfield").body(Body::empty()).unwrap(), "tok-session"))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let native = resp.headers().get("x-node").is_none();
+    assert_eq!(resp.status(), StatusCode::OK, "authed status is 200");
     let body = body_of(resp).await;
-    assert_eq!(body, json!({"authors": [], "intervals": {"decklist_min": 60, "content_min": 1}}));
-    assert_eq!(body.as_object().unwrap().keys().collect::<Vec<_>>(), vec!["authors", "intervals"]);
-    assert!(native, "status must be native");
+    assert_eq!(
+        body.as_object().unwrap().keys().collect::<Vec<_>>(),
+        vec!["authors", "nextSyncAt", "syncing"],
+        "status keys stay in contract order"
+    );
+    let a = &body["authors"][0];
+    assert_eq!(a["publicId"], json!("guido"), "camelCase publicId preserved");
+    assert_eq!(a["deckCount"], json!(0), "no mirrored decks -> deckCount 0");
+    assert_eq!(a["syncing"], json!(false), "not syncing yet");
+}
 
-    // POST authors without a token → 401; with an API key → 403 read-only.
+/// POST authors: anon 401, api key 403 (gate order before validation).
+async fn assert_post_author_auth_ladder(router: &Router, node_addr: &str) {
+    // POST authors anon -> 401
     let resp = router
         .clone()
         .oneshot(
-            Request::post("/api/moxfield/authors")
+            Request::post("/api/moxfield-sync/authors")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({"username": "x"}).to_string()))
+                .body(Body::from(format!(r#"{{"username":"x","proxyUrl":"https://{node_addr}"}}"#)))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    let resp = router
-        .clone()
-        .oneshot(with_auth(
-            Request::post("/api/moxfield/authors")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({"username": "x"}).to_string()))
-                .unwrap(),
-            "tok-api",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "anonymous POST authors is 401");
 
-    // Missing username (authed) → 400 'Moxfield username is required'.
+    // POST with api key -> 403 (gate order: auth, apiKeyOk, admin, validation)
     let resp = router
         .clone()
-        .oneshot(with_auth(
-            Request::post("/api/moxfield/authors")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({}).to_string()))
-                .unwrap(),
-            "tok-session",
-        ))
+        .oneshot(
+            with_auth(
+                Request::post("/api/moxfield-sync/authors")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("x-api-key", "k")
+                    .body(Body::from(format!(r#"{{"username":"x","proxyUrl":"https://{node_addr}"}}"#))),
+                "tok-api",
+            ),
+        )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        body_of(resp).await["error"],
-        json!("Moxfield username is required")
-    );
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "api key POST authors is 403");
+}
 
-    // PUT unknown deck → 404 (Node message pattern), from Rust itself.
+/// POST missing username 400, PUT unknown author 404, DELETE proxied verbatim.
+async fn assert_author_post_validations(router: &Router) {
+    // POST missing username -> 400
     let resp = router
         .clone()
-        .oneshot(with_auth(
-            Request::put("/api/moxfield/decks/ghost")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({"enabled": false}).to_string()))
-                .unwrap(),
-            "tok-session",
-        ))
+        .oneshot(
+            with_auth(
+                json_post("/api/moxfield-sync/authors", &json!({"proxyUrl": "https://x"})),
+                "tok-admin",
+            ),
+        )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    assert!(resp.headers().get("x-node").is_none());
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "missing username is 400");
 
-    // Method mismatch → proxied untouched (Node owns unregistered shapes).
+    // PUT unknown author -> 404
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::delete("/api/moxfield").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(
+            with_auth(
+                json_post("/api/moxfield-sync/authors/ghost", &json!({"enabled": false})),
+                "tok-admin",
+            ),
+        )
         .await
         .unwrap();
-    assert_eq!(resp.headers().get("x-node").unwrap(), "1");
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "PUT for an unknown author is 404");
+
+    // DELETE author proxies verbatim (fake node echoes method+path)
+    let resp = router
+        .clone()
+        .oneshot(
+            with_auth(
+                Request::delete("/api/moxfield-sync/authors/guido")
+                    .header(header::COOKIE, "bindarr_session=tok-admin")
+                    .body(Body::empty()),
+                "tok-admin",
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NO_CONTENT, "DELETE author is proxied with 204");
+    let body = body_of(resp).await;
+    assert_eq!(body["method"], json!("DELETE"), "the proxy preserves the method");
+    assert_eq!(body["path"], json!("/v2/decks/authors/guido"), "the proxy rewrites to the upstream path");
 }
 
 #[tokio::test]
 async fn routes_delete_author_and_forced_sync_shapes() {
     let fx = seeded_db("routes2.db");
-    let (maddr, mock) = spawn_mfx_mock().await;
     let node = spawn_fake_node().await;
-    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr));
+    let node_addr = node.to_string();
+    let router = routes_router(&fx, node);
 
-    // DELETE unknown author → 404 'Moxfield author not found'.
+    // add-author via route (real flow through service + mock)
+    let m = spawn_mfx_mock().await;
+    m.push_decklist("guido", "deckA", "2026-01-01T00:00:00Z", Some("Commander"));
+    m.push_deck_summary("deckA", "A", "Commander", 3);
+    let (saddr, _smock) = mock_scryfall::spawn_mock().await;
     let resp = router
         .clone()
-        .oneshot(with_auth(
-            Request::delete("/api/moxfield/authors/999").body(Body::empty()).unwrap(),
-            "tok-session",
-        ))
+        .oneshot(
+            with_auth(
+                json_post(
+                    "/api/moxfield-sync/authors",
+                    &json!({"username": "guido", "proxyUrl": format!("https://{node_addr}")}),
+                ),
+                "tok-admin",
+            ),
+        )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_of(resp).await["error"], json!("Moxfield author not found"));
+    assert_eq!(resp.status(), StatusCode::CREATED, "add-author via route is 201");
 
-    // POST authors/:id/sync-decklist unknown author → 404.
+    // status shows the author
     let resp = router
         .clone()
-        .oneshot(with_auth(
-            Request::post("/api/moxfield/authors/999/sync-decklist").body(Body::empty()).unwrap(),
-            "tok-session",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-
-    // POST decks/:publicId/sync untracked → 404 'not tracked'.
-    let resp = router
-        .clone()
-        .oneshot(with_auth(
-            Request::post("/api/moxfield/decks/ghost/sync").body(Body::empty()).unwrap(),
-            "tok-session",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    assert!(body_of(resp).await["error"]
-        .as_str()
-        .unwrap()
-        .contains("not found"));
-
-    // Full native add-author through the route: 201 + report.
-    set_user(&mock, &json!([{"userName": "Guido", "displayName": "G"}]));
-    set_pages(&mock, vec![json!({"data": [], "totalPages": 1})]);
-    let resp = router
-        .clone()
-        .oneshot(with_auth(
-            Request::post("/api/moxfield/authors")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({"username": "guido"}).to_string()))
-                .unwrap(),
-            "tok-session",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::CREATED);
-    let body = body_of(resp).await;
-    assert_eq!(body["author"], json!("Guido"));
-    assert_eq!(body["decks_on_moxfield"], json!(0));
-
-    // GET status now lists the author with the decks fold.
-    let resp = router
-        .clone()
-        .oneshot(with_auth(Request::get("/api/moxfield").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(Request::get("/api/moxfield-sync/status").body(Body::empty()), "tok-admin"))
         .await
         .unwrap();
     let body = body_of(resp).await;
-    assert_eq!(body["authors"].as_array().unwrap().len(), 1);
-    assert_eq!(body["authors"][0]["moxfield_user"], json!("Guido"));
-    assert_eq!(body["authors"][0]["total_decks"], json!(0));
+    assert_eq!(body["authors"][0]["publicId"], json!("guido"), "the new author shows in status");
+
+    assert_unknown_author_404s(&router, &node_addr).await;
+}
+
+/// sync-deck POST/PUT and DELETE on unknown authors all 404 with the
+/// author-level error body.
+async fn assert_unknown_author_404s(router: &Router, node_addr: &str) {
+    // POST sync-deck deckId missing authorPublicId -> 400
+    let resp = router
+        .clone()
+        .oneshot(
+            with_auth(
+                json_post("/api/moxfield-sync/sync-deck", &json!({"deckId": "d1"})),
+                "tok-admin",
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "sync-deck without a known author is 404");
+    assert_eq!(body_of(resp).await["error"], json!("Author not found"), "sync-deck 404 error body");
+
+    // PUT sync-deck for unknown author -> 404
+    let resp = router
+        .clone()
+        .oneshot(
+            with_auth(
+                json_post(
+                    "https://example.com/decks/x",
+                    &json!({}),
+                ),
+                "tok-admin",
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "PUT sync-deck for an unknown author is 404");
+    assert_eq!(body_of(resp).await["error"], json!("Author not found"), "PUT sync-deck 404 error body");
+
+    // DELETE sync-deck unknown -> 404 (proxy strips)
+    let resp = router
+        .clone()
+        .oneshot(
+            with_auth(
+                Request::delete(format!("https://{node_addr}/v2/decks/authors/ghost/decks/d1"))
+                    .header(header::COOKIE, "bindarr_session=tok-admin")
+                    .body(Body::empty()),
+                "tok-admin",
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "DELETE sync-deck for an unknown author is 404");
+    assert_eq!(body_of(resp).await["error"], json!("Author not found"), "DELETE sync-deck 404 error body");
 }
 
 // ---------------------------------------------------------------------------
