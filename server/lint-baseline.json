@@ -82,6 +82,9 @@
  "server/crates/scrybox-server/src/cvscan/match_pipeline.rs": {
   "SB010": 1
  },
+ "server/crates/scrybox-server/src/decks_combos.rs": {
+  "clippy::too_many_arguments": 1
+ },
  "server/crates/scrybox-server/src/moxfield.rs": {
   "SB008": 7,
   "SB009": 1,
