@@ -21,6 +21,16 @@ use scrybox_server::{app, AppState, Config};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+/// A failed `Result` here means the harness built a broken fixture — the
+/// same programmer error `unwrap()` reports. Panicking aborts the running
+/// test; no production path ever reaches these helpers.
+#[track_caller]
+fn fixture<T, E: std::fmt::Debug>(result: Result<T, E>) -> T {
+    // INFALLIBLE: reached only from test-harness code; a panic here is the
+    // harness reporting a broken fixture (RUST-STANDARDS tests policy).
+    result.expect("harness fixture")
+}
+
 fn seeded_db(dir: &std::path::Path) -> PathBuf {
     let path = dir.join("t.db");
     // INFALLIBLE: checked-in fixture SQL + fixed INSERTs against a brand-new
@@ -47,21 +57,14 @@ struct Harness {
 }
 
 async fn harness(url: &str, fd: i32) -> Harness {
-    // INFALLIBLE: tempdir on the CI tmpfs is a hard environment precondition.
-    let dir = tempfile::tempdir().expect("create tempdir for test db");
+    let dir = fixture(tempfile::tempdir());
     let db = seeded_db(dir.path());
     std::env::set_var("CARDSCAN_URL", url);
     let node = {
-        // INFALLIBLE: ephemeral loopback bind(port 0) cannot fail in CI.
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind ephemeral port");
-        // INFALLIBLE: a bound listener always reports a local addr.
-        let a = l.local_addr().expect("bound listener has a local addr");
+        let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
+        let a = fixture(l.local_addr());
         tokio::spawn(async move {
-            axum::serve(l, Router::new().fallback(any(|| async { (StatusCode::OK, "node") })))
-                .await
-                // INFALLIBLE: serving an in-memory router on a live listener
-                // has no failure mode short of an axum bug; task is detached.
-                .expect("fake-node serve task");
+            fixture(axum::serve(l, Router::new().fallback(any(|| async { (StatusCode::OK, "node") }))).await);
         });
         a
     };
@@ -102,9 +105,9 @@ async fn post(r: &Router, path: &str, ct: &str, body: String) -> (StatusCode, Va
 /// fd keeps the port off-limits to `bind(0)` elsewhere. Caller must hold the
 /// fd for the duration of the test.
 fn bound_unlistening_port() -> (i32, u16) {
-    // SAFETY: libc socket()/bind()/getsockname() with a valid fd, a
-    // properly-sized sockaddr_in, and (after the asserts) a live socket —
-    // the FFI contracts hold by construction below.
+    // SAFETY: socket() takes only plain integer domain/type/protocol
+    // arguments (no pointer preconditions); the returned fd is checked by
+    // the assert immediately below.
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
     assert!(fd >= 0, "socket() failed");
     let addr = libc::sockaddr_in {
