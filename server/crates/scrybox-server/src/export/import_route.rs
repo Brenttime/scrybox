@@ -762,7 +762,7 @@ mod tests {
         // `""` toggles twice — the doubled quotes leave inQuotes TRUE, so
         // the comma after them is ABSORBED (naive-parser quirk, pinned).
         assert_eq!(
-            parse_csv_line("\"He said \"\"hi\"\",x"),
+            parse_csv_line("\"He said \"\"hi\"\"\",x"),
             vec!["He said hi", "x"]
         );
         assert_eq!(parse_csv_line(""), vec![""]);
