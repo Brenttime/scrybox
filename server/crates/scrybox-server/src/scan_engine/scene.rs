@@ -11,7 +11,7 @@ use crate::scan_ocr::pil::Rgb;
 use crate::scan_ocr::{self, Title};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const AUTO_SHARP_FLOOR: f64 = 30.0;
 pub const SCAN_DEADLINE_S: f64 = 0.90;
