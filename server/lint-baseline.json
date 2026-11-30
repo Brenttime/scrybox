@@ -597,33 +597,6 @@
   "clippy::many_single_char_names": 2,
   "clippy::redundant_closure_for_method_calls": 1
  },
- "server/crates/scrybox-server/tests/catalog_art_route.rs": {
-  "clippy::cast_lossless": 3,
-  "clippy::items_after_statements": 1,
-  "clippy::missing_assert_message": 1,
-  "clippy::redundant_closure_for_method_calls": 1,
-  "clippy::too_many_lines": 5,
-  "clippy::unused_async": 1
- },
- "server/crates/scrybox-server/tests/catalog_build_route.rs": {
-  "clippy::doc_markdown": 1,
-  "clippy::map_unwrap_or": 4,
-  "clippy::missing_assert_message": 7,
-  "clippy::redundant_closure_for_method_calls": 6,
-  "clippy::unused_async": 1
- },
- "server/crates/scrybox-server/tests/collection.rs": {
-  "clippy::assert_is_empty": 1,
-  "clippy::cast_lossless": 2,
-  "clippy::doc_markdown": 6,
-  "clippy::items_after_statements": 2,
-  "clippy::many_single_char_names": 1,
-  "clippy::redundant_closure_for_method_calls": 3,
-  "clippy::type_complexity": 1,
-  "clippy::unreadable_literal": 1,
-  "dead_code": 1,
-  "unused_qualifications": 1
- },
  "server/crates/scrybox-server/tests/collection_writes.rs": {
   "clippy::assert_is_empty": 1,
   "clippy::doc_markdown": 1,
