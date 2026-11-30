@@ -353,19 +353,8 @@ function CardInspectorModal({ card, onClose, onUpdate, onEntryChanged = null, on
                 <span>{t('inspector.flip')}</span>
               </button>
             )}
-            {(onChangePrinting || (!readOnly && targetEntryId)) && (
-              <button
-                type="button"
-                className="ci-flip-btn ci-printing-btn"
-                onClick={(e) => { e.stopPropagation(); openPrintings(); }}
-                title={t('scan.changePrinting')}
-              >
-                <Layers size={13} />
-                <span>{t('printings.short')}</span>
-              </button>
-            )}
           </div>
-          <CardImageActions card={card} compact share={false} onEdit={!readOnly && mode !== 'edit' ? () => setMode('edit') : null} getSrc={() => (flipped && backUrl) || document.querySelector('.card-inspector .ci-image-wrap img')?.currentSrc} />
+          <CardImageActions card={card} compact share={false} onEdit={!readOnly && mode !== 'edit' ? () => setMode('edit') : null} onPrintings={onChangePrinting || (!readOnly && targetEntryId) ? openPrintings : null} getSrc={() => (flipped && backUrl) || document.querySelector('.card-inspector .ci-image-wrap img')?.currentSrc} />
         </div>
 
         {/* Right side: Information / Edit */}
