@@ -1,5 +1,5 @@
-//! Oracle Tags maintenance + session purge + RUST_JOBS parsing
-//! (backend/src/oracleTags.js, server.js daily timer). A local axum mock
+//! Oracle Tags maintenance + session purge + `RUST_JOBS` parsing
+//! (`backend/src/oracleTags.js`, `server.js` daily timer). A local axum mock
 //! serves /bulk-data/* metadata, the bulk files (gzip + plain JSONL), and
 //! /cards/collection for the residual exact-id fallback.
 #![expect(
@@ -45,7 +45,7 @@ async fn mock(state: Arc<Mock>) -> String {
     let base = format!("http://{}", l.local_addr().unwrap());
     let b2 = base.clone();
     let app = Router::new().fallback(any(move |req: Request| {
-        let st = state.clone();
+        let st = Arc::clone(&state);
         let base = b2.clone();
         async move {
             let path = req.uri().path().to_string();
@@ -55,7 +55,7 @@ async fn mock(state: Arc<Mock>) -> String {
                 json!({"object":"tag","type":"oracle","id":"t-kid","slug":"creature-removal","parent_ids":["t-root"],"taggings":[{"oracle_id":"o-2"},{"oracle_id":"o-2"}]}),
                 json!({"object":"tag","type":"illustration","id":"t-art","slug":"art"}),
             ];
-            let jsonl: String = tags.iter().map(|t| format!("{t}\n")).collect();
+            let jsonl = format!("{}\n", tags.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"));
             match path.as_str() {
                 "/bulk-data/oracle_tags" => axum::Json(json!({
                     "object":"bulk_data","type":"oracle_tags",
@@ -99,7 +99,7 @@ async fn oracle_tags_refresh_import_gate_and_backfill() {
     .unwrap();
     let st = Arc::new(Mock::default());
     *st.tags_updated.lock().unwrap() = "2026-11-14T00:00:00Z".into();
-    let base = mock(st.clone()).await;
+    let base = mock(Arc::clone(&st)).await;
     let http = BulkHttp::new(&base);
     let scry = Scry::new(ScryEnv { local: false, local_url: base.clone(), base_url: base.clone(), gap_scale: 0.0 });
 
