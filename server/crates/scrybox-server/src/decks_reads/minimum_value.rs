@@ -201,8 +201,8 @@ fn word_match(word: &str) -> String {
     format!("INSTR(kind_json, '\"{word}\"')")
 }
 
-/// getDeckCommanders' full query, verbatim; the eight named holes are the
-/// word_match() expansions spliced in by `commander_sql`.
+/// `getDeckCommanders`' full query, verbatim; the eight named holes are the
+/// `word_match()` expansions spliced in by `commander_sql`.
 const COMMANDER_SQL: &str = "
   WITH deck_rows AS (
     SELECT
