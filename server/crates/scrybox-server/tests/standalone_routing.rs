@@ -7,11 +7,51 @@
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
-use axum::{body::Body, extract::Request, http::StatusCode};
+use std::fmt::Write as _;
+
+use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use scrybox_server::migrations::{run_boot_migration, MigOpts};
 use scrybox_server::{app, AppState, Config};
 
 const PW: &str = concat!("Mvp-", "routing-", "q7z");
+
+/// `iters:salt:hex` stored hash for `PW` (Node's pbkdf2_sha512 format).
+fn stored_password() -> String {
+    let salt = "0123456789abcdef0123456789abcdef";
+    let iters = 10_000u32;
+    let hash = scrybox_server::auth_support::pbkdf2_sha512(PW.as_bytes(), salt.as_bytes(), iters);
+    let mut stored = format!("{iters}:{salt}:");
+    for b in hash {
+        // INFALLIBLE: writing to a String never fails.
+        write!(&mut stored, "{b:02x}").expect("infallible String write");
+    }
+    stored
+}
+
+/// Boot-migrate `db` and seed the single `admin` user with the given role.
+fn seed_admin_user(db: &std::path::Path, role: &str) {
+    run_boot_migration(db, &MigOpts::default()).unwrap();
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute(
+            "INSERT INTO users (username, password_hash, role, share_token, share_enabled)
+             VALUES ('admin', ?1, ?2, 'fbtokfbtokfbtokfb', 0)",
+            rusqlite::params![stored_password(), role],
+        )
+        .unwrap();
+}
+
+/// Serve `router` on an ephemeral loopback port and return its address.
+async fn serve(router: Router) -> std::net::SocketAddr {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await
+            .unwrap();
+    });
+    addr
+}
 
 async fn setup(role: &str) -> (std::net::SocketAddr, String) {
     let with_spa = false;
@@ -20,22 +60,7 @@ async fn setup(role: &str) -> (std::net::SocketAddr, String) {
     std::fs::create_dir_all(&spa_dir).unwrap();
     std::fs::write(spa_dir.join("index.html"), "<!doctype html><title>t</title>").unwrap();
     let db = dir.path().join("bindarr.db");
-    run_boot_migration(&db, &MigOpts::default()).unwrap();
-    let salt = "0123456789abcdef0123456789abcdef";
-    let iters = 10_000u32;
-    let h = scrybox_server::auth_support::pbkdf2_sha512(PW.as_bytes(), salt.as_bytes(), iters);
-    let mut stored = format!("{iters}:{salt}:");
-    for b in h {
-        stored.push_str(&format!("{b:02x}"));
-    }
-    rusqlite::Connection::open(&db)
-        .unwrap()
-        .execute(
-            "INSERT INTO users (username, password_hash, role, share_token, share_enabled)
-             VALUES ('admin', ?1, ?2, 'fbtokfbtokfbtokfb', 0)",
-            rusqlite::params![stored, role],
-        )
-        .unwrap();
+    seed_admin_user(&db, role);
 
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
@@ -45,12 +70,7 @@ async fn setup(role: &str) -> (std::net::SocketAddr, String) {
         db_path: Some(db),
         sidecar_url: None,
     };
-    let router = app(AppState::new(cfg));
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
-    tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap()
-    });
+    let addr = serve(app(AppState::new(cfg))).await;
     let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
         .build_http::<Body>();
     let send = |req: Request| {

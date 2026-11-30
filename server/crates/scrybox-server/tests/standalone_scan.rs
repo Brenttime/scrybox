@@ -1,9 +1,9 @@
-//! Node-zero (scan + catalog area): with SCRYBOX_NODE_UPSTREAM empty, every
-//! former forward site in cardscan / cvscan / card_art / model_assets /
-//! catalog_build / catalog_read must answer what Node itself would — never
+//! Node-zero (scan + catalog area): with `SCRYBOX_NODE_UPSTREAM` empty, every
+//! former forward site in cardscan / cvscan / `card_art` / `model_assets` /
+//! `catalog_build` / `catalog_read` must answer what Node itself would — never
 //! the dead-upstream 502 and never a gate-less finalhandler 404.
 //!
-//! Node references: server.js:634 global handler (body-parser SyntaxError →
+//! Node references: server.js:634 global handler (body-parser `SyntaxError` →
 //! 500 {"error":"Internal server error"}); routes/cardArt.js
 //! (`router.use(authenticateToken)` before POST/DELETE `/:cardId`);
 //! routes/admin.js (`router.use(authenticateToken, requireAdmin)`);
@@ -12,11 +12,44 @@
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
+use std::fmt::Write as _;
+
 use axum::{body::Body, extract::Request, http::StatusCode, response::Response};
 use scrybox_server::migrations::{run_boot_migration, MigOpts};
 use scrybox_server::{app, AppState, Config};
 
 const PW: &str = concat!("Node0-", "scan-", "k4p");
+
+/// Whether a harness request carries the logged-in bearer token.
+#[derive(Clone, Copy)]
+enum Auth {
+    Bearer,
+    Anonymous,
+}
+
+/// One harness request spec: method, URI, auth, optional content type, body.
+struct Call<'a> {
+    method: &'a str,
+    uri: &'a str,
+    auth: Auth,
+    ct: Option<&'a str>,
+    body: &'a [u8],
+}
+
+impl<'a> Call<'a> {
+    /// application/json body.
+    fn json(method: &'a str, uri: &'a str, auth: Auth, body: &'a [u8]) -> Self {
+        Self { method, uri, auth, ct: Some("application/json"), body }
+    }
+    /// Explicit content type and body.
+    fn with_ct(method: &'a str, uri: &'a str, auth: Auth, ct: &'a str, body: &'a [u8]) -> Self {
+        Self { method, uri, auth, ct: Some(ct), body }
+    }
+    /// No content-type header, empty body.
+    fn bare(method: &'a str, uri: &'a str, auth: Auth) -> Self {
+        Self { method, uri, auth, ct: None, body: b"" }
+    }
+}
 
 struct H {
     addr: std::net::SocketAddr,
@@ -33,15 +66,15 @@ impl H {
         let (p, b) = res.into_parts();
         Response::from_parts(p, Body::new(b))
     }
-    fn req(&self, method: &str, uri: &str, auth: bool, ct: Option<&str>, body: &[u8]) -> Request {
-        let mut b = Request::builder().method(method).uri(uri);
-        if auth {
+    fn req(&self, c: &Call<'_>) -> Request {
+        let mut b = Request::builder().method(c.method).uri(c.uri);
+        if matches!(c.auth, Auth::Bearer) {
             b = b.header("authorization", format!("Bearer {}", self.tok));
         }
-        if let Some(ct) = ct {
+        if let Some(ct) = c.ct {
             b = b.header("content-type", ct);
         }
-        b.body(Body::from(body.to_vec())).unwrap()
+        b.body(Body::from(c.body.to_vec())).unwrap()
     }
 }
 
@@ -58,7 +91,8 @@ async fn setup() -> H {
     let h = scrybox_server::auth_support::pbkdf2_sha512(PW.as_bytes(), salt.as_bytes(), iters);
     let mut stored = format!("{iters}:{salt}:");
     for b in h {
-        stored.push_str(&format!("{b:02x}"));
+        // INFALLIBLE: writing to a String never fails.
+        write!(&mut stored, "{b:02x}").expect("infallible String write");
     }
     rusqlite::Connection::open(&db)
         .unwrap()
@@ -80,7 +114,9 @@ async fn setup() -> H {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move {
-        axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap()
+        axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+            .await
+            .unwrap();
     });
     let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build_http::<Body>();
     let mut hh = H { addr, client, tok: String::new(), _dir: dir };
@@ -118,20 +154,20 @@ async fn assert_404(h: &H, req: Request, method: &str, path: &str) {
 async fn cardscan_parse_failures_are_node_global_500() {
     let h = setup().await;
     for path in ["/api/cardscan/cards", "/api/cardscan/choices", "/api/cardscan/scan", "/api/cardscan"] {
-        assert_ise(&h, h.req("POST", path, true, Some("application/json"), b"{bad")).await;
+        assert_ise(&h, h.req(&Call::json("POST", path, Auth::Bearer, b"{bad"))).await;
         // strict mode: a bare scalar is a SyntaxError too
-        assert_ise(&h, h.req("POST", path, true, Some("application/json"), b"5")).await;
+        assert_ise(&h, h.req(&Call::json("POST", path, Auth::Bearer, b"5"))).await;
     }
-    assert_ise(&h, h.req("POST", "/api/cardscan/telemetry", true, Some("text/plain"), b"{bad")).await;
+    assert_ise(&h, h.req(&Call::with_ct("POST", "/api/cardscan/telemetry", Auth::Bearer, "text/plain", b"{bad"))).await;
     // detect/frame: the outer bigJson rejects before the route's Missing image.
-    assert_ise(&h, h.req("POST", "/api/cardscan/detect", true, Some("application/json"), b"\"x\"")).await;
-    assert_ise(&h, h.req("POST", "/api/cardscan/frame", true, Some("application/json"), b"{bad")).await;
+    assert_ise(&h, h.req(&Call::json("POST", "/api/cardscan/detect", Auth::Bearer, b"\"x\""))).await;
+    assert_ise(&h, h.req(&Call::json("POST", "/api/cardscan/frame", Auth::Bearer, b"{bad"))).await;
 }
 
 #[tokio::test]
 async fn cardscan_frame_short_raw_image_is_missing_image() {
     let h = setup().await;
-    let res = h.send(h.req("POST", "/api/cardscan/frame", true, Some("image/jpeg"), &[0xff; 10])).await;
+    let res = h.send(h.req(&Call::with_ct("POST", "/api/cardscan/frame", Auth::Bearer, "image/jpeg", &[0xff; 10]))).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert_eq!(text(res).await, r#"{"ok":false,"error":"Missing image"}"#);
 }
@@ -139,31 +175,31 @@ async fn cardscan_frame_short_raw_image_is_missing_image() {
 #[tokio::test]
 async fn scan_match_bad_json_is_global_500() {
     let h = setup().await;
-    assert_ise(&h, h.req("POST", "/api/scan-match", true, Some("application/json"), b"{bad")).await;
+    assert_ise(&h, h.req(&Call::json("POST", "/api/scan-match", Auth::Bearer, b"{bad"))).await;
 }
 
 #[tokio::test]
 async fn card_art_router_misses_auth_then_404() {
     let h = setup().await;
     // router.use(authenticateToken) runs before the 404.
-    let res = h.send(h.req("PUT", "/api/card-art/abc", false, None, b"")).await;
+    let res = h.send(h.req(&Call::bare("PUT", "/api/card-art/abc", Auth::Anonymous))).await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(text(res).await, r#"{"error":"Access denied. No token provided."}"#);
-    assert_404(&h, h.req("PUT", "/api/card-art/abc", true, None, b""), "PUT", "/api/card-art/abc").await;
+    assert_404(&h, h.req(&Call::bare("PUT", "/api/card-art/abc", Auth::Bearer)), "PUT", "/api/card-art/abc").await;
     // GET without the .png suffix: no GET /:cardId route.
-    let res = h.send(h.req("GET", "/api/card-art/abc", false, None, b"")).await;
+    let res = h.send(h.req(&Call::bare("GET", "/api/card-art/abc", Auth::Anonymous))).await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_404(&h, h.req("GET", "/api/card-art/abc", true, None, b""), "GET", "/api/card-art/abc").await;
+    assert_404(&h, h.req(&Call::bare("GET", "/api/card-art/abc", Auth::Bearer)), "GET", "/api/card-art/abc").await;
     // normalJson runs first.
-    assert_ise(&h, h.req("PUT", "/api/card-art/abc", true, Some("application/json"), b"{bad")).await;
+    assert_ise(&h, h.req(&Call::json("PUT", "/api/card-art/abc", Auth::Bearer, b"{bad"))).await;
     // `/index` is only special for GET: DELETE walks the /:cardId route.
-    let res = h.send(h.req("DELETE", "/api/card-art/index", true, None, b"")).await;
+    let res = h.send(h.req(&Call::bare("DELETE", "/api/card-art/index", Auth::Bearer))).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     assert_eq!(text(res).await, r#"{"error":"No uploaded art for this card"}"#);
     // HEAD rides router.get.
-    let res = h.send(h.req("HEAD", "/api/card-art/index", false, None, b"")).await;
+    let res = h.send(h.req(&Call::bare("HEAD", "/api/card-art/index", Auth::Anonymous))).await;
     assert_eq!(res.status(), StatusCode::OK);
-    let res = h.send(h.req("HEAD", "/api/card-art/nope.png", false, None, b"")).await;
+    let res = h.send(h.req(&Call::bare("HEAD", "/api/card-art/nope.png", Auth::Anonymous))).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
@@ -171,20 +207,20 @@ async fn card_art_router_misses_auth_then_404() {
 async fn admin_catalog_and_model_misses_gate_then_404() {
     let h = setup().await;
     // languages: non-GET → auth + requireAdmin → 404
-    let res = h.send(h.req("POST", "/api/admin/catalogs/languages", false, None, b"")).await;
+    let res = h.send(h.req(&Call::bare("POST", "/api/admin/catalogs/languages", Auth::Anonymous))).await;
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert_404(&h, h.req("POST", "/api/admin/catalogs/languages", true, None, b""), "POST", "/api/admin/catalogs/languages").await;
-    assert_404(&h, h.req("DELETE", "/api/admin/catalogs/stop", true, None, b""), "DELETE", "/api/admin/catalogs/stop").await;
-    assert_404(&h, h.req("GET", "/api/admin/catalogs/build", true, None, b""), "GET", "/api/admin/catalogs/build").await;
-    assert_404(&h, h.req("POST", "/api/admin/models", true, None, b""), "POST", "/api/admin/models").await;
+    assert_404(&h, h.req(&Call::bare("POST", "/api/admin/catalogs/languages", Auth::Bearer)), "POST", "/api/admin/catalogs/languages").await;
+    assert_404(&h, h.req(&Call::bare("DELETE", "/api/admin/catalogs/stop", Auth::Bearer)), "DELETE", "/api/admin/catalogs/stop").await;
+    assert_404(&h, h.req(&Call::bare("GET", "/api/admin/catalogs/build", Auth::Bearer)), "GET", "/api/admin/catalogs/build").await;
+    assert_404(&h, h.req(&Call::bare("POST", "/api/admin/models", Auth::Bearer)), "POST", "/api/admin/models").await;
     // normalJson SyntaxError → global 500 (pre-auth)
-    assert_ise(&h, h.req("POST", "/api/admin/catalogs/build", false, Some("application/json"), b"{bad")).await;
-    assert_ise(&h, h.req("POST", "/api/admin/catalogs/stop", false, Some("application/json"), b"{bad")).await;
-    assert_ise(&h, h.req("POST", "/api/admin/models/download", false, Some("application/json"), b"{bad")).await;
+    assert_ise(&h, h.req(&Call::json("POST", "/api/admin/catalogs/build", Auth::Anonymous, b"{bad"))).await;
+    assert_ise(&h, h.req(&Call::json("POST", "/api/admin/catalogs/stop", Auth::Anonymous, b"{bad"))).await;
+    assert_ise(&h, h.req(&Call::json("POST", "/api/admin/models/download", Auth::Anonymous, b"{bad"))).await;
     // HEAD rides router.get
-    let res = h.send(h.req("HEAD", "/api/admin/catalogs/progress", true, None, b"")).await;
+    let res = h.send(h.req(&Call::bare("HEAD", "/api/admin/catalogs/progress", Auth::Bearer))).await;
     assert_eq!(res.status(), StatusCode::OK);
     // scan-sets: non-GET → normalJson, gate, 404
-    assert_ise(&h, h.req("PUT", "/api/scan-sets", true, Some("application/json"), b"{bad")).await;
-    assert_404(&h, h.req("PUT", "/api/scan-sets", true, None, b""), "PUT", "/api/scan-sets").await;
+    assert_ise(&h, h.req(&Call::json("PUT", "/api/scan-sets", Auth::Bearer, b"{bad"))).await;
+    assert_404(&h, h.req(&Call::bare("PUT", "/api/scan-sets", Auth::Bearer)), "PUT", "/api/scan-sets").await;
 }
