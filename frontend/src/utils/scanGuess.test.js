@@ -149,20 +149,22 @@ test('pipeline: a weak fallback on the first look still defers, then the full ca
 
 test('pipeline: after a first-look guess the next frame runs every stage once, so a deeper footer proof still wins (review R1-B2)', async () => {
   // Calls: frame 1 title + first batch (guess SOM 50); frame 2 title, first
-  // batch, tall (proves A25 75); frame 3 is carried (no OCR).
+  // batch, tall (proves A25 75); frame 3 is carried after one title-confirm
+  // call (#179 B3: never on the art signature alone).
   const { r, calls } = reader((c) => (c === 1 || c === 3 ? 'twisted image' : c === 5 ? 'a25 075/249' : 'zz'));
   const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
   const r1 = (await r.read(sharpFrame(), small, opts(1))).results[0];
   assert.equal(r1.scryfallId, 'ti-som'); assert.equal(r1.guess, 'context');
   const r2 = (await r.read(sharpFrame(), small, opts(2))).results[0];
   assert.equal(r2.scryfallId, 'ti-a25', JSON.stringify(r2)); assert.equal(r2.guess, undefined);
-  const { r: q, calls: qc } = reader((c) => (c === 1 || c === 3 ? 'twisted image' : 'zz'));
+  // Title batches (2 strips) read the title; everything else is unreadable.
+  const { r: q, calls: qc } = reader((c, n) => (n === 2 ? 'twisted image' : 'zz'));
   await q.read(sharpFrame(), small, opts(1));
   const v = (await q.read(sharpFrame(), small, opts(2))).results[0];
   assert.equal(v.guess, 'context', 'nothing deeper: the guess stands');
   const before = qc();
   const c3 = (await q.read(sharpFrame(), small, opts(3))).results[0];
-  assert.equal(c3.cached, true); assert.equal(qc(), before, 'verified once, then carried without OCR');
+  assert.equal(c3.cached, true); assert.equal(qc(), before + 1, 'verified once, then carried after one title-confirm call');
   assert.ok(calls() >= 5);
 });
 

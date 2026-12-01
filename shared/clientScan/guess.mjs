@@ -16,7 +16,7 @@
 // 8 = single finish);
 // older indexes without the extra columns still guess, only without the
 // newest-first tie-break and with fewer first-look guesses.
-import { normalizeCollector, strongNumbers } from './text.mjs';
+import { normalizeCollector, strongNumbers, maskSetCodes } from './text.mjs';
 
 const YEAR = /^(19|20)\d\d$/;
 // Brent: the sets of the previous 3 added cards are the context.
@@ -28,12 +28,13 @@ export const CONTEXT_PRIMARY = 3;
 // ('C 0106', 'U 0058'; a year never starts with 0). A number only counts for
 // a printing whose set runs to that total (089/303 is not DRC 89: DRC stops
 // at 184), as in the footer resolver.
-export function guessNumbers(raws) {
+// `ix`: digit-bearing set codes ('M21·EN') are not numbers (#179 B1).
+export function guessNumbers(raws, ix = null) {
   const out = new Map();
-  for (const [n, total] of strongNumbers(raws)) {
+  for (const [n, total] of strongNumbers(raws, ix)) {
     if (!YEAR.test(n)) out.set(normalizeCollector(n), total || 0);
   }
-  for (const raw of raws) {
+  for (const raw of ix ? raws.map(r => maskSetCodes(ix, r)) : raws) {
     // Not after a '/': a padded set total ('050/0249') is never a number.
     for (const run of String(raw).replace(/\s*\/\s*/g, '/').match(/(?<![\d/])0\d{3}(?![\d/])/g) || []) {
       const n = normalizeCollector(run);
@@ -87,7 +88,7 @@ export function guessPrinting(ix, cands, { footer = [], sets = [] } = {}) {
   let pool = [...new Set(cands)].filter(o => ix.printings[o]);
   if (!pool.length) return null;
   let basis = 'fallback';
-  const nums = guessNumbers(footer);
+  const nums = guessNumbers(footer, ix);
   const byNum = pool.filter(o => numberFits(ix, o, nums));
   if (byNum.length && byNum.length < pool.length) { pool = byNum; basis = 'footer'; }
   const codes = guessCodes(ix, footer);

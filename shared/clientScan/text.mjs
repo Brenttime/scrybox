@@ -342,10 +342,41 @@ export function uniqueOcrPrinting(ix, text, title) {
   return aliases[bi][1];
 }
 
-export function footerNumbers(raws) {
+// A footer read that spells a set code with digits in it ('M21·EN',
+// '2X2 • EN', 'J22') is the set code, not a collector number: the digit
+// parser below would read 'M21·EN' as #21 and, with a second strip of the
+// same line or the code itself, prove M21 #21 for any title printed there
+// (#179 B1). Every alphanumeric run that IS a digit-bearing set code of the
+// index, alone or followed by a language code, is blanked before numbers are
+// parsed. Set codes are still read from the original text (footerCodes).
+// Masking only removes evidence: a masked read can make a footer ambiguous,
+// never prove a printing.
+const FOOTER_LANGS = ['en', 'ja', 'jp', 'de', 'fr', 'it', 'es', 'sp', 'pt', 'ru', 'ko', 'kr', 'zh', 'cs', 'ct', 'ph'];
+function digitSetCodes(ix) {
+  if (!ix) return null;
+  if (!ix.__digitCodes) {
+    const look = ix.setLookup || new Set(ix.sets || []);
+    ix.__digitCodes = new Set([...look].filter(c => /\d/.test(c) && /[a-z]/.test(c)));
+  }
+  return ix.__digitCodes;
+}
+export function isSetCodeRun(ix, run) {
+  const codes = digitSetCodes(ix);
+  if (!codes?.size) return false;
+  const r = String(run).toLowerCase();
+  if (codes.has(r)) return true;
+  return FOOTER_LANGS.some(l => r.length > l.length && r.endsWith(l) && codes.has(r.slice(0, -l.length)));
+}
+export function maskSetCodes(ix, raw) {
+  if (!digitSetCodes(ix)?.size) return String(raw);
+  return String(raw).replace(/[a-z0-9]+/gi, run => (isSetCodeRun(ix, run) ? ' '.repeat(run.length) : run));
+}
+const masked = (ix, raws) => (ix ? raws.map(r => maskSetCodes(ix, r)) : raws);
+
+export function footerNumbers(raws, ix = null) {
   const numbers = [];
   const add = (n) => { if (n && !numbers.includes(n)) numbers.push(n); };
-  for (const raw of raws) {
+  for (const raw of masked(ix, raws)) {
     for (const run of raw.match(/\d{5,}/g) || []) add(normalizeCollector(run.slice(-4)));
     const lower = raw.toLowerCase();
     let tokens = [...lower.matchAll(/(?<!\d)(\d{1,4}[a-z]?)(?:\s*\/\s*\d{1,4})?/g)].map(m => m[1]);
@@ -413,9 +444,9 @@ export function retroNumber(raw) {
 // number of the read title, and readings naming two footers resolve nothing.
 const PADDED = /(?:^|[^a-z0-9])[cumrslt]\s*[.,\u00b7\u2022-]?\s*([0o][0-9oqdilz|!sb]{3})(?=$|[^a-z0-9])/g;
 const PADDED_ALTS = { o: ['0'], q: ['0'], d: ['0'], i: ['1'], l: ['1'], '|': ['1'], '!': ['1'], z: ['2'], s: ['5', '3'], b: ['8', '6'] };
-export function paddedNumbers(raws) {
+export function paddedNumbers(raws, ix = null) {
   const out = [];
-  for (const raw of raws) {
+  for (const raw of masked(ix, raws)) {
     for (const m of String(raw).toLowerCase().matchAll(PADDED)) {
       let reads = [''];
       for (const c of m[1]) {
@@ -431,16 +462,16 @@ export function paddedNumbers(raws) {
   return out;
 }
 
-export function footerNumbersPadded(raws) {
-  const out = footerNumbers(raws);
-  for (const n of paddedNumbers(raws)) if (!out.includes(n)) out.push(n);
+export function footerNumbersPadded(raws, ix = null) {
+  const out = footerNumbers(raws, ix);
+  for (const n of paddedNumbers(raws, ix)) if (!out.includes(n)) out.push(n);
   return out;
 }
 
-export function strongNumbers(raws) {
+export function strongNumbers(raws, ix = null) {
   const seen = new Map();
   const strong = new Map();
-  raws.forEach((raw, i) => {
+  masked(ix, raws).forEach((raw, i) => {
     for (const m of raw.toLowerCase().matchAll(/(?<![\d/])(\d{1,4})\s*\/\s*(\d{2,4})(?![\d/])/g)) {
       const n = normalizeCollector(m[1]);
       if (Number(m[1]) <= Number(m[2]) * 2 + 50 && !strong.has(n)) strong.set(n, Number(m[2]));
@@ -526,7 +557,7 @@ export function voteFooterGroup(ix, title, frames) {
   // #303 (or any number hiding in the total) vote for itself.
   // Kept as separate tokens: concatenating reads ("030" + "030") would mint
   // numbers no strip ever printed ("030030" contains "300").
-  const texts = frames.map(raws => raws.flatMap(raw => raw.toLowerCase()
+  const texts = frames.map(raws => masked(ix, raws).flatMap(raw => raw.toLowerCase()
     .replace(/(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}/g, '$1 ')
     .split(/\s+/).map(tok => tok.replace(/[^a-z0-9]/g, '')).filter(Boolean)));
   const key = (pi) => {

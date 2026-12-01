@@ -57,6 +57,39 @@ const TITLE_SHARP_FLOOR = 500;
 // detector's own floor), and 1.25x the corner model's quad when it replaces
 // one (an art-only box is ~0.55 of the paper on Zeta frames).
 const OUTLINE_MIN_AREA = 0.04, OUTLINE_GROW = 1.25;
+// Outline cost on empty frames (#179): with no corners, the outline costs
+// ~56-78 ms on EVERY frame, also on a webcam staring at an empty table. A
+// frame that barely differs from the last empty frame the outline was run on
+// (a FP_GRID x FP_GRID block-mean fingerprint of the 384 copy; at most
+// OUTLINE_STATIC_BLOCKS blocks moved by more than OUTLINE_BLOCK_DIFF levels)
+// is that same empty scene: the outline is skipped, at most
+// OUTLINE_MAX_SKIPS times in a row, so a card that slips in unnoticed is
+// still looked for within a few frames. A card covers at least 4% of the
+// frame (~40 blocks), far above the static bound. Skipping only ever answers
+// 'no card' for a frame whose near-identical predecessor already was one.
+const FP_GRID = 32, OUTLINE_BLOCK_DIFF = 10, OUTLINE_STATIC_BLOCKS = 8, OUTLINE_MAX_SKIPS = 3;
+export function sceneFingerprint(small, ch, size = CORN_SIZE) {
+  const fp = new Float32Array(FP_GRID * FP_GRID);
+  const cell = size / FP_GRID;
+  for (let gy = 0; gy < FP_GRID; gy++) {
+    const y0 = Math.floor(gy * cell), y1 = Math.floor((gy + 1) * cell);
+    for (let gx = 0; gx < FP_GRID; gx++) {
+      const x0 = Math.floor(gx * cell), x1 = Math.floor((gx + 1) * cell);
+      let sum = 0, n = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0, o = (y * size + x0) * ch; x < x1; x++, o += ch) { sum += small[o] + small[o + 1] + small[o + 2]; n += 3; }
+      }
+      fp[gy * FP_GRID + gx] = n ? sum / n : 0;
+    }
+  }
+  return fp;
+}
+export function sameScene(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  let moved = 0;
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > OUTLINE_BLOCK_DIFF && ++moved > OUTLINE_STATIC_BLOCKS) return false;
+  return true;
+}
 const STILL_DRIFT = 0.012;          // mean corner move / frame diagonal
 // Auto admits a card for OCR only after a short stable WINDOW, not one pair of
 // frames: Windows telemetry (23 cards) showed the first frame that passed a
@@ -248,8 +281,8 @@ export function strongConflict(ix, title, pi, raws, held = []) {
   const ph = ix.phys;
   const twins = new Set(physicalTwins(ix, title, pi));
   const mine = ph[pi].num;
-  const strong = [...strongNumbers(raws).keys(), ...held];
-  const codes = new Set(footerCodes(ix, raws)), nums = new Set(footerNumbersPadded(raws));
+  const strong = [...strongNumbers(raws, ix).keys(), ...held];
+  const codes = new Set(footerCodes(ix, raws)), nums = new Set(footerNumbersPadded(raws, ix));
   for (const o of pool) {
     if (twins.has(o)) continue;
     const n = ph[o].num;
@@ -441,7 +474,7 @@ async function recognize(env, strips) {
 
 export function createReader(env) {
   // env: { ort, cornelius, rec, chars, index }
-  env.stats = { recCalls: 0, recStrips: 0 };
+  env.stats = { recCalls: 0, recStrips: 0, outlineRuns: 0 };
   let lastQuad = null;
   let stillRun = 0, lastAt = 0;   // consecutive low-drift observations
   let stillSince = 0;             // real time the current still window began
@@ -484,6 +517,16 @@ export function createReader(env) {
   // The outline probe() returned in place of corners (outline.mjs), if any.
   let probeOutline = null;
   let probeSmall = null;
+  // The last no-corner frame the outline was run on and found nothing in
+  // ({fp, skips}); see sceneFingerprint. Cleared by any corner quad or card.
+  let emptyScene = null;
+  function outlineOnEmpty(small, ch, w, h) {
+    const fp = sceneFingerprint(small, ch);
+    if (emptyScene && emptyScene.skips < OUTLINE_MAX_SKIPS && sameScene(fp, emptyScene.fp)) { emptyScene.skips++; return null; }
+    const o = outlineCandidate(small, ch, w, h, null);
+    emptyScene = o ? null : { fp, skips: 0 };
+    return o;
+  }
 
   // An outer-paper outline worth reading: card-shaped by the near-edge rule
   // (plausibleCard), wholly inside the 1% edge band (the near-edge whole-stage
@@ -491,6 +534,7 @@ export function createReader(env) {
   // when the corner model did give a quad, clearly larger than it and
   // containing its centre (the art box inside the paper).
   function outlineCandidate(small, ch, w, h, primary) {
+    env.stats.outlineRuns++;
     const o = paperOutline(small, CORN_SIZE, CORN_SIZE, ch, w, h);
     if (!o) return null;
     const q = o.quad;
@@ -541,8 +585,9 @@ export function createReader(env) {
     // Outline-only card: probe() supplied it, or (replay, no probe) the
     // corner model found nothing here and the outline did.
     let outlineOnly = !!(known && probeOutline && known.length === 4 && known.every((p, i) => p.x === probeOutline[i].x && p.y === probeOutline[i].y));
+    if (known === undefined && quad) emptyScene = null;
     if (known === undefined && !quad && env.paperOutline !== false && small) {
-      quad = outlineCandidate(small, smallChannels, w, h, null);
+      quad = outlineOnEmpty(small, smallChannels, w, h);
       outlineOnly = !!quad;
     }
     probeOutline = null;
@@ -664,15 +709,25 @@ export function createReader(env) {
     const coarseSig = artSignature(rgba, w, h, m);
     if (tracked && cosine(tracked.coarse, coarseSig) < 0.97) tracked = null;
     if (guessed && cosine(guessed.coarse, coarseSig) < 0.97) guessed = null;
-    if (guessed?.verified) {
-      base.results.push({ ...guessed.result, number: 1, cached: true });
-      timings.total_ms = Math.round(now() - t0);
-      return base;
-    }
-    if (tracked) {
-      base.results.push({ ...tracked.result, number: 1, cached: true });
-      timings.total_ms = Math.round(now() - t0);
-      return base;
+    // A carried identity (a title-proven card, or a verified guess) is
+    // emitted again only after THIS frame's title strips name the same card
+    // (#179 B3): the art signature alone is a 12x8 grey grid, and another
+    // card laid at the same spot can match it. One recognizer call (the
+    // first title batch), no refinement and no footer. Anything else drops
+    // the carried identity and the frame is read from scratch.
+    const carried = guessed?.verified ? guessed : tracked;
+    if (carried) {
+      const recC = env.stats.recCalls;
+      const same = await confirmTitle(rgba, w, h, m, carried.result.title);
+      timings.cache_confirm = same ? 1 : 0;
+      readSince = env.stats.recCalls > recC;
+      if (same) {
+        base.results.push({ ...carried.result, number: 1, cached: true });
+        timings.rec_calls = env.stats.recCalls - recC;
+        timings.total_ms = Math.round(now() - t0);
+        return base;
+      }
+      tracked = null; guessed = null; evidence = null; stampPres = null;
     }
     if (env.refineCorners !== false && !outlineOnly) {
       const tr = now();
@@ -756,19 +811,48 @@ export function createReader(env) {
     return base;
   }
 
+  // Does this frame's first title batch name `title`? Every strip must lie in
+  // the frame; at least one confident read must name exactly that card (a
+  // clipped fragment another title's tail matches as well does not count);
+  // no read may name another card; and no confident line naming nothing may
+  // contradict it (the title proof of readCard). Never a partial batch.
+  async function confirmTitle(rgba, w, h, m, title) {
+    if (!title || !TITLE_FIRST.every(r => stripInFrame(m, r, w, h))) return false;
+    const reads = await recognize(env, TITLE_FIRST.map(r => sampleStrip(rgba, w, h, m, r[0], r[1], r[2], r[3])));
+    const ix = env.index;
+    let named = false;
+    for (const r of reads) {
+      if (!r?.text || r.conf < TITLE_CONF) continue;
+      const found = findCardByOcr(ix, r.text);
+      if (found.name) {
+        if (found.name !== title) return false;
+        if (found.score < 1 && clippedAmbiguous(ix, r.text, found.name)) continue;
+        named = true;
+        continue;
+      }
+      const flat = normName(r.text).replace(/ /g, '');
+      if (r.conf >= TITLE_PROOF_CONF && flat.length >= 6 && !TYPE_LINE_START.test(flat) && !titleCompatible(ix, title, r.text)) return false;
+    }
+    return named;
+  }
+
   async function readCard(rgba, w, h, m, timings, prior = null, auto = false, nearEdge = false, quad = null, autoMode = auto, verify = false) {
     const tA = now();
-    // Near the frame edge, a strip that reaches off-frame would be read from
-    // clamped, repeated edge pixels. The stage is re-projected with the
-    // offending side's padding shrunk (PAD_SHRINK) until every strip fits;
-    // if none does, the whole stage is skipped (never a partial stage) and
-    // the card fails this frame. The FIRST skipped stage is reported.
+    // A strip that reaches off-frame would be read from clamped, repeated
+    // edge pixels. The stage is re-projected with the offending side's
+    // padding shrunk (PAD_SHRINK, guarded by coversStage) until every strip
+    // fits; if none does, the whole stage is skipped (never a partial stage)
+    // and the card fails this frame. The FIRST skipped stage is reported.
+    // Every quad gets this check (#179 B4), not only near-edge ones: a card
+    // just inside the 1% band can still have its PADDED footprint (3.6%
+    // above, 7.9% below the outline) leave the frame. Outline quads already
+    // require the whole padded footprint in frame (outlineCandidate).
     let truncated = false;
     const fitted = [];
     const stripsIn = (mm, rs) => rs.every(r => stripInFrame(mm, r, w, h));
     const strips = (rs, stage) => {
       let mm = m;
-      if (nearEdge && !stripsIn(mm, rs)) {
+      if (!stripsIn(mm, rs)) {
         const off = rs.map((r, i) => (stripInFrame(m, r, w, h) ? -1 : i)).filter(i => i >= 0);
         mm = null;
         if (quad) {
@@ -949,7 +1033,7 @@ export function createReader(env) {
       const ownProof = () => {
         if (!own || orig.length !== 1) return false;
         const p = ix.printings[orig[0]];
-        const nums = new Set([...footerNumbers(footer), ...strongNumbers(footer).keys()].map(normalizeCollector));
+        const nums = new Set([...footerNumbers(footer, ix), ...strongNumbers(footer, ix).keys()].map(normalizeCollector));
         return footerCodes(ix, footer).includes(p[1]) && nums.has(ph[orig[0]].num);
       };
       if (env.stampAbsentPick === true && autoMode && curFrameId != null && !nearEdge && group.length === 2 && sheet.length === 1 && orig.length === 1 && !titleOwn
@@ -1007,7 +1091,7 @@ export function createReader(env) {
       if (prior.deferred && si < lastStage) return null;
       const frames = [...pooled, raws];
       const all = frames.flat();
-      let g = resolveFooterGroup(ix, name, footerCodes(ix, all), footerNumbersPadded(all), strongNumbers(all));
+      let g = resolveFooterGroup(ix, name, footerCodes(ix, all), footerNumbersPadded(all, ix), strongNumbers(all, ix));
       if (g == null) g = voteFooterGroup(ix, name, frames);
       // Rescue reads (this frame or a pooled one) never prove a printing that
       // another strong number on these frames contradicts.
@@ -1103,7 +1187,7 @@ export function createReader(env) {
       // title on this frame leave resolveFooterGroup ambiguous (null).
       if (truncated) return partial({ title: name, footer_ocr: raws });
       for (const r of reads) if (r.text && r.conf >= FOOTER_CONF) raws.push(r.text);
-      let g = resolveFooterGroup(ix, name, footerCodes(ix, raws), footerNumbersPadded(raws), strongNumbers(raws));
+      let g = resolveFooterGroup(ix, name, footerCodes(ix, raws), footerNumbersPadded(raws, ix), strongNumbers(raws, ix));
       // A rescue-stage answer must not contradict ANY strong number read on
       // this frame (R2-#2 replay: rescue read "089/59%" -> DRC 89 while the
       // first batch read "080/505", the real MH2 80, dropped only by its set
@@ -1132,7 +1216,7 @@ export function createReader(env) {
         if (sheet.length === 1 && !stampable && listStamp()?.present) {
           const all = pooled ? [...pooled.flat(), ...raws] : raws;
           const mine = ph[sheet[0]];
-          const nums = new Set([...footerNumbers(all), ...strongNumbers(all).keys()].map(normalizeCollector));
+          const nums = new Set([...footerNumbers(all, ix), ...strongNumbers(all, ix).keys()].map(normalizeCollector));
           const other = pool.some(o => o !== sheet[0] && nums.has(ph[o].num) && ph[o].num !== mine.num);
           const held2 = veto();
           if (!other && !held2.some(n => n !== mine.num) && !strongConflict(ix, name, sheet[0], all, held2)) return done(sheet[0], 'title + list stamp', all, si);
@@ -1197,11 +1281,13 @@ export function createReader(env) {
   async function probe(small, smallChannels, w, h) {
     let quad = await detect(small, smallChannels, w, h);
     probeOutline = null;
+    if (quad) emptyScene = null;
     // No corners: the outer-paper outline of the same 384px copy may still
     // find a card (borderless cream paper the corner model misses). Only a
     // read that then names the card counts; otherwise it stays 'no card'.
+    // An unchanged empty scene skips it (outlineOnEmpty, #179).
     if (!quad && env.paperOutline !== false) {
-      const o = outlineCandidate(small, smallChannels, w, h, null);
+      const o = outlineOnEmpty(small, smallChannels, w, h);
       if (o) { quad = o; probeOutline = o; }
     }
     if (!quad) { lastQuad = null; stillRun = 0; lastDeferred = false; lastFrameId = null; tracked = null; guessed = null; evidence = null; stampPres = null; }
@@ -1213,7 +1299,7 @@ export function createReader(env) {
 
   return { read, probe, stats: env.stats, // A new presentation / run: nothing about the last card's footer
     // deferral may make this card skip its cheap first look (review R2-#8).
-    reset() { lastQuad = null; stillRun = 0; lastDeferred = false; lastFrameId = null; tracked = null; guessed = null; evidence = null; stampPres = null; }, // A pending verify survives (it IS a real read); a verified guess is a
+    reset() { lastQuad = null; stillRun = 0; lastDeferred = false; lastFrameId = null; tracked = null; guessed = null; evidence = null; stampPres = null; emptyScene = null; }, // A pending verify survives (it IS a real read); a verified guess is a
     // cached answer and goes, like tracked.
     resetCache() { tracked = null; if (guessed?.verified) guessed = null; } };
 }

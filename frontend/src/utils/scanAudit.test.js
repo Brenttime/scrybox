@@ -110,7 +110,9 @@ test('identity cache does not survive the card leaving the frame', async () => {
   const before = calls();
   const b = await reader.read(f, small);       // same card, still in view
   assert.equal(b.results[0]?.cached, true);
-  assert.equal(calls(), before);
+  // #179 B3: carried only after one title-confirm recognizer call, never on
+  // the art signature alone (was: zero calls).
+  assert.equal(calls(), before + 1);
   setPresent(false);
   await reader.read(f, small);                   // card lifted
   setPresent(true);
