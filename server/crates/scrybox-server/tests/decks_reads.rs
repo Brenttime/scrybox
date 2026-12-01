@@ -620,7 +620,9 @@ async fn deck_card_matches_groups_by_deck_and_isolates_users() {
     // The other user's deck holds the same card; it must never leak.
     open(&db)
         .execute_batch(
-            "INSERT INTO deck_cards (deck_id,card_id,quantity,is_commander) VALUES (105,'a-vial',1,0);",
+            "INSERT INTO deck_cards (deck_id,card_id,quantity,is_commander) VALUES (105,'a-vial',1,0);
+             INSERT INTO decks (id,user_id,name,description,checked_out,created_at) VALUES (9,1,'Nine','n',0,'2026-01-01 00:00:06');
+             INSERT INTO deck_cards (deck_id,card_id,quantity,is_commander) VALUES (9,'a-vial',1,0);",
         )
         .unwrap();
     let r_db = db.clone();
@@ -629,10 +631,11 @@ async fn deck_card_matches_groups_by_deck_and_isolates_users() {
     let (s, h, b) = request(&r, "GET", "/api/decks/card-matches?q=vial", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(h.get("x-node").is_none(), "handled natively");
-    // Keys ascend numerically; decks without the card are absent.
+    // Keys ascend numerically (9 before 101, unlike a lexical sort); decks
+    // without the card are absent.
     assert_eq!(
         String::from_utf8(b).unwrap(),
-        r#"{"101":["Aether Vial"],"102":["Aether Vial"]}"#
+        r#"{"9":["Aether Vial"],"101":["Aether Vial"],"102":["Aether Vial"]}"#
     );
     // Case-insensitive substring; names are per deck, maybeboard excluded.
     let (s, _, b) = request(&r, "GET", "/api/decks/card-matches?q=ETALI", &AUTH, None).await;
@@ -652,7 +655,7 @@ async fn deck_card_matches_groups_by_deck_and_isolates_users() {
     let (_, _, b) = request(&r, "GET", "/api/decks/card-matches?q=vial", &AUTH, None).await;
     assert_eq!(
         String::from_utf8(b).unwrap(),
-        r#"{"101":["Aether Vial","Vial Smasher"],"102":["Aether Vial"]}"#
+        r#"{"9":["Aether Vial"],"101":["Aether Vial","Vial Smasher"],"102":["Aether Vial"]}"#
     );
     // The query is trimmed before matching.
     let (_, _, b) = request(&r, "GET", "/api/decks/card-matches?q=%20plains%20", &AUTH, None).await;

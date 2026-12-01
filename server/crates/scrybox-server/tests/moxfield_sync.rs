@@ -2129,6 +2129,11 @@ async fn curl_output_over_max_buffer_kills_child_early() {
 
 // ---------------------------------------------------------------------------
 // POST /api/moxfield/authors/:id/sync-contents (route surface)
+//
+// Every author below is seeded with a fresh `last_decklist_sync_at`, so the
+// boot catch-up that `app()` spawns skips it (decklist interval 60 min) and
+// cannot race the route under test; the first scheduler tick fires 20 s
+// after mount, long after each request.
 // ---------------------------------------------------------------------------
 
 async fn post_sync_contents(router: &Router, id: &str, token: Option<&str>) -> Response {
@@ -2147,7 +2152,7 @@ fn seed_second_user_author(fx: &Fixture) {
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, share_token) VALUES (2,'u2','x','member','share-2');
          INSERT INTO sessions (token, user_id, expires_at) VALUES ('tok-u2', 2, '2099-01-01 00:00:00');
-         INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (88001, 1, 'Owner');
+         INSERT INTO moxfield_authors (id, user_id, moxfield_user, last_decklist_sync_at) VALUES (88001, 1, 'Owner', datetime('now'));
          INSERT INTO moxfield_decks (author_id, public_id, name, last_updated_at, last_synced_updated_at, enabled)
            VALUES (88001,'own1','Own','OLD','OLD',1);",
     )
@@ -2221,7 +2226,7 @@ async fn sync_contents_route_no_enabled_decks_skips_upstream() {
     let (maddr, mock) = spawn_mfx_mock().await;
     let conn = conn_of(&fx);
     conn.execute_batch(
-        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (88002, 1, 'Idle');
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user, last_decklist_sync_at) VALUES (88002, 1, 'Idle', datetime('now'));
          INSERT INTO moxfield_decks (author_id, public_id, name, enabled) VALUES (88002,'off1','Off',0);",
     )
     .unwrap();
@@ -2258,7 +2263,7 @@ async fn sync_contents_route_retires_vanished_deck_and_stamps_check() {
     );
     let conn = conn_of(&fx);
     conn.execute_batch(
-        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (88003, 1, 'Guido');
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user, last_decklist_sync_at) VALUES (88003, 1, 'Guido', datetime('now'));
          INSERT INTO moxfield_decks (author_id, public_id, name, last_updated_at, last_synced_updated_at, enabled) VALUES
            (88003,'keep','Keep','OLD','OLD',1),
            (88003,'gone','Gone','OLD','OLD',1);",
@@ -2308,7 +2313,7 @@ async fn sync_contents_route_upstream_failure_is_502() {
         .insert("GET /v2/decks/search-sfw".into(), vec![503]);
     let conn = conn_of(&fx);
     conn.execute_batch(
-        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (88004, 1, 'Guido');
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user, last_decklist_sync_at) VALUES (88004, 1, 'Guido', datetime('now'));
          INSERT INTO moxfield_decks (author_id, public_id, name, last_updated_at, last_synced_updated_at, enabled)
            VALUES (88004,'d1','D1','OLD','OLD',1);",
     )
