@@ -60,7 +60,9 @@ export function decodePng(buf) {
 /** -> { frame: {data RGBA, width, height}, small: RGB size*size, decoder } */
 export async function decodeFrame(file, size, sharp) {
   if (sharp) {
-    const img = sharp(file).rotate();
+    // Read with fs first: a filesystem error keeps its code/syscall (exit 2),
+    // while sharp's own errors on a damaged image stay skippable.
+    const img = sharp(fs.readFileSync(file)).rotate();
     const full = await img.clone().ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     const small = await img.clone().resize(size, size, { fit: 'fill' }).removeAlpha().raw().toBuffer();
     return {
