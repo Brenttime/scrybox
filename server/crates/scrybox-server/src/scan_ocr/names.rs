@@ -71,7 +71,8 @@ pub struct Oracle {
     /// [`fold_confusions`] form -> every (normalised name, title) folding to
     /// it. Kept in step with `norm_map` by `from_names`/`push`; exclusion is
     /// checked at lookup time because loaders edit `excluded` afterwards.
-    fold_map: HashMap<String, Vec<(String, String)>>,
+    /// Public like its siblings; extend it only through `push`.
+    pub fold_map: HashMap<String, Vec<(String, String)>>,
 }
 
 /// Shortest normalised read the confusion rescue considers (issue #177).

@@ -17,7 +17,6 @@ fn oracle() -> Option<Oracle> {
             std::env::var("SCRYBOX_ALLOW_EVAL_SKIP").is_ok(),
             "SCRYBOX_CARDSCAN_DATA unset; set SCRYBOX_ALLOW_EVAL_SKIP=1 to skip"
         );
-        eprintln!("skip: SCRYBOX_CARDSCAN_DATA not configured");
         return None;
     };
     // Same order as the engine: oracle titles, then paper titles + aliases.
