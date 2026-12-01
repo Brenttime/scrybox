@@ -14,6 +14,7 @@
 //! Default search answers one printing per oracle, sorted by name.
 #![expect(
     clippy::unwrap_used,
+    clippy::panic,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy)"
 )]
 
@@ -81,6 +82,10 @@ fn grouped(got: &[String], groups: &[&[&str]]) -> Result<(), String> {
         Err(format!("extra rows: {got:?} vs {groups:?}"))
     }
 }
+
+/// Request params, and expected page order as groups (see [`grouped`]).
+type Params = &'static [(&'static str, &'static str)];
+type Groups = &'static [&'static [&'static str]];
 
 fn sets_of(v: &Value) -> Vec<String> {
     v["data"]
@@ -284,8 +289,8 @@ async fn set_format_and_keyword_operators() {
     .await;
 }
 
-/// Only is:/has: values upstream supports. (is:multicolored, is:colorless,
-/// is:creature, is:planeswalker are 400 upstream; the engine documents them
+/// Only `is:`/`has:` values upstream supports. (`is:multicolored`, `is:colorless`,
+/// `is:creature`, `is:planeswalker` are 400 upstream; the engine documents them
 /// as extensions, see `portal_extensions`.)
 #[tokio::test]
 async fn is_and_has_keywords() {
@@ -378,7 +383,7 @@ async fn oracle_tags_resolve_hierarchy_and_aliases() {
 #[tokio::test]
 async fn sort_orders_and_direction() {
     // primary key only: ties (same mv / rarity / date) may come in any order
-    let cases: &[(&[(&str, &str)], &[&[&str]])] = &[
+    let cases: &[(Params, Groups)] = &[
         (
             &[("q", "t:instant")],
             &[&[CHARM], &[COUNTER], &[RITUAL], &[BOLT]],
@@ -514,7 +519,7 @@ async fn unique_modes() {
     assert_eq!(v["total_cards"], 6);
 }
 
-/// Scryfall answers zero matches with 404 not_found and a page past the
+/// Scryfall answers zero matches with 404 `not_found` and a page past the
 /// end with 422 (probed: `!lightning`, `!"Grizzly Bears"&page=9`).
 #[tokio::test]
 #[ignore = "bug #248: zero matches / past-end page answer 200, not 404 / 422"]
@@ -531,7 +536,7 @@ async fn search_status_codes_match_scryfall() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
-/// Upstream answers each of these, alone, with 400 bad_request "All of
+/// Upstream answers each of these, alone, with 400 `bad_request` "All of
 /// your terms were ignored." (probed); with a surviving term the bad one is
 /// dropped.
 #[tokio::test]
@@ -686,7 +691,7 @@ mod portal_extensions {
     async fn follow(link: &str) -> (u16, Value) {
         let uri: axum::http::Uri = link.parse().unwrap();
         assert_eq!(
-            uri.authority().map(|a| a.as_str()),
+            uri.authority().map(axum::http::uri::Authority::as_str),
             Some("lsf.test"),
             "{link}"
         );

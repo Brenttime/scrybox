@@ -1,11 +1,6 @@
 //! Pure helpers of the in-process local-Scryfall wiring (`lsf.rs`,
 //! `lsf_data.rs`): sentinel URL/URI recognition, bulk-file integrity check,
 //! data fingerprint and the env-driven routing decisions. No network.
-#![expect(
-    clippy::unwrap_used,
-    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy)"
-)]
-
 use std::io::Write;
 
 use axum::http::Uri;
@@ -73,7 +68,7 @@ fn gzip_ok_rejects_missing_and_truncated_streams() {
 #[test]
 fn fingerprint_lists_only_present_index_inputs() {
     let dir = tempfile::tempdir().unwrap();
-    assert!(lsf::fingerprint(dir.path()).is_empty());
+    assert_eq!(lsf::fingerprint(dir.path()), []);
     std::fs::write(dir.path().join("default-cards.jsonl.gz"), b"12345").unwrap();
     std::fs::write(dir.path().join("oracle-tags.jsonl.gz"), b"1").unwrap();
     // files that do not shape the index are ignored

@@ -49,6 +49,7 @@
 //! (mutual children) tagging Grizzly Bears; ghost-oracle tags only an oracle
 //! absent from the pool; an `illustration`-type row `squirrel` must be
 //! skipped by the oracle-tag loader.
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -80,7 +81,7 @@ fn gzip_into(src: &str, dir: &std::path::Path, dst: &str) -> PathBuf {
 /// The fixture index, built once per test binary.
 pub fn state() -> SharedState {
     static ST: OnceLock<SharedState> = OnceLock::new();
-    ST.get_or_init(|| {
+    SharedState::clone(ST.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!(
             "lsf-syntax-fixture-{}-{}",
             std::process::id(),
@@ -93,8 +94,7 @@ pub fn state() -> SharedState {
         assert!(ix.load_tags(&tags), "fixture oracle tags must load");
         std::fs::remove_dir_all(&dir).ok();
         local_scryfall::state(ix)
-    })
-    .clone()
+    }))
 }
 
 fn enc(s: &str) -> String {
@@ -103,7 +103,7 @@ fn enc(s: &str) -> String {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
             o.push(b as char);
         } else {
-            o.push_str(&format!("%{b:02X}"));
+            write!(o, "%{b:02X}").unwrap();
         }
     }
     o
