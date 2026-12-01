@@ -551,7 +551,7 @@ async fn price_history_write_bumps_aux_trigger_and_freshens_named_entries() {
 }
 
 #[tokio::test]
-async fn write_bumps_only_that_users_generation() {
+async fn proxied_write_bumps_only_that_users_generation() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = seeded_stats_db(dir.path(), "gen.db");
     let upstream = spawn_fake_node().await;
@@ -567,19 +567,22 @@ async fn write_bumps_only_that_users_generation() {
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth2()).await;
     assert_eq!(h["x-stats-cache"], "hit");
 
-    // Authenticated non-GET /api write → invalidateOnWrite twin. Before #196
-    // this POST rode the proxy with collection_writes off; that group now
-    // always mounts with the database, so use a valid NATIVE write instead
-    // (user 1 deletes its own entry 6) and require the same per-user bump.
-    let (s, h, b) = request(&r, "DELETE", "/api/collection/6", &auth()).await;
-    assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
-    assert!(h.get("x-node").is_none(), "write is native");
+    // Authenticated non-GET /api write that rides the proxy →
+    // invalidateOnWrite twin (lib.rs `proxy`). Before #196 POST
+    // /api/collection proxied because collection_writes was switched off;
+    // that group now always mounts (and a native write also moves the
+    // GLOBAL collection revision, which would mask the per-user check), so
+    // use a path no native group owns: it still forwards to the upstream
+    // and must bump only the writer's generation.
+    let (s, h, _) = request(&r, "POST", "/api/no-such-native-route", &auth()).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(h["x-node"], "1", "unowned write rides the proxy");
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth()).await;
     assert_eq!(
         h["x-stats-cache"], "miss",
-        "a native write must bump the writer's generation"
+        "proxied write must bump the writer's generation"
     );
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth2()).await;
     assert_eq!(

@@ -1072,19 +1072,25 @@ async fn trailing_slash_and_subroutes_and_query_paths() {
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["pq"], "/api/stats/");
 
-    // Sub-routes belong to sibling groups (stats_subs, cards_meta). Since
-    // #196 those mount with the database whatever `rust_routes` names, so
-    // they answer natively here instead of proxying.
+    // Sub-routes belong to sibling groups (stats_subs). Since #196 those
+    // mount with the database whatever `rust_routes` names, so they answer
+    // natively here instead of proxying.
     for p in [
         "/api/stats/history?period=30d",
         "/api/stats/networth",
         "/api/stats/top-mover",
-        "/api/stats/commander-of-the-day",
     ] {
         let (s, h, _) = request(&r, "GET", p, &auth()).await;
         assert_eq!(s, StatusCode::OK, "{p}");
         assert!(h.get("x-node").is_none(), "{p} is native (sibling group)");
     }
+    // commander-of-the-day (cards_meta) is native only in LOCAL_SCRYFALL
+    // mode; in upstream mode (this fixture) it deliberately replays the
+    // request to the upstream instead of modelling Node's Scryfall queue
+    // (src/cards_meta/mod.rs "Sidecar legs").
+    let (s, h, _) = request(&r, "GET", "/api/stats/commander-of-the-day", &auth()).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(h["x-node"], "1", "upstream-mode replay");
 }
 
 // --- auth contract (same bodies as auth.rs / Node middleware) ---------------
