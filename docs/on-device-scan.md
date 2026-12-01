@@ -119,7 +119,8 @@ for the frame, the candidate returned none), **changed** (both returned a
 printing, different Scryfall ids; with `--guess` a guessed printing counts as
 returned), **new wrong** (verdict recomputed from the stored answers is
 wrong/titleConflict now, not in the baseline), any frame present in only one
-run or replayed in one and skipped in the other (same corpus and
+run, replayed in one and skipped in the other, or whose saved server answer
+(sidecar json) differs between the runs (same corpus and
 `--every/--limit/--match` needed), and a diff that compared no frames. Gained
 and fixed-wrong frames are listed and do not fail by themselves (they still
 fail if they are also changed or new wrong). A wrong row that keeps the same

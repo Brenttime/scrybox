@@ -20,7 +20,10 @@ export function serverAnswer(j) {
   if (j.results !== undefined && !Array.isArray(j.results)) throw new Error('server json results is not an array');
   if (j.candidates !== undefined && !Array.isArray(j.candidates)) throw new Error('server json candidates is not an array');
   const results = j.results || [];
-  if (results.some(r => !r || typeof r !== 'object')) throw new Error('server json result is not an object');
+  if (results.some(r => !r || typeof r !== 'object' || Array.isArray(r))) throw new Error('server json result is not an object');
+  // A successful result must name its printing; error results (ok false) may
+  // carry anything.
+  if (results.some(r => r.ok && !(r.card && typeof r.card === 'object' && typeof r.card.id === 'string' && r.card.id))) throw new Error('server json ok result without card.id');
   const ok = results.filter(r => r && r.ok && r.card);
   return {
     cards: Array.isArray(j.candidates) ? j.candidates.length : 0,
@@ -82,6 +85,12 @@ export function summarize(rows) {
   };
 }
 
+/** Order-insensitive identity of a frame's server evidence (null = no sidecar). */
+export function evidenceKey(s) {
+  if (!s) return 'none';
+  return JSON.stringify([[...s.ids].sort(), s.titles.map(normTitle).sort()]);
+}
+
 /** Throws unless `run` looks like a `--json` replay output. */
 export function validateRun(run) {
   if (!run || typeof run !== 'object' || !Array.isArray(run.rows)) throw new Error('not a replay run (no rows array)');
@@ -112,11 +121,14 @@ export function diffRuns(baseline, candidate) {
   const cRows = new Map(candidate.rows.map(r => [r.frame, r]));
   const bSkip = new Set((baseline.skipped || []).map(r => r.frame));
   const cSkip = new Set((candidate.skipped || []).map(r => r.frame));
-  const out = { compared: 0, lost: [], changed: [], newWrong: [], gained: [], fixedWrong: [], onlyBaseline: [], onlyCandidate: [], skipChanged: [] };
+  const out = { compared: 0, lost: [], changed: [], newWrong: [], gained: [], fixedWrong: [], onlyBaseline: [], onlyCandidate: [], skipChanged: [], evidenceChanged: [] };
   for (const [frame, c] of cRows) {
     const b = bRows.get(frame);
     if (!b) { (bSkip.has(frame) ? out.skipChanged : out.onlyCandidate).push(frame); continue; }
     out.compared++;
+    // Same corpus means same server evidence: a lost or edited sidecar would
+    // otherwise turn a new wrong printing into an unlabelled gain.
+    if (evidenceKey(b.server) !== evidenceKey(c.server)) out.evidenceChanged.push(frame);
     const item = { frame, baseline: b.got, candidate: c.got, server: c.server?.label || '' };
     if (b.ok && !c.ok) out.lost.push(item);
     else if (!b.ok && c.ok) out.gained.push(item);
@@ -129,13 +141,14 @@ export function diffRuns(baseline, candidate) {
   for (const frame of cSkip) if (!bRows.has(frame) && !bSkip.has(frame)) out.onlyCandidate.push(frame);
   for (const frame of bSkip) if (!cRows.has(frame) && !cSkip.has(frame)) out.onlyBaseline.push(frame);
   out.pass = out.compared > 0 && !out.lost.length && !out.changed.length && !out.newWrong.length
-    && !out.onlyBaseline.length && !out.onlyCandidate.length && !out.skipChanged.length;
+    && !out.onlyBaseline.length && !out.onlyCandidate.length && !out.skipChanged.length && !out.evidenceChanged.length;
   return out;
 }
 
 export function formatDiff(d) {
   const lines = [`baseline diff: ${d.compared} frames compared; lost ${d.lost.length}, changed ${d.changed.length}, new wrong ${d.newWrong.length}, gained ${d.gained.length}, fixed wrong ${d.fixedWrong.length}`];
   if (d.onlyBaseline.length || d.onlyCandidate.length) lines.push(`frame sets differ: ${d.onlyBaseline.length} only in baseline, ${d.onlyCandidate.length} only in candidate (same corpus and --every/--limit/--match?)`);
+  if (d.evidenceChanged.length) lines.push(`server evidence (sidecar json) differs between the runs: ${d.evidenceChanged.join(', ')}`);
   if (d.skipChanged.length) lines.push(`replayed in one run, skipped (undecodable) in the other: ${d.skipChanged.join(', ')}`);
   if (!d.compared) lines.push('no frames compared');
   for (const [k, tag] of [['lost', 'LOST'], ['changed', 'CHANGED'], ['newWrong', 'NEW-WRONG'], ['gained', 'gained'], ['fixedWrong', 'fixed-wrong']]) {

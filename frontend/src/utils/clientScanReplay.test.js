@@ -52,7 +52,8 @@ test('serverAnswer keeps proved ids and every read title', () => {
   const s = serverAnswer({ candidates: [{}, {}], results: [{ ok: true, card: { id: 'i', name: 'N', set: 's', num: '1' } }, { ok: false, title: 'T' }] });
   assert.deepEqual(s, { cards: 2, ids: ['i'], label: 'N[s 1]', titles: ['N', 'T'] });
   assert.deepEqual(serverAnswer({ results: [] }), { cards: 0, ids: [], label: '', titles: [] });
-  for (const bad of [null, [], { results: {} }, { results: [null] }, { candidates: 3 }]) assert.throws(() => serverAnswer(bad), /server json/);
+  assert.deepEqual(serverAnswer({ results: [{ ok: false, error: 'x' }] }).ids, []);
+  for (const bad of [null, [], { results: {} }, { results: [null] }, { results: [[]] }, { results: [{ ok: true, card: {} }] }, { results: [{ ok: true }] }, { candidates: 3 }]) assert.throws(() => serverAnswer(bad), /server json/);
 });
 
 test('diffRuns: lost / changed / new wrong / gained / fixed and frame-set mismatch', () => {
@@ -100,6 +101,12 @@ test('diffRuns: empty, duplicate keys and skipped-frame changes never pass', () 
   // Skipped in both: fine. Newly undecodable extra frame: fails.
   assert.equal(diffRuns({ rows: [row('a')], skipped: [{ frame: 'b' }] }, { rows: [row('a')], skipped: [{ frame: 'b' }] }).pass, true);
   assert.deepEqual(diffRuns({ rows: [row('a')] }, { rows: [row('a')], skipped: [{ frame: 'z' }] }).onlyCandidate, ['z']);
+  // A lost sidecar must not turn a new wrong printing into an unlabelled gain.
+  const lostSidecar = diffRuns({ rows: [{ frame: 'a', ok: false, id: null, server: srv(['A'], ['T']) }] }, { rows: [{ frame: 'a', ok: true, id: 'B', title: 'U', server: null }] });
+  assert.equal(lostSidecar.pass, false); assert.deepEqual(lostSidecar.evidenceChanged, ['a']);
+  // Edited evidence fails too; the same evidence in another order does not.
+  assert.equal(diffRuns({ rows: [{ ...row('a'), server: srv(['A']) }] }, { rows: [{ ...row('a'), server: srv(['B']) }] }).pass, false);
+  assert.equal(diffRuns({ rows: [{ ...row('a'), server: srv(['A', 'B'], ['X', 'y']) }] }, { rows: [{ ...row('a'), server: srv(['B', 'A'], ['Y', 'x']) }] }).pass, true);
 });
 
 test('summarize counts verdicts', () => {
@@ -236,11 +243,20 @@ test('CLI setup errors exit 2 instead of passing', () => {
       const r = run(frames, '--no-sharp', '--limit', '1', ...extra);
       assert.equal(r.code, 2, `${extra.join(' ')}: ${r.out}`);
     }
-    // --json must not overwrite the baseline it is gated against.
+    // --json must not overwrite the baseline it is gated against (same path,
+    // symlink or hard link).
     const same = path.join(tmp, 'base.json'); fs.copyFileSync(baseline, same);
-    const ow = run(frames, '--no-sharp', '--baseline', same, '--json', same);
-    assert.equal(ow.code, 2, ow.out); assert.match(ow.out, /must not overwrite/);
+    fs.symlinkSync(same, path.join(tmp, 'sym.json')); fs.linkSync(same, path.join(tmp, 'hard.json'));
+    for (const out of [same, path.join(tmp, 'sym.json'), path.join(tmp, 'hard.json')]) {
+      const ow = run(frames, '--no-sharp', '--baseline', same, '--json', out);
+      assert.equal(ow.code, 2, ow.out); assert.match(ow.out, /must not overwrite/);
+    }
     assert.equal(fs.readFileSync(same, 'utf8'), fs.readFileSync(baseline, 'utf8'));
+    // --compare takes exactly two runs and nothing else.
+    for (const extra of [[baseline, baseline, '/does/not/exist'], [baseline, baseline, '--two-phase']]) {
+      const r = spawnSync(process.execPath, [script, '--compare', ...extra], { encoding: 'utf8' });
+      assert.equal(r.status, 2, r.stdout + r.stderr);
+    }
     // A sidecar json of the wrong shape is an error, not an unlabelled frame.
     for (const body of ['[]', '{"results":{}}']) {
       fs.writeFileSync(path.join(mal, 'a.json'), body);

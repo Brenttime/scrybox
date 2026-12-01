@@ -87,10 +87,15 @@ function readRun(f) {
   return run;
 }
 
-if (opt('--json') && opt('--baseline') && path.resolve(opt('--json')) === path.resolve(opt('--baseline'))) die('--json must not overwrite the --baseline file');
+// --json must not overwrite the baseline, also through a symlink or hard link.
+const sameFile = (a, b) => {
+  if (path.resolve(a) === path.resolve(b)) return true;
+  try { const x = fs.statSync(a), y = fs.statSync(b); return x.dev === y.dev && x.ino === y.ino; } catch { return false; }
+};
+if (opt('--json') && opt('--baseline') && sameFile(opt('--json'), opt('--baseline'))) die('--json must not overwrite the --baseline file');
 if (flag('--compare')) {
   const [base, cand] = [opt('--compare'), positional[0]];
-  if (!base || !cand) die('usage: client-scan-replay.mjs --compare <baseline.json> <candidate.json>');
+  if (!base || !cand || positional.length !== 1 || args.length !== 3) die('usage: client-scan-replay.mjs --compare <baseline.json> <candidate.json> (exactly two runs, no other options)');
   const d = diffRuns(readRun(base), readRun(cand));
   console.log(formatDiff(d));
   process.exit(d.pass ? 0 : 1);
@@ -131,6 +136,7 @@ async function loadReader() {
     ? { executionProviders: ['cpu'], intraOpNumThreads: threads, interOpNumThreads: 1, graphOptimizationLevel: 'all' }
     : { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
   const manifest = readJson(path.join(assets, 'manifest.json'));
+  if (opt('--cornelius') && !fs.existsSync(opt('--cornelius'))) die(`--cornelius ${opt('--cornelius')} not found`);
   const cornPath = [opt('--cornelius'), path.join(assets, 'cornelius.onnx'), process.env.CV_MODEL_DIR && path.join(process.env.CV_MODEL_DIR, 'cornelius.onnx')]
     .find(p => p && fs.existsSync(p));
   if (!cornPath) die('cornelius.onnx not found: pass --cornelius, put it in <assets>, or set CV_MODEL_DIR');
