@@ -262,8 +262,20 @@ test('#179 review R6: a set code is never a total, a suffix overlap keeps the di
   assert.ok(footerNumbers(['5/40k'], x).includes('5'), 'the bare 5 still counts');
   const n = footerNumbers(['44m21'], x);
   assert.ok(n.includes('44') && !n.includes('21') && !n.includes('44m'), JSON.stringify(n));
+  for (const g of ['044m21', '0044m21', '44m21en']) {
+    const k = footerNumbers([g], x);
+    assert.ok(k.includes('44') && !k.includes('21'), `${g}: ${JSON.stringify(k)}`);
+  }
   assert.equal(retroProvable(x, '\u212A2020 044'), true, 'Kelvin sign: lowercasing would change the copyright classification');
   assert.equal(retroProvable(x, '2020 wizards m21'), false);
+});
+
+test('#179 review R7-B1: a zero-padded number glued to a set code never proves the code\'s digits ("044m21")', async () => {
+  const index = shockIx([['shock-m21', 'm21', '21'], ['max', 'm21', '300'], ['s44', 'sta', '44']], [0, 2]);
+  let strip = 0;
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : strip++ % 2 ? 'm21 en' : '044m21'), { index });
+  const r = (await reader.read(sharpFrame(), small)).results[0];
+  assert.ok(!(r.ok && r.scryfallId === 'shock-m21'), JSON.stringify(r));
 });
 
 test('#179 review R5-S1: set-code spans and number tokens share lowercase coordinates ("İİİ m21")', () => {

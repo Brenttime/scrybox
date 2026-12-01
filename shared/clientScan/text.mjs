@@ -398,7 +398,14 @@ export function setCodeSpans(ix, raw) {
   const text = String(raw).toLowerCase();
   const spans = [];
   if (!ix || !digitSetCodes(ix)?.length) return spans;
-  for (const m of text.matchAll(/[a-z0-9]+/gi)) if (isSetCodeRun(ix, m[0])) spans.push([m.index, m.index + m[0].length]);
+  for (const m of text.matchAll(/[a-z0-9]+/gi)) {
+    if (isSetCodeRun(ix, m[0])) { spans.push([m.index, m.index + m[0].length]); continue; }
+    // A code glued after a number ('044m21', '44m21'): a suffix starting at
+    // a letter right after a digit (proof-only; footerCodes is unchanged).
+    for (let p = 1; p < m[0].length; p++) {
+      if (/\d/.test(m[0][p - 1]) && /[a-z]/.test(m[0][p]) && isSetCodeRun(ix, m[0].slice(p))) { spans.push([m.index + p, m.index + m[0].length]); break; }
+    }
+  }
   const c = ix.setLengths && ix.setRank ? footerCodeAt(ix, text) : null;
   if (c && /\d/.test(c.code)) spans.push([c.start, c.end]);
   return spans;
