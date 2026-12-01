@@ -12,8 +12,11 @@ async function openDecks(page) {
   await expect(page.getByRole('button', { name: 'Add Deck' })).toBeVisible();
 }
 
+// Clean up only decks this test created (ids absent before it started).
+let baseline = new Set();
+test.beforeEach(async ({ api }) => { baseline = new Set((await api.get('/api/decks')).map((d) => d.id)); });
 test.afterEach(async ({ api }) => {
-  for (const d of await decksNamed(api, DECK)) await api.del(`/api/decks/${d.id}`);
+  for (const d of await api.get('/api/decks')) if (!baseline.has(d.id)) await api.del(`/api/decks/${d.id}`);
 });
 
 test('deck lifecycle: create, add a card, remove it, delete the deck', async ({ page, api }) => {

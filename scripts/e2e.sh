@@ -40,12 +40,17 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/scrybox-e2e.XXXXXX")"
 MADE_CONTAINER=""; MADE_NET=""; MADE_VOL=""; REMOTE_DIR=""; BASE_URL=""
 SSH=(ssh -F /dev/null "$REMOTE")
 
+q() { printf '%q' "$1"; }  # shell-quote a path for copy-paste output
+
 cleanup() {
   local rc=$? failed=0
+  # The remote staging dir is never part of a kept instance.
+  if [ -n "$REMOTE_DIR" ]; then "${SSH[@]}" "rm -rf $(q "$REMOTE_DIR")" || { echo "cleanup: could not remove $REMOTE:$REMOTE_DIR" >&2; failed=1; }; fi
   if [ "${KEEP:-0}" = 1 ] && [ -n "$MADE_CONTAINER" ]; then
     echo "KEEP=1: instance $NAME at $BASE_URL"
-    echo "  rerun:   cd e2e && SCRYBOX_E2E_RUN_DIR=$TMP npx playwright test"
-    echo "  cleanup: docker rm -f $NAME; docker network rm $NET; docker volume rm $VOL; rm -rf $TMP"
+    echo "  rerun:   cd e2e && SCRYBOX_E2E_RUN_DIR=$(q "$TMP") npx playwright test"
+    echo "  cleanup: docker rm -f $NAME; docker network rm $NET; docker volume rm $VOL; rm -rf $(q "$TMP")"
+    [ $failed -eq 0 ] || exit 1
     return
   fi
   if [ $rc -ne 0 ] && [ -n "$MADE_CONTAINER" ]; then
@@ -54,7 +59,6 @@ cleanup() {
   if [ -n "$MADE_CONTAINER" ]; then docker rm -f "$NAME" >/dev/null || { echo "cleanup: could not remove container $NAME" >&2; failed=1; }; fi
   if [ -n "$MADE_NET" ]; then docker network rm "$NET" >/dev/null || { echo "cleanup: could not remove network $NET" >&2; failed=1; }; fi
   if [ -n "$MADE_VOL" ]; then docker volume rm "$VOL" >/dev/null || { echo "cleanup: could not remove volume $VOL" >&2; failed=1; }; fi
-  if [ -n "$REMOTE_DIR" ]; then "${SSH[@]}" "rm -rf '$REMOTE_DIR'" || { echo "cleanup: could not remove $REMOTE:$REMOTE_DIR" >&2; failed=1; }; fi
   rm -rf "$TMP"
   if [ $failed -ne 0 ] && [ $rc -eq 0 ]; then exit 1; fi
 }
@@ -81,18 +85,27 @@ cp "$ROOT/server/crates/scrybox-server/tests/fixtures/lsf/default-cards.jsonl.gz
 chmod -R a+rwX "$TMP/lsf"
 
 # Fail rather than adopt anything that already exists under these names
-# (`docker volume create` would silently reuse an existing volume).
-if docker volume inspect "$VOL" >/dev/null 2>&1; then echo "volume $VOL already exists" >&2; exit 1; fi
-docker network create --internal --label "$LABEL" "$NET" >/dev/null && MADE_NET=1
-docker volume create --label "$LABEL" "$VOL" >/dev/null && MADE_VOL=1
+# (`docker volume create` would silently reuse an existing volume). Each
+# create is its own statement so `set -e` stops on failure, and ownership is
+# recorded only after it succeeded.
+for kind in network volume container; do
+  n="$NET"; [ $kind = volume ] && n="$VOL"; [ $kind = container ] && n="$NAME"
+  if docker $kind inspect "$n" >/dev/null 2>&1; then echo "$kind $n already exists" >&2; exit 1; fi
+done
+docker network create --internal --label "$LABEL" "$NET" >/dev/null
+MADE_NET=1
+docker volume create --label "$LABEL" "$VOL" >/dev/null
+MADE_VOL=1
 echo "==> starting $NAME from $IMAGE"
-docker run -d --name "$NAME" --label "$LABEL" --network "$NET" \
-  -v "$VOL:/app/database" \
+docker create --pull never --name "$NAME" --label "$LABEL" --network "$NET" \
+  --mount "type=volume,source=$VOL,target=/app/database" \
   -v "$TMP/lsf:/e2e-lsf" \
   -e SCRYBOX_LSF_DATA_DIR=/e2e-lsf \
   -e SCRYBOX_LSF_FETCH=off \
   -e RUST_JOBS= \
-  "$IMAGE" >/dev/null && MADE_CONTAINER=1
+  "$IMAGE" >/dev/null
+MADE_CONTAINER=1
+docker start "$NAME" >/dev/null
 
 IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$NAME")"
 BASE_URL="http://$IP:3001"
@@ -109,6 +122,7 @@ done
 
 cd "$ROOT/e2e"
 [ -d node_modules ] || npm ci --no-audit --no-fund
+npm run -s test:guard          # offline checks of the target guard itself
 export SCRYBOX_E2E_RUN_DIR="$TMP"
 node seed.mjs
 npx playwright test "${PW_ARGS[@]}"

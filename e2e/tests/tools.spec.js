@@ -34,7 +34,9 @@ test.describe('standalone /scryfall-portal/ site', () => {
     // A query with no hits says so instead of showing stale results.
     await field.fill('t:legendary c:r');
     await field.press('Enter');
-    await expect(main.getByRole('img', { name: `${LEGENDS[0]} card image` })).toHaveCount(0);
+    await expect(page).toHaveURL(/q=t%3Alegendary\+c%3Ar/);
+    await expect(main.getByText(/^No cards match your search/)).toBeVisible();
+    await expect(main.getByRole('img', { name: / card image$/ })).toHaveCount(0);
   });
 });
 

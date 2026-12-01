@@ -55,10 +55,16 @@ Reports and failure artifacts (trace, screenshot, page snapshot) go to
 
 Nothing takes a URL from the environment. The seed and `playwright.config.js`
 read the base URL from the run manifest and, before any HTTP request, check
-with `docker inspect` that the named container carries this run's
-`scrybox.e2e.run` label, is attached only to the run's network, that network is
-`--internal`, no host ports are published, and the base URL is that container's
-network IP on port 3001. Names containing `bindarr` are refused outright.
+with `docker inspect` that: the run id has the generated shape; the container,
+network and volume names are the ones derived from it and all three carry the
+`scrybox.e2e.run=<run id>` label; `/app/database` is mounted from that volume;
+the container sits only on that network, which is `--internal`; no host ports
+are published; and the base URL is the container's IP on that network, port
+3001. The seed additionally refuses any instance that already has accounts.
+`e2e/target.test.mjs` exercises each refusal offline (`npm run test:guard`,
+also run by `scripts/e2e.sh` before seeding). Provisioning steps in
+`scripts/e2e.sh` are separate checked commands: a failed create stops the run,
+and only resources whose creation succeeded are removed.
 
 ## Coverage
 
@@ -73,8 +79,9 @@ network IP on port 3001. Names containing `bindarr` are refused outright.
 | `tools.spec.js` | In-app Local Scryfall view and the standalone `/scryfall-portal/` site both search the fixture (`t:legendary t:creature` -> exactly the 2 fixture legends); Commander Wheel opens, filters to owned, spins onto the one owned commander |
 
 Each mutating flow is one test with named `test.step`s, asserted through both
-the UI and the API, with an `afterEach` that deletes whatever it created by
-name, so a failure midway never leaks into other specs.
+the UI and the API. An `afterEach` deletes exactly the rows/decks/lists whose
+ids were not there when the test started, so a failure midway never leaks into
+other specs and never deletes pre-existing data.
 
 Projects: `desktop` (Desktop Chrome) runs everything; `mobile` (iPhone 15
 viewport/UA/touch on Chromium) runs the tests tagged `@mobile` (login/logout,
@@ -87,10 +94,12 @@ dashboard, collection search, portal).
   OCR indexes are not shipped to the test container), plus per-test
   `test.use({ allowedConsoleError: /.../ })` for errors a test provokes on
   purpose (the wrong-password test's 401).
-- **No network.** Off-origin image requests (card art on `cards.scryfall.io`)
-  are answered locally with a 1x1 PNG; any other off-origin request is aborted
-  and fails the test. Service workers are blocked so they cannot bypass the
-  routing, and the container itself has no egress.
+- **No network from the page.** Off-origin image requests (card art on
+  `cards.scryfall.io`) are answered locally with a 1x1 PNG; any other
+  off-origin HTTP request is aborted and fails the test, as does a redirect hop
+  that lands off-origin or an off-origin WebSocket (closed). Service workers are
+  blocked so they cannot bypass routing. The browser itself runs on the host,
+  so this is a page-level guard, not a sandbox; the container has no egress.
 - **One session.** The server rate-limits auth routes (20 per 15 min per IP), so
   specs reuse the token minted by `seed.mjs` instead of logging in per test.
   It is injected only into pages on the run's verified origin.
@@ -104,8 +113,8 @@ dashboard, collection search, portal).
   `@playwright/test`) to get the login, console and network guards.
 - Use the `api` fixture (`api.get/post/put/del`, owner token) to arrange and to
   assert server state; prefer role/name locators.
-- Write a lifecycle as one test with `test.step`s and delete what it created in
-  an `afterEach` (by name or id). Do not rely on another spec's leftovers.
+- Write a lifecycle as one test with `test.step`s; snapshot ids in
+  `beforeEach` and delete only new ids in `afterEach`. Do not rely on another spec's leftovers.
 - `openApp(page)` (fixtures/helpers.js) starts each step from the Dashboard: it
   clears the app's remembered tab/deck/list and retries a navigation aborted
   by the app's own `history.back()`.

@@ -23,8 +23,11 @@ async function createList(page, name) {
   await dialog.getByRole('button', { name: /^(Create|Save)/ }).click();
 }
 
+// Clean up only lists this test created (ids absent before it started).
+let baseline = new Set();
+test.beforeEach(async ({ api }) => { baseline = new Set((await api.get('/api/lists')).map((l) => l.id)); });
 test.afterEach(async ({ api }) => {
-  for (const l of await api.get('/api/lists')) if (l.name === A || l.name === B) await api.del(`/api/lists/${l.id}`);
+  for (const l of await api.get('/api/lists')) if (!baseline.has(l.id)) await api.del(`/api/lists/${l.id}`);
 });
 
 test('list lifecycle: create, add a card, reorder, delete', async ({ page, api }) => {

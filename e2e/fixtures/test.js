@@ -2,7 +2,8 @@
 //  - fails the test on any console error or uncaught exception in ANY page of
 //    the context (popups included), minus a narrow allow-list;
 //  - answers off-origin IMAGE requests (card art on cards.scryfall.io) with a
-//    local 1x1 PNG and aborts + fails on any other off-origin request;
+//    local 1x1 PNG and fails on any other off-origin request, redirect hop
+//    or WebSocket;
 //  - is logged in as the seeded owner (unless `anonymous`), with the token
 //    injected only into pages on this run's verified origin.
 import { test as base, expect } from '@playwright/test';
@@ -34,7 +35,10 @@ export const test = base.extend({
       if (!allowed.some((re) => re.test(line))) errors.push(`console: ${line}`);
     });
     context.on('weberror', (e) => errors.push(`pageerror: ${e.error().message}`));
-    await context.route((url) => url.origin !== origin && /^https?:$/.test(url.protocol), (route) => {
+    const offOrigin = (u) => { const url = new URL(u); return url.origin !== origin && /^(https?|wss?):$/.test(url.protocol); };
+    // Off-origin images (card art on cards.scryfall.io) get a local 1x1 PNG;
+    // any other off-origin HTTP request is aborted and fails the test.
+    await context.route((url) => offOrigin(url.href), (route) => {
       if (route.request().resourceType() === 'image') {
         return route.fulfill({
           status: 200, contentType: 'image/png', body: PIXEL,
@@ -43,6 +47,18 @@ export const test = base.extend({
       }
       errors.push(`unexpected off-origin request: ${route.request().method()} ${route.request().url()}`);
       return route.abort('blockedbyclient');
+    });
+    // Routing is not re-applied to redirect hops, but every hop is its own
+    // request event: flag any non-image request that lands off-origin.
+    context.on('request', (r) => {
+      if (r.redirectedFrom() && offOrigin(r.url()) && r.resourceType() !== 'image') {
+        errors.push(`off-origin redirect: ${r.redirectedFrom().url()} -> ${r.url()}`);
+      }
+    });
+    // WebSockets bypass HTTP routing: close any off-origin socket.
+    await context.routeWebSocket((url) => offOrigin(url.href), (ws) => {
+      errors.push(`unexpected off-origin websocket: ${ws.url()}`);
+      ws.close();
     });
     if (!anonymous) {
       const { token, user } = seed();

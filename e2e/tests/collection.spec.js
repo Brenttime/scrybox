@@ -52,8 +52,11 @@ test.describe('collection add / edit / delete', () => {
   const rowsFor = async (api, name) => (await api.get('/api/collection')).filter((r) => r.name === name);
   const copies = async (api, name) => (await rowsFor(api, name)).flatMap((r) => Array(r.quantity).fill(r.printing)).sort();
 
+  // Clean up only collection rows this test created (ids absent before it).
+  let baseline = new Set();
+  test.beforeEach(async ({ api }) => { baseline = new Set((await api.get('/api/collection')).map((r) => r.entry_id)); });
   test.afterEach(async ({ api }) => {
-    for (const r of await rowsFor(api, SHOCK)) await api.del(`/api/collection/${r.entry_id}`);
+    for (const r of await api.get('/api/collection')) if (!baseline.has(r.entry_id)) await api.del(`/api/collection/${r.entry_id}`);
   });
 
   test('add a card, edit quantity + foil, delete a copy', async ({ page, api }) => {
