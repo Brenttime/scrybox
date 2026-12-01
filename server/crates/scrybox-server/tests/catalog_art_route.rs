@@ -1110,6 +1110,8 @@ async fn write_routes_native_even_with_empty_rust_routes() {
         .await
         .unwrap();
     assert!(res.headers().get("x-node").is_none(), "POST stays native");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_val(res).await["error"], "No image supplied");
     let res = app
         .oneshot(
             Request::delete("/api/card-art/ca-known")
@@ -1120,4 +1122,9 @@ async fn write_routes_native_even_with_empty_rust_routes() {
         .await
         .unwrap();
     assert!(res.headers().get("x-node").is_none(), "DELETE stays native");
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        body_val(res).await["error"],
+        "No uploaded art for this card"
+    );
 }

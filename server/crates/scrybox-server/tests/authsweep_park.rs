@@ -45,8 +45,10 @@ fn seed(dir: &std::path::Path) -> std::path::PathBuf {
 /// Shared harness (`sets_park` / `cardscan_park` `parked_probe` shape):
 /// current-thread runtime whose `DbPool` has `live_max=1` with the ONLY live
 /// slot held by a runtime task, released via oneshot (stored value wakes
-/// late registrations). STANDALONE (empty `node_upstream`). `rust_routes` pins
-/// exactly the group under test. Returns (status, body, pool).
+/// late registrations). STANDALONE (empty `node_upstream`). `rust_routes`
+/// still names the group under test, but since #196 it is inert: every
+/// native group (and its background tasks) mounts with the DB, so the pin
+/// covers the whole app, not one group in isolation. Returns (status, body, pool).
 struct ParkedProbe<'a> {
     method: &'a str,
     uri: &'a str,
@@ -99,8 +101,9 @@ fn parked_request(
         .unwrap()
 }
 
-/// Build the parked STANDALONE app: `rust_routes` pins exactly the group
-/// under test, empty `node_upstream`, and the `DbPool` whose slot gets held.
+/// Build the parked STANDALONE app: empty `node_upstream`, the `DbPool` whose
+/// slot gets held, and `rust_routes` naming the group under test (inert since
+/// #196: every native group mounts with the DB).
 fn parked_app(
     pool: &Arc<scrybox_server::db::DbPool>,
     group_owned: String,

@@ -593,14 +593,18 @@ async fn proxied_write_bumps_only_that_users_generation() {
     // HEAD and unauthenticated writes never bump.
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit");
-    request(
+    // Both negative controls on the same unowned (proxied) URL, so they
+    // exercise the proxy hook's rejection arms, not a native handler.
+    let (_, h, _) = request(
         &r,
         "POST",
-        "/api/collection",
+        "/api/no-such-native-route",
         &[("authorization", "Bearer bogus")],
     )
     .await;
-    request(&r, "HEAD", "/api/collection", &auth()).await;
+    assert_eq!(h["x-node"], "1", "unauth write rides the proxy");
+    let (_, h, _) = request(&r, "HEAD", "/api/no-such-native-route", &auth()).await;
+    assert_eq!(h["x-node"], "1", "HEAD rides the proxy");
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit", "unauth/HEAD writes never bump");
@@ -638,7 +642,28 @@ async fn empty_rust_routes_still_serves_subs_natively() {
             "{path}: native cache header"
         );
         assert_eq!(s, s_on, "{path}");
-        assert_eq!(body, body_on, "{path}");
+        let (body, body_on) = (
+            String::from_utf8(body).unwrap(),
+            String::from_utf8(body_on).unwrap(),
+        );
+        if path == "/api/stats/history" {
+            // Day-bucketed off the wall clock: compare the shape, not bytes
+            // (a midnight crossing between the two calls is legitimate).
+            let (v, v_on): (Value, Value) = (
+                serde_json::from_str(&body).unwrap(),
+                serde_json::from_str(&body_on).unwrap(),
+            );
+            let keys = |v: &Value| v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>());
+            assert_eq!(keys(&v), keys(&v_on), "{path}");
+        } else if body.contains("\"asOf\":\"") {
+            // asOf is stamped per request (Node's cached() onHit): compare
+            // the rest byte-for-byte and check both stamps' shape.
+            let ((rest, asof), (rest_on, asof_on)) = (split_asof(&body), split_asof(&body_on));
+            assert!(is_iso_ms(&asof) && is_iso_ms(&asof_on), "{path}");
+            assert_eq!(rest, rest_on, "{path}");
+        } else {
+            assert_eq!(body, body_on, "{path}");
+        }
     }
 }
 

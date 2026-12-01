@@ -720,30 +720,30 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
 }
 
 // ---------------------------------------------------------------------------
-// Kill switch: group OFF -> the proxy leg, not the twin.
+// No database -> the proxy leg, not the twin. (#196 removed the per-group
+// kill switch: an empty `rust_routes` no longer turns the trio off; only a
+// missing DB handle leaves the native groups unmounted.)
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn group_off_falls_through_to_the_proxy_leg() {
-    // Node twin container answers on :3312 when present; on machines without
-    // it the proxy leg surfaces a connect/502-style failure — either way the
-    // native twin headers (W/" etag twin + no-cache twin pair) must NOT
-    // appear. Probe the live twin here.
-    if std::env::var("SCRYBOX_TEST_NODE_URL").is_err() {
-        eprintln!("skip: SCRYBOX_TEST_NODE_URL unset (live :3312 leg)");
-        return;
-    }
-    let node = std::env::var("SCRYBOX_TEST_NODE_URL").unwrap();
+async fn no_db_falls_through_to_the_proxy_leg() {
+    // Marked fake upstream: its `x-node` marker can only come from the
+    // proxy leg, never from the native twin.
+    let fake = axum::Router::new().fallback(|| async { ([("x-node", "1")], "from-upstream") });
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, fake).await.unwrap() });
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
-        node_upstream: node,
+        node_upstream: format!("http://{addr}"),
         static_dir: None,
-        rust_routes: BTreeSet::new(),
+        rust_routes: ["static_assets".to_string()]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
         db_path: None,
         sidecar_url: None,
     };
-    let st = AppState::new(cfg);
-    let res = app(st)
+    let res = app(AppState::new(cfg))
         .oneshot(
             Request::get("/scan-assets/manifest.json")
                 .body(Body::empty())
@@ -751,11 +751,7 @@ async fn group_off_falls_through_to_the_proxy_leg() {
         )
         .await
         .unwrap();
-    // Proxied to Node: Node's own answer, byte-copied (its Vary twin proves
-    // it did not come from our handler chain).
-    let vary = res.headers()[header::VARY].to_str().unwrap().to_string();
-    assert!(
-        vary.contains("User-Agent"),
-        "expected Node twin Vary, got {vary}"
-    );
+    assert_eq!(res.headers()["x-node"], "1", "proxied, not the native twin");
+    let (_, body) = text(res).await;
+    assert_eq!(body, "from-upstream");
 }

@@ -908,60 +908,108 @@ async fn cold_build_waits_for_the_build_budget() {
 
 #[tokio::test]
 async fn write_bumps_user_generation() {
+    // Owner ruling (iter 21, collection_writes port): EVERY authenticated
+    // write bumps the writer's stats generation (statsCache.invalidateOnWrite
+    // twin). Before #196 this test switched collection_writes off so the
+    // writes rode the proxy. The group now always mounts, so the collection
+    // writes are NATIVE; and since a native write also moves the global DB
+    // revision (which alone would turn the next GET into a miss), the bump
+    // is observed directly on the generation counter. Writes to a path no
+    // native group owns still ride the proxy and must bump the same way.
     let dir = tempfile::tempdir().unwrap();
     let db_path = seeded_stats_db(dir.path(), "gen.db");
     let upstream = spawn_fake_node().await;
-    let r = router_for(db_path.clone(), &["stats"], &format!("http://{upstream}"));
+    let cfg = Config {
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
+        node_upstream: format!("http://{upstream}"),
+        static_dir: None,
+        rust_routes: ["stats".to_string()].into_iter().collect::<BTreeSet<_>>(),
+        db_path: Some(db_path),
+        sidecar_url: None,
+    };
+    let st = AppState::new(cfg);
+    let cache = std::sync::Arc::clone(&st.stats_cache);
+    let r = app(st);
+    const USER: i64 = 1; // tok-stats-rich
 
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "miss");
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit");
 
-    // Owner ruling (iter 21, collection_writes port): EVERY write bumps the
-    // writer's stats generation. Before #196 this test turned the
-    // collection_writes group off so the writes rode the proxy; the group is
-    // now always mounted, so the same writes are NATIVE and must drop the
-    // cache key the same way (invalidateOnWrite twin on the native path).
-    for (method, path, body) in [
-        ("PUT", "/api/collection/3", Some("{\"notes\":\"proxied\"}")),
+    for (method, path, body, native) in [
+        (
+            "POST",
+            "/api/collection",
+            Some("{\"card_id\":\"c-plains\"}"),
+            true,
+        ),
+        (
+            "PUT",
+            "/api/collection/3",
+            Some("{\"notes\":\"native\"}"),
+            true,
+        ),
         (
             "POST",
             "/api/collection/bulk",
             Some("{\"entry_ids\":[4],\"action\":\"condition\",\"value\":\"Damaged\"}"),
+            true,
         ),
-        ("DELETE", "/api/collection/6", None),
+        ("DELETE", "/api/collection/6", None, true),
+        ("PUT", "/api/no-such-native-route", Some("{}"), false),
+        ("DELETE", "/api/no-such-native-route", None, false),
     ] {
+        let before = cache.gen_of(USER);
         let (s, h, b) = request_body(&r, method, path, &auth_json(), body).await;
-        assert_eq!(
-            s,
-            StatusCode::OK,
-            "native {method} {path}: {}",
+        assert!(
+            s.is_success(),
+            "{method} {path}: {s} {}",
             String::from_utf8_lossy(&b)
         );
-        assert!(h.get("x-node").is_none(), "{method} {path} is native");
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
         assert_eq!(
-            h["x-stats-cache"], "miss",
-            "native {method} {path} must bump"
+            h.get("x-node").is_none(),
+            native,
+            "{method} {path} native={native}"
         );
+        let mut after = cache.gen_of(USER);
+        for _ in 0..50 {
+            if after > before {
+                break;
+            }
+            // The proxied-leg bump is fire-and-forget; give it a moment.
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            after = cache.gen_of(USER);
+        }
+        assert_eq!(after, before + 1, "{method} {path} must bump exactly once");
+        let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
+        assert_eq!(h["x-stats-cache"], "miss", "{method} {path}");
         get_stats_until(&r, "hit", 2000).await;
     }
 
     // HEAD and unauthenticated writes must NOT bump (Node's middleware skips
-    // HEAD and never reaches a user for unauth).
-    let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
-    assert_eq!(h["x-stats-cache"], "hit");
-    request(
+    // HEAD and never reaches a user for unauth) — on the native path and on
+    // the proxied one.
+    let before = cache.gen_of(USER);
+    let (s, _, _) = request(
         &r,
         "POST",
         "/api/collection",
         &[("authorization", "Bearer bogus")],
     )
     .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (_, h, _) = request(
+        &r,
+        "POST",
+        "/api/no-such-native-route",
+        &[("authorization", "Bearer bogus")],
+    )
+    .await;
+    assert_eq!(h["x-node"], "1");
     request(&r, "HEAD", "/api/collection", &auth()).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(cache.gen_of(USER), before, "unauth/HEAD writes never bump");
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit", "unauth/HEAD writes never bump");
 }

@@ -313,30 +313,52 @@ async fn apifoo_prefix_proxies_like_nodes_startswith_gate() {
 async fn trio_paths_native_whatever_rust_routes_names() {
     // Before #196 the trio fell behind the SPA wildcard and proxied to Node
     // while `static_assets` was off. The group now always mounts with the
-    // database, so naming only `static_spa` still answers the trio natively
-    // (dead upstream: any leak would surface as a 502 with no native reply).
+    // database, so naming only `static_spa` still answers the trio natively.
+    // Marked fake upstream: a leak would carry `x-node`.
+    let node = spawn_fake_node().await;
     let d = spa_tree();
-    let r = router_for(
+    let m = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(m.path().join("client-scan")).unwrap();
+    std::fs::write(
+        m.path().join("client-scan").join("manifest.json"),
+        b"{\"entries\":[]}\n",
+    )
+    .unwrap();
+    std::fs::write(m.path().join("cornelius.onnx"), vec![0u8; 111]).unwrap();
+    let r = router_for_model(
         &["static_spa"],
         Some(d.path().to_path_buf()),
-        dead_upstream(),
+        format!("http://{node}"),
+        Some(m.path().to_path_buf()),
     );
-    for p in [
-        "/scan-assets/manifest.json",
-        "/models/cornelius.onnx",
-        "/scryfall-portal",
-    ] {
-        let res = get(r.clone(), p).await;
-        assert!(
-            res.headers().get("x-node").is_none(),
-            "{p} must stay native"
-        );
-        assert_ne!(
-            res.status(),
-            StatusCode::BAD_GATEWAY,
-            "{p} must not reach the upstream"
-        );
-    }
+
+    let res = get(r.clone(), "/scan-assets/manifest.json").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get("x-node").is_none());
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"{\"entries\":[]}\n");
+
+    let res = get(r.clone(), "/models/cornelius.onnx").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get("x-node").is_none());
+    assert_eq!(
+        res.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert_eq!(res.headers()[header::CONTENT_LENGTH], "111");
+
+    // LOCAL_WEB_PORTAL_ENABLED is unset here, so the portal routes are
+    // deliberately not registered (src/route_mounts.rs): the SPA wildcard
+    // answers with index.html, natively.
+    let res = get(r, "/scryfall-portal").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get("x-node").is_none());
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"<html>spa-index</html>");
 }
 
 #[tokio::test]

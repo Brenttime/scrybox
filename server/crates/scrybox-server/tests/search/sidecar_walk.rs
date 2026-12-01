@@ -299,7 +299,12 @@ async fn sidecar_walk_not_switchable_by_rust_routes() {
     .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h.get("x-node"), None, "answered without Node");
-    let _body: Value = serde_json::from_slice(&b).unwrap();
+    // The sidecar walk's answer (7 printings, x-source scryfall), not the
+    // one-card mock-Scryfall merge leg the pre-#196 kill switch fell back to.
+    assert_eq!(h.get("x-source").unwrap(), "scryfall");
+    assert_eq!(h.get("x-total-count").unwrap(), "7");
+    let body: Vec<Value> = serde_json::from_slice(&b).unwrap();
+    assert_eq!(body.len(), 7);
     assert!(
         !seen.lock().unwrap().is_empty(),
         "the sidecar walk runs whatever rust_routes names"

@@ -268,7 +268,7 @@ async fn tick_author(
         tokio::task::spawn_blocking(move || record_author_error(&pool, author_id, err.message))
             .await;
     if let Err(e) = recorded {
-        tracing::debug!("Moxfield scheduler: error-record task failed ({e})");
+        tracing::error!("Moxfield scheduler: error-record task failed ({e})");
     }
 }
 
@@ -289,11 +289,15 @@ pub async fn tick(st: &AppState) {
     let Some(pool) = st.db.clone() else { return };
     // Off the runtime worker (live-cap Condvar wait; see boot_catch_up).
     let pool_for_load = std::sync::Arc::clone(&pool);
-    let Ok(Some((authors, intervals))) =
-        tokio::task::spawn_blocking(move || load_tick_inputs(&pool_for_load)).await
-    else {
-        return;
-    };
+    let (authors, intervals) =
+        match tokio::task::spawn_blocking(move || load_tick_inputs(&pool_for_load)).await {
+            Ok(Some(inputs)) => inputs,
+            Ok(None) => return, // logged by load_tick_inputs, or nobody tracks Moxfield
+            Err(e) => {
+                tracing::error!("Moxfield scheduler: tick loader task failed: {e}");
+                return;
+            }
+        };
     let now = now_ms();
     for author in &authors {
         tick_author(st, &pool, author, now, &intervals).await;
@@ -350,11 +354,15 @@ pub async fn boot_catch_up(st: AppState) {
     // and a parked worker can starve the very task that would free the slot
     // (issue #228: every group now mounts with the DB, so this boot task
     // rides alongside every request).
-    let Ok(Some((authors, decklist_min))) =
-        tokio::task::spawn_blocking(move || load_boot_inputs(&pool)).await
-    else {
-        return;
-    };
+    let (authors, decklist_min) =
+        match tokio::task::spawn_blocking(move || load_boot_inputs(&pool)).await {
+            Ok(Some(inputs)) => inputs,
+            Ok(None) => return, // already logged by load_boot_inputs
+            Err(e) => {
+                tracing::error!("Moxfield sync boot catch-up loader task failed: {e}");
+                return;
+            }
+        };
     let now = now_ms();
     for a in authors {
         // A never-synced author (NULL stamp) or one whose last decklist is
