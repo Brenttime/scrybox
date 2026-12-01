@@ -1,9 +1,9 @@
 //! Shared harness for the local-scryfall behaviour tests: builds ONE
 //! memory-resident index from the small committed fixture under
 //! `tests/fixtures/syntax/` (14 printings / 12 oracles + an oracle-tag
-//! hierarchy) and serves it through the real `local_scryfall::router` on a
-//! loopback port, so every call goes through route matching, method
-//! registration and query/body decoding. No network beyond 127.0.0.1.
+//! hierarchy) and sends every request through the real
+//! `local_scryfall::router` in memory, so route matching, method
+//! registration and query/body decoding are exercised. No sockets.
 //!
 //! SYNTHETIC FIXTURE: card names are real so queries read naturally, but
 //! collector numbers, release dates, artists, prices and legalities are
@@ -53,10 +53,12 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use axum::body::Body;
+use axum::http::Request;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::Value;
-use tokio::net::{TcpListener, TcpStream};
+use tower::ServiceExt;
 
 use local_scryfall::api::SharedState;
 use local_scryfall::index::Index;
@@ -107,69 +109,26 @@ fn enc(s: &str) -> String {
     o
 }
 
-/// One HTTP/1.1 request against the real router on a fresh loopback
-/// listener; returns (status, JSON body). Uses only tokio's `net` feature
-/// (readiness + try_read/try_write), so no extra dev-dependencies.
-async fn http(method: &str, target: &str, body: Option<&Value>) -> (u16, Value) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+/// One request through the real `local_scryfall::router` in memory
+/// (`tower::ServiceExt::oneshot`): route matching, method registration,
+/// query and JSON-body decoding all run; no socket is opened.
+pub async fn http(method: &str, target: &str, body: Option<&Value>) -> (u16, Value) {
     let app = local_scryfall::router(state(), "/nonexistent-lsf-static");
-    let server = tokio::spawn(async move { axum::serve(listener, app).await });
-
-    let body = body.map(Value::to_string).unwrap_or_default();
-    let req = format!(
-        "{method} {target} HTTP/1.1\r\nHost: lsf.test\r\nConnection: close\r\n\
-         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    let stream = TcpStream::connect(addr).await.unwrap();
-    let mut out = req.as_bytes();
-    while !out.is_empty() {
-        stream.writable().await.unwrap();
-        match stream.try_write(out) {
-            Ok(n) => out = &out[n..],
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(e) => panic!("write: {e}"),
-        }
-    }
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 16384];
-    loop {
-        stream.readable().await.unwrap();
-        match stream.try_read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => raw.extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(e) => panic!("read: {e}"),
-        }
-    }
-    server.abort();
-
-    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = String::from_utf8_lossy(&raw[..split]).to_lowercase();
-    let mut payload = raw[split + 4..].to_vec();
-    if head.contains("transfer-encoding: chunked") {
-        payload = dechunk(&payload);
-    }
-    let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
-    let json = serde_json::from_slice(&payload)
-        .unwrap_or_else(|e| panic!("{method} {target}: non-JSON body ({e}): {head}"));
+    let req = Request::builder()
+        .method(method)
+        .uri(target)
+        .header("host", "lsf.test")
+        .header("content-type", "application/json")
+        .body(Body::from(body.map(Value::to_string).unwrap_or_default()))
+        .unwrap();
+    let res = app.oneshot(req).await.unwrap();
+    let status = res.status().as_u16();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|e| panic!("{method} {target}: non-JSON body ({e})"));
     (status, json)
-}
-
-fn dechunk(mut b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    loop {
-        let eol = b.windows(2).position(|w| w == b"\r\n").unwrap();
-        let size_txt = String::from_utf8_lossy(&b[..eol]);
-        let size = usize::from_str_radix(size_txt.split(';').next().unwrap().trim(), 16).unwrap();
-        b = &b[eol + 2..];
-        if size == 0 {
-            return out;
-        }
-        out.extend_from_slice(&b[..size]);
-        b = &b[size + 2..];
-    }
 }
 
 fn query_string(params: &[(&str, &str)]) -> String {
@@ -211,11 +170,17 @@ pub fn warnings(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Search, assert 200 and return the page's names.
+/// Search and return the page's names. The match set is the contract
+/// here, not the transport: a 200 list, or Scryfall's 404 `not_found`
+/// error (its answer for zero matches), both read as names. Any other
+/// status or error fails.
 pub async fn ok_names(q: &str) -> Vec<String> {
     let (st, v) = search(q).await;
-    assert_eq!(st, 200, "{q:?} -> {v}");
-    names(&v)
+    match st {
+        200 => names(&v),
+        404 if v["object"] == "error" && v["code"] == "not_found" => Vec::new(),
+        _ => panic!("{q:?} -> {st} {v}"),
+    }
 }
 
 /// GET `{prefix}{id}`, each `/`-separated segment percent-encoded.

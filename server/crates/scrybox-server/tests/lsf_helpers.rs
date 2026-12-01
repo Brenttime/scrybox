@@ -79,10 +79,12 @@ fn fingerprint_lists_only_present_index_inputs() {
     // files that do not shape the index are ignored
     std::fs::write(dir.path().join("unrelated.gz"), b"xxxxxxxx").unwrap();
     let fp = lsf::fingerprint(dir.path());
-    let got: Vec<(String, u64)> = fp
+    let mut got: Vec<(String, u64)> = fp
         .iter()
         .map(|(p, len, _)| (p.file_name().unwrap().to_string_lossy().into_owned(), *len))
         .collect();
+    // which inputs are listed matters, not their enumeration order
+    got.sort();
     assert_eq!(
         got,
         [
@@ -91,6 +93,8 @@ fn fingerprint_lists_only_present_index_inputs() {
         ]
     );
     assert!(fp.iter().all(|(_, _, mtime)| *mtime > 0));
+    // unchanged inputs -> same fingerprint (no spurious hot reload)
+    assert_eq!(lsf::fingerprint(dir.path()), fp);
     // a changed file changes the fingerprint (drives the hot reload)
     std::fs::write(dir.path().join("oracle-tags.jsonl.gz"), b"12").unwrap();
     assert_ne!(lsf::fingerprint(dir.path()), fp);

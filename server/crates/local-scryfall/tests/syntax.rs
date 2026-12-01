@@ -497,34 +497,21 @@ async fn unique_modes() {
     assert_eq!(v["total_cards"], 6);
 }
 
+/// Scryfall answers zero matches with 404 not_found and a page past the
+/// end with 422 (probed: `!lightning`, `!"Grizzly Bears"&page=9`).
 #[tokio::test]
-async fn pagination_envelope() {
-    let (st, v) = search_params(&[("q", "t:creature"), ("limit", "2")]).await;
-    assert_eq!(st, 200);
-    assert_eq!(names(&v), [BEARS, ELVES]);
-    assert_eq!(v["total_cards"], 4);
-    assert_eq!(v["has_more"], true);
-    assert_eq!(v["object"], "list");
-    let next = v["next_page"].as_str().unwrap();
-    assert!(next.contains("page=2"), "{next}");
-    assert!(next.contains("q=t%3Acreature"), "{next}");
-
-    let (_, v) = search_params(&[("q", "t:creature"), ("limit", "2"), ("page", "2")]).await;
-    assert_eq!(names(&v), [SERRA, GOYF]);
-    assert_eq!(v["has_more"], false);
-    assert!(v["next_page"].is_null());
-
-    // offset paging (README: `page` or `offset`) answers an offset link
-    let (_, v) = search_params(&[("q", "t:creature"), ("limit", "2"), ("offset", "1")]).await;
-    assert_eq!(names(&v), [ELVES, SERRA]);
-    assert_eq!(v["has_more"], true);
-    let next = v["next_page"].as_str().unwrap();
-    assert!(next.contains("offset=3"), "{next}");
-
-    // past the end: empty page, totals intact
-    let (_, v) = search_params(&[("q", "t:creature"), ("page", "9")]).await;
-    assert_eq!(v["total_cards"], 4);
-    assert!(v["data"].as_array().unwrap().is_empty());
+#[ignore = "bug #248: zero matches / past-end page answer 200, not 404 / 422"]
+async fn search_status_codes_match_scryfall() {
+    let mut bad = Vec::new();
+    let (st, v) = search("!lightning").await;
+    if (st, v["code"].as_str()) != (404, Some("not_found")) {
+        bad.push(format!("no match: {st} {v}"));
+    }
+    let (st, v) = search_params(&[("q", "t:creature"), ("page", "9")]).await;
+    if st != 422 {
+        bad.push(format!("past end: {st} {v}"));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// Upstream answers each of these, alone, with 400 bad_request "All of
@@ -561,6 +548,7 @@ async fn invalid_terms_are_dropped_and_all_dropped_is_400() {
 #[tokio::test]
 #[ignore = "bug #247: sole unsupported has:/f:/banned:/new:/tag: terms answer 200 + warning"]
 async fn sole_unsupported_values_are_400() {
+    let mut bad = Vec::new();
     for q in [
         "has:bogus",
         "f:custom",
@@ -569,8 +557,11 @@ async fn sole_unsupported_values_are_400() {
         "tag:burn",
     ] {
         let (st, v) = search(q).await;
-        assert_all_ignored(q, st, &v);
+        if st != 400 || v["details"] != "All of your terms were ignored." {
+            bad.push(format!("{q}: {st} {v}"));
+        }
     }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 #[tokio::test]
@@ -668,6 +659,39 @@ mod portal_extensions {
     #[tokio::test]
     async fn n_is_a_name_key() {
         check_table(&[("n:bolt", &[BOLT]), ("n:/^s/", &[SERRA, SOL])]).await;
+    }
+
+    /// Follow a `next_page` link exactly as a client would.
+    async fn follow(link: &str) -> (u16, Value) {
+        let path = &link[link.find("/cards/search").unwrap()..];
+        crate::support::http("GET", path, None).await
+    }
+
+    /// README "API contract": `limit`, `page` (1-based) or `offset`, and a
+    /// Scryfall-shaped envelope whose `next_page` link keeps paging. (Upstream
+    /// pages are fixed at 175 and ignore `limit`/`offset`.)
+    #[tokio::test]
+    async fn paging_with_limit_page_and_offset() {
+        let (st, v) = search_params(&[("q", "t:creature"), ("limit", "2")]).await;
+        assert_eq!(st, 200);
+        assert_eq!(names(&v), [BEARS, ELVES]);
+        assert_eq!(v["total_cards"], 4);
+        assert_eq!(v["has_more"], true);
+        assert_eq!(v["object"], "list");
+        let (st, v) = follow(v["next_page"].as_str().unwrap()).await;
+        assert_eq!(st, 200);
+        assert_eq!(names(&v), [SERRA, GOYF]);
+        assert_eq!(v["has_more"], false);
+        assert!(v["next_page"].is_null());
+
+        // offset in, offset link out (api.rs search_page_links)
+        let (_, v) = search_params(&[("q", "t:creature"), ("limit", "2"), ("offset", "1")]).await;
+        assert_eq!(names(&v), [ELVES, SERRA]);
+        assert_eq!(v["has_more"], true);
+        let (st, v) = follow(v["next_page"].as_str().unwrap()).await;
+        assert_eq!(st, 200);
+        assert_eq!(names(&v), [GOYF]);
+        assert_eq!(v["has_more"], false);
     }
 
     /// README: otag answers from the shipped oracle-tag data and warns when
