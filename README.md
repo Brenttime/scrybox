@@ -109,8 +109,7 @@ services:
     ports:
       - "3001:3001"   # HTTP  — point a reverse proxy here
       - "3443:3443"   # HTTPS — use this directly if you have no proxy (scanning needs it)
-    environment: {}
-      # All optional — see the table below.
+    # environment:   # All optional — see the table below. To override, uncomment this line AND the entries you need.
       # - PUBLIC_BASE_URL=
       # - DEFAULT_ADMIN_PASSWORD=
       # - TRUST_PROXY=1
