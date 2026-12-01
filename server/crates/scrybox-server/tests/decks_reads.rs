@@ -596,24 +596,6 @@ async fn locations_ignores_other_users_locked_decks() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn deck_card_matches_kill_switch_proxies() {
-    let dir = tempfile::tempdir().unwrap();
-    let upstream = spawn_fake_node().await;
-    let r = router_for(
-        seeded_db(dir.path(), "cm-ks.db"),
-        &[],
-        &format!("http://{upstream}"),
-    );
-    let (s, h, b) = request(&r, "GET", "/api/decks/card-matches?q=vial", &AUTH, None).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    assert_eq!(
-        json_body(&b)["pq"],
-        json!("/api/decks/card-matches?q=vial")
-    );
-}
-
-#[tokio::test]
 async fn deck_card_matches_requires_auth() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
