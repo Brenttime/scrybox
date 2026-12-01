@@ -1174,10 +1174,13 @@ fn hole_component_candidates(
 /// (`hole_component_candidates`) and the full frame, ranked by
 /// `card_likeness`, deduped, capped, and sorted top-left first.
 ///
+/// Precondition: `gray_full` is a consistent plane (checked by its only
+/// caller, [`scene_candidates`]).
+///
 /// # Errors
 ///
 /// An `OpenCV` failure in the mask/contour/component steps.
-pub fn detect_card_bbox_all(gray_full: &Gray) -> CvResult<Vec<Cand>> {
+fn detect_card_bbox_all(gray_full: &Gray) -> CvResult<Vec<Cand>> {
     if gray_full.w.min(gray_full.h) < 80 {
         return Ok(vec![]);
     }

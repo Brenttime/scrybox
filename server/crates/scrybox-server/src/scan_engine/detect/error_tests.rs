@@ -76,3 +76,17 @@ fn skew_and_rectify_ok_on_valid_frame() {
     let (none, rectified) = rectify_rotated_card(&img, 0.0).unwrap();
     assert!(none.is_none() && !rectified);
 }
+
+/// A short grey plane fails skew estimation instead of indexing past it.
+#[test]
+fn malformed_gray_fails_skew() {
+    let bad = Gray {
+        w: 200,
+        h: 300,
+        px: vec![0; 10],
+    };
+    let r = std::panic::catch_unwind(|| estimate_card_skew(&bad));
+    let err = r.expect("estimate_card_skew must not panic").err();
+    let err = err.expect("malformed plane must be an Err");
+    assert!(err.contains("does not match 300x200"), "{err}");
+}

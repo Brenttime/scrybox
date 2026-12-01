@@ -1,9 +1,9 @@
 //! Whole-card sharpness, skew estimation and rotated-card rectification.
 
 use super::{
-    area, argmax, argmin, box_points, check_rgb, contours, correction, cv, imgproc, mask_mat,
-    mat_bytes, mat_from, min_area_rect, morph, norm2, py_round_int, sub, warp, CvResult, Gray, Mat,
-    Point, RRect, Rgb, Size, Vector, WarpBorder,
+    area, argmax, argmin, box_points, check_gray, check_rgb, contours, correction, cv, imgproc,
+    mask_mat, mat_bytes, mat_from, min_area_rect, morph, norm2, py_round_int, sub, warp, CvResult,
+    Gray, Mat, Point, RRect, Rgb, Size, Vector, WarpBorder,
 };
 
 /// `box_sharpness(gray, (0, 0, w, h))` on a whole card plane.
@@ -69,8 +69,10 @@ fn dark_rect_candidates(g: &Gray, w: usize, h: usize) -> CvResult<Vec<(f64, RRec
 ///
 /// # Errors
 ///
-/// An `OpenCV` failure in the dark-rectangle fallback.
+/// A grey buffer inconsistent with its dimensions, or an `OpenCV` failure
+/// in the dark-rectangle fallback.
 pub fn estimate_card_skew(g: &Gray) -> CvResult<f64> {
+    check_gray(g)?;
     let (w, h) = (g.w, g.h);
     let zh = (8usize.max((0.20 * h as f64) as usize)).min(h);
     let stride = 2.max(w / 180);
