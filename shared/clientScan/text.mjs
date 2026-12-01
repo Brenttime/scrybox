@@ -431,6 +431,14 @@ export function footerCodes(ix, raws) {
   return codes;
 }
 
+// The read with every set-code span replaced by '#' (no letter, digit,
+// separator or slash), for parsers that must not see a code's digits.
+export function hashSetCodes(ix, raw) {
+  const a = String(raw).split('');
+  for (const [s0, e0] of setCodeSpans(ix, raw)) for (let i = s0; i < e0; i++) a[i] = '#';
+  return a.join('');
+}
+
 // The last alphanumeric run of a read is (or ends inside) a set-code span:
 // a trailing 'M21' is that code, never a trailing collector number (#179 B1).
 export function trailingSetCode(ix, raw) {
@@ -579,7 +587,11 @@ export function resolveFooter(ix, title, codes, numbers, setless = numbers) {
 // (3+ chars, as modern footers print it) appears in >= 2 distinct frames and
 // no other candidate printing's number appears in ANY frame. Set codes read in
 // the frames narrow the candidates first.
-export function voteFooterGroup(ix, title, frames) {
+// `excludeCodes` (#179 B1): set-code spans of each read are blanked to a
+// token break first, so a code's digits never join a vote ('m21.7' would
+// otherwise read as 'm217' and vote for #217). Callers use it only together
+// with the plain vote (pipeline.mjs votePair), never alone.
+export function voteFooterGroup(ix, title, frames, excludeCodes = false) {
   let pool = ix.byTitle[title] || [];
   if (pool.length < 2 || frames.length < 2) return null;
   const ph = physOf(ix);
@@ -593,7 +605,13 @@ export function voteFooterGroup(ix, title, frames) {
   // #303 (or any number hiding in the total) vote for itself.
   // Kept as separate tokens: concatenating reads ("030" + "030") would mint
   // numbers no strip ever printed ("030030" contains "300").
-  const texts = frames.map(raws => raws.flatMap(raw => raw.toLowerCase()
+  const blank = (raw) => {
+    if (!excludeCodes) return raw;
+    const a = String(raw).split('');
+    for (const [s0, e0] of setCodeSpans(ix, raw)) for (let i = s0; i < e0; i++) a[i] = ' ';
+    return a.join('');
+  };
+  const texts = frames.map(raws => raws.map(blank).flatMap(raw => raw.toLowerCase()
     .replace(/(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}/g, '$1 ')
     .split(/\s+/).map(tok => tok.replace(/[^a-z0-9]/g, '')).filter(Boolean)));
   const key = (pi) => {

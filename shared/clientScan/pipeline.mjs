@@ -19,7 +19,7 @@ import {
 } from './imaging.mjs';
 import {
   ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, uniqueOcrPrinting, titleCompatible, clippedAmbiguous,
-  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, retroNumber, strongNumbers, trailingSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
+  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, retroNumber, strongNumbers, hashSetCodes, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
 } from './text.mjs';
 import { readListStamp, STAMP_RECT, stampClearAbsent } from './stamp.mjs';
 import { guessPrinting, CONTEXT_PRIMARY } from './guess.mjs';
@@ -64,9 +64,11 @@ const OUTLINE_MIN_AREA = 0.04, OUTLINE_GROW = 1.25;
 // OUTLINE_STATIC_BLOCKS blocks moved by more than OUTLINE_BLOCK_DIFF levels)
 // is that same empty scene: the outline is skipped, at most
 // OUTLINE_MAX_SKIPS times in a row, so a card that slips in unnoticed is
-// still looked for within a few frames. A card covers at least 4% of the
-// frame (~40 blocks), far above the static bound. Skipping only ever answers
-// 'no card' for a frame whose near-identical predecessor already was one.
+// still looked for within OUTLINE_MAX_SKIPS + 1 probes. A card that changes
+// the block means (most do: it covers >= 4% of the frame, ~40 blocks) is
+// looked for at once; one that leaves them nearly unchanged is found by the
+// forced re-run, i.e. delayed, never hidden. Skipping only ever answers 'no
+// card' for a frame whose near-identical predecessor already was one.
 const FP_GRID = 32, OUTLINE_BLOCK_DIFF = 10, OUTLINE_STATIC_BLOCKS = 8, OUTLINE_MAX_SKIPS = 3;
 export function sceneFingerprint(small, ch, size = CORN_SIZE) {
   const fp = new Float32Array(FP_GRID * FP_GRID);
@@ -269,16 +271,37 @@ const RESCUE_RECTS = [[0, 0.30, 0.84, 0.865], ...[0.86, 0.88, 0.90, 0.92, 0.94].
 const FOOTER_STAGES = [[0.88, 0.90, 0.92, 0.94, 0.86, 0.84], 'tall', 'wide', 'retro', 'rescue'];
 // The footer group the reads prove (#179 B1). Digits inside a set code
 // ('M21·EN') are not collector numbers, so the group is resolved without
-// them; and since they still are what the card printed, the reads must
-// prove the SAME group with them counted as numbers (the old parse). So a
-// set code's digits can veto a proof (make the footer ambiguous) but never
-// create, change or complete one.
-export function footerGroup(ix, title, raws) {
+// them (`g`). They still are what the card printed, so the reads must prove
+// the SAME group with them counted as numbers (the old parse, `old`), or
+// nothing is proved. And where the old parse alone proved a group, the
+// caller stops the cascade (readCard codeBlocked) instead of letting a later
+// exit answer differently. So a set code's digits can veto or stop a proof,
+// but never create, change or complete one.
+const sameGroup = (a, b) => !!a && !!b && a.length === b.length && a.every(o => b.includes(o));
+export function footerGroupPair(ix, title, raws) {
   const codes = footerCodes(ix, raws);
-  const g = resolveFooterGroup(ix, title, codes, footerNumbersPadded(raws, ix), strongNumbers(raws, ix));
-  if (g == null) return null;
   const old = resolveFooterGroup(ix, title, codes, footerNumbersPadded(raws), strongNumbers(raws));
-  return old && old.length === g.length && old.every(o => g.includes(o)) ? g : null;
+  if (old == null) return { g: null, old };
+  const g = resolveFooterGroup(ix, title, codes, footerNumbersPadded(raws, ix), strongNumbers(raws, ix));
+  return { g: sameGroup(old, g) ? g : null, old };
+}
+export function footerGroup(ix, title, raws) {
+  return footerGroupPair(ix, title, raws).g;
+}
+// The pooled vote, same rule: the vote with code spans blanked must agree
+// with the plain vote.
+export function votePair(ix, title, frames) {
+  const old = voteFooterGroup(ix, title, frames);
+  if (old == null) return { g: null, old };
+  const g = voteFooterGroup(ix, title, frames, true);
+  return { g: sameGroup(old, g) ? g : null, old };
+}
+// A copyright-line number counts as proof only when the line parses to the
+// same number with its set-code spans hidden ('2020 Wizards M21' and
+// 'm21/274' do not: their number is the code's). Either way it still vetoes.
+export function retroProvable(ix, text, parse) {
+  const n = parse(text);
+  return n != null && parse(hashSetCodes(ix, text)) === n;
 }
 
 // Pure: once rescue reads are in the evidence, a printing is proved only if
@@ -504,9 +527,10 @@ export function createReader(env) {
   let tracked = null;   // {sig, result}
   // A printing GUESSED on a first look (before the deeper footer stages) is
   // added at once; the next frame of the same card in continuous view runs
-  // the full cascade ONCE (verify) so a deeper footer proof still wins, and
-  // after that the guess is carried like a tracked identity (no re-reads).
-  // Dropped wherever tracking is. {sig, coarse, result, verified}
+  // the full cascade ONCE (verify) so a deeper footer proof still wins.
+  // After that the guess is never carried (#179 B3): each frame is read
+  // fresh, without repeating the full verify cascade while it re-guesses the
+  // same printing. Dropped wherever tracking is. {sig, coarse, result, verified}
   let guessed = null;
   // Cross-frame footer evidence. A still card is read on consecutive frames;
   // each frame's footer OCR is noisy in different places, so an unresolved
@@ -724,14 +748,18 @@ export function createReader(env) {
     const coarseSig = artSignature(rgba, w, h, m);
     if (tracked && cosine(tracked.coarse, coarseSig) < 0.97) tracked = null;
     if (guessed && cosine(guessed.coarse, coarseSig) < 0.97) guessed = null;
-    // A carried identity (a title-proven card, or a verified guess) is
-    // emitted again only after THIS frame re-establishes it (#179 B3): the
-    // art signature alone is a 12x8 grey grid, and another card laid at the
-    // same spot can match it. confirmCarried reads the first title batch
-    // (and, for a guess, the first footer batch); no refinement. Anything
-    // else drops the carried identity and the frame is read from scratch.
+    // A carried identity (a title-proven card) is emitted again only after
+    // THIS frame re-establishes it (#179 B3): the art signature alone is a
+    // 12x8 grey grid, and another card laid at the same spot can match it.
+    // confirmCarried reads the first title batch (one call); no refinement,
+    // no footer. Anything else drops it and the frame is read from scratch.
+    // A guess is never carried (review R2-B4): a frame can always hold a
+    // printing-specific proof (any footer stage, the List stamp) that a
+    // carried guess would hide, so each frame is read fresh (title + first
+    // footer batch; the first-look rules decide), and only the full verify
+    // cascade is not repeated for the same guessed card (prevGuess below).
     const recBefore = env.stats.recCalls;
-    const carried = guessed?.verified ? guessed : tracked;
+    const carried = tracked;
     if (carried) {
       const same = await confirmCarried(rgba, w, h, m, carried);
       timings.cache_confirm = same ? 1 : 0;
@@ -761,7 +789,8 @@ export function createReader(env) {
     if (evidence && ++evidence.age > EVIDENCE_FRAMES) evidence = null;
     const prior = evidence && cosine(evidence.sig, sig) >= EVIDENCE_SIM ? evidence : null;
     const readQuad = timings.refined ? cand.quad.map(([x, y]) => ({ x, y })) : quad;
-    const verifying = !!guessed && !nearEdge;
+    const prevGuess = guessed;
+    const verifying = !!guessed && !guessed.verified && !nearEdge;
     if (verifying) timings.guess_verify = 1;
     let result = await readCard(rgba, w, h, m, timings, prior, requireStill && !lastDeferred && !verifying, nearEdge, readQuad, requireStill && frameId != null, verifying);
     // The corner model's quad gave no title: try the outer-paper outline of
@@ -803,11 +832,13 @@ export function createReader(env) {
     // so a printing that needed its footer is re-read every time.
     if (nearEdge) { evidence = null; tracked = null; guessed = null; stampPres = null; }
     else if (result.ok) {
-      const pi = env.index.printings.findIndex(p => p[0] === result.scryfallId);
-      evidence = null; tracked = TITLE_PROVEN.has(result.via) ? { sig, coarse: coarseSig, result, pi } : null;
+      evidence = null; tracked = TITLE_PROVEN.has(result.via) ? { sig, coarse: coarseSig, result, pi: result._pi } : null;
       // A guess: verify once with every stage unless this read already ran
       // them (a verify pass, or a guess made after the full cascade).
-      guessed = result.guess ? { sig, coarse: coarseSig, result, pi, verified: verifying || !result.guess_first } : null;
+      // A verified guess stays verified while the same card is re-guessed
+      // the same way on fresh first looks (no second full cascade).
+      const again = !!prevGuess?.verified && prevGuess.result.title === result.title && prevGuess.result.scryfallId === result.scryfallId;
+      guessed = result.guess ? { sig, coarse: coarseSig, result, verified: verifying || !result.guess_first || again } : null;
     // A verify read counts once it completed the footer cascade (title read,
     // every stage run); a title miss, a skipped (off-frame) stage or a stamp
     // wait ran it only in part and verifies nothing (#179 review R1-B4).
@@ -838,10 +869,6 @@ export function createReader(env) {
   //    that alias again: every read naming the title must resolve, through
   //    uniqueOcrPrinting, to the same printing (the ordinary title of another
   //    printing at the same spot is not it; review R1-B3).
-  //  - A verified guess also reads the first footer batch (one more call):
-  //    any footer that now proves another printing, or names a strong
-  //    competing number, ends the carry, so a decisive current footer is
-  //    never hidden behind the guess.
   async function confirmCarried(rgba, w, h, m, carried) {
     const title = carried.result.title, pi = carried.pi;
     if (!title || !(pi >= 0) || !TITLE_FIRST.every(r => stripInFrame(m, r, w, h))) return false;
@@ -862,16 +889,7 @@ export function createReader(env) {
       const flat = normName(r.text).replace(/ /g, '');
       if (r.conf >= TITLE_PROOF_CONF && flat.length >= 6 && !TYPE_LINE_START.test(flat) && !titleCompatible(ix, title, r.text)) return false;
     }
-    if (!named) return false;
-    if (!carried.result.guess) return true;
-    const zeta = (ix.byTitle[title] || []).some(o => ZETA_FOOTER_SETS.has(ix.printings[o][1]));
-    const rects = [...FOOTER_STAGES[0].map(y => [0, 0.22, y, y + FIRST_H]), ...(zeta ? ZETA_RECTS : [])];
-    if (!rects.every(r => stripInFrame(m, r, w, h))) return false;
-    const raws = (await recognize(env, rects.map(r => sampleStrip(rgba, w, h, m, r[0], r[1], r[2], r[3]))))
-      .filter(r => r?.text && r.conf >= FOOTER_CONF).map(r => r.text);
-    const g = footerGroup(ix, title, raws);
-    if (g && !g.includes(pi)) return false;
-    return !strongConflict(ix, title, pi, raws);
+    return named;
   }
 
   async function readCard(rgba, w, h, m, timings, prior = null, auto = false, nearEdge = false, quad = null, autoMode = auto, verify = false) {
@@ -997,12 +1015,26 @@ export function createReader(env) {
     const done = (pi, via, footer, stage = -1) => {
       const p = ix.printings[pi];
       timings.footer_ms = Math.round(now() - tA) - timings.title_ms;
-      return { number: 1, ok: true, scryfallId: p[0], set: p[1], num: p[2], title: name, title_score: score, via, footer_stage: stage, footer_ocr: footer, title_raw: titleRaw, alts: (ix.byTitle[name] || []).length };
+      const r = { number: 1, ok: true, scryfallId: p[0], set: p[1], num: p[2], title: name, title_score: score, via, footer_stage: stage, footer_ocr: footer, title_raw: titleRaw, alts: (ix.byTitle[name] || []).length };
+      // The printing index, for confirmCarried; not enumerable, so it never
+      // reaches telemetry or the worker message.
+      Object.defineProperty(r, '_pi', { value: pi, enumerable: false });
+      return r;
     };
     // Title proven, printing not split by the footer: guess it (guess.mjs)
     // instead of a picker. Only with opts.guess; `first` = the cheap first
     // look, where only a guess with a basis (footer hint, scan context, or a
     // single regular original) is made and anything weaker keeps the cascade.
+    // The old parse proved a group only through a set code's digits (#179
+    // B1): main answered that group here. The frame stops unresolved, with no
+    // later stage, pooled vote, stamp exit or guess, so the branch never
+    // answers differently from main; it only answers less.
+    const codeBlocked = (footer, stage) => {
+      timings.code_block = stage;
+      timings.footer_ms = Math.round(now() - tA) - timings.title_ms;
+      return { number: 1, ok: false, retry: true, error: 'exact printing not resolved', code_digits: true, title: name, title_score: score, footer_ocr: footer, title_raw: titleRaw,
+        held: held.length ? held : undefined, rescued: rescued || undefined };
+    };
     const guessed = (cands, via, footer, stage, first = false) => {
       if (!curGuess || !cands?.length) return null;
       const g = guessPrinting(ix, cands, { footer, sets: curGuess.sets });
@@ -1129,12 +1161,14 @@ export function createReader(env) {
       if (prior.deferred && si < lastStage) return null;
       const frames = [...pooled, raws];
       const all = frames.flat();
-      let g = footerGroup(ix, name, all);
-      if (g == null) g = voteFooterGroup(ix, name, frames);
+      let { g, old } = footerGroupPair(ix, name, all);
+      if (old == null) ({ g, old } = votePair(ix, name, frames));
       // Rescue reads (this frame or a pooled one) never prove a printing that
       // another strong number on these frames contradicts.
       const hold = veto();
-      if (g != null && (rescued || prior.rescued || hold.length) && strongConflict(ix, name, g[0], all, hold)) { timings.rescue_conflict = 1; g = null; }
+      const guard = (grp) => (rescued || prior.rescued || hold.length) && strongConflict(ix, name, grp[0], all, hold);
+      if (g != null && guard(g)) { timings.rescue_conflict = 1; g = null; }
+      if (g == null && old != null && !guard(old)) return codeBlocked(all, si);
       return g == null ? null : settle(g, 'title+collector (multi-frame)', all, si);
     };
     // The copyright-line (retro) stage, callable early for reprint-sheet
@@ -1144,29 +1178,39 @@ export function createReader(env) {
       retroDone = true;
       const reads = await recognize(env, strips(RETRO_ROWS.map(y => [0.35, 0.95, y, y + 0.025]), 'retro'));
       if (truncated) return null;
-      const totals = new Map();
+      const totals = new Map(), oldTotals = new Map();
       const retroRaw = [];
       reads.forEach((r, ri) => {
         if (!r.text || r.conf < RETRO_CONF) return;
         const n0 = retroLineNumber(r.text);
         const n = n0 && normalizeCollector(n0);   // '050/249' -> 50 (R2-NEW-S1)
-        // A line ending in a set code ('2020 Wizards M21') has no trailing
-        // collector number (#179 B1): its digits never prove a printing,
-        // but still veto (held) exactly as before.
-        if (n && !trailingSetCode(ix, r.text)) totals.set(n, Math.max(totals.get(n) || 0, retroLineTotal(r.text)));
-        if (n && !held.includes(n)) held.push(n);
+        // oldTotals: every trailing number, as before; totals: only those that
+        // are not a set code's digits (#179 B1, retroProvable). Both veto.
+        if (n) {
+          const t = Math.max(oldTotals.get(n) || 0, retroLineTotal(r.text));
+          oldTotals.set(n, t);
+          if (retroProvable(ix, r.text, retroLineNumber)) totals.set(n, Math.max(totals.get(n) || 0, retroLineTotal(r.text)));
+          if (!held.includes(n)) held.push(n);
+        }
         if (ri < RETRO_LEGACY_ROWS) raws.push(r.text); else retroRaw.push(r.text);
       });
       if (retroRaw.length) timings.retro_raw = retroRaw;
-      const nums = [...totals.keys()];
-      if (nums.length) {
+      const oldNums = [...oldTotals.keys()];
+      if (oldNums.length) {
         // Two different trailing numbers is ambiguity (resolveFooterGroup
         // returns null for two physical footers). N/T carries its total.
-        let g = resolveFooterGroup(ix, name, [], nums, totals);
+        // The group must be the one the old parse (code digits counted)
+        // gives too (#179 B1).
+        const old = resolveFooterGroup(ix, name, [], oldNums, oldTotals);
+        const nums = [...totals.keys()];
+        let g = nums.length ? resolveFooterGroup(ix, name, [], nums, totals) : null;
+        if (!sameGroup(g, old)) g = null;
         // Always guarded: retro reads join everything earlier stages read,
         // and every validated retro number (also one its total filtered
         // out) vetoes any other footer.
-        if (g != null && strongConflict(ix, name, g[0], raws, veto())) { timings.rescue_conflict = 1; g = null; }
+        const guard = (grp) => strongConflict(ix, name, grp[0], raws, veto());
+        if (g != null && guard(g)) { timings.rescue_conflict = 1; g = null; }
+        if (g == null && old != null && !guard(old)) return codeBlocked(raws, si);
         if (g != null) return settle(g, 'title+collector (retro frame)', raws, si);
       }
       return null;
@@ -1229,14 +1273,16 @@ export function createReader(env) {
       // title on this frame leave resolveFooterGroup ambiguous (null).
       if (truncated) return partial({ title: name, footer_ocr: raws });
       for (const r of reads) if (r.text && r.conf >= FOOTER_CONF) raws.push(r.text);
-      let g = footerGroup(ix, name, raws);
+      let { g, old } = footerGroupPair(ix, name, raws);
       // A rescue-stage answer must not contradict ANY strong number read on
       // this frame (R2-#2 replay: rescue read "089/59%" -> DRC 89 while the
       // first batch read "080/505", the real MH2 80, dropped only by its set
       // total check). Conflicting evidence means ambiguity, not a pick.
       // Holds for every later stage too: the rescue reads stay in raws.
       if (stage === 'rescue' || stage === 'tall') rescued = true;
-      if (g != null && (rescued || held.length || priorHeld.length) && strongConflict(ix, name, g[0], raws, veto())) { timings.rescue_conflict = 1; g = null; }
+      const guard = (grp) => (rescued || held.length || priorHeld.length) && strongConflict(ix, name, grp[0], raws, veto());
+      if (g != null && guard(g)) { timings.rescue_conflict = 1; g = null; }
+      if (g == null && old != null && !guard(old)) return codeBlocked(raws, si);
       if (g != null) return settle(g, 'title+set+collector', raws, si, true);
       const pooledHit = tryPooled(si);
       if (pooledHit) return pooledHit;

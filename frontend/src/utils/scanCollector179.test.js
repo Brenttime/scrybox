@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadIndex, footerNumbers, footerNumbersPadded, paddedNumbers, strongNumbers, footerCodes, resolveFooter, setCodeSpans, trailingSetCode } from '../../../shared/clientScan/text.mjs';
-import { guessNumbers } from '../../../shared/clientScan/guess.mjs';
 import { createReader, CORN_SIZE, sceneFingerprint, sameScene, footerGroup } from '../../../shared/clientScan/pipeline.mjs';
 
 // Issue #179: collector-number edge cases B1 / B3 / B4 and the outline cost
@@ -23,7 +22,6 @@ test('#179 B1: digits inside a set code are never collector numbers', () => {
   assert.deepEqual(footerNumbers(['2X2 • EN'], x), []);
   assert.equal(strongNumbers(['M21·EN', 'M21 EN'], x).size, 0, 'two strips of the code line are not two reads of #21');
   assert.deepEqual(footerNumbersPadded(['M21·EN'], x), []);
-  assert.deepEqual([...guessNumbers(['M21·EN', 'M21·EN'], x).keys()], []);
   // The code itself is still read, and a real number next to it still counts.
   assert.deepEqual(footerCodes(x, ['M21·EN']), ['m21']);
   assert.deepEqual(footerNumbers(['0021 M', 'M21·EN'], x), ['21']);
@@ -70,7 +68,7 @@ test('#179 B1: set-code digits never prove, change or complete a footer group; t
 function fake(textFor, { corners = [0.2, 0.1, 0.8, 0.1, 0.8, 0.9, 0.2, 0.9], index = ix(), present = () => true } = {}) {
   const ort = { Tensor: class { constructor(t, d, s) { this.data = d; this.dims = s; } } };
   const cornelius = { run: async () => ({ corners: { data: present() ? corners : [0, 0, 0, 0, 0, 0, 0, 0] }, sharpness: { data: [present() ? 0.9 : 0] } }) };
-  const chars = ['', ...'abcdefghijklmnopqrstuvwxyz0123456789/ '];
+  const chars = ['', ...'abcdefghijklmnopqrstuvwxyz0123456789/ .'];
   let calls = 0;
   const rec = {
     inputNames: ['x'], outputNames: ['y'],
@@ -105,6 +103,39 @@ test('#179 B1: pipeline: a copyright line ending in a set code proves no retro n
   const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : n === 4 ? '2020 wizards m21' : 'zz'));
   const res = (await reader.read(sharpFrame(), small)).results[0];
   assert.equal(res.ok, false, JSON.stringify(res));
+});
+
+// Review R2 counterexamples (synthetic OCR, the reviewer's scripts).
+const shockIx = (printings, byTitle) => loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['m21', 'sta'], printings, byTitle: { shock: byTitle }, uniqueAlias: {} });
+// plan(n, k): text for the k-th recognizer batch of n strips (textFor is
+// called once per strip, so batches are counted by call number).
+const batches = (plan) => { const seen = {}; let last = -1; return (c, n) => { if (c !== last) { last = c; seen[n] = (seen[n] || 0) + 1; } return plan(n, seen[n]); }; };
+
+test('#179 review R2-B1: a retro "m21/274" never proves M21 #21', async () => {
+  const index = shockIx([['21', 'm21', '21'], ['217', 'm21', '217'], ['max', 'm21', '300'], ['44', 'sta', '44']], [0, 1, 3]);
+  // 4-strip batches: wide first, then retro.
+  const { reader } = fake(batches((n, k) => (n === 2 || n === 3 ? 'shock' : n === 4 && k === 2 ? 'm21/274' : 'zz')), { index });
+  const r = (await reader.read(sharpFrame(), small)).results[0];
+  assert.notEqual(r.ok, true, JSON.stringify(r));
+});
+
+test('#179 review R2-B2: the pooled vote never joins a code\'s digits ("m21.7" is not #217)', async () => {
+  const index = shockIx([['21', 'm21', '21'], ['217', 'm21', '217'], ['max', 'm21', '300'], ['44', 'sta', '44']], [1, 3]);
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : 'm21.7'), { index });
+  for (let i = 0; i < 3; i++) {
+    const r = (await reader.read(sharpFrame(), small)).results[0];
+    assert.notEqual(r.ok, true, `frame ${i}: ${JSON.stringify(r)}`);
+  }
+});
+
+test('#179 review R2-B3: a proof main made only from code digits stops the frame (no other printing instead)', async () => {
+  // Main: first batch 'm21 en' = M21 #21. Rejecting that must not open a
+  // later exit that answers STA #21 from the retro '021/300'.
+  const index = shockIx([['21a', 'm21', '21'], ['21b', 'sta', '21'], ['maxa', 'm21', '274'], ['maxb', 'sta', '350']], [0, 1]);
+  const { reader } = fake(batches((n, k) => (n === 2 || n === 3 ? 'shock' : n === 6 && k === 1 ? 'm21 en' : n === 4 ? '021/300' : 'zz')), { index });
+  const r = (await reader.read(sharpFrame(), small)).results[0];
+  assert.equal(r.ok, false, JSON.stringify(r));
+  assert.equal(r.code_digits, true);
 });
 
 // --- B3: the art-signature cache never emits an identity without OCR ---------

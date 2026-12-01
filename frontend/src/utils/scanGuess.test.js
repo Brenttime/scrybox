@@ -149,8 +149,8 @@ test('pipeline: a weak fallback on the first look still defers, then the full ca
 
 test('pipeline: after a first-look guess the next frame runs every stage once, so a deeper footer proof still wins (review R1-B2)', async () => {
   // Calls: frame 1 title + first batch (guess SOM 50); frame 2 title, first
-  // batch, tall (proves A25 75); frame 3 is carried after one title-confirm
-  // call (#179 B3: never on the art signature alone).
+  // batch, tall (proves A25 75); frame 3 is read fresh (#179 B3: a guess is
+  // never carried) but does not repeat the verify cascade.
   const { r, calls } = reader((c) => (c === 1 || c === 3 ? 'twisted image' : c === 5 ? 'a25 075/249' : 'zz'));
   const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
   const r1 = (await r.read(sharpFrame(), small, opts(1))).results[0];
@@ -164,22 +164,29 @@ test('pipeline: after a first-look guess the next frame runs every stage once, s
   assert.equal(v.guess, 'context', 'nothing deeper: the guess stands');
   const before = qc();
   const c3 = (await q.read(sharpFrame(), small, opts(3))).results[0];
-  assert.equal(c3.cached, true);
-  assert.equal(qc(), before + 2, 'verified once, then carried after a title + first-footer confirm (#179 B3)');
+  assert.notEqual(c3.cached, true, 'a guess is never carried (#179 B3)');
+  assert.equal(c3.guess, 'context'); assert.equal(c3.scryfallId, 'ti-som');
+  assert.equal(qc(), before + 2, 'verified once: later frames read title + first footer batch only');
   assert.ok(calls() >= 5);
 });
 
-test('#179 B3: a carried guess ends when this frame\'s footer proves another printing', async () => {
+test('#179 B3: a verified guess is never carried: this frame\'s footer proof wins', async () => {
   let footer = 'zz';
   const { r } = reader((c, n) => (n === 2 ? 'twisted image' : footer));
   const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
   assert.equal((await r.read(sharpFrame(), small, opts(1))).results[0].scryfallId, 'ti-som');
   const v = (await r.read(sharpFrame(), small, opts(2))).results[0];
   assert.equal(v.guess, 'context');
-  assert.equal((await r.read(sharpFrame(), small, opts(3))).results[0].cached, true, 'premise: carried');
+  const third = await r.read(sharpFrame(), small, opts(3));
+  assert.notEqual(third.results[0].cached, true, 'never carried');
+  assert.equal(third.timings.guess_verify, undefined, 'no second verify cascade');
   footer = 'a25 075/249';
   const c = (await r.read(sharpFrame(), small, opts(4))).results[0];
   assert.notEqual(c.cached, true, 'the current footer is never hidden behind the guess');
+  // Exact-only mode (no opts.guess) never returns the earlier guess either.
+  footer = 'zz';
+  const e = (await r.read(sharpFrame(), small, { requireStill: true, frameId: 5 })).results[0];
+  assert.notEqual(e.ok, true, JSON.stringify(e));
   assert.equal(c.scryfallId, 'ti-a25', JSON.stringify(c));
   assert.equal(c.guess, undefined);
 });
@@ -197,8 +204,11 @@ test('#179 review R1-B4: a verify pass whose footer stage was skipped off-frame 
   bottom = 0.987;
   const p = await r.read(sharpFrame(), small, opts(2));
   assert.equal(p.timings.guess_verify, 1);
-  const third = (await r.read(sharpFrame(), small, opts(3))).results[0];
-  assert.notEqual(third.cached, true, 'never carried as verified after a partial verify');
+  assert.equal(p.results[0].near_edge_partial?.stage, 'footer0', JSON.stringify(p.results[0]));
+  // Not verified: the next frame runs the verify cascade again.
+  const third = await r.read(sharpFrame(), small, opts(3));
+  assert.equal(third.timings.guess_verify, 1, 'the partial verify verified nothing');
+  assert.equal(third.timings.cache_confirm, undefined);
 });
 
 test('pipeline: a footer-proven printing is never overridden by context', async () => {
