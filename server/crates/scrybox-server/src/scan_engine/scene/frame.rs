@@ -175,6 +175,32 @@ fn results_by_number(batch: &Map<String, Value>) -> indexmap::IndexMap<Value, Va
     by_number
 }
 
+/// `scan_frame`'s `timings` object (stage marks + the batch's own timings
+/// as `batch_*`). `marks` = (started, detected).
+fn frame_timings(
+    marks: (Instant, Instant),
+    read_cards: usize,
+    cached_cards: usize,
+    batch: &Map<String, Value>,
+) -> Map<String, Value> {
+    let (started, detected_i) = marks;
+    let mut timings = Map::new();
+    timings.insert(
+        "detect_ms".into(),
+        json!(ms_of(detected_i.saturating_duration_since(started))),
+    );
+    timings.insert("read_ms".into(), json!(ms(detected_i)));
+    timings.insert("total_ms".into(), json!(ms(started)));
+    timings.insert("read_cards".into(), json!(read_cards));
+    timings.insert("cached_cards".into(), json!(cached_cards));
+    if let Some(Value::Object(t)) = batch.get("timings") {
+        for (k, v) in t {
+            timings.insert(format!("batch_{k}"), v.clone());
+        }
+    }
+    timings
+}
+
 /// Read the cards the identity cache could not answer (an empty batch when
 /// every eligible card was a cache hit).
 fn read_batch(
@@ -255,20 +281,7 @@ pub fn scan_frame(
     *cache = next;
     let mut results: Vec<Value> = by_number.into_values().collect();
     results.extend(cached.values().cloned());
-    let mut timings = Map::new();
-    timings.insert(
-        "detect_ms".into(),
-        json!(ms_of(detected_i.saturating_duration_since(started))),
-    );
-    timings.insert("read_ms".into(), json!(ms(detected_i)));
-    timings.insert("total_ms".into(), json!(ms(started)));
-    timings.insert("read_cards".into(), json!(read_cards));
-    timings.insert("cached_cards".into(), json!(cached.len()));
-    if let Some(Value::Object(t)) = batch.get("timings") {
-        for (k, v) in t {
-            timings.insert(format!("batch_{k}"), v.clone());
-        }
-    }
+    let timings = frame_timings((started, detected_i), read_cards, cached.len(), &batch);
     let mut m = Map::new();
     m.insert("ok".into(), json!(true));
     m.insert(
