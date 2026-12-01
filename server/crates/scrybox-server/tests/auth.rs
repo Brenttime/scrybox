@@ -398,6 +398,15 @@ fn oidc_claim_validation_matches_node() {
         .unwrap_err(),
         "OIDC ID token was authorized for a different client."
     );
+    oidc_claim_validation_exp_and_nonce(now_s, &base);
+}
+
+/// Second half of `oidc_claim_validation_matches_node`: exp skew and nonce.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+fn oidc_claim_validation_exp_and_nonce(now_s: f64, base: &impl Fn(Value) -> Value) {
     // exp within 60s skew passes, beyond fails
     assert!(validate_id_token_claims(
         &base(json!({"exp": now_s - 30.0})),
@@ -586,9 +595,18 @@ async fn me_requires_token_and_serialises_req_user() {
         "{\"user\":{\"id\":1,\"username\":\"user1\",\"role\":\"admin\",\"share_token\":\"tok-1\",\"share_enabled\":1,\"api_key\":\"tok-api\",\"oidc_sub\":null,\"via_api_key\":false}}"
     );
 
+    me_api_key_and_header_quirks(&r).await;
+}
+
+/// Second half of `me_requires_token_and_serialises_req_user`.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn me_api_key_and_header_quirks(r: &axum::Router) {
     // API-key bearer authenticates reads with via_api_key=true
     let (status, _, body) = request(
-        &r,
+        r,
         TestRequest {
             peer: peer(),
             method: "GET",
@@ -606,7 +624,7 @@ async fn me_requires_token_and_serialises_req_user() {
     // segment → treated as missing.
     let mut h = vec![("authorization", "xyz".to_string())];
     let (status, _, _) = request(
-        &r,
+        r,
         TestRequest {
             peer: peer(),
             method: "GET",
@@ -619,7 +637,7 @@ async fn me_requires_token_and_serialises_req_user() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     h[0] = ("authorization", "Bearer".to_string());
     let (status, _, _) = request(
-        &r,
+        r,
         TestRequest {
             peer: peer(),
             method: "GET",
@@ -692,10 +710,19 @@ async fn login_success_legacy_and_parser_quirks() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
+    login_parser_quirks(&r).await;
+}
+
+/// Second half of `login_success_legacy_and_parser_quirks`: body parser quirks.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn login_parser_quirks(r: &axum::Router) {
     // express.json({strict:true}): scalar bodies are parse failures → generic 500
     for bad in ["5", "\"str\"", "true", "{bad"] {
         let (status, _, body) = request(
-            &r,
+            r,
             TestRequest {
                 peer: peer(),
                 method: "POST",
@@ -715,7 +742,7 @@ async fn login_success_legacy_and_parser_quirks() {
         "x".repeat(1024 * 1024)
     );
     let (status, _, body) = request(
-        &r,
+        r,
         TestRequest {
             peer: peer(),
             method: "POST",
@@ -928,14 +955,23 @@ async fn logout_and_api_key_round_trip() {
         true
     );
 
+    api_key_revoke_and_logout(&r, &token, &key).await;
+}
+
+/// Second half of `logout_and_api_key_round_trip`: revoke, then logout.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn api_key_revoke_and_logout(r: &axum::Router, token: &str, key: &str) {
     // revoke → key dead
     let (status, _, body) = request(
-        &r,
+        r,
         TestRequest {
             peer: peer(),
             method: "DELETE",
             uri: "/api/auth/api-key",
-            headers: &bearer(&token),
+            headers: &bearer(token),
             body: None,
         },
     )
@@ -943,12 +979,12 @@ async fn logout_and_api_key_round_trip() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "{\"message\":\"API key revoked\"}");
     let (status, _, _) = request(
-        &r,
+        r,
         TestRequest {
             peer: peer(),
             method: "GET",
             uri: "/api/auth/me",
-            headers: &bearer(&key),
+            headers: &bearer(key),
             body: None,
         },
     )
@@ -957,12 +993,12 @@ async fn logout_and_api_key_round_trip() {
 
     // logout kills the session (token taken from the Authorization header)
     let (status, _, body) = request(
-        &r,
+        r,
         TestRequest {
             peer: peer(),
             method: "POST",
             uri: "/api/auth/logout",
-            headers: &bearer(&token),
+            headers: &bearer(token),
             body: None,
         },
     )
@@ -970,12 +1006,12 @@ async fn logout_and_api_key_round_trip() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "{\"message\":\"Logged out successfully\"}");
     let (status, _, _) = request(
-        &r,
+        r,
         TestRequest {
             peer: peer(),
             method: "GET",
             uri: "/api/auth/me",
-            headers: &bearer(&token),
+            headers: &bearer(token),
             body: None,
         },
     )
@@ -1043,29 +1079,38 @@ async fn settings_password_share_and_readonly_gating() {
     );
     assert_eq!(v["user"]["username"], "user2");
 
+    settings_after_password_change(&r, &token).await;
+}
+
+/// Second half of `settings_password_share_and_readonly_gating`.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn settings_after_password_change(r: &axum::Router, token: &str) {
     // the OLD session survives (Node does not invalidate sessions)
     let (status, _, _) = request(
-        &r,
+        r,
         TestRequest {
             peer: peer(),
             method: "GET",
             uri: "/api/auth/me",
-            headers: &bearer(&token),
+            headers: &bearer(token),
             body: None,
         },
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     // new password works, old one does not
-    let (status, _, _) = login(&r, "user2", "brandnewpass1").await;
+    let (status, _, _) = login(r, "user2", "brandnewpass1").await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _, _) = login(&r, "user2", "supersecret1").await;
+    let (status, _, _) = login(r, "user2", "supersecret1").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // share_enabled coerces by JS truthiness; regenerate rotates the token
     let (status, _, body) = put_settings(
-        &r,
-        &token,
+        r,
+        token,
         "{\"share_enabled\":\"yes\",\"regenerate_share_token\":1}",
     )
     .await;
@@ -1076,7 +1121,7 @@ async fn settings_password_share_and_readonly_gating() {
     assert_eq!(v["user"]["share_token"].as_str().unwrap().len(), 32);
 
     // falsy share_enabled → 0
-    let (status, _, body) = put_settings(&r, &token, "{\"share_enabled\":0}").await;
+    let (status, _, body) = put_settings(r, token, "{\"share_enabled\":0}").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap()["user"]["share_enabled"],

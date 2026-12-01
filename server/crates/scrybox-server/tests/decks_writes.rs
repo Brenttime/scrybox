@@ -357,10 +357,19 @@ async fn put_deck_contract() {
         .unwrap();
     assert_eq!(desc, "");
 
+    put_deck_binding_shapes(&r, &conn).await;
+}
+
+/// Second half of `put_deck_contract`: driver binding shapes and 404s.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn put_deck_binding_shapes(r: &Router, conn: &Connection) {
     // Node-driver binding shapes (live-pinned on :3312): number -> '42',
     // true -> '1', object/array -> '[object Object]', missing -> ''.
     let (s, _, _) = request(
-        &r,
+        r,
         "PUT",
         "/api/decks/931001",
         &JSON_CT,
@@ -378,7 +387,7 @@ async fn put_deck_contract() {
     assert_eq!(name, "42");
     assert_eq!(desc, "1");
     let (s, _, _) = request(
-        &r,
+        r,
         "PUT",
         "/api/decks/931001",
         &JSON_CT,
@@ -398,7 +407,7 @@ async fn put_deck_contract() {
 
     // Missing deck and cross-user deck -> identical 404 body.
     for p in ["/api/decks/999999", "/api/decks/931003", "/api/decks/abc"] {
-        let (s, _, b) = request(&r, "PUT", p, &JSON_CT, Some("{\"name\":\"x\"}")).await;
+        let (s, _, b) = request(r, "PUT", p, &JSON_CT, Some("{\"name\":\"x\"}")).await;
         assert_eq!(s, StatusCode::NOT_FOUND, "{p}");
         assert_eq!(
             json_body(&b),
@@ -709,16 +718,25 @@ async fn create_deck_contract() {
         assert_eq!(ts, want, "{body}");
     }
 
+    create_deck_decklist_import(&r, &conn).await;
+}
+
+/// Second half of `create_deck_contract`: decklist import.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn create_deck_decklist_import(r: &Router, conn: &Connection) {
     // Decklist import: /^(\d+)x?\s+(.+)$/i per trimmed line, unresolved
     // names silently skipped, 'Sol Ring' resolves to the first cache match.
     let body =
         json!({"name":"Imported","decklist_text":"4x Sol Ring\n 1x Counterspell \nnot a line\n\n"})
             .to_string();
-    let (s, _, b) = request(&r, "POST", "/api/decks", &JSON_CT, Some(&body)).await;
+    let (s, _, b) = request(r, "POST", "/api/decks", &JSON_CT, Some(&body)).await;
     assert_eq!(s, StatusCode::CREATED);
     let id = json_body(&b)["id"].as_i64().unwrap();
     assert_eq!(
-        deck_cards_of(&conn, id),
+        deck_cards_of(conn, id),
         vec![("c-other".to_string(), 1), ("c-sol-a".to_string(), 4)]
     );
 
@@ -727,10 +745,10 @@ async fn create_deck_contract() {
         "{\"name\":\"E1\",\"decklist_text\":\"\"}",
         "{\"name\":\"E2\",\"decklist_text\":5}",
     ] {
-        let (s, _, b) = request(&r, "POST", "/api/decks", &JSON_CT, Some(body)).await;
+        let (s, _, b) = request(r, "POST", "/api/decks", &JSON_CT, Some(body)).await;
         assert_eq!(s, StatusCode::CREATED, "{body}");
         let id = json_body(&b)["id"].as_i64().unwrap();
-        assert!(deck_cards_of(&conn, id).is_empty(), "{body}");
+        assert!(deck_cards_of(conn, id).is_empty(), "{body}");
     }
 }
 
@@ -811,9 +829,18 @@ async fn add_card_contract() {
     assert_eq!(h.get("x-node").unwrap(), "1");
     assert_eq!(json_body(&b)["body"], "{\"card_id\":\"c-unknown-xyz\"}");
 
+    add_card_ownership_and_quantity(&r, &conn).await;
+}
+
+/// Second half of `add_card_contract`: ownership gate, default quantity, price history.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn add_card_ownership_and_quantity(r: &Router, conn: &Connection) {
     // Ownership gate: nothing owned -> 400 with the exact Node message.
     let (s, _, b) = request(
-        &r,
+        r,
         "POST",
         "/api/decks/931004/cards",
         &JSON_CT,
@@ -828,9 +855,9 @@ async fn add_card_contract() {
 
     // quantity destructuring default (1) + string quantity, and price
     // history recorded for the effective card.
-    fund(&conn, "c-sol-a", 1, 5);
+    fund(conn, "c-sol-a", 1, 5);
     let (s, _, b) = request(
-        &r,
+        r,
         "POST",
         "/api/decks/931004/cards",
         &JSON_CT,
@@ -843,7 +870,7 @@ async fn add_card_contract() {
         json!({ "message": "Card added/updated in deck successfully" })
     );
     assert_eq!(
-        deck_cards_of(&conn, 931_004),
+        deck_cards_of(conn, 931_004),
         vec![("c-sol-a".to_string(), 3)]
     );
     let ph: i64 = conn
@@ -855,9 +882,18 @@ async fn add_card_contract() {
         .unwrap();
     assert_eq!(ph, 1);
 
+    add_card_limits_and_alt_printing(r, conn).await;
+}
+
+/// Tail of `add_card_contract`: quantity limits and the alt-printing collapse.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn add_card_limits_and_alt_printing(r: &Router, conn: &Connection) {
     // Invalid quantity flows through validateDeckAddition (parseInt -> NaN).
     let (s, _, b) = request(
-        &r,
+        r,
         "POST",
         "/api/decks/931004/cards",
         &JSON_CT,
@@ -867,9 +903,9 @@ async fn add_card_contract() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     assert_eq!(json_body(&b), json!({ "error": "Invalid quantity" }));
     // Non-basic > 4 copies blocked.
-    fund(&conn, "c-other", 1, 10);
+    fund(conn, "c-other", 1, 10);
     let (s, _, b) = request(
-        &r,
+        r,
         "POST",
         "/api/decks/931004/cards",
         &JSON_CT,
@@ -886,7 +922,7 @@ async fn add_card_contract() {
     // (same LOWER(TRIM(name)) key); adding c-sol-b repoints the rows to the
     // requested printing and drops the zeros.
     let (s, _, _) = request(
-        &r,
+        r,
         "POST",
         "/api/decks/931001/cards",
         &JSON_CT,
@@ -895,7 +931,7 @@ async fn add_card_contract() {
     .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(
-        deck_cards_of(&conn, 931_001),
+        deck_cards_of(conn, 931_001),
         vec![("c-other".to_string(), 1), ("c-sol-b".to_string(), 4)]
     );
 }
@@ -968,9 +1004,18 @@ async fn register_collection_contract() {
         json!({ "error": "This deck is already checked out for play." })
     );
 
+    register_collection_happy_path(&r, &conn).await;
+}
+
+/// Second half of `register_collection_contract`: happy path and no-dedup.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn register_collection_happy_path(r: &Router, conn: &Connection) {
     // Happy path: deck 931001 = c-sol-a x2 + c-sol-b x1 + c-other x1.
     let (s, _, b) = request(
-        &r,
+        r,
         "POST",
         "/api/decks/931001/register-collection",
         &JSON_CT,
@@ -1009,7 +1054,7 @@ async fn register_collection_contract() {
 
     // No dedup: registering twice duplicates the rows (Node has no guard).
     let (s, _, _) = request(
-        &r,
+        r,
         "POST",
         "/api/decks/931001/register-collection",
         &JSON_CT,

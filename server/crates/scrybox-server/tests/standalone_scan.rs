@@ -394,9 +394,18 @@ async fn admin_catalog_and_model_misses_gate_then_404() {
         "/api/admin/models",
     )
     .await;
+    admin_catalog_parse_errors_head_and_scan_sets(&h).await;
+}
+
+/// Tail of `admin_catalog_and_model_misses_gate_then_404`: parse errors, HEAD, scan-sets.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn admin_catalog_parse_errors_head_and_scan_sets(h: &H) {
     // normalJson SyntaxError → global 500 (pre-auth)
     assert_ise(
-        &h,
+        h,
         h.req(&Call::json(
             "POST",
             "/api/admin/catalogs/build",
@@ -406,7 +415,7 @@ async fn admin_catalog_and_model_misses_gate_then_404() {
     )
     .await;
     assert_ise(
-        &h,
+        h,
         h.req(&Call::json(
             "POST",
             "/api/admin/catalogs/stop",
@@ -416,7 +425,7 @@ async fn admin_catalog_and_model_misses_gate_then_404() {
     )
     .await;
     assert_ise(
-        &h,
+        h,
         h.req(&Call::json(
             "POST",
             "/api/admin/models/download",
@@ -436,12 +445,12 @@ async fn admin_catalog_and_model_misses_gate_then_404() {
     assert_eq!(res.status(), StatusCode::OK);
     // scan-sets: non-GET → normalJson, gate, 404
     assert_ise(
-        &h,
+        h,
         h.req(&Call::json("PUT", "/api/scan-sets", Auth::Bearer, b"{bad")),
     )
     .await;
     assert_404(
-        &h,
+        h,
         h.req(&Call::bare("PUT", "/api/scan-sets", Auth::Bearer)),
         "PUT",
         "/api/scan-sets",

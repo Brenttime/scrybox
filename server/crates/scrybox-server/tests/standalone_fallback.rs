@@ -119,23 +119,28 @@ fn make_spa_tree(dir: &tempfile::TempDir) -> std::path::PathBuf {
     spa_dir
 }
 
+/// The standalone config for one [`Spa`] leg: no Node, every route native.
+fn case_config(spa: Spa, spa_dir: std::path::PathBuf, db: std::path::PathBuf) -> Config {
+    Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        node_upstream: String::new(),
+        static_dir: match spa {
+            Spa::Mounted => Some(spa_dir),
+            Spa::Absent => None,
+        },
+        rust_routes: ["*".to_string()].into_iter().collect(),
+        db_path: Some(db),
+        sidecar_url: None,
+    }
+}
+
 async fn run_case(spa: Spa) {
     let dir = tempfile::tempdir().unwrap();
     let spa_dir = make_spa_tree(&dir);
     let db = dir.path().join("bindarr.db");
     seed_admin(&db);
 
-    let cfg = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
-        node_upstream: String::new(),
-        static_dir: match spa {
-            Spa::Mounted => Some(spa_dir.clone()),
-            Spa::Absent => None,
-        },
-        rust_routes: ["*".to_string()].into_iter().collect(),
-        db_path: Some(db),
-        sidecar_url: None,
-    };
+    let cfg = case_config(spa, spa_dir, db);
     let addr = serve(app(AppState::new(cfg))).await;
     let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
         .build_http::<Body>();

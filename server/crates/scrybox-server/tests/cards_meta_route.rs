@@ -589,6 +589,15 @@ async fn highlight_native_match_and_engine_error_ladder() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json_body(&b), json!({"names": []}));
 
+    highlight_engine_error_ladder(&f).await;
+}
+
+/// Second half of `highlight_native_match_and_engine_error_ladder`: the engine error ladder.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn highlight_engine_error_ladder(f: &Fix) {
     // 400 → the axios message.
     f.scry
         .statuses

@@ -509,16 +509,25 @@ async fn put_price_arms() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "price_refresh_days"), json!(0));
 
+    put_price_rejects_invalid(&r).await;
+    assert_eq!(db_col(&db, "price_refresh_days"), json!(0)); // unchanged by 400s
+}
+
+/// `put_price_arms` invalid inputs: each answers 400 with the range message.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn put_price_rejects_invalid(r: &Router) {
     for bad in ["2.5", "31", "-1", "\"7.9abc\"", "\"abc\"", "{}", "[1,2]"] {
         let body = format!("{{\"price_refresh_days\":{bad}}}");
-        let (st, _, b) = request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some(&body)).await;
+        let (st, _, b) = request(r, "PUT", "/api/settings", &ADMIN_JSON, Some(&body)).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(
             json_body(&b),
             json!({"error": "Price refresh interval must be a whole number of days from 0 (off) to 30."})
         );
     }
-    assert_eq!(db_col(&db, "price_refresh_days"), json!(0)); // unchanged by 400s
 }
 
 #[tokio::test]

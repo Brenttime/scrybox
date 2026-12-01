@@ -770,14 +770,8 @@ type BulkCardShape<'a> = (
     Option<&'a str>,
 );
 
-/// Bulk variant of `seeded_db_named`: enough rows (and enough edge-case
-/// variety — unicode names, quotes, nulls, empty-string JSON columns,
-/// proxies, holofoil printings, float prices) to push the parallel shaper
-/// past its 4000-row threshold and cover every shaping branch.
-fn seeded_bulk_db(dir: &std::path::Path, name: &str, rows: usize) -> PathBuf {
-    let path = seeded_db_named(dir, name);
-    let conn = Connection::open(&path).unwrap();
-    conn.execute_batch("BEGIN").unwrap();
+/// The 300 `bulk{i}` `card_cache` rows behind [`seeded_bulk_db`].
+fn insert_bulk_cards(conn: &Connection) {
     for i in 0..300 {
         let (subtype, types, rarity, pt, pn, ph, ci): BulkCardShape<'_> = match i % 6 {
             0 => (
@@ -841,6 +835,17 @@ fn seeded_bulk_db(dir: &std::path::Path, name: &str, rows: usize) -> PathBuf {
         )
         .unwrap();
     }
+}
+
+/// Bulk variant of `seeded_db_named`: enough rows (and enough edge-case
+/// variety — unicode names, quotes, nulls, empty-string JSON columns,
+/// proxies, holofoil printings, float prices) to push the parallel shaper
+/// past its 4000-row threshold and cover every shaping branch.
+fn seeded_bulk_db(dir: &std::path::Path, name: &str, rows: usize) -> PathBuf {
+    let path = seeded_db_named(dir, name);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("BEGIN").unwrap();
+    insert_bulk_cards(&conn);
     for j in 0..rows {
         conn.execute(
             "INSERT INTO collection (id, card_id, quantity, condition, printing, language, purchase_price,

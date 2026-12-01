@@ -266,32 +266,7 @@ pub async fn fetch_mtg_set_with_ex(
         if let Some(page) = r.get("data").and_then(Value::as_array) {
             for c in page {
                 for img in mtg_card_images(c) {
-                    cards.push(FetchedCard {
-                        name: c
-                            .get("printed_name")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .or_else(|| {
-                                c.get("name")
-                                    .and_then(Value::as_str)
-                                    .filter(|s| !s.is_empty())
-                            })
-                            .unwrap_or("")
-                            .to_string(),
-                        set: c
-                            .get("set")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(set)
-                            .to_string(),
-                        number: c
-                            .get("collector_number")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        img,
-                        raw: c.clone(),
-                    });
+                    cards.push(fetched_card(c, set, img));
                 }
             }
         }
@@ -308,6 +283,37 @@ pub async fn fetch_mtg_set_with_ex(
         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     }
     Ok(cards)
+}
+
+/// One [`FetchedCard`] for one image of a Scryfall card object; `set` is the
+/// fallback when the card carries no set code.
+fn fetched_card(c: &Value, set: &str, img: String) -> FetchedCard {
+    FetchedCard {
+        name: c
+            .get("printed_name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                c.get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("")
+            .to_string(),
+        set: c
+            .get("set")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(set)
+            .to_string(),
+        number: c
+            .get("collector_number")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+        img,
+        raw: c.clone(),
+    }
 }
 
 /// What [`fetch_set_cards`] fetches: one set code in one display language,

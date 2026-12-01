@@ -597,6 +597,15 @@ async fn role_tags_validation_and_ready_false() {
         "{\"error\":\"API keys are read-only. Use a login session for this request.\"}"
     );
 
+    role_tags_ready_false(node).await;
+}
+
+/// Second half of `role_tags_validation_and_ready_false`: no active generation.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn role_tags_ready_false(node: SocketAddr) {
     // No active generation -> {ready:false, tags:{}}.
     let dir2 = fixture(tempfile::tempdir());
     let conn2 = seeded_db(dir2.path(), "ct.db");

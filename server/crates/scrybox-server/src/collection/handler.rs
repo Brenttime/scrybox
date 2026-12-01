@@ -218,10 +218,10 @@ async fn serve_raw(entry: &CacheEntry, why: RawFailure) -> Option<(Bytes, Option
         Err(e) => {
             match why {
                 RawFailure::AfterGzip => {
-                    tracing::error!(error = %e, "collection raw fallback failed")
+                    tracing::error!(error = %e, "collection raw fallback failed");
                 }
                 RawFailure::IdentityInflate => {
-                    tracing::error!(error = %e, "collection identity inflate failed")
+                    tracing::error!(error = %e, "collection identity inflate failed");
                 }
             }
             None

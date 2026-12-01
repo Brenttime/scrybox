@@ -698,11 +698,20 @@ fn plan_collection_fold() {
     assert_eq!(plan.add[0].added_at, None);
     assert_eq!(plan.add[0].purchase_price, Some(1.5));
 
+    plan_collection_fold_dates(&a);
+}
+
+/// Second half of `plan_collection_fold`: date consumption and redates.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+fn plan_collection_fold_dates(a: &str) {
     // owned 2 with no DB rows: kept=0 -> two adds consuming both dates.
     let plan = plan_collection(
         &[],
         &[owned_row(
-            &a,
+            a,
             2,
             vec![
                 Some("2024-01-01 00:00:00".into()),
@@ -721,24 +730,24 @@ fn plan_collection_fold() {
     // Redate only when the date differs from the row's added_at.
     let rows = vec![coll_row(
         1,
-        &a,
+        a,
         1,
         Some("manabox"),
         Some("2024-01-01 00:00:00"),
     )];
     let plan = plan_collection(
         &rows,
-        &[owned_row(&a, 1, vec![Some("2024-01-01 00:00:00".into())])],
+        &[owned_row(a, 1, vec![Some("2024-01-01 00:00:00".into())])],
     );
     assert!(
         plan.redate.is_empty(),
         "an unchanged date must not schedule a redate"
     );
     // Null DB added_at still redate-pairs with a CSV date.
-    let rows = vec![coll_row(2, &a, 1, Some("manabox"), None)];
+    let rows = vec![coll_row(2, a, 1, Some("manabox"), None)];
     let plan = plan_collection(
         &rows,
-        &[owned_row(&a, 1, vec![Some("2024-03-03 00:00:00".into())])],
+        &[owned_row(a, 1, vec![Some("2024-03-03 00:00:00".into())])],
     );
     assert_eq!(plan.redate, vec![(2, "2024-03-03 00:00:00".to_string())]);
 }
@@ -1008,6 +1017,11 @@ async fn preview_body_errors() {
         "unparsed body reports the empty file"
     );
 
+    preview_body_errors_malformed_and_runs(&router).await;
+}
+
+/// Second half of `preview_body_errors`: malformed JSON and native GET runs.
+async fn preview_body_errors_malformed_and_runs(router: &Router) {
     // Malformed JSON body -> global error handler's 500.
     let resp = router
         .clone()
@@ -1560,21 +1574,15 @@ fn assert_apply_run_row(conn: &Connection, body: &Value) {
     );
 }
 
-#[tokio::test]
-async fn apply_writes_everything() {
-    let fx = seeded_db("apply.db");
-    let (addr, mock) = spawn_mock().await;
-    let router = preview_router(&fx, Some(&(addr, Arc::clone(&mock))));
-    let a = format!("mtg-{UUID_A}");
-    let c = format!("mtg-{UUID_C}");
-    // Pre-existing: one manabox row that survives (will redate), one manabox
-    // row that must be removed, one hand row that must survive untouched, and
-    // one row belonging to another user.
+/// `apply_writes_everything` seed: one manabox row that survives (will
+/// redate), one that must be removed, one hand row that must survive
+/// untouched, and one row belonging to another user.
+fn seed_apply_rows(fx: &Fixture, a: &str, c: &str) -> CollectionRowIds {
     let keep = seed_collection_row(
-        &fx,
+        fx,
         &SeedRow {
             user: 1,
-            card_id: &a,
+            card_id: a,
             qty: 1,
             source: "manabox",
             added: "2020-01-01 00:00:00",
@@ -1582,10 +1590,10 @@ async fn apply_writes_everything() {
         },
     );
     let gone = seed_collection_row(
-        &fx,
+        fx,
         &SeedRow {
             user: 1,
-            card_id: &c,
+            card_id: c,
             qty: 2,
             source: "manabox",
             added: "2020-01-02 00:00:00",
@@ -1593,10 +1601,10 @@ async fn apply_writes_everything() {
         },
     );
     let hand = seed_collection_row(
-        &fx,
+        fx,
         &SeedRow {
             user: 1,
-            card_id: &a,
+            card_id: a,
             qty: 3,
             source: "manual",
             added: "2019-01-01 00:00:00",
@@ -1604,44 +1612,52 @@ async fn apply_writes_everything() {
         },
     );
     let other = seed_collection_row(
-        &fx,
+        fx,
         &SeedRow {
             user: 2,
-            card_id: &a,
+            card_id: a,
             qty: 1,
             source: "manabox",
             added: "2019-01-01 00:00:00",
             ..Default::default()
         },
     );
-    // Lists: 'Gems' (manabox, must update), 'Stash' (manual, must skip).
-    {
-        let conn = Connection::open(&fx.path).unwrap();
-        conn.execute(
-            "INSERT INTO card_lists (id, user_id, name, source) VALUES (1, 1, 'Gems', 'manabox')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (1, 'stale-card', 9)",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO card_lists (id, user_id, name) VALUES (2, 1, 'Stash')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (2, 'keep-me', 5)",
-            [],
-        )
-        .unwrap();
+    CollectionRowIds {
+        keep,
+        gone,
+        hand,
+        other,
     }
-    // CSV: keep Alpha x2 (1 manabox kept + 1 hand counts... owned 2, total
-    // after remove of Gamma = 1 manabox + 3 hand = 4 >= 2 -> add 0) — make
-    // owned 3 to force exactly one add, with a purchase price and a date.
-    let csv = owned_csv(&[
+}
+
+/// `apply_writes_everything` lists: 'Gems' (manabox) and 'Stash' (manual).
+fn seed_apply_lists(fx: &Fixture) {
+    let conn = Connection::open(&fx.path).unwrap();
+    conn.execute(
+        "INSERT INTO card_lists (id, user_id, name, source) VALUES (1, 1, 'Gems', 'manabox')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (1, 'stale-card', 9)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO card_lists (id, user_id, name) VALUES (2, 1, 'Stash')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (2, 'keep-me', 5)",
+        [],
+    )
+    .unwrap();
+}
+
+/// `apply_writes_everything` CSV: Alpha x3 in a binder plus three list rows.
+fn apply_csv() -> String {
+    owned_csv(&[
         binder_row(&BinderCells {
             name: "Alpha Card",
             binder: "Bind",
@@ -1678,7 +1694,26 @@ async fn apply_writes_everything() {
             qty: "1",
             sid: UUID_C,
         }),
-    ]);
+    ])
+}
+
+#[tokio::test]
+async fn apply_writes_everything() {
+    let fx = seeded_db("apply.db");
+    let (addr, mock) = spawn_mock().await;
+    let router = preview_router(&fx, Some(&(addr, Arc::clone(&mock))));
+    let a = format!("mtg-{UUID_A}");
+    let c = format!("mtg-{UUID_C}");
+    // Pre-existing: one manabox row that survives (will redate), one manabox
+    // row that must be removed, one hand row that must survive untouched, and
+    // one row belonging to another user.
+    let ids = seed_apply_rows(&fx, &a, &c);
+    // Lists: 'Gems' (manabox, must update), 'Stash' (manual, must skip).
+    seed_apply_lists(&fx);
+    // CSV: keep Alpha x2 (1 manabox kept + 1 hand counts... owned 2, total
+    // after remove of Gamma = 1 manabox + 3 hand = 4 >= 2 -> add 0) — make
+    // owned 3 to force exactly one add, with a purchase price and a date.
+    let csv = apply_csv();
 
     let resp = router
         .clone()
@@ -1694,18 +1729,15 @@ async fn apply_writes_everything() {
     assert_apply_summary(s);
 
     let conn = Connection::open(&fx.path).unwrap();
-    assert_apply_collection_rows(
-        &conn,
-        &CollectionRowIds {
-            keep,
-            gone,
-            hand,
-            other,
-        },
-    );
+    assert_apply_collection_rows(&conn, &ids);
     assert_apply_lists(&conn, &c);
     assert_apply_run_row(&conn, &body);
 
+    apply_rerun_is_noop(&router, &csv).await;
+}
+
+/// Tail of `apply_writes_everything`: re-running the same file is a no-op.
+async fn apply_rerun_is_noop(router: &Router, csv: &str) {
     // Re-running the same file is a no-op.
     let resp = router
         .clone()
@@ -1816,9 +1848,18 @@ async fn apply_expect_before_and_include_lists() {
         "the apply adds one row"
     );
 
+    apply_include_lists_false(addr, &mock, &csv).await;
+}
+
+/// Tail of `apply_expect_before_and_include_lists`: includeLists:false.
+async fn apply_include_lists_false(
+    addr: SocketAddr,
+    mock: &Arc<mock_scryfall::MockState>,
+    csv: &str,
+) {
     // includeLists:false skips the list plan entirely.
     let fx2 = seeded_db("apply_nolists.db");
-    let router2 = preview_router(&fx2, Some(&(addr, Arc::clone(&mock))));
+    let router2 = preview_router(&fx2, Some(&(addr, Arc::clone(mock))));
     let resp = router2
         .clone()
         .oneshot(with_auth(
@@ -1905,6 +1946,11 @@ async fn runs_and_report_routes() {
         "other user's runs excluded"
     );
 
+    runs_report_ok(&router).await;
+}
+
+/// Second half of `runs_and_report_routes`: the report route.
+async fn runs_report_ok(router: &Router) {
     // report 200: markdown type + attachment disposition + raw body.
     let resp = router
         .clone()
@@ -1933,6 +1979,11 @@ async fn runs_and_report_routes() {
         "report body is stored verbatim"
     );
 
+    runs_report_404s_and_member(router).await;
+}
+
+/// Tail of `runs_and_report_routes`: 404s and member scoping.
+async fn runs_report_404s_and_member(router: &Router) {
     // Other user's report -> 404 {error:'Not found'}; missing id -> same.
     let resp = router
         .clone()

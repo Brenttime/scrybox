@@ -990,29 +990,38 @@ async fn decklist_sync_retires_gone_decks_and_conflicts_on_checked_out() {
         1
     );
 
+    decklist_sync_after_check_in(&st, &conn).await;
+}
+
+/// Tail of `decklist_sync_retires_gone_decks_and_conflicts_on_checked_out`: check deck 11 in and sync again.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn decklist_sync_after_check_in(st: &AppState, conn: &Connection) {
     // Check deck 11 in (deckB's mirror was already retired by the first
     // pass — it wasn't checked out) and sync again: goneC's mirror + cards
     // go, goneD goes.
     conn.execute("UPDATE decks SET checked_out = 0 WHERE id = 11", [])
         .unwrap();
-    let r = sync_decklist(&st, Some(1), Some(1)).await.unwrap();
+    let r = sync_decklist(st, Some(1), Some(1)).await.unwrap();
     assert_eq!(r["decks_removed"], json!(2));
     // Only deckA's freshly created mirror survives; deckB/goneC mirrors are gone.
     assert_eq!(
         rows_len(
-            &conn,
+            conn,
             "SELECT 1 FROM decks WHERE source='moxfield' AND moxfield_public_id != 'deckA'",
             &[]
         ),
         0
     );
     assert_eq!(
-        rows_len(&conn, "SELECT 1 FROM deck_cards WHERE deck_id=10", &[]),
+        rows_len(conn, "SELECT 1 FROM deck_cards WHERE deck_id=10", &[]),
         0
     );
     assert_eq!(
         rows_len(
-            &conn,
+            conn,
             "SELECT 1 FROM moxfield_decks WHERE public_id IN ('deckB','goneD')",
             &[]
         ),
@@ -1020,7 +1029,7 @@ async fn decklist_sync_retires_gone_decks_and_conflicts_on_checked_out() {
     );
     assert_eq!(
         rows_len(
-            &conn,
+            conn,
             "SELECT 1 FROM moxfield_decks WHERE public_id='deckA'",
             &[]
         ),
@@ -1560,7 +1569,12 @@ async fn boot_catch_up_pulls_stale_authors_skips_fresh() {
         mock.hits_for("GET /v2/users/search-sfw")
     );
 
-    let conn = conn_of(&fx);
+    boot_catch_up_stamps(&fx, &fresh_stamp);
+}
+
+/// Tail of `boot_catch_up_pulls_stale_authors_skips_fresh`: the stale authors are stamped, the fresh one is untouched.
+fn boot_catch_up_stamps(fx: &Fixture, fresh_stamp: &str) {
+    let conn = conn_of(fx);
     for id in [9601, 9602] {
         let a = one_row(
             &conn,
@@ -1581,7 +1595,7 @@ async fn boot_catch_up_pulls_stale_authors_skips_fresh() {
     .unwrap();
     assert_eq!(
         a["last_decklist_sync_at"].as_str().unwrap(),
-        fresh_stamp.as_str(),
+        fresh_stamp,
         "fresh author's stamp must be untouched"
     );
 }

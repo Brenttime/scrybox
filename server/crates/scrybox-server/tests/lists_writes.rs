@@ -509,9 +509,18 @@ async fn update_binds_like_node_and_gates() {
         )
         .unwrap();
     assert_eq!(accent, None, "!= null guard -> NULL column");
+    update_description_and_gates(&r, &conn).await;
+}
+
+/// Second half of `update_binds_like_node_and_gates`: description binding and the 404/400/500/401 gates.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn update_description_and_gates(r: &Router, conn: &Connection) {
     // description null/undefined -> ''; falsy-but-not-null (0) binds raw.
     let (s, _, _) = request(
-        &r,
+        r,
         "PUT",
         "/api/lists/201",
         &JSON_CT,
@@ -527,7 +536,7 @@ async fn update_binds_like_node_and_gates() {
     assert_eq!(desc, "0");
 
     let (s, _, b) = request(
-        &r,
+        r,
         "PUT",
         "/api/lists/204",
         &JSON_CT,
@@ -537,7 +546,7 @@ async fn update_binds_like_node_and_gates() {
     assert_eq!(s, StatusCode::NOT_FOUND, "changes==0 -> 404");
     assert_eq!(json_body(&b)["error"], "List not found or unauthorized");
     let (s, _, _) = request(
-        &r,
+        r,
         "PUT",
         "/api/lists/201",
         &JSON_CT,
@@ -545,9 +554,9 @@ async fn update_binds_like_node_and_gates() {
     )
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    let (s, _, _) = request(&r, "PUT", "/api/lists/201", &JSON_ONLY, Some("{oops")).await;
+    let (s, _, _) = request(r, "PUT", "/api/lists/201", &JSON_ONLY, Some("{oops")).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "parse outranks auth");
-    let (s, _, _) = request(&r, "PUT", "/api/lists/201", &[], Some("{}")).await;
+    let (s, _, _) = request(r, "PUT", "/api/lists/201", &[], Some("{}")).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
 

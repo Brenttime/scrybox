@@ -702,7 +702,12 @@ async fn run_job(args: RunJobArgs) {
         })
     }
     .await;
+    finish_job(result);
+}
 
+/// Record the job's outcome on the current snapshot, then retire it:
+/// `last = state(); current = null`.
+fn finish_job(result: Result<String, String>) {
     match result {
         Ok(msg) => with_current(|j| {
             j.phase = if j.cancelled {

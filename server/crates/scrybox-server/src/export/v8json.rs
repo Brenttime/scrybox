@@ -273,7 +273,7 @@ impl JsonP<'_> {
                 for _ in 0..4 {
                     match self.peek() {
                         Some(h) if u8::try_from(h).is_ok_and(|b| b.is_ascii_hexdigit()) => {
-                            self.i += 1
+                            self.i += 1;
                         }
                         _ => return Err(JErr::At("Bad Unicode escape in JSON", self.i)),
                     }

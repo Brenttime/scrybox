@@ -873,42 +873,54 @@ mod tests {
         let out = run_scan_job(&job).unwrap_or_else(|e| panic!("{file}: match_scan: {}", e.0));
         let o = out.as_object().unwrap();
         if std::env::var("SCAN_DEBUG").is_ok() {
-            let crop_dbg = o["crop"].as_str().unwrap();
-            let cb_dbg = base64::Engine::decode(
-                &base64::engine::general_purpose::STANDARD,
-                &crop_dbg["data:image/jpeg;base64,".len()..],
-            )
-            .unwrap();
-            std::fs::write(format!("/tmp/rust-crop-{file}.jpg"), &cb_dbg).unwrap();
-            eprintln!(
-                "{file} RUST margin={:?} gap={:?} cands={:?}",
-                o["margin"],
-                o["gap"],
-                o["candidates"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|c| (
-                        c["cardId"].as_str().unwrap().to_string(),
-                        c["score"].as_f64().unwrap()
-                    ))
-                    .collect::<Vec<_>>()
-            );
-            eprintln!(
-                "{file} NODE margin={:?} gap={:?} cands={:?}",
-                ej["margin"],
-                ej["gap"],
-                ej["candidates"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|c| (
-                        c["cardId"].as_str().unwrap().to_string(),
-                        c["score"].as_f64().unwrap()
-                    ))
-                    .collect::<Vec<_>>()
-            );
+            dump_scan_debug(file, o, ej);
         }
+        assert_parity_shape(file, o, ej);
+        assert_parity_numbers(file, o, ej);
+    }
+
+    /// `SCAN_DEBUG`: write the Rust crop and print both replies' margins,
+    /// gaps and candidates.
+    fn dump_scan_debug(file: &str, o: &Map<String, Value>, ej: &Value) {
+        let crop_dbg = o["crop"].as_str().unwrap();
+        let cb_dbg = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            &crop_dbg["data:image/jpeg;base64,".len()..],
+        )
+        .unwrap();
+        std::fs::write(format!("/tmp/rust-crop-{file}.jpg"), &cb_dbg).unwrap();
+        eprintln!(
+            "{file} RUST margin={:?} gap={:?} cands={:?}",
+            o["margin"],
+            o["gap"],
+            o["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| (
+                    c["cardId"].as_str().unwrap().to_string(),
+                    c["score"].as_f64().unwrap()
+                ))
+                .collect::<Vec<_>>()
+        );
+        eprintln!(
+            "{file} NODE margin={:?} gap={:?} cands={:?}",
+            ej["margin"],
+            ej["gap"],
+            ej["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| (
+                    c["cardId"].as_str().unwrap().to_string(),
+                    c["score"].as_f64().unwrap()
+                ))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// Key order, strict flags, catalogs and a valid jpeg crop.
+    fn assert_parity_shape(file: &str, o: &Map<String, Value>, ej: &Value) {
         // Key order shipped to the client, exactly as Node's res.json.
         let ka: Vec<&str> = o.keys().map(String::as_str).collect();
         let kb: Vec<&str> = ej.as_object().unwrap().keys().map(String::as_str).collect();
@@ -950,14 +962,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!((&cb[0], &cb[1]), (&0xFFu8, &0xD8u8), "{file}: crop SOI");
-        // Numbers: Float32 sims tolerate ≤1 decoder LSB; gates must agree.
-        let near = |a: f64, b: f64, eps: f64, what: &str| {
-            assert!(
-                (a - b).abs() <= eps,
-                "{file}: {what} {a} vs {b} (d={})",
-                a - b
-            );
-        };
+    }
+
+    /// Numbers: Float32 sims tolerate ≤1 decoder LSB; gates must agree.
+    fn near(file: &str, a: f64, b: f64, eps: f64, what: &str) {
+        assert!(
+            (a - b).abs() <= eps,
+            "{file}: {what} {a} vs {b} (d={})",
+            a - b
+        );
+    }
+
+    /// Sharpness, margin, gap and the pre-hydration candidates.
+    fn assert_parity_numbers(file: &str, o: &Map<String, Value>, ej: &Value) {
+        let near = |a: f64, b: f64, eps: f64, what: &str| near(file, a, b, eps, what);
         near(
             o["sharpness"].as_f64().unwrap(),
             ej["sharpness"].as_f64().unwrap(),

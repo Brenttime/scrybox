@@ -175,9 +175,24 @@ async fn oracle_tags_refresh_import_gate_and_backfill() {
     );
     assert!(q("SELECT oracle_id_backfill_completed_at FROM app_settings WHERE id=1") > 0);
 
+    oracle_tags_gate_and_regeneration(&conn, &http, &scry, &st, &q).await;
+}
+
+/// Tail of `oracle_tags_refresh_import_gate_and_backfill`: the daily gate, forced re-check and generation swap.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn oracle_tags_gate_and_regeneration(
+    conn: &Connection,
+    http: &BulkHttp,
+    scry: &Scry,
+    st: &Mock,
+    q: &impl Fn(&str) -> i64,
+) {
     // Second run inside the day: not due, no network for tags or bulk.
     let before = st.hits.lock().unwrap().len();
-    let r2 = oracle_tags::run_maintenance(&conn, &http, &scry).await;
+    let r2 = oracle_tags::run_maintenance(conn, http, scry).await;
     assert_eq!(r2.tags.unwrap(), TagsStatus::NotDue);
     assert_eq!(
         st.hits.lock().unwrap().len(),
@@ -186,13 +201,13 @@ async fn oracle_tags_refresh_import_gate_and_backfill() {
     );
 
     // Forced re-check with the same updated_at: 'current', no download, one generation.
-    let r3 = oracle_tags::refresh_oracle_tags(&conn, &http, i64::MAX / 2, true)
+    let r3 = oracle_tags::refresh_oracle_tags(conn, http, i64::MAX / 2, true)
         .await
         .unwrap();
     assert_eq!(r3, TagsStatus::Current);
     // New upstream stamp: swap generation, old one reaped.
     *st.tags_updated.lock().unwrap() = "2026-11-15T00:00:00Z".into();
-    let r4 = oracle_tags::refresh_oracle_tags(&conn, &http, i64::MAX / 2, true)
+    let r4 = oracle_tags::refresh_oracle_tags(conn, http, i64::MAX / 2, true)
         .await
         .unwrap();
     assert!(matches!(r4, TagsStatus::Refreshed(_)));

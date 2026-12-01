@@ -424,14 +424,19 @@ async fn first_user_bootstraps_admin(cfg: &Arc<Mutex<IdpCfg>>) {
         "bootstrap admin must start with share disabled, got {}",
         row.3
     );
+    issued_token_authenticates_me(&r, &token).await;
+}
+
+/// Tail of `first_user_bootstraps_admin`: the issued token authenticates /me.
+async fn issued_token_authenticates_me(r: &Router, token: &str) {
     // the issued token authenticates /me
     let (status, _, body) = request(
-        &r,
+        r,
         TestRequest {
             peer: peer(),
             method: "GET",
             uri: "/api/auth/me",
-            headers: &auth_common::bearer(&token),
+            headers: &auth_common::bearer(token),
             body: None,
         },
     )

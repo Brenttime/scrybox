@@ -753,14 +753,19 @@ async fn shared_public_read() {
         "array list= falls through to the full collection"
     );
 
+    shared_public_read_escapes_and_methods(&r).await;
+}
+
+/// Tail of `shared_public_read`: escapes, empty owner, HEAD proxy, `ETag` replay.
+async fn shared_public_read_escapes_and_methods(r: &Router) {
     // Percent-decoded token miss -> 404; invalid escape -> routing throw 500.
-    let (status, _, _) = request(&r, "GET", "/api/shared/abc%2Fdef", &[], None).await;
+    let (status, _, _) = request(r, "GET", "/api/shared/abc%2Fdef", &[], None).await;
     assert_eq!(
         status,
         StatusCode::NOT_FOUND,
         "percent-decoded token miss must be 404"
     );
-    let (status, _, body) = request(&r, "GET", "/api/shared/a%ZZb", &[], None).await;
+    let (status, _, body) = request(r, "GET", "/api/shared/a%ZZb", &[], None).await;
     assert_eq!(
         status,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -773,7 +778,7 @@ async fn shared_public_read() {
     );
 
     // Empty-collection owner shape.
-    let (status, _, body) = request(&r, "GET", "/api/shared/tok-empty", &[], None).await;
+    let (status, _, body) = request(r, "GET", "/api/shared/tok-empty", &[], None).await;
     assert_eq!(status, StatusCode::OK, "route must answer 200");
     assert_eq!(
         json_body(&body)["collection"],
@@ -782,7 +787,7 @@ async fn shared_public_read() {
     );
 
     // HEAD and other methods are not owned -> proxied untouched.
-    let (status, headers, _) = request(&r, "HEAD", "/api/shared/tok-public", &[], None).await;
+    let (status, headers, _) = request(r, "HEAD", "/api/shared/tok-public", &[], None).await;
     assert_eq!(
         given(headers.get("x-node").map(|value| fixture(value.to_str()))),
         "1",
@@ -790,7 +795,7 @@ async fn shared_public_read() {
     );
     assert_eq!(status, StatusCode::OK, "route must answer 200");
 
-    assert_etag_replay_matrix(&r).await;
+    assert_etag_replay_matrix(r).await;
 }
 
 #[tokio::test]

@@ -135,10 +135,10 @@ fn sweep_carry_back_before_first_history_point() {
     );
 }
 
-#[test]
-fn networth_numbers_match_js_semantics() {
+/// The five collection rows `networth_numbers_match_js_semantics` folds.
+fn networth_rows() -> Vec<Vec<Value>> {
     let n = |v: f64| Value::from(v);
-    let rows = vec![
+    vec![
         // qty null → 1; price via trend; proxy → 0; holo picks holofoil.
         vec![
             Value::Null,
@@ -190,7 +190,12 @@ fn networth_numbers_match_js_semantics() {
             n(2.005),
             Value::Null,
         ],
-    ];
+    ]
+}
+
+#[test]
+fn networth_numbers_match_js_semantics() {
+    let rows = networth_rows();
     let v = networth_values(&rows, 1_730_000_000_000);
     let m = v.as_object().unwrap();
     let keys: Vec<&String> = m.keys().collect();

@@ -779,6 +779,57 @@ mod perf_probe {
         }
     }
 
+    /// Probe: shape + serialize `raw_rows` in `nthreads` chunks, one JSON
+    /// value per row.
+    fn par_shape_tovec(raw_rows: &[Vec<Value>], nthreads: usize) -> Vec<Vec<u8>> {
+        let chunk = raw_rows.len().div_ceil(nthreads);
+        std::thread::scope(|s| {
+            let handles: Vec<_> = raw_rows
+                .chunks(chunk)
+                .map(|chunk_rows| {
+                    s.spawn(move || {
+                        chunk_rows
+                            .iter()
+                            .map(|r| shape_row_probe(r))
+                            .map(|v| serde_json::to_vec(&v).unwrap())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        })
+    }
+
+    /// Probe: stitch per-row JSON values into one JSON array body.
+    fn stitch_json_array(parts: &[Vec<u8>]) -> Vec<u8> {
+        let mut par_body = Vec::new();
+        par_body.push(b'[');
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                par_body.push(b',');
+            }
+            par_body.extend_from_slice(part);
+        }
+        par_body.push(b']');
+        par_body
+    }
+
+    /// Probe: gzip `body` as `nthreads` concatenated gzip members.
+    fn par_gzip_members(body: &[u8], nthreads: usize) -> Vec<u8> {
+        let chunk = body.len().div_ceil(nthreads);
+        let members: Vec<Vec<u8>> = std::thread::scope(|s| {
+            let handles: Vec<_> = body
+                .chunks(chunk)
+                .map(|c| s.spawn(move || gzip_at(c, 6)))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        members.concat()
+    }
+
     #[test]
     #[ignore = "perf probe: needs SCRYBOX_DB_PATH pointing at the prod DB copy"]
     fn full_build_substage_timings() {
@@ -823,50 +874,13 @@ mod perf_probe {
             let nthreads = std::thread::available_parallelism()
                 .map_or(4, std::num::NonZeroUsize::get)
                 .min(4);
-            let chunk = raw_rows.len().div_ceil(nthreads);
-            let parts: Vec<Vec<u8>> = std::thread::scope(|s| {
-                let handles: Vec<_> = raw_rows
-                    .chunks(chunk)
-                    .map(|chunk_rows| {
-                        s.spawn(move || {
-                            chunk_rows
-                                .iter()
-                                .map(|r| shape_row_probe(r))
-                                .map(|v| serde_json::to_vec(&v).unwrap())
-                                .collect::<Vec<_>>()
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .flat_map(|h| h.join().unwrap())
-                    .collect()
-            });
+            let parts = par_shape_tovec(&raw_rows, nthreads);
             let t4 = Instant::now();
-            let mut par_body = Vec::new();
-            par_body.push(b'[');
-            for (i, part) in parts.iter().enumerate() {
-                if i > 0 {
-                    par_body.push(b',');
-                }
-                par_body.extend_from_slice(part);
-            }
-            par_body.push(b']');
-            let par_bytes = par_body;
+            let par_bytes = stitch_json_array(&parts);
             let seq_body = serde_json::to_vec(&vals).unwrap();
             let t5 = Instant::now();
             // parallel gzip members over seq_body
-            let gz_par = {
-                let chunk = seq_body.len().div_ceil(nthreads);
-                let members: Vec<Vec<u8>> = std::thread::scope(|s| {
-                    let handles: Vec<_> = seq_body
-                        .chunks(chunk)
-                        .map(|c| s.spawn(move || gzip_at(c, 6)))
-                        .collect();
-                    handles.into_iter().map(|h| h.join().unwrap()).collect()
-                });
-                members.concat()
-            };
+            let gz_par = par_gzip_members(&seq_body, nthreads);
             let t6 = Instant::now();
             assert_eq!(seq_body, par_bytes, "parallel body must be byte-identical");
             println!(

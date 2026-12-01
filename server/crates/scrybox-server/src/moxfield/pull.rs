@@ -234,7 +234,7 @@ fn prune_current(
         let card_id = row_str(&c, "card_id").unwrap_or_default();
         match row_str(&c, "card_key").filter(|k| !k.is_empty()) {
             Some(k) if wanted_keys.contains(k.as_str()) => {
-                current_by_key.entry(k).or_default().push(card_id)
+                current_by_key.entry(k).or_default().push(card_id);
             }
             _ => {
                 let changes = exec(
@@ -352,7 +352,7 @@ fn reconcile_cards(
     for want in &desired {
         match current_by_key.get(&want.key) {
             Some(existing_ids) if !existing_ids.is_empty() => {
-                update_existing(conn, deck_id, want, existing_ids)?
+                update_existing(conn, deck_id, want, existing_ids)?;
             }
             _ => insert_new(conn, deck_id, want)?,
         }

@@ -940,9 +940,9 @@ fn identify_exact_printing(
     for (is_set, v) in variants {
         let r = footer_strip_raws(ctx, img, v)?;
         if is_set {
-            set.extend(r)
+            set.extend(r);
         } else {
-            col.extend(r)
+            col.extend(r);
         }
         let all: Vec<String> = col.iter().chain(set.iter()).cloned().collect();
         let codes = p.footer_codes(&all);

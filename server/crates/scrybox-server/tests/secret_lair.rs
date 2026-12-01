@@ -652,6 +652,15 @@ async fn preview_shape_records_and_owned() {
             "owned"
         ]
     );
+    preview_card_fields_and_cache(&f, cards);
+}
+
+/// Tail of `preview_shape_records_and_owned`: per-card fields and the pre-answer cache write.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+fn preview_card_fields_and_cache(f: &Fix, cards: &[Value]) {
     // The getPreconCardList-blindness pin: name comes from SCRYFALL (the
     // list row has none), isFoil is data-driven FALSE, count floors 'x'→1,
     // number is a STRING, set_code falls through to the card's set.
@@ -1232,6 +1241,11 @@ async fn add_copies_mult_number_fold_round_and_clamp() {
             ),
         ]
     );
+    add_copies_falsy_and_negative_clamp().await;
+}
+
+/// Tail of `add_copies_mult_number_fold_round_and_clamp`: falsy and negative copies collapse to 1.
+async fn add_copies_falsy_and_negative_clamp() {
     // copies 0 → falsy → 1; copies -5 → Math.max(1, min(-5,500)) = 1.
     for raw in [r#""0""#, "0", "-5", "null", "true"] {
         let f3 = lair_fixture(&["secret_lair"]).await;

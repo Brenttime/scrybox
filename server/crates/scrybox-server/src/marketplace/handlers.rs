@@ -647,15 +647,12 @@ pub(super) async fn handle_add(st: AppState, req: Request) -> Response {
             };
             return mp_error_json(msg);
         }
-        Err(AddErr::Replay(_)) => {
+        // HydrateFirst is internal to the node-free pre-pass; never escapes
+        // add_fold. Treat an escape like a hydration replay.
+        Err(AddErr::Replay(_) | AddErr::HydrateFirst(_)) => {
             return replay_post(st, &headers, "/api/marketplace/add", &body).await
         }
         Err(AddErr::Boom(msg)) => return mp_error_json(msg),
-        // Internal to the node-free pre-pass; never escapes add_fold. Treat
-        // an escape like a hydration replay.
-        Err(AddErr::HydrateFirst(_)) => {
-            return replay_post(st, &headers, "/api/marketplace/add", &body).await
-        }
     };
     add_ok_json(&parsed, result)
 }

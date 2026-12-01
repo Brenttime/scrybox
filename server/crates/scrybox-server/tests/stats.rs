@@ -301,6 +301,15 @@ async fn nested_key_orders_match_node() {
         .collect();
     assert_eq!(c7, vec!["available", "abs", "pct"]);
 
+    assert_top_valuable_and_decks_keys(&value);
+}
+
+/// Tail of `nested_key_orders_match_node`: topValuable row keys, proxy row, decks keys.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+fn assert_top_valuable_and_decks_keys(value: &Value) {
     // applyProxyRarity + price_trend overwrite semantics: existing columns
     // keep their SELECT position, base_rarity appends last.
     let row: Vec<&String> = value["topValuable"][0]
@@ -581,11 +590,16 @@ async fn revision_bumps_invalidate_all_three_counters() {
     assert_eq!(h["x-stats-cache"], "miss");
     get_stats_until(&r2, "hit", 2000).await;
 
+    revision_bumps_on_put_and_bulk(&r2, &counters).await;
+}
+
+/// Second half of `revision_bumps_invalidate_all_three_counters`: native PUT and bulk bump on commit.
+async fn revision_bumps_on_put_and_bulk(r2: &Router, counters: &impl Fn() -> (i64, i64, i64)) {
     // Native PUT (row 4, c-plains): commit => each collection-driven counter
     // moves exactly one step and the stats cache drops the old key.
     let before = counters();
     let (s, _, _) = request_body(
-        &r2,
+        r2,
         "PUT",
         "/api/collection/4",
         &auth_json(),
@@ -613,17 +627,17 @@ async fn revision_bumps_invalidate_all_three_counters() {
         before.2 + 1,
         "deck_list_revision trigger bump on commit"
     );
-    let (_, h, _) = request(&r2, "GET", "/api/stats", &auth()).await;
+    let (_, h, _) = request(r2, "GET", "/api/stats", &auth()).await;
     assert_eq!(
         h["x-stats-cache"], "miss",
         "native PUT must invalidate via trigger bump"
     );
-    get_stats_until(&r2, "hit", 2000).await;
+    get_stats_until(r2, "hit", 2000).await;
 
     // Native bulk condition (row 3) — same contract through the bulk route.
     let before = counters();
     let (s, _, b) = request_body(
-        &r2,
+        r2,
         "POST",
         "/api/collection/bulk",
         &auth_json(),
@@ -642,13 +656,25 @@ async fn revision_bumps_invalidate_all_three_counters() {
         before.1 + 1,
         "bulk condition must bump collection_read_revision"
     );
-    let (_, h, _) = request(&r2, "GET", "/api/stats", &auth()).await;
+    let (_, h, _) = request(r2, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "miss", "native bulk must invalidate");
-    get_stats_until(&r2, "hit", 2000).await;
+    get_stats_until(r2, "hit", 2000).await;
 
+    revision_bumps_on_delete_not_on_rollback(r2, counters).await;
+}
+
+/// Tail of `revision_bumps_invalidate_all_three_counters`: DELETE bumps, an uncommitted write does not.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn revision_bumps_on_delete_not_on_rollback(
+    r2: &Router,
+    counters: &impl Fn() -> (i64, i64, i64),
+) {
     // Native DELETE (row 6, no deck refs) bumps too.
     let before = counters();
-    let (s, _, _) = request(&r2, "DELETE", "/api/collection/6", &auth()).await;
+    let (s, _, _) = request(r2, "DELETE", "/api/collection/6", &auth()).await;
     assert_eq!(s, StatusCode::OK);
     let after = counters();
     assert_eq!(
@@ -661,15 +687,15 @@ async fn revision_bumps_invalidate_all_three_counters() {
         before.1 + 1,
         "collection_read_revision trigger bump on DELETE"
     );
-    let (_, h, _) = request(&r2, "GET", "/api/stats", &auth()).await;
+    let (_, h, _) = request(r2, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "miss", "native DELETE must invalidate");
-    get_stats_until(&r2, "hit", 2000).await;
+    get_stats_until(r2, "hit", 2000).await;
 
     // A native write that never commits must NOT bump (on-commit, not
     // before): the 404 path rolls its transaction back / never enters it.
     let before = counters();
     let (s, _, _) = request_body(
-        &r2,
+        r2,
         "PUT",
         "/api/collection/99999",
         &auth_json(),
@@ -682,7 +708,7 @@ async fn revision_bumps_invalidate_all_three_counters() {
         before,
         "uncommitted native write must not bump any counter"
     );
-    let (_, h, _) = request(&r2, "GET", "/api/stats", &auth()).await;
+    let (_, h, _) = request(r2, "GET", "/api/stats", &auth()).await;
     assert_eq!(
         h["x-stats-cache"], "hit",
         "no bump => the cache key survives"
@@ -1312,6 +1338,15 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
     .await;
     wait_hit(&r, &auth()).await;
 
+    gen_bump_member_403_and_unauth_write(&r).await;
+}
+
+/// Tail of `native_write_bumps_gen_so_stats_read_your_writes`: the member 403 bumps, the unauthenticated write does not.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn gen_bump_member_403_and_unauth_write(r: &Router) {
     // Node bumps BEFORE requireAdmin: user 2 (member) gets 403 but is still
     // a write to invalidateOnWrite — their warm cache must drop.
     let u2: Vec<(&'static str, &'static str)> = vec![("authorization", "Bearer tok-stats-empty")];
@@ -1319,12 +1354,12 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
         ("authorization", "Bearer tok-stats-empty"),
         ("content-type", "application/json"),
     ];
-    expect_cache_header(&r, &u2, "miss", "user 2 cold first read must miss").await;
-    expect_cache_header(&r, &u2, "hit", "user 2 second read must hit").await;
-    let (s403, _, _) = request_body(&r, "PUT", "/api/settings", &u2j, Some("{}")).await;
+    expect_cache_header(r, &u2, "miss", "user 2 cold first read must miss").await;
+    expect_cache_header(r, &u2, "hit", "user 2 second read must hit").await;
+    let (s403, _, _) = request_body(r, "PUT", "/api/settings", &u2j, Some("{}")).await;
     assert_eq!(s403, StatusCode::FORBIDDEN);
     expect_cache_header(
-        &r,
+        r,
         &u2,
         "miss",
         "role-gated 403 still bumped in Node (bump runs before requireAdmin)",
@@ -1333,9 +1368,9 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
 
     // Unauthenticated write: no req.user in Node, so nobody bumps —
     // user 1's freshly warm slot survives untouched.
-    expect_cache_header(&r, &auth(), "hit", "user 1 slot warm before unauth write").await;
+    expect_cache_header(r, &auth(), "hit", "user 1 slot warm before unauth write").await;
     let (s401, _, _) = request_body(
-        &r,
+        r,
         "PUT",
         "/api/settings",
         &[("content-type", "application/json")],
@@ -1343,13 +1378,7 @@ async fn native_write_bumps_gen_so_stats_read_your_writes() {
     )
     .await;
     assert_eq!(s401, StatusCode::UNAUTHORIZED);
-    expect_cache_header(
-        &r,
-        &auth(),
-        "hit",
-        "unauth write (no req.user) bumps nobody",
-    )
-    .await;
+    expect_cache_header(r, &auth(), "hit", "unauth write (no req.user) bumps nobody").await;
 }
 
 // --- connection-starvation pins (iter-83, ALL_mixed freeze family) --------
