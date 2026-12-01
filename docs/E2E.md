@@ -83,8 +83,12 @@ resources are removed.
 Each mutating flow is one test with named `test.step`s, asserted through both
 the UI and the API. `cleanupCreated()` (`e2e/fixtures/cleanup.mjs`) snapshots
 ids before each test and afterwards deletes only ids that appeared, so a
-failure midway never leaks into other specs; if the snapshot itself failed it
-deletes nothing (`e2e/cleanup.test.mjs`).
+failure midway does not leak into later specs; if the snapshot itself failed it
+deletes nothing, and a failed DELETE does not stop the others but fails the
+test afterwards (`e2e/cleanup.test.mjs`). Cleanup is best-effort and
+assumes a single writer: the suite runs with one worker, and you must not
+point two runs or another client at the same (kept) instance at once, since
+rows they create would look new to the snapshot.
 
 Projects: `desktop` (Desktop Chrome) runs everything; `mobile` (iPhone 15
 viewport/UA/touch on Chromium) runs the tests tagged `@mobile` (login/logout,

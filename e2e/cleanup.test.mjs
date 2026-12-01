@@ -38,6 +38,16 @@ test('a failed snapshot deletes nothing (no empty-baseline wipe)', async () => {
   assert.deepEqual(api.deleted, []);
 });
 
+test('one failed DELETE does not stop the rest, and is reported', async () => {
+  const rows = [1];
+  const api = fakeApi(rows);
+  const t = trackNew({ ...api, remove: async (id) => { if (id === 2) throw new Error('500'); await api.remove(id); } });
+  await t.snapshot();
+  rows.push(2, 3);
+  await assert.rejects(t.cleanup(), /could not delete 2: 500/);
+  assert.deepEqual(api.deleted, [3]);
+});
+
 test('cleanup without a snapshot deletes nothing', async () => {
   const api = fakeApi([1, 2]);
   assert.deepEqual(await trackNew(api).cleanup(), []);
