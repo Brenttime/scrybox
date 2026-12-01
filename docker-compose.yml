@@ -12,8 +12,7 @@ services:
     ports:
       - "3001:3001"                     # HTTP
       - "3443:3443"                     # HTTPS (self-signed cert unless SSL_CERT_PATH is set)
-    environment: {}
-      # All optional. Uncomment and set as needed.
+    # environment:                    # All optional. To override, uncomment this line AND the entries you need.
       # - HTTPS_PORT=3443               # Image default. Set to "" to serve plain HTTP only (no camera scanning off-localhost)
       # - SSL_CERT_PATH=                # Your own certificate, e.g. /app/database/certs/fullchain.pem. Omit for an auto-generated self-signed one
       # - SSL_KEY_PATH=                 # Its private key
@@ -24,13 +23,14 @@ services:
       # Local Scryfall engine: runs IN-PROCESS in this container, no sidecar needed.
       # Card data (bulk files, roughly 100 MB) is downloaded on first boot into
       # /app/database/scryfall-data (on the bindarr-data volume) and refreshed daily.
-      # Search answers "Card portal unavailable" for ~20 s after a cold start while the index loads.
+      # Local search is unavailable until the first download and index load finish (~20 s on a warm volume).
       # - LOCAL_SCRYFALL_ENABLED=true   # Image default. Hot-path Scryfall calls (card search, set lists, card/collection lookups) go to the local engine: no rate-limit budget, works offline once data is present. "false" = upstream api.scryfall.com
       # - LOCAL_WEB_PORTAL_ENABLED=true # Image default. Serves the local card portal UI at /scryfall-portal/. "false" = route not mounted
       # - SCRYBOX_LSF_REFRESH_AT=05:00  # Daily bulk-data refresh time (HH:MM, default 05:00). "off" disables the daily refresh
-      # - SCRYBOX_LSF_FETCH=            # "off" = the daily refresh skips re-downloading bulk files (missing files are still fetched at boot; files you drop into /app/database/scryfall-data are picked up)
+      # - SCRYBOX_LSF_FETCH=            # "off" = never download bulk data, at boot or on refresh. Only for a pre-seeded /app/database/scryfall-data: on an empty volume there is no local index
       # - SCRYBOX_LSF=                  # "off" = disable the in-process engine. Then also set LOCAL_SCRYFALL_ENABLED=false and LOCAL_WEB_PORTAL_ENABLED=false, or point LOCAL_SCRYFALL_URL at an external engine
-      # - LOCAL_SCRYFALL_URL=           # Advanced: use an external local-scryfall instance (see local-scryfall/README.md) instead of the in-process engine, e.g. http://scryfall-local:8420
+      # - LOCAL_SCRYFALL_URL=           # Advanced: send Scryfall-client calls and the /scryfall-portal/ proxy to an external local-scryfall instance (see local-scryfall/README.md), e.g. http://scryfall-local:8420.
+      #                                 # Does not stop the in-process engine (use SCRYBOX_LSF=off) and does not move the field-filter/name lookups (those follow SCRYBOX_SIDECAR_URL)
     volumes:
       - bindarr-data:/app/database
 
