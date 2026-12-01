@@ -66,9 +66,10 @@ test('cardBack is one shared, offline SVG at the card aspect ratio', () => {
   assert.equal(cardBackFor(), BACK);
   assert.match(BACK, /^data:image\/svg\+xml/);
   const svg = decodeURIComponent(BACK.slice(BACK.indexOf(',') + 1));
-  const [, , , vw, vh] = /viewBox="(\S+) (\S+) (\S+) (\S+)"/.exec(svg).map(Number);
+  const [, , , vw, vh] = /viewBox\s*=\s*["']\s*(\S+)[\s,]+(\S+)[\s,]+(\S+)[\s,]+(\S+?)\s*["']/.exec(svg).map(Number);
   near(vw / vh, 0.718, 0.002);
-  assert.doesNotMatch(svg, /(?:href|src)="https?:/, 'no network fetch from the fallback image');
+  assert.doesNotMatch(svg, /(?:href|src)\s*=\s*["']?\s*(?:https?:)?\/\//i, 'no network fetch from the fallback image');
+  assert.doesNotMatch(svg, /url\(\s*["']?\s*(?:https?:)?\/\//i, 'no remote CSS url()');
 });
 
 test('cardOptions: printing values match the DB CHECK, labels read Nonfoil/Foil', () => {
@@ -122,7 +123,11 @@ test('languages: display/translated names and set references', () => {
 test('fileNameFor makes a safe, lower-case .png name with a fallback', () => {
   assert.equal(fileNameFor('Fire // Ice'), 'fire-ice.png');
   assert.equal(fileNameFor("Urza's  Saga"), 'urzas-saga.png');
-  assert.equal(fileNameFor('Lim-Dûl the Necromancer'), 'lim-dl-the-necromancer.png');
+  const accented = fileNameFor('Lim-Dûl the Necromancer');
+  assert.match(accented, /^lim-du?l-the-necromancer\.png$/, 'accents dropped or folded, never kept raw');
+  for (const n of ['Fire // Ice', 'Lim-Dûl the Necromancer', 'a<b>:c?"d*|e', '../../etc/passwd']) {
+    assert.match(fileNameFor(n), /^[a-z0-9_-]+\.png$/, n);
+  }
   assert.equal(fileNameFor(''), 'card.png');
   assert.equal(fileNameFor('!!!'), 'card.png');
   assert.equal(fileNameFor(undefined), 'card.png');
