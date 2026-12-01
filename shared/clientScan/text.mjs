@@ -413,7 +413,13 @@ export function footerNumbers(raws, ix = null) {
     const spans = setCodeSpans(ix, raw);   // lowercase coordinates
     for (const m of lower.matchAll(/\d{5,}/g)) if (!overlaps(spans, m.index, m.index + m[0].length)) add(normalizeCollector(m[0].slice(-4)));
     const all = [...lower.matchAll(/(?<!\d)(\d{1,4}[a-z]?)(?:\s*\/\s*\d{1,4})?/dg)];
-    let tokens = all.filter(m => !overlaps(spans, m.indices[1][0], m.indices[1][1])).map(m => m[1]);
+    // A token whose digits lie in a set code is dropped; one whose only
+    // overlap is its letter suffix ('44m21': '44m') keeps its digits.
+    let tokens = all.flatMap(m => {
+      const [s0, e0] = m.indices[1], d = m[1].replace(/[a-z]$/, '');
+      if (overlaps(spans, s0, s0 + d.length)) return [];
+      return overlaps(spans, s0, e0) ? [d] : [m[1]];
+    });
     if (!all.length) {
       const compact = lower.replace(/[^a-z0-9]/g, '');
       tokens = [...compact.matchAll(/(\d{1,4}[a-z]?)/g)].map(m => m[1]);
@@ -512,8 +518,9 @@ export function strongNumbers(raws, ix = null) {
   const strong = new Map();
   raws.forEach((raw, i) => {
     const spans = setCodeSpans(ix, raw);
-    for (const m of raw.toLowerCase().matchAll(/(?<![\d/])(\d{1,4})\s*\/\s*(\d{2,4})(?![\d/])/g)) {
-      if (overlaps(spans, m.index, m.index + m[1].length)) continue;
+    for (const m of raw.toLowerCase().matchAll(/(?<![\d/])(\d{1,4})\s*\/\s*(\d{2,4})(?![\d/])/dg)) {
+      // Neither the number nor its total may be a set code's digits ('5/40k').
+      if (overlaps(spans, ...m.indices[1]) || overlaps(spans, ...m.indices[2])) continue;
       const n = normalizeCollector(m[1]);
       if (Number(m[1]) <= Number(m[2]) * 2 + 50 && !strong.has(n)) strong.set(n, Number(m[2]));
     }

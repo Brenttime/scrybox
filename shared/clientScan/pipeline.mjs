@@ -316,9 +316,12 @@ export function codeDigitFilter(ix, res) {
 // 'm21/274', 'wizards m21/21' select a code's digits). Either way it still
 // vetoes. A different token with the same value is not independent proof.
 export function retroProvable(ix, text) {
-  const t = String(text).toLowerCase();   // set-code spans are in lowercase coordinates
-  const at = retroLineNumberAt(t);
-  return !!at && !inSetCode(ix, t, at.start, at.end);
+  // Main's selection on the original text, mapped into the lowercase
+  // coordinates of the set-code spans.
+  const t = String(text), at = retroLineNumberAt(t);
+  if (!at) return false;
+  const lo = (i) => t.slice(0, i).toLowerCase().length;
+  return !inSetCode(ix, t, lo(at.start), lo(at.end));
 }
 
 // Pure: once rescue reads are in the evidence, a printing is proved only if

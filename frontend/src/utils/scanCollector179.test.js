@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadIndex, footerNumbers, footerNumbersPadded, paddedNumbers, strongNumbers, footerCodes, resolveFooter, setCodeSpans, retroNumberAt, inSetCode, voteFooterGroup } from '../../../shared/clientScan/text.mjs';
-import { createReader, CORN_SIZE, sceneFingerprint, sameScene, footerGroup } from '../../../shared/clientScan/pipeline.mjs';
+import { createReader, CORN_SIZE, sceneFingerprint, sameScene, footerGroup, retroProvable } from '../../../shared/clientScan/pipeline.mjs';
 
 // Issue #179: collector-number edge cases B1 / B3 / B4 and the outline cost
 // on empty frames.
@@ -252,6 +252,18 @@ test('#179 review R5-B2: a verify read whose picker was withheld is not pooled',
   assert.equal(out[1].timings.guess_verify, 1); assert.equal(out[1].results[0].code_digits, true, JSON.stringify(out[1].results[0]));
   assert.ok(!out[2].timings.pooled_frames, JSON.stringify(out[2].timings));
   assert.equal(out[2].results[0].scryfallId, 'b', JSON.stringify(out[2].results[0]));
+});
+
+test('#179 review R6: a set code is never a total, a suffix overlap keeps the digits, retro keeps main\'s token', () => {
+  const x = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['40k', 'akh', 'm21', 'sta'],
+    printings: [['k5', '40k', '5'], ['a5', 'akh', '5'], ['m44', 'm21', '44'], ['s55', 'sta', '55']], byTitle: { shock: [1, 2, 3] }, uniqueAlias: {} });
+  assert.equal(strongNumbers(['5/40k']).get('5'), 40, 'premise: the plain parse reads a total of 40');
+  assert.equal(strongNumbers(['5/40k'], x).has('5'), false);
+  assert.ok(footerNumbers(['5/40k'], x).includes('5'), 'the bare 5 still counts');
+  const n = footerNumbers(['44m21'], x);
+  assert.ok(n.includes('44') && !n.includes('21') && !n.includes('44m'), JSON.stringify(n));
+  assert.equal(retroProvable(x, '\u212A2020 044'), true, 'Kelvin sign: lowercasing would change the copyright classification');
+  assert.equal(retroProvable(x, '2020 wizards m21'), false);
 });
 
 test('#179 review R5-S1: set-code spans and number tokens share lowercase coordinates ("İİİ m21")', () => {
