@@ -546,7 +546,7 @@ fn route_scan_frame(eng: &Engine, ctx: &scene::Ctx<'_>, req: &ScanReq<'_>) -> (u
     let session = (!session.is_empty()).then_some(session);
     let m = match scene::scan_frame(ctx, &mut guard, body, session) {
         Ok(m) => m,
-        Err(_) if cancel.is_cancelled() => return cancelled(),
+        Err(e) if e == cancel::CANCELLED => return cancelled(),
         Err(e) => err_map("invalid frame", &e),
     };
     drop(guard);
@@ -585,7 +585,7 @@ fn route_scan_scene(eng: &Engine, ctx: &scene::Ctx<'_>, req: &ScanReq<'_>) -> (u
     };
     let m = match payload.and_then(|p| scene::scan_scene_batch(ctx, &p)) {
         Ok(m) => m,
-        Err(_) if cancel.is_cancelled() => return cancelled(),
+        Err(e) if e == cancel::CANCELLED => return cancelled(),
         Err(e) => err_map("invalid scene batch", &e),
     };
     (200, with_request_ms(m, t0))

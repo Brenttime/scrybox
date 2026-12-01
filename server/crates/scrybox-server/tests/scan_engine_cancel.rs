@@ -199,9 +199,29 @@ fn disconnect_mid_ocr_writes_nothing_and_changes_no_later_result() {
         "an abandoned frame changed the identity cache: {third:?}"
     );
     assert_eq!(identity(only_result(&third))[2], identity(&base_r)[2]);
+
+    // A fresh uncached read: exactly one write since session A's first
+    // (uncached) read, i.e. none from the abandoned frames above.
+    let fresh = rig.scan(&raw, None, &CancelFlag::new()).unwrap();
     assert_eq!(
-        history_count(again_r),
-        2,
-        "history untouched by cache-path frames"
+        history_count(only_result(&fresh)),
+        history_count(only_result(&first)) + 1,
+        "abandoned frames recorded history"
     );
+
+    // --- route: handle_cancellable wires its flag into the recognizers,
+    // answers 499, and never leaves the scan lock held (the next request
+    // on the same engine succeeds right away).
+    let hdr = vec![("content-type".to_string(), "image/jpeg".to_string())];
+    let f = CancelFlag::trip_after(1);
+    let (st, j) =
+        scan_engine::handle_cancellable("POST", "/api/scan-frame", &hdr, &raw, &f).unwrap();
+    assert_eq!(st, 499, "{j}");
+    assert_eq!(
+        f.checkpoints(),
+        1,
+        "route flag not wired to the recognizers"
+    );
+    let (st, j) = scan_engine::handle("POST", "/api/scan-frame", &hdr, &raw).unwrap();
+    assert_eq!(st, 200, "lock leaked or result broken: {j}");
 }

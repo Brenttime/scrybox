@@ -233,10 +233,14 @@ pub fn scan_frame(
     let read_cards = todo.len();
     let batch = match read_batch(ctx, todo, &numbers, detected_i) {
         Ok(b) => b,
+        // Decide once: the route maps exactly `CANCELLED` to 499, so a
+        // cancelled frame (nothing published) and an ordinary error
+        // (published, as before #178) can never be confused later.
+        Err(_) if ctx.cancel.is_cancelled() => {
+            return Err(super::super::cancel::CANCELLED.to_string());
+        }
         Err(e) => {
-            if !ctx.cancel.is_cancelled() {
-                *cache = next;
-            }
+            *cache = next;
             return Err(e);
         }
     };
