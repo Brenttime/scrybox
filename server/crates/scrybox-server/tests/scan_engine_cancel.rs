@@ -224,4 +224,7 @@ fn disconnect_mid_ocr_writes_nothing_and_changes_no_later_result() {
     );
     let (st, j) = scan_engine::handle("POST", "/api/scan-frame", &hdr, &raw).unwrap();
     assert_eq!(st, 200, "lock leaked or result broken: {j}");
+    let after = j["results"].as_array().unwrap();
+    assert_eq!(after.len(), 1, "{j}");
+    assert_eq!(after[0]["card"].get("id"), base_r["card"].get("id"), "{j}");
 }
