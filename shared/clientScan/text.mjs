@@ -431,33 +431,27 @@ export function footerCodes(ix, raws) {
   return codes;
 }
 
-// The read with every set-code span replaced by '#' (no letter, digit,
-// separator or slash), for parsers that must not see a code's digits.
-export function hashSetCodes(ix, raw) {
-  const a = String(raw).split('');
-  for (const [s0, e0] of setCodeSpans(ix, raw)) for (let i = s0; i < e0; i++) a[i] = '#';
-  return a.join('');
-}
-
-// The last alphanumeric run of a read is (or ends inside) a set-code span:
-// a trailing 'M21' is that code, never a trailing collector number (#179 B1).
-export function trailingSetCode(ix, raw) {
-  const text = String(raw).trimEnd();
-  const m = /[a-z0-9]+$/i.exec(text);
-  return !!m && overlaps(setCodeSpans(ix, text), m.index, m.index + m[0].length);
-}
-
 // The retro copyright line: only a trailing number, never a (c) year.
 // 2003-2010 frames end the line with 'N/T' ('... Coast LLC 50/249'): the
 // collector number is N, never the set total T.
 export function retroNumber(raw) {
-  const t = String(raw).trim();
-  const nt = /(?<![\d/])(\d{1,4}[a-z]?)\s*\/\s*(\d{2,4})\s*$/i.exec(t);
+  return retroNumberAt(raw)?.n ?? null;
+}
+// The same, with the source span of the selected token in `raw` (#179: a
+// token inside a set code is not a collector number).
+export function retroNumberAt(raw) {
+  const s0 = String(raw), off = s0.length - s0.trimStart().length;
+  const t = s0.trim();
+  const nt = /(?<![\d/])(\d{1,4}[a-z]?)\s*\/\s*(\d{2,4})\s*$/di.exec(t);
   // A (c) year is never a collector number, also not as '2003/2010'.
-  if (nt) return !/^(19|20)\d\d$/.test(nt[1]) && Number.parseInt(nt[1], 10) <= Number(nt[2]) * 2 + 50 ? nt[1].toLowerCase() : null;
-  const m = /(\d{1,4}[a-z]?)\s*$/.exec(t);
+  if (nt) return !/^(19|20)\d\d$/.test(nt[1]) && Number.parseInt(nt[1], 10) <= Number(nt[2]) * 2 + 50 ? { n: nt[1].toLowerCase(), start: off + nt.indices[1][0], end: off + nt.indices[1][1] } : null;
+  const m = /(\d{1,4}[a-z]?)\s*$/d.exec(t);
   if (!m || /^(19|20)\d\d$/.test(m[1])) return null;
-  return m[1];
+  return { n: m[1], start: off + m.indices[1][0], end: off + m.indices[1][1] };
+}
+// Does [start, end) of `raw` overlap a set-code span?
+export function inSetCode(ix, raw, start, end) {
+  return overlaps(setCodeSpans(ix, raw), start, end);
 }
 
 // Collector numbers strong enough to name a printing WITHOUT a set code.
@@ -605,10 +599,14 @@ export function voteFooterGroup(ix, title, frames, excludeCodes = false) {
   // #303 (or any number hiding in the total) vote for itself.
   // Kept as separate tokens: concatenating reads ("030" + "030") would mint
   // numbers no strip ever printed ("030030" contains "300").
+  // excludeCodes: on the ORIGINAL text, blank every set-code span and every
+  // 'N/T' denominator (the total of 'm21/217' is not a read of #217 once its
+  // numerator is gone), then tokenise as below.
   const blank = (raw) => {
     if (!excludeCodes) return raw;
     const a = String(raw).split('');
     for (const [s0, e0] of setCodeSpans(ix, raw)) for (let i = s0; i < e0; i++) a[i] = ' ';
+    for (const m of String(raw).matchAll(/(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}/dgi)) for (let i = m.indices[1][1]; i < m.index + m[0].length; i++) a[i] = ' ';
     return a.join('');
   };
   const texts = frames.map(raws => raws.map(blank).flatMap(raw => raw.toLowerCase()

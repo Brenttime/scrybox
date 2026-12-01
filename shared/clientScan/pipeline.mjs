@@ -19,7 +19,7 @@ import {
 } from './imaging.mjs';
 import {
   ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, uniqueOcrPrinting, titleCompatible, clippedAmbiguous,
-  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, retroNumber, strongNumbers, hashSetCodes, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
+  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
 } from './text.mjs';
 import { readListStamp, STAMP_RECT, stampClearAbsent } from './stamp.mjs';
 import { guessPrinting, CONTEXT_PRIMARY } from './guess.mjs';
@@ -277,6 +277,11 @@ const FOOTER_STAGES = [[0.88, 0.90, 0.92, 0.94, 0.86, 0.84], 'tall', 'wide', 're
 // caller stops the cascade (readCard codeBlocked) instead of letting a later
 // exit answer differently. So a set code's digits can veto or stop a proof,
 // but never create, change or complete one.
+// readCard marks a result whose footer cascade ran to its end (not
+// enumerable: never in telemetry or worker messages).
+const CASCADE_DONE = Symbol('cascadeDone');
+const markDone = (r) => { r[CASCADE_DONE] = true; return r; };
+const cascadeDone = (r) => !!r?.[CASCADE_DONE];
 const sameGroup = (a, b) => !!a && !!b && a.length === b.length && a.every(o => b.includes(o));
 export function footerGroupPair(ix, title, raws) {
   const codes = footerCodes(ix, raws);
@@ -296,12 +301,13 @@ export function votePair(ix, title, frames) {
   const g = voteFooterGroup(ix, title, frames, true);
   return { g: sameGroup(old, g) ? g : null, old };
 }
-// A copyright-line number counts as proof only when the line parses to the
-// same number with its set-code spans hidden ('2020 Wizards M21' and
-// 'm21/274' do not: their number is the code's). Either way it still vetoes.
-export function retroProvable(ix, text, parse) {
-  const n = parse(text);
-  return n != null && parse(hashSetCodes(ix, text)) === n;
+// A copyright-line number counts as proof only when the token the parser
+// selected lies outside every set-code span of that line ('2020 Wizards M21',
+// 'm21/274', 'wizards m21/21' select a code's digits). Either way it still
+// vetoes. A different token with the same value is not independent proof.
+export function retroProvable(ix, text) {
+  const at = retroLineNumberAt(text);
+  return !!at && !inSetCode(ix, text, at.start, at.end);
 }
 
 // Pure: once rescue reads are in the evidence, a printing is proved only if
@@ -344,16 +350,21 @@ const RETRO_ALL_ROWS = [0.855, 0.845, 0.865, 0.875];
 // R1-B3: two '7/5' P/T reads from the new rows proved Grief H2R #7).
 const RETRO_LEGACY_ROWS = 2;
 export function retroLineNumber(text) {
+  return retroLineNumberAt(text)?.n ?? null;
+}
+// The same, with the source span of the selected token in `text`.
+export function retroLineNumberAt(text) {
+  const s0 = String(text), off = s0.length - s0.trimStart().length;
   if (looksLikeCopyright(text)) {
     // Old copyright lines end in the collector number, which OCR sometimes
     // reads twice with no gap ('Inc.143143', 2026-10-09 Terrain Generator,
     // 6 frames). An exact doubled 3-digit run is that number once.
-    const dup = /(?<!\d)(\d{3})\1\s*$/.exec(String(text).trim());
-    if (dup) return dup[1];
-    return retroNumber(text);
+    const dup = /(?<!\d)(\d{3})\1\s*$/d.exec(s0.trim());
+    if (dup) return { n: dup[1], start: off + dup.indices[0][0], end: off + dup.indices[0][1] };
+    return retroNumberAt(text);
   }
-  const nt = /(?<![\d/])(\d{1,3})\s*\/\s*(\d{2,3})\s*$/.exec(String(text).trim());
-  if (nt && Number(nt[2]) >= 40 && Number(nt[1]) >= 1 && Number(nt[1]) <= Number(nt[2])) return String(Number(nt[1]));
+  const nt = /(?<![\d/])(\d{1,3})\s*\/\s*(\d{2,3})\s*$/d.exec(s0.trim());
+  if (nt && Number(nt[2]) >= 40 && Number(nt[1]) >= 1 && Number(nt[1]) <= Number(nt[2])) return { n: String(Number(nt[1])), start: off + nt.indices[1][0], end: off + nt.indices[1][1] };
   return null;
 }
 // The printed set total of a trailing 'N/T', or 0 (review R1-B5: '89/303'
@@ -839,10 +850,16 @@ export function createReader(env) {
       // the same way on fresh first looks (no second full cascade).
       const again = !!prevGuess?.verified && prevGuess.result.title === result.title && prevGuess.result.scryfallId === result.scryfallId;
       guessed = result.guess ? { sig, coarse: coarseSig, result, verified: verifying || !result.guess_first || again } : null;
-    // A verify read counts once it completed the footer cascade (title read,
-    // every stage run); a title miss, a skipped (off-frame) stage or a stamp
-    // wait ran it only in part and verifies nothing (#179 review R1-B4).
-    } else if (verifying && result.title && !result.near_edge_partial && !result.stamp_wait) guessed = { ...guessed, verified: true };
+    // A frame stopped on set-code digits (#179 B1): main answered a printing
+    // here and dropped this card's pooled evidence with it; so does this
+    // reader, so the stopped reads never complete a later frame's proof. A
+    // pending guess verify stays pending.
+    } else if (result.code_digits) { evidence = null; }
+    // A verify read counts only when readCard reports the footer cascade
+    // COMPLETED (cascadeDone: every stage ran, or it ended in a picker); a
+    // title miss, a skipped (off-frame) stage, a stamp wait or a code-digit
+    // stop verifies nothing (#179 review R1-B4, R3-B4).
+    else if (verifying && cascadeDone(result)) guessed = { ...guessed, verified: true };
     else if (result.title && (result.footer_ocr?.length || result.deferred || result.held?.length)) {
       // Validated old-frame numbers are stored per frame, aligned with the
       // frames window, so they expire with their own frame (review R3-S1)
@@ -1127,9 +1144,9 @@ export function createReader(env) {
       const gp = guessed(group, via, footer, stage);
       if (gp) return gp;
       timings.footer_ms = Math.round(now() - tA) - timings.title_ms;
-      return { number: 1, ok: false, retry: false, error: 'printing needs a choice', via, footer_stage: stage, stamp_obs: stampObs,
+      return markDone({ number: 1, ok: false, retry: false, error: 'printing needs a choice', via, footer_stage: stage, stamp_obs: stampObs,
         choices: group.map(g => { const p = ix.printings[g]; return { scryfallId: p[0], set: p[1], num: p[2] }; }),
-        title: name, title_score: score, footer_ocr: footer, title_raw: titleRaw };
+        title: name, title_score: score, footer_ocr: footer, title_raw: titleRaw });
     };
     let pi = uniqueTitlePrinting(ix, name);
     if (pi != null) return done(pi, 'unique physical printing', []);
@@ -1168,7 +1185,7 @@ export function createReader(env) {
       const hold = veto();
       const guard = (grp) => (rescued || prior.rescued || hold.length) && strongConflict(ix, name, grp[0], all, hold);
       if (g != null && guard(g)) { timings.rescue_conflict = 1; g = null; }
-      if (g == null && old != null && !guard(old)) return codeBlocked(all, si);
+      if (g == null && old != null && !guard(old)) return codeBlocked(raws, si);
       return g == null ? null : settle(g, 'title+collector (multi-frame)', all, si);
     };
     // The copyright-line (retro) stage, callable early for reprint-sheet
@@ -1189,7 +1206,7 @@ export function createReader(env) {
         if (n) {
           const t = Math.max(oldTotals.get(n) || 0, retroLineTotal(r.text));
           oldTotals.set(n, t);
-          if (retroProvable(ix, r.text, retroLineNumber)) totals.set(n, Math.max(totals.get(n) || 0, retroLineTotal(r.text)));
+          if (retroProvable(ix, r.text)) totals.set(n, Math.max(totals.get(n) || 0, retroLineTotal(r.text)));
           if (!held.includes(n)) held.push(n);
         }
         if (ri < RETRO_LEGACY_ROWS) raws.push(r.text); else retroRaw.push(r.text);
@@ -1361,7 +1378,7 @@ export function createReader(env) {
       if (gp) return gp;
     }
     timings.footer_ms = Math.round(now() - tA) - timings.title_ms;
-    return { number: 1, ok: false, retry: true, error: 'exact printing not resolved', sheet_like: sheetLike || undefined, title_choices: titleChoices, title: name, title_score: score, footer_ocr: raws, title_raw: titleRaw, rescued: rescued || undefined, held: held.length ? held : undefined, stamp_obs: stampObs };
+    return markDone({ number: 1, ok: false, retry: true, error: 'exact printing not resolved', sheet_like: sheetLike || undefined, title_choices: titleChoices, title: name, title_score: score, footer_ocr: raws, title_raw: titleRaw, rescued: rescued || undefined, held: held.length ? held : undefined, stamp_obs: stampObs });
   }
 
   // Corners only, from the 384px copy. A null here is a definite "no card" and

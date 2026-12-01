@@ -191,6 +191,27 @@ test('#179 B3: a verified guess is never carried: this frame\'s footer proof win
   assert.equal(c.guess, undefined);
 });
 
+test('#179 review R3: with a verified guess, an exact-only read still finds a tall-stage proof, and a present List stamp still wins', async () => {
+  // Footer text per recognizer batch: batch 3 of a frame (the tall stage)
+  // reads the A25 footer only when `deep` is set.
+  let deep = false, batch = 0, last = -1, stampOn = false;
+  const { r } = reader((c, n) => { if (c !== last) { last = c; batch++; } return n === 2 ? 'twisted image' : deep && batch === 3 ? 'a25 075/249' : 'zz'; },
+    { listStamp: true, stampReader: () => (stampOn ? { verdict: 'present', ncc: 1, contrast: 100, sharp: 500 } : { verdict: 'absent', ncc: 0, contrast: 0, sharp: 500 }) });
+  const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
+  for (const id of [1, 2]) { batch = 0; await r.read(sharpFrame(), small, opts(id)); }
+  batch = 0; deep = true;
+  const exact = (await r.read(sharpFrame(), small, {})).results[0];   // exact-only, full read
+  assert.equal(exact.scryfallId, 'ti-a25', JSON.stringify(exact));
+  assert.equal(exact.guess, undefined);
+  // A fresh guessed card, verified, then its List stamp shows.
+  const { r: q } = reader((c, n) => (n === 2 ? 'twisted image' : 'zz'),
+    { listStamp: true, stampReader: () => (stampOn ? { verdict: 'present', ncc: 1, contrast: 100, sharp: 500 } : { verdict: 'absent', ncc: 0, contrast: 0, sharp: 500 }) });
+  for (const id of [1, 2]) await q.read(sharpFrame(), small, opts(id));
+  stampOn = true;
+  const st = (await q.read(sharpFrame(), small, opts(3))).results[0];
+  assert.equal(st.scryfallId, 'ti-plst', JSON.stringify(st));
+});
+
 test('#179 review R1-B4: a verify pass whose footer stage was skipped off-frame verifies nothing', async () => {
   // Bottom edge .986 of a 280 px frame: padded footer strips fit; at .987 the
   // first footer stage leaves the frame (no re-projection covers it) and is

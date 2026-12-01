@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadIndex, footerNumbers, footerNumbersPadded, paddedNumbers, strongNumbers, footerCodes, resolveFooter, setCodeSpans, trailingSetCode } from '../../../shared/clientScan/text.mjs';
+import { loadIndex, footerNumbers, footerNumbersPadded, paddedNumbers, strongNumbers, footerCodes, resolveFooter, setCodeSpans, retroNumberAt, inSetCode } from '../../../shared/clientScan/text.mjs';
 import { createReader, CORN_SIZE, sceneFingerprint, sameScene, footerGroup } from '../../../shared/clientScan/pipeline.mjs';
 
 // Issue #179: collector-number edge cases B1 / B3 / B4 and the outline cost
@@ -39,9 +39,11 @@ test('#179 B1: digits inside a set code are never collector numbers', () => {
   assert.deepEqual(strongNumbers(['M21/274', 'M21/274'], x).size, 0);
   assert.deepEqual(paddedNumbers(['C M21 OOSI'], x), paddedNumbers(['C M21 OOSI']));
   assert.deepEqual(paddedNumbers(['C M21 OOSI'], x), []);
-  // Retro lines: a trailing set code is no trailing number.
-  assert.equal(trailingSetCode(x, '2020 wizards m21'), true);
-  assert.equal(trailingSetCode(x, 'Wizards of the Coast 274'), false);
+  // Retro lines: the selected token's own span decides.
+  const at = (t) => { const r = retroNumberAt(t); return r && inSetCode(x, t, r.start, r.end); };
+  assert.equal(at('2020 wizards m21'), true);
+  assert.equal(at('  Wizards of the Coast 274'), false);
+  assert.equal(retroNumberAt('  Wizards of the Coast 274').start, 23);
 });
 
 test('#179 B1: set-code digits never prove, change or complete a footer group; they may still veto', () => {
@@ -136,6 +138,57 @@ test('#179 review R2-B3: a proof main made only from code digits stops the frame
   const r = (await reader.read(sharpFrame(), small)).results[0];
   assert.equal(r.ok, false, JSON.stringify(r));
   assert.equal(r.code_digits, true);
+});
+
+test('#179 review R3-B1: a code-digit stop drops the pooled reads (no later proof from them)', async () => {
+  const index = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['j22', 'sta', 'akh'], printings: [['A', 'sta', '22'], ['B', 'akh', '44']], byTitle: { shock: [0, 1] }, uniqueAlias: {} });
+  let f = 0, k = 0;
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : f === 1 ? (k++ === 0 ? '044' : 'j22 en') : 'akh'), { index });
+  f = 1;
+  const a = (await reader.read(sharpFrame(), small)).results[0];
+  assert.equal(a.ok, false); assert.equal(a.code_digits, true, JSON.stringify(a));
+  f = 2;
+  const b = (await reader.read(sharpFrame(), small)).results[0];
+  assert.notEqual(b.ok, true, `a frame reading only 'akh' proves nothing: ${JSON.stringify(b)}`);
+});
+
+test('#179 review R3-B2: a retro number counts only if its own token is outside the code ("wizards m21/21")', async () => {
+  const index = shockIx([['21', 'm21', '21'], ['217', 'm21', '217'], ['max', 'm21', '300'], ['44', 'sta', '44']], [0, 1, 3]);
+  const { reader } = fake(batches((n, k) => (n === 2 || n === 3 ? 'shock' : n === 4 && k === 2 ? 'wizards m21/21' : 'zz')), { index });
+  const r = (await reader.read(sharpFrame(), small)).results[0];
+  assert.notEqual(r.ok, true, JSON.stringify(r));
+});
+
+test('#179 review R3-B3: the pooled vote never counts a set total ("m21.7" + "m21/217")', async () => {
+  const index = shockIx([['a', 'm21', '217'], ['b', 'sta', '44'], ['max', 'm21', '300']], [0, 1]);
+  let strip = 0;
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : n === 4 ? 'zz' : strip++ % 2 ? 'm21/217' : 'm21.7'), { index });
+  for (let i = 0; i < 2; i++) {
+    const r = (await reader.read(sharpFrame(), small)).results[0];
+    assert.notEqual(r.ok, true, `frame ${i}: ${JSON.stringify(r)}`);
+  }
+});
+
+test('#179 review R3-B4: a verify pass stopped on code digits stays pending', async () => {
+  const index = shockIx([['a', 'm21', '21'], ['b', 'sta', '44']], [0, 1]);
+  let frame = 0, batch = 0, last = -1;
+  const { reader } = fake((c, n) => { if (c !== last) { last = c; batch++; } return n === 2 || n === 3 ? 'shock' : frame === 2 ? 'm21 en' : frame >= 3 && batch === 3 ? 'sta 044' : 'zz'; }, { index });
+  const out = [];
+  for (frame = 1; frame <= 3; frame++) {
+    batch = 0;
+    out.push(await reader.read(sharpFrame(), small, { requireStill: true, frameId: frame, guess: { sets: ['m21'] } }));
+  }
+  assert.equal(out[0].results[0].scryfallId, 'a'); assert.ok(out[0].results[0].guess);
+  assert.equal(out[1].timings.guess_verify, 1); assert.equal(out[1].results[0].code_digits, true);
+  assert.equal(out[2].timings.guess_verify, 1, 'verify runs again');
+  assert.equal(out[2].results[0].scryfallId, 'b', JSON.stringify(out[2].results[0]));
+});
+
+test('#179 review R3-5: guess hints are unchanged by the set-code rule (same guess as main)', async () => {
+  const index = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['sta', 'akh', 'm21'], printings: [['A', 'sta', '21'], ['B', 'akh', '21'], ['C', 'm21', '99']], byTitle: { shock: [0, 1, 2] }, uniqueAlias: {} });
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : 'm21 en'), { index });
+  const r = (await reader.read(sharpFrame(), small, { guess: { sets: ['sta'] } })).results[0];
+  assert.equal(r.scryfallId, 'A', JSON.stringify(r)); assert.ok(r.guess);
 });
 
 // --- B3: the art-signature cache never emits an identity without OCR ---------

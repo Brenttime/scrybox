@@ -28,10 +28,9 @@ export const CONTEXT_PRIMARY = 3;
 // ('C 0106', 'U 0058'; a year never starts with 0). A number only counts for
 // a printing whose set runs to that total (089/303 is not DRC 89: DRC stops
 // at 184), as in the footer resolver.
-// `ix`: digit-bearing set codes ('M21·EN') are not numbers (#179 B1).
-export function guessNumbers(raws, ix = null) {
+export function guessNumbers(raws) {
   const out = new Map();
-  for (const [n, total] of strongNumbers(raws, ix)) {
+  for (const [n, total] of strongNumbers(raws)) {
     if (!YEAR.test(n)) out.set(normalizeCollector(n), total || 0);
   }
   for (const raw of raws) {
@@ -88,7 +87,7 @@ export function guessPrinting(ix, cands, { footer = [], sets = [] } = {}) {
   let pool = [...new Set(cands)].filter(o => ix.printings[o]);
   if (!pool.length) return null;
   let basis = 'fallback';
-  const nums = guessNumbers(footer, ix);
+  const nums = guessNumbers(footer);
   const byNum = pool.filter(o => numberFits(ix, o, nums));
   if (byNum.length && byNum.length < pool.length) { pool = byNum; basis = 'footer'; }
   const codes = guessCodes(ix, footer);
