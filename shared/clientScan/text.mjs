@@ -398,13 +398,16 @@ export function setCodeSpans(ix, raw) {
   const text = String(raw).toLowerCase();
   const spans = [];
   if (!ix || !digitSetCodes(ix)?.length) return spans;
-  for (const m of text.matchAll(/[a-z0-9]+/gi)) {
-    if (isSetCodeRun(ix, m[0])) { spans.push([m.index, m.index + m[0].length]); continue; }
-    // A code glued after a number ('044m21', '44m21'): a suffix starting at
-    // a letter right after a digit (proof-only; footerCodes is unchanged).
-    for (let p = 1; p < m[0].length; p++) {
-      if (/\d/.test(m[0][p - 1]) && /[a-z]/.test(m[0][p]) && isSetCodeRun(ix, m[0].slice(p))) { spans.push([m.index + p, m.index + m[0].length]); break; }
-    }
+  for (const m of text.matchAll(/[a-z0-9]+/gi)) if (isSetCodeRun(ix, m[0])) spans.push([m.index, m.index + m[0].length]);
+  // Proof-only (footerCodes is unchanged): every occurrence of a digit-bearing
+  // code in the read with separators removed ('044m21', '044 m 21 en',
+  // '0442x2'), mapped back to its source characters. Over-marking only
+  // withholds an answer; it never creates one.
+  const chars = [], at = [];
+  for (let i = 0; i < text.length; i++) if (/[a-z0-9]/.test(text[i])) { chars.push(text[i]); at.push(i); }
+  const compact = chars.join('');
+  for (const code of digitSetCodes(ix)) {
+    for (let p = compact.indexOf(code); p >= 0; p = compact.indexOf(code, p + 1)) spans.push([at[p], at[p + code.length - 1] + 1]);
   }
   const c = ix.setLengths && ix.setRank ? footerCodeAt(ix, text) : null;
   if (c && /\d/.test(c.code)) spans.push([c.start, c.end]);

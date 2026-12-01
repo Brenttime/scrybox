@@ -275,7 +275,20 @@ test('#179 review R7-B1: a zero-padded number glued to a set code never proves t
   let strip = 0;
   const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : strip++ % 2 ? 'm21 en' : '044m21'), { index });
   const r = (await reader.read(sharpFrame(), small)).results[0];
-  assert.ok(!(r.ok && r.scryfallId === 'shock-m21'), JSON.stringify(r));
+  assert.equal(r.ok, false, JSON.stringify(r)); assert.equal(r.code_digits, true);
+});
+
+test('#179 review R8-B1: split and digit-leading codes after a padded number ("044 m 21 en", "0442x2")', async () => {
+  const cases = [
+    [shockIx([['shock-m21', 'm21', '21'], ['max', 'm21', '300'], ['s44', 'sta', '44']], [0, 2]), '044 m 21 en', 'm21 en'],
+    [loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['2x2', 'sta'], printings: [['x2', '2x2', '2'], ['max', '2x2', '300'], ['s44', 'sta', '44']], byTitle: { shock: [0, 2] }, uniqueAlias: {} }), '0442x2', '2x2 en'],
+  ];
+  for (const [index, glued, clean] of cases) {
+    let strip = 0;
+    const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : strip++ % 2 ? clean : glued), { index });
+    const r = (await reader.read(sharpFrame(), small)).results[0];
+    assert.notEqual(r.ok, true, `${glued}: ${JSON.stringify(r)}`);
+  }
 });
 
 test('#179 review R5-S1: set-code spans and number tokens share lowercase coordinates ("İİİ m21")', () => {
