@@ -183,7 +183,8 @@ for (const { key, file } of listFrames()) {
   let srv = null;
   // An absent sidecar json means an unlabelled frame; an unreadable one is
   // an error (scoring it as unlabelled would turn a wrong into clientOnly).
-  if (fs.existsSync(jsonPath)) {
+  // lstat, not existsSync: a dangling symlink is an entry whose read fails.
+  if (fs.lstatSync(jsonPath, { throwIfNoEntry: false })) {
     try { srv = serverAnswer(readJson(jsonPath)); } catch (e) { die(`bad server json ${jsonPath}: ${e.message}`); }
   }
   let frame, small, decoder;

@@ -262,6 +262,16 @@ test('CLI setup errors exit 2 instead of passing', () => {
     fs.writeFileSync(path.join(mal, 'a.json'), '{"results": [');
     const m = run(mal, '--no-sharp');
     assert.equal(m.code, 2, m.out); assert.match(m.out, /bad server json/);
+    // A dangling sidecar symlink is an unreadable label, not an unlabelled
+    // frame; a genuinely absent sidecar stays a valid unlabelled frame.
+    const dang = path.join(tmp, 'dang'); fs.mkdirSync(dang);
+    fs.copyFileSync(path.join(frames, 'a.png'), path.join(dang, 'a.png'));
+    fs.symlinkSync(path.join(tmp, 'missing.json'), path.join(dang, 'a.json'));
+    const dr = run(dang, '--no-sharp');
+    assert.equal(dr.code, 2, dr.out); assert.match(dr.out, /bad server json .*ENOENT/);
+    fs.rmSync(path.join(dang, 'a.json'));
+    const ar = run(dang, '--no-sharp');
+    assert.equal(ar.code, 0, ar.out);
     // A trailing gate option without a value.
     const t = run(frames, '--no-sharp', '--baseline');
     assert.equal(t.code, 2, t.out); assert.match(t.out, /--baseline needs a value/);
