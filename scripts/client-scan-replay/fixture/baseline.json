@@ -1,6 +1,6 @@
 {
  "summary": {
-  "frames": 4,
+  "frames": 5,
   "multiCardFrames": 0,
   "clientMatched": 3,
   "serverMatched": 2,
@@ -11,9 +11,10 @@
   "guessDiff": 0,
   "clientOnly": 1,
   "serverOnly": 0,
-  "bothMiss": 1,
+  "bothMiss": 2,
   "gated": {
-   "ready": 4
+   "ready": 4,
+   "no card": 1
   },
   "ms": {
    "matched": {
@@ -29,7 +30,7 @@
     "max": 0
    },
    "gatedOrEmpty": {
-    "n": 0,
+    "n": 1,
     "p50": 0,
     "max": 0
    }
@@ -75,7 +76,15 @@
      "Alpha Card"
     ]
    },
-   "timings": {},
+   "timings": {
+    "stub": {
+     "reset": "reset",
+     "quad": false,
+     "requireStill": false,
+     "frameId": null,
+     "guessSets": null
+    }
+   },
    "verdict": "agree"
   },
   {
@@ -103,7 +112,15 @@
      "Beta Card"
     ]
    },
-   "timings": {},
+   "timings": {
+    "stub": {
+     "reset": "reset",
+     "quad": false,
+     "requireStill": false,
+     "frameId": null,
+     "guessSets": null
+    }
+   },
    "verdict": "agree"
   },
   {
@@ -123,7 +140,15 @@
    ],
    "got": "no confident card title",
    "server": null,
-   "timings": {},
+   "timings": {
+    "stub": {
+     "reset": "reset",
+     "quad": false,
+     "requireStill": false,
+     "frameId": null,
+     "guessSets": null
+    }
+   },
    "verdict": "bothMiss"
   },
   {
@@ -149,8 +174,37 @@
      "Delta Card"
     ]
    },
-   "timings": {},
+   "timings": {
+    "stub": {
+     "reset": "reset",
+     "quad": false,
+     "requireStill": false,
+     "frameId": null,
+     "guessSets": null
+    }
+   },
    "verdict": "clientOnly"
+  },
+  {
+   "frame": "e.png",
+   "ms": 0,
+   "recCalls": 0,
+   "status": "no card",
+   "ok": false,
+   "id": null,
+   "title": null,
+   "got": "",
+   "server": null,
+   "timings": {
+    "stub": {
+     "reset": "reset",
+     "quad": false,
+     "requireStill": false,
+     "frameId": null,
+     "guessSets": null
+    }
+   },
+   "verdict": "bothMiss"
   }
  ]
 }

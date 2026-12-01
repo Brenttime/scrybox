@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { verdict, diffRuns, serverAnswer, summarize } from '../../../scripts/client-scan-replay/score.mjs';
+import { verdict, diffRuns, serverAnswer, summarize, validateRun } from '../../../scripts/client-scan-replay/score.mjs';
 import { decodePng, decodeFrame } from '../../../scripts/client-scan-replay/image.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -24,6 +24,14 @@ const baseline = path.join(fixture, 'baseline.json');
 function run(...args) {
   const r = spawnSync(process.execPath, [script, '--reader-module', stub, ...args], { cwd: root, encoding: 'utf8' });
   return { code: r.status, out: r.stdout + r.stderr };
+}
+const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'csr-'));
+function runJson(...args) {
+  const dir = tmpDir(), out = path.join(dir, 'run.json');
+  const r = run(...args, '--json', out);
+  const json = fs.existsSync(out) ? JSON.parse(fs.readFileSync(out, 'utf8')) : null;
+  fs.rmSync(dir, { recursive: true, force: true });
+  return { ...r, json };
 }
 
 const srv = (ids, titles = []) => ({ cards: 1, ids, label: '', titles });
@@ -47,9 +55,11 @@ test('serverAnswer keeps proved ids and every read title', () => {
 });
 
 test('diffRuns: lost / changed / new wrong / gained / fixed and frame-set mismatch', () => {
-  const row = (frame, ok, id, v) => ({ frame, ok, id, got: id || 'miss', verdict: v });
-  const base = { rows: [row('a', true, 'A', 'agree'), row('b', true, 'B', 'agree'), row('c', false, null, 'bothMiss'), row('d', true, 'D', 'wrong'), row('e', true, 'E', 'agree')] };
-  const cand = { rows: [row('a', false, null, 'serverOnly'), row('b', true, 'Z', 'wrong'), row('c', true, 'C', 'clientOnly'), row('d', true, 'A', 'agree'), row('f', true, 'F', 'agree')] };
+  // Server truth per frame; verdicts are recomputed from it.
+  const truth = { a: srv(['A']), b: srv(['B']), c: null, d: srv(['A']), e: srv(['E']), f: srv(['F']) };
+  const row = (frame, ok, id) => ({ frame, ok, id, title: id, got: id || 'miss', server: truth[frame] });
+  const base = { rows: [row('a', true, 'A'), row('b', true, 'B'), row('c', false, null), row('d', true, 'D'), row('e', true, 'E')] };
+  const cand = { rows: [row('a', false, null), row('b', true, 'Z'), row('c', true, 'C'), row('d', true, 'A'), row('f', true, 'F')] };
   const d = diffRuns(base, cand);
   assert.deepEqual(d.lost.map(i => i.frame), ['a']);
   assert.deepEqual(d.changed.map(i => i.frame), ['b', 'd']);
@@ -61,19 +71,43 @@ test('diffRuns: lost / changed / new wrong / gained / fixed and frame-set mismat
   assert.equal(d.pass, false);
   assert.equal(diffRuns(base, base).pass, true);
   // A gain alone is not a regression.
-  assert.equal(diffRuns({ rows: [row('c', false, null, 'bothMiss')] }, { rows: [row('c', true, 'C', 'clientOnly')] }).pass, true);
-  // A wrong row that stays wrong (pre-existing) is not new.
-  assert.equal(diffRuns({ rows: [row('w', true, 'W', 'wrong')] }, { rows: [row('w', true, 'W', 'wrong')] }).pass, true);
+  assert.equal(diffRuns({ rows: [row('c', false, null)] }, { rows: [row('c', true, 'C')] }).pass, true);
+  // A wrong row that stays the same wrong printing (pre-existing) passes; a
+  // different wrong printing fails as CHANGED.
+  assert.equal(diffRuns({ rows: [row('b', true, 'W')] }, { rows: [row('b', true, 'W')] }).pass, true);
+  const w2 = diffRuns({ rows: [row('b', true, 'W')] }, { rows: [row('b', true, 'X')] });
+  assert.equal(w2.pass, false); assert.deepEqual(w2.changed.map(i => i.frame), ['b']); assert.equal(w2.newWrong.length, 0);
+  // Saved labels are ignored: a stale 'agree' on a wrong row still counts.
+  const stale = diffRuns({ rows: [row('b', true, 'B')] }, { rows: [{ ...row('b', true, 'B'), id: 'Z', verdict: 'agree' }] });
+  assert.deepEqual(stale.newWrong.map(i => i.frame), ['b']);
+});
+
+test('diffRuns: empty, duplicate keys and skipped-frame changes never pass', () => {
+  const row = (frame) => ({ frame, ok: false, id: null, server: null });
+  assert.equal(diffRuns({ rows: [] }, { rows: [] }).pass, false);
+  assert.throws(() => diffRuns({ rows: [row('a'), row('a')] }, { rows: [row('a')] }), /duplicate frame key a/);
+  assert.throws(() => validateRun({ name: 'x' }), /no rows array/);
+  assert.throws(() => validateRun({ rows: [row('a')], skipped: [{ frame: 'a' }] }), /duplicate/);
+  // Replayed in the baseline, skipped (undecodable) now: fails.
+  const d = diffRuns({ rows: [row('a'), row('b')] }, { rows: [row('a')], skipped: [{ frame: 'b', error: 'x' }] });
+  assert.equal(d.pass, false); assert.deepEqual(d.skipChanged, ['b']);
+  // Skipped in both: fine. Newly undecodable extra frame: fails.
+  assert.equal(diffRuns({ rows: [row('a')], skipped: [{ frame: 'b' }] }, { rows: [row('a')], skipped: [{ frame: 'b' }] }).pass, true);
+  assert.deepEqual(diffRuns({ rows: [row('a')] }, { rows: [row('a')], skipped: [{ frame: 'z' }] }).onlyCandidate, ['z']);
 });
 
 test('summarize counts verdicts', () => {
   const s = summarize([{ ok: true, id: 'a', server: srv(['a']), status: 'ready', ms: 5, recCalls: 2, timings: {} }, { ok: false, server: null, status: 'no card', ms: 1, recCalls: 0 }]);
-  assert.equal(s.agree, 1); assert.equal(s.bothMiss, 1); assert.equal(s.recCallsPerMatch, 2); assert.deepEqual(s.gated, { ready: 1, 'no card': 1 });
+  assert.equal(s.agree, 1); assert.equal(s.bothMiss, 1);
+  // Old-script parity: a title conflict is also a clientOnly answer.
+  const t = summarize([{ ok: true, id: 'b', title: 'Y', server: srv([], ['X']), status: 'ready', ms: 1, recCalls: 1, timings: {} }]);
+  assert.equal(t.titleConflict, 1); assert.equal(t.clientOnly, 1); assert.equal(s.recCallsPerMatch, 2); assert.deepEqual(s.gated, { ready: 1, 'no card': 1 });
 });
 
 // Encode an RGB(A) image as PNG using every row filter type (0-4), so the
 // decoder's unfiltering is checked against known pixels.
 function encodePng(w, h, ch, px) {
+  const colorType = { 1: 0, 2: 4, 3: 2, 4: 6 }[ch];
   const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
   const crc = (b) => { let c = 0xffffffff; for (const x of b) c = crcT[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
   const chunk = (t, d) => { const l = Buffer.alloc(4); l.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([l, td, c]); };
@@ -88,21 +122,23 @@ function encodePng(w, h, ch, px) {
       raw[y * (stride + 1) + 1 + x] = (px[y * stride + x] - pred) & 255;
     }
   }
-  const ih = Buffer.alloc(13); ih.writeUInt32BE(w, 0); ih.writeUInt32BE(h, 4); ih[8] = 8; ih[9] = ch === 4 ? 6 : 2;
+  const ih = Buffer.alloc(13); ih.writeUInt32BE(w, 0); ih.writeUInt32BE(h, 4); ih[8] = 8; ih[9] = colorType;
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ih), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-test('decodePng undoes all five row filters (RGB and RGBA)', () => {
-  for (const ch of [3, 4]) {
+test('decodePng undoes all five row filters (gray, gray+alpha, RGB, RGBA)', () => {
+  for (const ch of [1, 2, 3, 4]) {
     const w = 7, h = 10, px = Uint8Array.from({ length: w * h * ch }, (_, i) => (i * 37 + (i >> 3) * 11) & 255);
     const img = decodePng(encodePng(w, h, ch, px));
     assert.equal(img.width, w); assert.equal(img.height, h);
     for (let i = 0; i < w * h; i++) {
-      for (let k = 0; k < 3; k++) assert.equal(img.data[i * 4 + k], px[i * ch + k]);
-      assert.equal(img.data[i * 4 + 3], ch === 4 ? px[i * ch + 3] : 255);
+      for (let k = 0; k < 3; k++) assert.equal(img.data[i * 4 + k], px[i * ch + (ch <= 2 ? 0 : k)]);
+      assert.equal(img.data[i * 4 + 3], ch === 4 || ch === 2 ? px[i * ch + ch - 1] : 255);
     }
   }
   assert.throws(() => decodePng(Buffer.from('nope')), /not a PNG/);
+  const good = encodePng(2, 2, 3, new Uint8Array(12));
+  assert.throws(() => decodePng(good.subarray(0, good.length - 12)), /no IEND/);
 });
 
 test('decodeFrame without sharp: PNG -> RGBA frame + 384x384 RGB copy; JPEG refused', async () => {
@@ -117,13 +153,13 @@ test('CLI on the committed fixture matches the committed baseline (exit 0)', () 
   for (const extra of [[], ['--two-phase'], ['--stream', '--auto']]) {
     const r = run(frames, '--no-sharp', '--baseline', baseline, ...extra);
     assert.equal(r.code, 0, r.out);
-    assert.match(r.out, /4 frames compared; lost 0, changed 0, new wrong 0, gained 0/);
+    assert.match(r.out, /5 frames compared; lost 0, changed 0, new wrong 0, gained 0/);
     assert.match(r.out, /BASELINE GATE: PASS/);
   }
 });
 
 test('CLI reports lost / changed / new wrong vs the baseline and exits 1', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'csr-'));
+  const tmp = tmpDir();
   const out = path.join(tmp, 'cand.json');
   const r = run(frames, '--no-sharp', '--flags', '{"variant":"regressed"}', '--baseline', baseline, '--json', out);
   assert.equal(r.code, 1, r.out);
@@ -135,7 +171,7 @@ test('CLI reports lost / changed / new wrong vs the baseline and exits 1', () =>
   assert.match(r.out, /^gained c\.png/m);
   assert.match(r.out, /BASELINE GATE: FAIL/);
   const saved = JSON.parse(fs.readFileSync(out, 'utf8'));
-  assert.deepEqual(saved.rows.map(x => [x.frame, x.verdict]), [['a.png', 'serverOnly'], ['b.png', 'wrong'], ['c.png', 'clientOnly'], ['d.png', 'titleConflict']]);
+  assert.deepEqual(saved.rows.map(x => [x.frame, x.verdict]), [['a.png', 'serverOnly'], ['b.png', 'wrong'], ['c.png', 'clientOnly'], ['d.png', 'titleConflict'], ['e.png', 'bothMiss']]);
   // --compare re-scores saved runs without replaying.
   const c = spawnSync(process.execPath, [script, '--compare', baseline, out], { encoding: 'utf8' });
   assert.equal(c.status, 1); assert.match(c.stdout, /lost 1, changed 2, new wrong 2, gained 1/);
@@ -149,5 +185,64 @@ test('CLI without a baseline fails on any wrong row; a subset run fails the fram
   assert.match(wrong.out, /^WRONG b\.png Zeta Card\[zzz 9\] via stub server: Beta Card\[bbb 2\]/m);
   const sub = run(frames, '--no-sharp', '--limit', '2', '--baseline', baseline);
   assert.equal(sub.code, 1, sub.out);
-  assert.match(sub.out, /2 only in baseline/);
+  assert.match(sub.out, /3 only in baseline/);
+});
+
+test('CLI drives the reader API per mode (reset, requireStill, frame ids, probe -> read(quad), guess context)', () => {
+  const trace = (...a) => { const r = runJson(frames, '--no-sharp', ...a); assert.equal(r.code, 0, r.out); return r.json.rows.map(x => [x.frame, x.status, x.timings.stub]); };
+  const cold = trace();
+  assert.ok(cold.every(([, , s]) => s.reset === 'reset' && !s.quad && !s.requireStill && s.frameId === null && s.guessSets === null));
+  const auto = trace('--stream', '--auto');
+  assert.deepEqual(auto.map(([, , s]) => [s.reset, s.requireStill, s.frameId]), [1, 2, 3, 4, 5].map(i => ['resetCache', true, i]));
+  // Two-phase: e.png has no quad, so read() is never called (the stub throws
+  // if it is) and the row is 'no card' without reader timings.
+  const two = trace('--two-phase');
+  assert.deepEqual(two.map(([f, st, s]) => [f, st, s?.quad ?? null]), [['a.png', 'ready', true], ['b.png', 'ready', true], ['c.png', 'ready', true], ['d.png', 'ready', true], ['e.png', 'no card', null]]);
+  // Guess context: sets of the previous adds, newest first.
+  const guess = trace('--guess');
+  assert.deepEqual(guess.map(([, , s]) => s.guessSets), [[], ['aaa'], ['bbb', 'aaa'], ['bbb', 'aaa'], ['ddd', 'bbb', 'aaa']]);
+});
+
+test('CLI setup errors exit 2 instead of passing', () => {
+  const tmp = tmpDir();
+  try {
+    // No decoder for a JPEG corpus: setup error, not a skipped frame.
+    const jpgDir = path.join(tmp, 'jpg'); fs.mkdirSync(jpgDir);
+    fs.writeFileSync(path.join(jpgDir, 'x.jpg'), 'not really');
+    const nod = run(jpgDir, '--no-sharp');
+    assert.equal(nod.code, 2, nod.out); assert.match(nod.out, /need sharp/);
+    // Only undecodable PNGs: nothing replayed.
+    const bad = path.join(tmp, 'bad'); fs.mkdirSync(bad);
+    fs.writeFileSync(path.join(bad, 'x.png'), 'garbage');
+    const none = run(bad, '--no-sharp');
+    assert.equal(none.code, 2, none.out); assert.match(none.out, /no frames replayed/);
+    // A malformed sidecar json is not an unlabelled frame.
+    const mal = path.join(tmp, 'mal'); fs.mkdirSync(mal);
+    fs.copyFileSync(path.join(frames, 'a.png'), path.join(mal, 'a.png'));
+    fs.writeFileSync(path.join(mal, 'a.json'), '{"results": [');
+    const m = run(mal, '--no-sharp');
+    assert.equal(m.code, 2, m.out); assert.match(m.out, /bad server json/);
+    // A trailing gate option without a value.
+    const t = run(frames, '--no-sharp', '--baseline');
+    assert.equal(t.code, 2, t.out); assert.match(t.out, /--baseline needs a value/);
+    // Two frame dirs with the same basename would collide on frame keys.
+    const d1 = path.join(tmp, 'p', 'frames'), d2 = path.join(tmp, 'q', 'frames');
+    fs.mkdirSync(d1, { recursive: true }); fs.mkdirSync(d2, { recursive: true });
+    const dup = run(d1, d2, '--no-sharp');
+    assert.equal(dup.code, 2, dup.out); assert.match(dup.out, /distinct basenames/);
+    // --compare on something that is not a run.
+    const c = spawnSync(process.execPath, [script, '--compare', path.join(root, 'package.json'), path.join(root, 'package.json')], { encoding: 'utf8' });
+    assert.equal(c.status, 2, c.stdout + c.stderr); assert.match(c.stderr, /not a replay run/);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
+test('CLI with two frame dirs keys frames as <dir>/<file>', () => {
+  const tmp = tmpDir();
+  try {
+    const d2 = path.join(tmp, 'more'); fs.mkdirSync(d2);
+    fs.copyFileSync(path.join(frames, 'a.png'), path.join(d2, 'a.png'));
+    const r = runJson(frames, d2, '--no-sharp');
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(r.json.rows.map(x => x.frame), ['frames/a.png', 'frames/b.png', 'frames/c.png', 'frames/d.png', 'frames/e.png', 'more/a.png']);
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

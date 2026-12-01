@@ -85,12 +85,14 @@ Inputs:
   `~/projects/bindarr-host/cardscan/debug`) is the server answer it is scored
   against. Frames without one (e.g.
   `server/crates/scrybox-server/tests/fixtures/scan_engine`, `--match zeta_`)
-  only take part in the baseline diff. Truncated debug JPEGs are skipped and
-  listed.
+  only take part in the baseline diff. A sidecar json that exists but does
+  not parse is an error (exit 2). Truncated debug JPEGs are skipped and
+  listed; with more than one frames dir, frame keys are `<dir name>/<file>`
+  and the dir names must differ.
 - Dependencies resolve from `--modules <node_modules>` first, then
   `frontend/node_modules`. The frontend tree has onnxruntime-web, but its
   sharp (a transitive dependency) may lack its native build; then only PNG
-  frames decode (built-in decoder). For JPEG corpora point `--modules` at a
+  frames decode (built-in decoder; a JPEG then is a setup error, exit 2). For JPEG corpora point `--modules` at a
   tree with `onnxruntime-node` + `sharp` (`npm i onnxruntime-node sharp` in a
   scratch dir).
 
@@ -107,16 +109,23 @@ node scripts/client-scan-replay.mjs --compare /tmp/base.json /tmp/cand.json
 Scoring per frame: `agree` (client printing = server's), `wrong` (a different
 printing), `guessDiff` (a guessed printing of the server's title; not wrong),
 `titleConflict` (the server proved nothing but read another title),
-`clientOnly`, `serverOnly`, `bothMiss`. "Wrong" only covers frames the server
-answered; it is not independent ground truth.
+`clientOnly` (as in the original script, this summary count includes the
+title conflicts), `serverOnly`, `bothMiss`. "Wrong" only covers frames the
+server answered; it is not independent ground truth.
 
 Exit codes: without `--baseline`, 1 on any `wrong`/`titleConflict` row. With
-`--baseline`, only regressions fail: **lost** (baseline proved a printing, the
-candidate did not), **changed** (both proved, different printing) and **new
-wrong** (wrong now, not in the baseline), plus any frame present in only one
-run (same corpus and `--every/--limit/--match` needed). Gains and fixed wrong
-rows are listed but pass. This is the scanner-rules gate "0 lost / 0 changed /
-0 new wrong". 2 = usage or load error.
+`--baseline`, only regressions fail: **lost** (the baseline returned a printing
+for the frame, the candidate returned none), **changed** (both returned a
+printing, different Scryfall ids; with `--guess` a guessed printing counts as
+returned), **new wrong** (verdict recomputed from the stored answers is
+wrong/titleConflict now, not in the baseline), any frame present in only one
+run or replayed in one and skipped in the other (same corpus and
+`--every/--limit/--match` needed), and a diff that compared no frames. Gained
+and fixed-wrong frames are listed and do not fail by themselves (they still
+fail if they are also changed or new wrong). A wrong row that keeps the same
+printing is pre-existing and passes. This is the scanner-rules gate "0 lost /
+0 changed / 0 new wrong". 2 = usage, load or any unexpected error, or no
+frame replayed.
 
 Options: `--every N`, `--limit N`, `--match <regex>` pick frames (sorted by
 name); `--two-phase` runs `probe()` then `read(quad)` as the browser worker
@@ -124,7 +133,8 @@ does (default: `read()` with the 384 px copy); `--stream` keeps cross-frame
 evidence, `--auto` adds requireStill + distinct frame ids (Auto-only logic
 such as pooling and stamp confirmation), `--guess` turns on the printing guess
 with the last 3 client adds as context; `--flags '{"retroFirst":true}'` passes
-worker FLAGS into `createReader`; `STAGES='[...]'` overrides footer stages for
+worker FLAGS into `createReader` (`retroFirst` defaults on at `--threads` >= 4,
+as in the worker); `STAGES='[...]'` overrides footer stages for
 ablations; `--ort node|web`, `--threads N`.
 
 `npm test` (frontend) runs the harness end to end on a committed 4-frame

@@ -50,7 +50,13 @@ const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s.length 
 
 export function summarize(rows) {
   const counts = { agree: 0, wrong: 0, titleConflict: 0, guessDiff: 0, clientOnly: 0, serverOnly: 0, bothMiss: 0 };
-  for (const r of rows) counts[r.verdict ?? verdict(r)]++;
+  for (const r of rows) {
+    const v = verdict(r);
+    counts[v]++;
+    // As the original script: clientOnly counts every client answer the
+    // server did not prove, title conflicts included.
+    if (v === 'titleConflict') counts.clientOnly++;
+  }
   const read = rows.filter(r => r.status === 'ready' && !r.timings?.cached);
   const okMs = read.filter(r => r.ok).map(r => r.ms);
   const failMs = read.filter(r => !r.ok).map(r => r.ms);
@@ -72,35 +78,55 @@ export function summarize(rows) {
   };
 }
 
+/** Throws unless `run` looks like a `--json` replay output. */
+export function validateRun(run) {
+  if (!run || typeof run !== 'object' || !Array.isArray(run.rows)) throw new Error('not a replay run (no rows array)');
+  const keys = [...run.rows.map(r => r?.frame), ...(run.skipped || []).map(r => r?.frame)];
+  if (keys.some(k => typeof k !== 'string' || !k)) throw new Error('row without a frame key');
+  const dup = keys.find((k, i) => keys.indexOf(k) !== i);
+  if (dup) throw new Error(`duplicate frame key ${dup}`);
+}
+
 /**
  * Per-frame diff of a candidate run against a baseline run (both are the
- * `--json` output). Frames present in only one run are listed, never scored,
- * so a baseline made on another corpus cannot pass silently.
+ * `--json` output). Verdicts are recomputed from the stored answers, never
+ * read from saved labels. Frames present in only one run, or replayed in one
+ * and skipped (undecodable) in the other, fail the gate, so a baseline made on
+ * another corpus or selection cannot pass silently; so does a diff that
+ * compared nothing.
  */
 export function diffRuns(baseline, candidate) {
-  const bRows = new Map((baseline?.rows || []).map(r => [r.frame, r]));
-  const cRows = new Map((candidate?.rows || []).map(r => [r.frame, r]));
-  const out = { compared: 0, lost: [], changed: [], newWrong: [], gained: [], fixedWrong: [], onlyBaseline: [], onlyCandidate: [] };
+  validateRun(baseline); validateRun(candidate);
+  const bRows = new Map(baseline.rows.map(r => [r.frame, r]));
+  const cRows = new Map(candidate.rows.map(r => [r.frame, r]));
+  const bSkip = new Set((baseline.skipped || []).map(r => r.frame));
+  const cSkip = new Set((candidate.skipped || []).map(r => r.frame));
+  const out = { compared: 0, lost: [], changed: [], newWrong: [], gained: [], fixedWrong: [], onlyBaseline: [], onlyCandidate: [], skipChanged: [] };
   for (const [frame, c] of cRows) {
     const b = bRows.get(frame);
-    if (!b) { out.onlyCandidate.push(frame); continue; }
+    if (!b) { (bSkip.has(frame) ? out.skipChanged : out.onlyCandidate).push(frame); continue; }
     out.compared++;
     const item = { frame, baseline: b.got, candidate: c.got, server: c.server?.label || '' };
     if (b.ok && !c.ok) out.lost.push(item);
     else if (!b.ok && c.ok) out.gained.push(item);
     else if (b.ok && c.ok && b.id !== c.id) out.changed.push(item);
-    const bw = isWrong(b.verdict ?? verdict(b)), cw = isWrong(c.verdict ?? verdict(c));
+    const bw = isWrong(verdict(b)), cw = isWrong(verdict(c));
     if (cw && !bw) out.newWrong.push(item);
     else if (bw && !cw) out.fixedWrong.push(item);
   }
-  for (const frame of bRows.keys()) if (!cRows.has(frame)) out.onlyBaseline.push(frame);
-  out.pass = !out.lost.length && !out.changed.length && !out.newWrong.length && !out.onlyBaseline.length && !out.onlyCandidate.length;
+  for (const frame of bRows.keys()) if (!cRows.has(frame)) (cSkip.has(frame) ? out.skipChanged : out.onlyBaseline).push(frame);
+  for (const frame of cSkip) if (!bRows.has(frame) && !bSkip.has(frame)) out.onlyCandidate.push(frame);
+  for (const frame of bSkip) if (!cRows.has(frame) && !cSkip.has(frame)) out.onlyBaseline.push(frame);
+  out.pass = out.compared > 0 && !out.lost.length && !out.changed.length && !out.newWrong.length
+    && !out.onlyBaseline.length && !out.onlyCandidate.length && !out.skipChanged.length;
   return out;
 }
 
 export function formatDiff(d) {
   const lines = [`baseline diff: ${d.compared} frames compared; lost ${d.lost.length}, changed ${d.changed.length}, new wrong ${d.newWrong.length}, gained ${d.gained.length}, fixed wrong ${d.fixedWrong.length}`];
   if (d.onlyBaseline.length || d.onlyCandidate.length) lines.push(`frame sets differ: ${d.onlyBaseline.length} only in baseline, ${d.onlyCandidate.length} only in candidate (same corpus and --every/--limit/--match?)`);
+  if (d.skipChanged.length) lines.push(`replayed in one run, skipped (undecodable) in the other: ${d.skipChanged.join(', ')}`);
+  if (!d.compared) lines.push('no frames compared');
   for (const [k, tag] of [['lost', 'LOST'], ['changed', 'CHANGED'], ['newWrong', 'NEW-WRONG'], ['gained', 'gained'], ['fixedWrong', 'fixed-wrong']]) {
     for (const i of d[k]) lines.push(`${tag} ${i.frame}: ${i.baseline || '-'} -> ${i.candidate || '-'}${i.server ? `  server: ${i.server}` : ''}`);
   }

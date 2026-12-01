@@ -45,7 +45,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createReader, CORN_SIZE } from '../shared/clientScan/pipeline.mjs';
 import { buildCharset, loadIndex } from '../shared/clientScan/text.mjs';
 import { decodeFrame } from './client-scan-replay/image.mjs';
-import { FRAME_EXT, serverAnswer, verdict, summarize, diffRuns, formatDiff } from './client-scan-replay/score.mjs';
+import { FRAME_EXT, serverAnswer, verdict, summarize, diffRuns, formatDiff, validateRun } from './client-scan-replay/score.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Dependencies: --modules <dir> first (e.g. a node_modules holding
@@ -53,16 +53,35 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 
 const VALUE_OPTS = new Set(['--modules', '--json', '--baseline', '--cornelius', '--ort', '--threads', '--limit', '--every', '--match', '--flags', '--reader-module', '--compare']);
 const args = process.argv.slice(2);
-const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
+const die = (msg) => { console.error(msg); process.exit(2); };
+// A value option must have a value: a trailing `--baseline` must not turn the
+// gate off silently.
+const opt = (k, d) => {
+  const i = args.indexOf(k);
+  if (i < 0) return d;
+  const v = args[i + 1];
+  if (v === undefined || (v.startsWith('--') && !/^--?\d/.test(v))) die(`${k} needs a value`);
+  return v;
+};
 const flag = (k) => args.includes(k);
 const positional = args.filter((a, i) => !a.startsWith('--') && !VALUE_OPTS.has(args[i - 1]));
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
-const die = (msg) => { console.error(msg); process.exit(2); };
+// Anything unexpected (asset read, ORT session, decoder bug) is a load/usage
+// error: exit 2, never a pass or an ordinary gate failure.
+const crash = (e) => { console.error(e?.stack || String(e)); process.exit(2); };
+process.on('uncaughtException', crash);
+process.on('unhandledRejection', crash);
+function readRun(f) {
+  let run;
+  try { run = readJson(f); } catch (e) { die(`cannot read run ${f}: ${e.message}`); }
+  try { validateRun(run); } catch (e) { die(`${f}: ${e.message}`); }
+  return run;
+}
 
 if (flag('--compare')) {
   const [base, cand] = [opt('--compare'), positional[0]];
   if (!base || !cand) die('usage: client-scan-replay.mjs --compare <baseline.json> <candidate.json>');
-  const d = diffRuns(readJson(base), readJson(cand));
+  const d = diffRuns(readRun(base), readRun(cand));
   console.log(formatDiff(d));
   process.exit(d.pass ? 0 : 1);
 }
@@ -74,7 +93,7 @@ const limit = Number(opt('--limit', 0)) || Infinity;
 const every = Math.max(1, Number(opt('--every', 1)) || 1);
 const match = opt('--match') ? new RegExp(opt('--match')) : null;
 const flags = opt('--flags') ? JSON.parse(opt('--flags')) : {};
-const baseline = opt('--baseline') ? readJson(opt('--baseline')) : null;
+const baseline = opt('--baseline') ? readRun(opt('--baseline')) : null;
 const requirers = [opt('--modules') && createRequire(path.join(path.resolve(opt('--modules')), 'x.js')), createRequire(path.join(here, '..', 'frontend', 'package.json'))].filter(Boolean);
 function optionalRequire(name) {
   for (const req of requirers) { try { return req(name); } catch { /* not installed / native build missing */ } }
@@ -111,12 +130,15 @@ async function loadReader() {
   const session = (f) => ort.InferenceSession.create(kind === 'node' ? f : fs.readFileSync(f), sessOpts);
   const [rec, cornelius] = await Promise.all([session(path.join(assets, manifest.rec)), session(cornPath)]);
   console.log(`loaded onnxruntime-${kind} in ${Date.now() - t0} ms; ${index.names.length} names, ${index.printings.length} printings`);
-  const reader = createReader({ ort, cornelius, rec, chars, index, ...flags, footerStages: process.env.STAGES ? JSON.parse(process.env.STAGES) : flags.footerStages });
-  return { reader, info: { ort: kind, threads, index: manifest.index, rec: manifest.rec, cornelius: path.basename(cornPath) } };
+  // Same reader config as clientScanWorker.js: retroFirst defaults on at >= 4 threads.
+  const reader = createReader({ ort, cornelius, rec, chars, index, ...flags, retroFirst: flags.retroFirst ?? threads >= 4, footerStages: process.env.STAGES ? JSON.parse(process.env.STAGES) : flags.footerStages });
+  return { reader, info: { ort: kind, threads, flags: { ...flags, retroFirst: flags.retroFirst ?? threads >= 4 }, index: manifest.index, rec: manifest.rec, cornelius: path.basename(cornPath) } };
 }
 
 function listFrames() {
   const all = [];
+  const tags = frameDirs.map(d => path.basename(path.resolve(d)));
+  if (new Set(tags).size !== tags.length) die(`frame dirs must have distinct basenames (frame keys are <dir name>/<file>): ${tags.join(', ')}`);
   for (const dir of frameDirs) {
     const tag = frameDirs.length > 1 ? `${path.basename(path.resolve(dir))}/` : '';
     for (const f of fs.readdirSync(dir).filter(f => FRAME_EXT.test(f)).sort()) all.push({ key: tag + f, file: path.join(dir, f) });
@@ -132,10 +154,18 @@ const skipped = [], decoders = new Set();
 for (const { key, file } of listFrames()) {
   const jsonPath = file.replace(FRAME_EXT, '.json');
   let srv = null;
-  if (fs.existsSync(jsonPath)) { try { srv = serverAnswer(readJson(jsonPath)); } catch (e) { console.error(`\nbad server json ${jsonPath}: ${e.message}`); } }
+  // An absent sidecar json means an unlabelled frame; an unreadable one is
+  // an error (scoring it as unlabelled would turn a wrong into clientOnly).
+  if (fs.existsSync(jsonPath)) {
+    try { srv = serverAnswer(readJson(jsonPath)); } catch (e) { die(`bad server json ${jsonPath}: ${e.message}`); }
+    if (!srv) die(`bad server json ${jsonPath}: not an object`);
+  }
   let frame, small, decoder;
   try { ({ frame, small, decoder } = await decodeFrame(file, CORN_SIZE, sharp)); }
-  catch (e) { console.error(`\nskip ${key}: ${e.message}`); skipped.push({ frame: key, error: e.message }); continue; }   // truncated debug jpg
+  catch (e) {
+    if (e.code === 'NO_DECODER') die(`${key}: ${e.message}`);   // setup error, not a bad frame
+    console.error(`\nskip ${key}: ${e.message}`); skipped.push({ frame: key, error: e.message }); continue;   // truncated debug jpg
+  }
   // Every frame is a cold read by default: the saved stream has gaps, and the
   // identity cache would turn later frames into free hits. --stream keeps
   // cross-frame evidence (consecutive frames of one card) but still clears the
@@ -178,6 +208,7 @@ for (const { key, file } of listFrames()) {
   process.stdout.write(row.verdict === 'wrong' || row.verdict === 'titleConflict' ? 'W' : row.ok ? '+' : '.');
 }
 process.stdout.write('\n');
+if (!rows.length) die(`no frames replayed (${skipped.length} skipped): check the frame dirs and --match/--limit`);
 
 const summary = summarize(rows);
 info.decoder = [...decoders].join('+');

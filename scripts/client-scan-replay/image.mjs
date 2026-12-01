@@ -11,20 +11,26 @@ import { resizeLanczos3 } from '../../shared/clientScan/imaging.mjs';
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-/** Decode a non-interlaced 8-bit PNG (gray, gray+alpha, RGB, RGBA) to RGBA. */
+/**
+ * Decode a non-interlaced 8-bit PNG (gray, gray+alpha, RGB, RGBA) to RGBA.
+ * A replay fallback, not a general decoder: no palette, 16-bit or interlaced
+ * images, and chunk CRCs are not checked (a missing IEND or short data is).
+ */
 export function decodePng(buf) {
   if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIG)) throw new Error('not a PNG');
   let off = 8, w = 0, h = 0, depth = 0, type = 0, interlace = 0;
   const idat = [];
+  let ended = false;
   while (off + 8 <= buf.length) {
     const len = buf.readUInt32BE(off), kind = buf.toString('latin1', off + 4, off + 8);
     const body = buf.subarray(off + 8, off + 8 + len);
     if (body.length !== len) throw new Error('truncated PNG');
     if (kind === 'IHDR') { w = body.readUInt32BE(0); h = body.readUInt32BE(4); depth = body[8]; type = body[9]; interlace = body[12]; }
     else if (kind === 'IDAT') idat.push(body);
-    else if (kind === 'IEND') break;
+    else if (kind === 'IEND') { ended = true; break; }
     off += 12 + len;
   }
+  if (!ended) throw new Error('truncated PNG (no IEND)');
   const chans = { 0: 1, 2: 3, 4: 2, 6: 4 }[type];
   if (!w || !h || depth !== 8 || !chans || interlace) throw new Error(`unsupported PNG (type ${type}, depth ${depth}, interlace ${interlace})`);
   const raw = zlib.inflateSync(Buffer.concat(idat));
@@ -62,7 +68,7 @@ export async function decodeFrame(file, size, sharp) {
       small: new Uint8Array(small.buffer, small.byteOffset, small.length), decoder: 'sharp',
     };
   }
-  if (!/\.png$/i.test(file)) throw new Error('JPEG frames need sharp (pass --modules <node_modules with a working sharp>)');
+  if (!/\.png$/i.test(file)) throw Object.assign(new Error('JPEG frames need sharp (pass --modules <node_modules with a working sharp>)'), { code: 'NO_DECODER' });
   const frame = decodePng(fs.readFileSync(file));
   const rgb = resizeLanczos3(frame.data, frame.width, frame.height, 4, size, size);
   return { frame, small: Uint8Array.from(rgb), decoder: 'png' };
