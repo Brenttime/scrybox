@@ -2126,3 +2126,204 @@ async fn curl_output_over_max_buffer_kills_child_early() {
     );
     assert!(format!("{err:?}").contains("maxBuffer"), "{err:?}");
 }
+
+// ---------------------------------------------------------------------------
+// POST /api/moxfield/authors/:id/sync-contents (route surface)
+// ---------------------------------------------------------------------------
+
+async fn post_sync_contents(router: &Router, id: &str, token: Option<&str>) -> Response {
+    let req = Request::post(format!("/api/moxfield/authors/{id}/sync-contents"))
+        .body(Body::empty())
+        .unwrap();
+    let req = match token {
+        Some(t) => with_auth(req, t),
+        None => req,
+    };
+    router.clone().oneshot(req).await.unwrap()
+}
+
+fn seed_second_user_author(fx: &Fixture) {
+    let conn = conn_of(fx);
+    conn.execute_batch(
+        "INSERT INTO users (id, username, password_hash, role, share_token) VALUES (2,'u2','x','member','share-2');
+         INSERT INTO sessions (token, user_id, expires_at) VALUES ('tok-u2', 2, '2099-01-01 00:00:00');
+         INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (88001, 1, 'Owner');
+         INSERT INTO moxfield_decks (author_id, public_id, name, last_updated_at, last_synced_updated_at, enabled)
+           VALUES (88001,'own1','Own','OLD','OLD',1);",
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sync_contents_route_auth_ownership_and_proxy() {
+    let fx = seeded_db("sync_contents_guards.db");
+    let (maddr, mock) = spawn_mfx_mock().await;
+    seed_second_user_author(&fx);
+    let node = spawn_fake_node().await;
+    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr));
+
+    let resp = post_sync_contents(&router, "88001", None).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "anonymous is 401");
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("Access denied. No token provided.")
+    );
+
+    let resp = post_sync_contents(&router, "88001", Some("tok-api")).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN, "api key is read-only");
+
+    let resp = post_sync_contents(&router, "999", Some("tok-session")).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "unknown author");
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("Moxfield author not found")
+    );
+
+    // Another user's author is indistinguishable from a missing one.
+    let resp = post_sync_contents(&router, "88001", Some("tok-u2")).await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND, "cross-user author");
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("Moxfield author not found")
+    );
+    assert!(
+        mock.hits_for("GET ").is_empty(),
+        "rejected requests never reach Moxfield"
+    );
+    let conn = conn_of(&fx);
+    let a = one_row(
+        &conn,
+        "SELECT last_content_check_at FROM moxfield_authors WHERE id=88001",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(a["last_content_check_at"], Value::Null, "no check stamped");
+    drop(conn);
+
+    // Non-POST methods are not owned natively: they fall through to the proxy.
+    let resp = router
+        .clone()
+        .oneshot(with_auth(
+            Request::get("/api/moxfield/authors/88001/sync-contents")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers().get("x-node").unwrap(), "1");
+}
+
+#[tokio::test]
+async fn sync_contents_route_no_enabled_decks_skips_upstream() {
+    let fx = seeded_db("sync_contents_idle.db");
+    let (maddr, mock) = spawn_mfx_mock().await;
+    let conn = conn_of(&fx);
+    conn.execute_batch(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (88002, 1, 'Idle');
+         INSERT INTO moxfield_decks (author_id, public_id, name, enabled) VALUES (88002,'off1','Off',0);",
+    )
+    .unwrap();
+    drop(conn);
+    let router = router_for(&fx, "http://127.0.0.1:1", mfx_client(maddr));
+
+    let resp = post_sync_contents(&router, "88002", Some("tok-session")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        body_of(resp).await,
+        json!({"ok": true, "checked": 0, "updated": 0, "skipped": 0})
+    );
+    assert!(mock.hits_for("GET ").is_empty(), "no upstream call");
+    let conn = conn_of(&fx);
+    assert_eq!(
+        rows_len(
+            &conn,
+            "SELECT 1 FROM moxfield_decks WHERE public_id='off1'",
+            &[]
+        ),
+        1,
+        "disabled deck untouched"
+    );
+}
+
+#[tokio::test]
+async fn sync_contents_route_retires_vanished_deck_and_stamps_check() {
+    let fx = seeded_db("sync_contents_retire.db");
+    let (maddr, mock) = spawn_mfx_mock().await;
+    set_user(&mock, &json!([{"userName": "Guido"}]));
+    set_pages(
+        &mock,
+        vec![json!({"data": [summary("keep", "Keep", "commander", "OLD")], "totalPages": 1})],
+    );
+    let conn = conn_of(&fx);
+    conn.execute_batch(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (88003, 1, 'Guido');
+         INSERT INTO moxfield_decks (author_id, public_id, name, last_updated_at, last_synced_updated_at, enabled) VALUES
+           (88003,'keep','Keep','OLD','OLD',1),
+           (88003,'gone','Gone','OLD','OLD',1);",
+    )
+    .unwrap();
+    drop(conn);
+    let router = router_for(&fx, "http://127.0.0.1:1", mfx_client(maddr));
+
+    let resp = post_sync_contents(&router, "88003", Some("tok-session")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = body_of(resp).await;
+    assert_eq!(
+        body,
+        json!({"ok": true, "checked": 2, "updated": 0, "removed": 1, "skipped": 0})
+    );
+    assert!(
+        mock.hits_for("GET /v3/decks/all/").is_empty(),
+        "unchanged stamp is never pulled"
+    );
+    let conn = conn_of(&fx);
+    assert_eq!(
+        rows_len(&conn, "SELECT 1 FROM moxfield_decks WHERE public_id='gone'", &[]),
+        0,
+        "vanished deck retired"
+    );
+    assert_eq!(
+        rows_len(&conn, "SELECT 1 FROM moxfield_decks WHERE public_id='keep'", &[]),
+        1
+    );
+    let a = one_row(
+        &conn,
+        "SELECT last_content_check_at FROM moxfield_authors WHERE id=88003",
+        &[],
+    )
+    .unwrap();
+    assert_ne!(a["last_content_check_at"], Value::Null, "check stamped");
+}
+
+#[tokio::test]
+async fn sync_contents_route_upstream_failure_is_502() {
+    let fx = seeded_db("sync_contents_502.db");
+    let (maddr, mock) = spawn_mfx_mock().await;
+    set_user(&mock, &json!([{"userName": "Guido"}]));
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("GET /v2/decks/search-sfw".into(), vec![503]);
+    let conn = conn_of(&fx);
+    conn.execute_batch(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (88004, 1, 'Guido');
+         INSERT INTO moxfield_decks (author_id, public_id, name, last_updated_at, last_synced_updated_at, enabled)
+           VALUES (88004,'d1','D1','OLD','OLD',1);",
+    )
+    .unwrap();
+    drop(conn);
+    let router = router_for(&fx, "http://127.0.0.1:1", mfx_client(maddr));
+
+    let resp = post_sync_contents(&router, "88004", Some("tok-session")).await;
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+    let body = body_of(resp).await;
+    assert!(body["error"].is_string(), "{body}");
+    let conn = conn_of(&fx);
+    assert_eq!(
+        rows_len(&conn, "SELECT 1 FROM moxfield_decks WHERE public_id='d1'", &[]),
+        1,
+        "a failed summary fetch never retires tracked decks"
+    );
+}
