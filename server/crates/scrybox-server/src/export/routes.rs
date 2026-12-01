@@ -374,6 +374,13 @@ pub async fn route_export(State(st): State<AppState>, req: Request) -> Response 
 // POST /api/export
 // ---------------------------------------------------------------------------
 
+/// `{ "error": msg }` with 400, for the POST body validation failures.
+fn export_bad_request(msg: &str) -> Response {
+    let mut m = Map::new();
+    m.insert("error".into(), Value::String(msg.into()));
+    crate::precons::json_response(StatusCode::BAD_REQUEST, &m)
+}
+
 /// POST /api/export — routes/importExport.js POST /export. normalJson is
 //  mounted above the auth gate, so body outcomes answer BEFORE auth.
 pub async fn route_export_post(State(st): State<AppState>, req: Request) -> Response {
@@ -403,24 +410,12 @@ pub async fn route_export_post(State(st): State<AppState>, req: Request) -> Resp
     //     body.entry_ids.length > 200000 || !Number.isInteger(body.entry_ids.length))
     let ids = match body_obj.get("entry_ids") {
         Some(Value::Array(a)) if !a.is_empty() && a.len() <= 200_000 => a.clone(),
-        _ => {
-            let mut m = Map::new();
-            m.insert(
-                "error".into(),
-                Value::String("entry_ids must be a non-empty array".into()),
-            );
-            return crate::precons::json_response(StatusCode::BAD_REQUEST, &m);
-        }
+        _ => return export_bad_request("entry_ids must be a non-empty array"),
     };
     // entryIds = [...new Set(ids.map(Number).filter(Number.isInteger))]
     let entry_ids = dedup_entry_ids(&ids);
     if entry_ids.is_empty() {
-        let mut m = Map::new();
-        m.insert(
-            "error".into(),
-            Value::String("entry_ids must be integers".into()),
-        );
-        return crate::precons::json_response(StatusCode::BAD_REQUEST, &m);
+        return export_bad_request("entry_ids must be integers");
     }
 
     // format default 'csv'; targetFormat = String(ecosystem || 'internal')

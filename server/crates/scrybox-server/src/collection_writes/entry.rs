@@ -324,6 +324,11 @@ fn collect_put_updates(body: &Value) -> Result<Vec<(&'static str, Value)>, Box<R
     Ok(updates)
 }
 
+/// The PUT route's 404 answer.
+fn put_not_found(msg: &str) -> PutOutcome {
+    PutOutcome::Response(json_error(StatusCode::NOT_FOUND, msg))
+}
+
 async fn put_inner(
     pool: &Arc<DbPool>,
     id: &str,
@@ -335,10 +340,7 @@ async fn put_inner(
     // Entry lookup — SELECT *, id bound as the raw TEXT route param exactly
     // like Node (INTEGER affinity does the numeric comparison).
     let Some(entry) = load_collection_entry(&conn, id, user_id)? else {
-        return Ok(PutOutcome::Response(json_error(
-            StatusCode::NOT_FOUND,
-            ENTRY_NOT_FOUND,
-        )));
+        return Ok(put_not_found(ENTRY_NOT_FOUND));
     };
 
     // Printing change: the new printing must be a different row of the same
@@ -391,10 +393,7 @@ async fn put_inner(
 
     let Some(current_entry) = load_collection_entry(&conn, id, user_id)? else {
         tx.rollback();
-        return Ok(PutOutcome::Response(json_error(
-            StatusCode::NOT_FOUND,
-            "Collection entry not found",
-        )));
+        return Ok(put_not_found("Collection entry not found"));
     };
 
     run_guarded_put(

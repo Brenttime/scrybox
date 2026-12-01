@@ -999,11 +999,8 @@ fn write_edhrec_disk(st: &AppState, slug: &str, now: i64, cards: &Value) {
     }
 }
 
-/// `edhrecSynergyFor(slug)` twin. Ok(Some(cards)) == return this page (the
-/// caller truthiness-gates it), Ok(None) == falsy (negative memo/stale null),
-/// Err == rethrow (route catch -> 502).
-async fn edhrec_synergy_for(st: &AppState, slug: &str) -> Result<Option<Value>, ()> {
-    let now = now_ms();
+/// The in-memory memo entry for `slug` while still within the TTL.
+fn edhrec_mem_fresh(st: &AppState, slug: &str, now: i64) -> Option<EdhrecEntry> {
     // INFALLIBLE: mutex poisoning only follows a panic while held; crashing on it is the deliberate policy
     if let Some(e) = st
         .edhrec_mem
@@ -1012,8 +1009,22 @@ async fn edhrec_synergy_for(st: &AppState, slug: &str) -> Result<Option<Value>, 
         .get(slug)
     {
         if now - e.t < EDHREC_TTL_MS {
-            return Ok(e.cards.clone());
+            return Some(EdhrecEntry {
+                t: e.t,
+                cards: e.cards.clone(),
+            });
         }
+    }
+    None
+}
+
+/// `edhrecSynergyFor(slug)` twin. Ok(Some(cards)) == return this page (the
+/// caller truthiness-gates it), Ok(None) == falsy (negative memo/stale null),
+/// Err == rethrow (route catch -> 502).
+async fn edhrec_synergy_for(st: &AppState, slug: &str) -> Result<Option<Value>, ()> {
+    let now = now_ms();
+    if let Some(fresh) = edhrec_mem_fresh(st, slug, now) {
+        return Ok(fresh.cards);
     }
     // let disk = null; try { disk = JSON.parse(readFileSync(file)) } catch { disk = null }
     let disk = read_edhrec_disk(st, slug);

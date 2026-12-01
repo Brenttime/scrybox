@@ -676,6 +676,12 @@ fn create_moxfield_sync_tables(
         "INTEGER NOT NULL DEFAULT 1",
     )?;
 
+    add_deck_style_cols(conn)
+}
+
+/// The `decks` format/category/accent/target-size columns (after the
+/// Moxfield cadence columns, same order as db.js).
+fn add_deck_style_cols(conn: &Connection) -> rusqlite::Result<()> {
     let decks_cols = table_cols(conn, "decks")?;
     add_col_if_missing(
         conn,

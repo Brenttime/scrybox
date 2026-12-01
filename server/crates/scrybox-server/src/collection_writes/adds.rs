@@ -517,6 +517,23 @@ pub(crate) async fn plan_add_standalone(
     let Some(row) = row else {
         return Err(WriteError::Bind);
     };
+    warm_localized_printing(st, pool, merged, &row).await;
+    let conn = pool.get_async().await.map_err(pool_bind_error)?;
+    Ok(StandalonePlan::Plan(plan_add_ex(
+        &conn,
+        merged,
+        LocLookup::Exhausted,
+    )?))
+}
+
+/// Fetches the requested-language printing of `row` from Scryfall and, when
+/// the language matches, warms `card_cache` with it (best effort).
+async fn warm_localized_printing(
+    st: &AppState,
+    pool: &Arc<DbPool>,
+    merged: &Map<String, Value>,
+    row: &Map<String, Value>,
+) {
     let language_default = Value::String("English".into());
     let language = merged.get("language").unwrap_or(&language_default);
     let (want_code, scry_code) = crate::search::lang_codes(lang_input(Some(language)).as_deref());
@@ -563,12 +580,6 @@ pub(crate) async fn plan_add_standalone(
             }
         }
     }
-    let conn = pool.get_async().await.map_err(pool_bind_error)?;
-    Ok(StandalonePlan::Plan(plan_add_ex(
-        &conn,
-        merged,
-        LocLookup::Exhausted,
-    )?))
 }
 
 /// `POST /collection` — routes/collection.js route 3.
@@ -792,17 +803,22 @@ enum BulkEntry {
     },
 }
 
+/// Non-POST methods on `/collection/bulk-add`.
+async fn bulk_add_non_post(st: AppState, req: Request) -> Response {
+    // Express: `PUT|DELETE /collection/:id` also matches this literal
+    // segment (id = 'bulk-add'). Standalone answers that route natively.
+    if st.cfg.node_upstream.is_empty()
+        && (req.method() == Method::PUT || req.method() == Method::DELETE)
+    {
+        return handle_entry(Path("bulk-add".to_string()), State(st), req).await;
+    }
+    unowned(st, req).await
+}
+
 /// routes/collection.js `bulkAddToCollection` + its route (`BULK_ADD_MAX`=250).
 pub async fn handle_bulk_add(State(st): State<AppState>, req: Request) -> Response {
     if req.method() != Method::POST {
-        // Express: `PUT|DELETE /collection/:id` also matches this literal
-        // segment (id = 'bulk-add'). Standalone answers that route natively.
-        if st.cfg.node_upstream.is_empty()
-            && (req.method() == Method::PUT || req.method() == Method::DELETE)
-        {
-            return handle_entry(Path("bulk-add".to_string()), State(st), req).await;
-        }
-        return unowned(st, req).await;
+        return bulk_add_non_post(st, req).await;
     }
     let Some(pool) = st.db.clone() else {
         return crate::proxy(State(st), req).await;

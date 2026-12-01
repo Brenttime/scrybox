@@ -139,6 +139,24 @@ fn card_list_lines(rows: &[Map<String, Value>], format: CardListFormat) -> Vec<S
     lines
 }
 
+/// Node: req.query.style === 'detailed' ? 'detailed' : 'plain'.
+fn cardlist_format(uri: &Uri) -> CardListFormat {
+    let style = uri
+        .query()
+        .map(|q| {
+            form_urlencoded::parse(q.as_bytes())
+                .find(|(k, _)| k == "style")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    if style == "detailed" {
+        CardListFormat::Detailed
+    } else {
+        CardListFormat::Summary
+    }
+}
+
 async fn cardlist(
     pool: &Arc<DbPool>,
     user_id: i64,
@@ -163,21 +181,7 @@ async fn cardlist(
             "The collection contains cards whose details are unavailable. Repair their metadata before exporting.",
         ));
     }
-    // Node: req.query.style === 'detailed' ? 'detailed' : 'plain'.
-    let style = uri
-        .query()
-        .map(|q| {
-            form_urlencoded::parse(q.as_bytes())
-                .find(|(k, _)| k == "style")
-                .map(|(_, v)| v.into_owned())
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-    let detailed = if style == "detailed" {
-        CardListFormat::Detailed
-    } else {
-        CardListFormat::Summary
-    };
+    let detailed = cardlist_format(uri);
 
     let rows = get_rows_map(
         &conn,

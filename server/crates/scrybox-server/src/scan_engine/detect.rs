@@ -515,9 +515,8 @@ fn rotated_scene_candidates(seg: &Gray, step: usize, fw: usize, fh: usize) -> Ve
     out
 }
 
-fn chroma_scene_candidates(img: &Rgb) -> Vec<Cand> {
-    let step = step_of(img.w, img.h);
-    let (grid_w, grid_h) = (img.w.div_ceil(step), img.h.div_ceil(step));
+/// The strided red-chroma mask (255 where the pixel is clearly red).
+fn chroma_mask_px(img: &Rgb, step: usize, grid_w: usize, grid_h: usize) -> Vec<u8> {
     let mut px = Vec::with_capacity(grid_w * grid_h);
     for row_y in (0..img.h).step_by(step) {
         for col_x in (0..img.w).step_by(step) {
@@ -534,6 +533,13 @@ fn chroma_scene_candidates(img: &Rgb) -> Vec<Cand> {
             });
         }
     }
+    px
+}
+
+fn chroma_scene_candidates(img: &Rgb) -> Vec<Cand> {
+    let step = step_of(img.w, img.h);
+    let (grid_w, grid_h) = (img.w.div_ceil(step), img.h.div_ceil(step));
+    let px = chroma_mask_px(img, step, grid_w, grid_h);
     let mask = morph(
         &mat_from(&px, grid_h, grid_w, 1),
         imgproc::MORPH_CLOSE,
@@ -1157,14 +1163,7 @@ pub fn detect_card_bbox_all(gray_full: &Gray) -> Vec<Cand> {
         if lk < 3.0 {
             continue;
         }
-        let rel = if face {
-            0.55
-        } else if source == "dark" {
-            0.38
-        } else {
-            0.0
-        };
-        let key = lk + rel;
+        let key = lk + likeness_bonus(anchor, source);
         let x = 0.max(py_round_int(x0 * s));
         let y = 0.max(py_round_int(y0 * s));
         let x1 = (gray_full.w as i64).min(py_round_int((x0 + w) * s));
@@ -1198,6 +1197,23 @@ pub fn detect_card_bbox_all(gray_full: &Gray) -> Vec<Cand> {
         gray_full.h,
     ));
     sort_desc(&mut opts);
+    select_distinct(opts)
+}
+
+/// Ranking bonus of a box candidate: face anchors, then dark silhouettes.
+fn likeness_bonus(anchor: &str, source: &str) -> f64 {
+    if anchor == "face" {
+        0.55
+    } else if source == "dark" {
+        0.38
+    } else {
+        0.0
+    }
+}
+
+/// Greedy pick of the best-first candidates that do not overlap an earlier
+/// pick (capped at `MAX_SCENE_CANDIDATES`), returned top-left first.
+fn select_distinct(opts: Vec<Cand>) -> Vec<Cand> {
     let mut sel: Vec<Cand> = vec![];
     for o in opts {
         let dup = sel.iter().any(|e| {
@@ -1226,451 +1242,11 @@ pub fn scene_candidates(img: &Rgb, gray: &Gray) -> Vec<Cand> {
     merge(all, img.w as i64, img.h as i64)
 }
 
-/// `_warp_card_quad(image, quad)`.
-/// `_warp_card_quad`: order the quad, size it to the card, perspective-warp.
-///
-/// # Errors
-///
-/// `"card quadrilateral is too small"` under `40x60` pixels; otherwise the
-/// `OpenCV` `transform/invert` failure message.
-pub fn warp_card_quad(img: &Rgb, quad: &[[f64; 2]; 4]) -> Result<Rgb, String> {
-    let q: Quad = std::array::from_fn(|i| [quad[i][0] as f32, quad[i][1] as f32]);
-    let o = order_card_quad(&q);
-    let ow = py_round_int(f64::from(
-        norm2(sub(o[1], o[0])).max(norm2(sub(o[2], o[3]))),
-    ));
-    let oh = py_round_int(f64::from(
-        norm2(sub(o[2], o[1])).max(norm2(sub(o[3], o[0]))),
-    ));
-    if ow < 40 || oh < 60 {
-        return Err("card quadrilateral is too small".into());
-    }
-    warp(img, &o, ow, oh, WarpBorder::Replicate)
-}
+mod skew;
+mod warp;
 
-/// Perspective-warp `img` through quad `o` to `ow`x`oh` (`OpenCV` 5 cubic).
-///
-/// # Errors
-///
-/// The `OpenCV` message when the transform or its inverse cannot be computed.
-/// Border handling for [`warp`] (`OpenCV` `borderMode` + `borderValue`).
-#[derive(Clone, Copy)]
-pub enum WarpBorder {
-    /// `BORDER_REPLICATE` (the value is unused).
-    Replicate,
-    /// `BORDER_CONSTANT` with this RGB value.
-    Constant([u8; 3]),
-}
-
-pub fn warp(img: &Rgb, o: &Quad, ow: i64, oh: i64, border: WarpBorder) -> Result<Rgb, String> {
-    let src: Vector<Point2f> = o.iter().map(|p| Point2f::new(p[0], p[1])).collect();
-    let (last_x, last_y) = ((ow - 1) as f32, (oh - 1) as f32);
-    let dst: Vector<Point2f> = [(0.0, 0.0), (last_x, 0.0), (last_x, last_y), (0.0, last_y)]
-        .iter()
-        .map(|&(px, py)| Point2f::new(px, py))
-        .collect();
-    let m = imgproc::get_perspective_transform(&src, &dst, cvc::DECOMP_LU)
-        .map_err(|e| e.to_string())?;
-    let mut inv = Mat::default();
-    cvc::invert(&m, &mut inv, cvc::DECOMP_LU).map_err(|e| e.to_string())?;
-    let mut mi = [0f64; 9];
-    for (k, v) in mi.iter_mut().enumerate() {
-        *v = *inv
-            .at_2d::<f64>((k / 3) as i32, (k % 3) as i32)
-            .map_err(|e| e.to_string())?;
-    }
-    let bval = match border {
-        WarpBorder::Constant(b) => Some(b),
-        WarpBorder::Replicate => None,
-    };
-    Ok(warp_cubic_cv5(img, &mi, ow as usize, oh as usize, bval))
-}
-
-/// `OpenCV` 5.0 `warpPerspective(INTER_CUBIC)` for `8UC3`, i.e. the new
-/// `genericWarp` + `bicubicVec` kernel (`warp_kernels.simd.hpp`) as dispatched
-/// on AVX2 (8 float lanes, FMA, round-half-even). `OpenCV` 4.10 still uses the
-/// old fixed-point table remap, which differs by ±1-2 levels per pixel and
-/// flipped 2/152 recognised cards on the differential corpus, so this one
-/// kernel is ported instead of linked. `minv` = inverted transform
-/// (dst→src). `bval` = `Some(BORDER_CONSTANT` value) else `BORDER_REPLICATE`.
-/// One `warp_cubic_cv5` output row's worth of kernel state: the float
-/// inverse transform, the clamping bounds and the border policy. The SIMD
-/// batch lane width (8 floats) is the ported AVX2 kernel's, not a
-/// tunable — the 8-wide overlap at the row tail is what makes the output
-/// byte-exact.
-struct CubicWarp<'a> {
-    img: &'a Rgb,
-    m: [f32; 9],
-    minx: f32,
-    maxx: f32,
-    miny: f32,
-    maxy: f32,
-    bval: Option<[u8; 3]>,
-}
-
-const WARP_BATCH: usize = 8;
-
-impl CubicWarp<'_> {
-    /// Bicubic weight for one fractional offset (`OpenCV`'s `a = -0.75`).
-    fn weights(al: f32) -> [f32; 4] {
-        const A: f32 = -0.75;
-        let a2 = al * al;
-        let b = 1.0 - al;
-        let b2 = b * b;
-        let w0 = A * (al * b2);
-        let w3 = A * (a2 * b);
-        let w1 = a2.mul_add((A + 2.0).mul_add(al, -(A + 3.0)), 1.0);
-        let w2 = ((1.0 - w0) - w1) - w3;
-        [w0, w1, w2, w3]
-    }
-
-    /// Source pixel `(x, y)` channel `c`: replicate clamp, or the constant
-    /// border value outside the frame.
-    fn px(&self, x: i32, y: i32, c: usize) -> f32 {
-        let (frame_w, frame_h, img) = (self.img.w as i32, self.img.h as i32, self.img);
-        match self.bval {
-            None => {
-                let (x, y) = (x.clamp(0, frame_w - 1), y.clamp(0, frame_h - 1));
-                f32::from(img.px[(y as usize * img.w + x as usize) * 3 + c])
-            }
-            Some(bv) => {
-                if x < 0 || y < 0 || x >= frame_w || y >= frame_h {
-                    f32::from(bv[c])
-                } else {
-                    f32::from(img.px[(y as usize * img.w + x as usize) * 3 + c])
-                }
-            }
-        }
-    }
-
-    /// Remap one output row into the caller-owned scratch buffers `xs`/`ys`
-    /// (the dst→src float coordinates per column); resizes them to `ow`.
-    /// The caller reuses the buffers across rows to keep the hot warp loop
-    /// allocation-free.
-    fn row_map(&self, y: usize, ow: usize, xs: &mut Vec<f32>, ys: &mut Vec<f32>) {
-        let m = self.m;
-        let yf = y as f32;
-        let mx = yf * m[1] + m[2];
-        let my = yf * m[4] + m[5];
-        let mz = yf * m[7] + m[8];
-        xs.resize(ow, 0.0);
-        ys.resize(ow, 0.0);
-        for (x, (xv, yv)) in xs.iter_mut().zip(ys.iter_mut()).enumerate() {
-            let xf = f64::from(x as u32);
-            let invz = 1.0 / (f64::from(mz) + f64::from(m[6]) * xf);
-            *xv = ((f64::from(mx) + f64::from(m[0]) * xf) * invz) as f32;
-            *yv = ((f64::from(my) + f64::from(m[3]) * xf) * invz) as f32;
-        }
-    }
-
-    /// Lane `k` of the batch at `base`, zero-filled past `dlen`.
-    fn lane(xs: &[f32], ys: &[f32], base: usize, k: usize, dlen: usize) -> (f32, f32) {
-        if k < dlen {
-            (xs[base + k], ys[base + k])
-        } else {
-            (0.0, 0.0)
-        }
-    }
-
-    /// The SIMD kernel clamps the source coords and then skips the whole
-    /// 8-pixel batch when every tap lands outside the padded frame
-    /// (constant-border fast path).
-    fn batch_all_outside(&self, xs: &[f32], ys: &[f32], base: usize, dlen: usize) -> bool {
-        let (w, h) = (self.img.w as i32, self.img.h as i32);
-        (0..WARP_BATCH).all(|k| {
-            let (vx, vy) = Self::lane(xs, ys, base, k, dlen);
-            let ix = vx.clamp(self.minx, self.maxx).floor() as i32 - 1;
-            let iy = vy.clamp(self.miny, self.maxy).floor() as i32 - 1;
-            ((ix + 4) as u32) >= (w + 4) as u32 || ((iy + 4) as u32) >= (h + 4) as u32
-        })
-    }
-
-    /// Horizontal cubic tap sum for one source row (exact same `mul_add`
-    /// chain as before the `sample` extraction — bit-identical).
-    fn row_taps(&self, x0: i32, yy: i32, c: usize, wx: &[f32; 4]) -> f32 {
-        let mut sw = self.px(x0, yy, c) * wx[0];
-        sw = self.px(x0 + 1, yy, c).mul_add(wx[1], sw);
-        sw = self.px(x0 + 2, yy, c).mul_add(wx[2], sw);
-        self.px(x0 + 3, yy, c).mul_add(wx[3], sw)
-    }
-
-    /// One bicubic-sampled output pixel of the batch at `base`.
-    fn sample(&self, lanes: (&[f32], &[f32], usize), base: usize, k: usize, row: &mut [u8]) {
-        let (lane_x, lane_y, dlen) = lanes;
-        let (vx, vy) = Self::lane(lane_x, lane_y, base, k, dlen);
-        let (vx, vy) = (
-            vx.clamp(self.minx, self.maxx),
-            vy.clamp(self.miny, self.maxy),
-        );
-        let (fx, fy) = (vx.floor() as i32, vy.floor() as i32);
-        // The i32→f32 sub-pixel conversion below is exact here: f32 loses
-        // integers only past 2^24, and fx/fy are clamped pixel coords —
-        // OpenCV's kernel made the same `int`→float conversion.
-        let wx = Self::weights(vx - fx as f32);
-        let wy = Self::weights(vy - fy as f32);
-        let (x0, y0) = (fx - 1, fy - 1);
-        for c in 0..3 {
-            let mut acc = 0f32;
-            for (r, &wyr) in (0i32..).zip(&wy) {
-                acc = self.row_taps(x0, y0 + r, c, &wx).mul_add(wyr, acc);
-            }
-            row[(base + k) * 3 + c] = (acc.round_ties_even() as i32).clamp(0, 255) as u8;
-        }
-    }
-
-    /// Constant-border fast path: if every tap of the batch at `i` lands
-    /// outside the padded frame, fill it with the border value and report
-    /// that the batch was handled.
-    fn fill_constant_batch(
-        &self,
-        lanes: (&[f32], &[f32], usize),
-        i: usize,
-        row: &mut [u8],
-    ) -> bool {
-        let (xs, ys, dlen) = lanes;
-        let Some(bv) = self.bval else {
-            return false;
-        };
-        if !self.batch_all_outside(xs, ys, i, dlen) {
-            return false;
-        }
-        for k in 0..dlen {
-            row[(i + k) * 3..(i + k) * 3 + 3].copy_from_slice(&bv);
-        }
-        true
-    }
-
-    /// The 8-wide batch walk over one remapped row.
-    fn run_row(&self, xs: &[f32], ys: &[f32], row: &mut [u8]) {
-        let ow = row.len() / 3;
-        let mut i = 0usize;
-        while i < ow {
-            if i + WARP_BATCH > ow && i > 0 {
-                i = ow - WARP_BATCH;
-            }
-            let dlen = WARP_BATCH.min(ow - i);
-            let lanes = (xs, ys, dlen);
-            if self.fill_constant_batch(lanes, i, row) {
-                i += WARP_BATCH;
-                continue;
-            }
-            for k in 0..dlen {
-                self.sample(lanes, i, k, row);
-            }
-            i += WARP_BATCH;
-        }
-    }
-}
-
-pub fn warp_cubic_cv5(
-    img: &Rgb,
-    minv: &[f64; 9],
-    ow: usize,
-    oh: usize,
-    bval: Option<[u8; 3]>,
-) -> Rgb {
-    let (w, h) = (img.w.max(16) as i32, img.h.max(16) as i32);
-    let warp = CubicWarp {
-        img,
-        m: std::array::from_fn(|k| minv[k] as f32),
-        minx: -(w as f32),
-        maxx: (w * 2) as f32,
-        miny: -(h as f32),
-        maxy: (h * 2) as f32,
-        bval,
-    };
-    let mut out = vec![0u8; ow * oh * 3];
-    let mut xs = Vec::new();
-    let mut ys = Vec::new();
-    for y in 0..oh {
-        warp.row_map(y, ow, &mut xs, &mut ys);
-        warp.run_row(&xs, &ys, &mut out[y * ow * 3..(y + 1) * ow * 3]);
-    }
-    Rgb {
-        w: ow,
-        h: oh,
-        px: out,
-    }
-}
-
-/// `box_sharpness(gray, (0, 0, w, h))` on a whole card plane.
-pub fn box_sharpness(g: &Gray) -> f64 {
-    if g.w < 4 || g.h < 4 {
-        return 0.0;
-    }
-    let mut lap = Vec::with_capacity((g.w - 2) * (g.h - 2));
-    for y in 1..g.h - 1 {
-        for x in 1..g.w - 1 {
-            let c = f32::from(g.at(x, y));
-            let l = c * 4.0
-                - (((f32::from(g.at(x, y - 1)) + f32::from(g.at(x, y + 1)))
-                    + f32::from(g.at(x - 1, y)))
-                    + f32::from(g.at(x + 1, y)));
-            lap.push(l * l);
-        }
-    }
-    super::num::mean_f32(&lap)
-}
-
-fn dark_rect_candidates(g: &Gray, w: usize, h: usize) -> Vec<(f64, RRect)> {
-    let dark_mask = mask_mat(g, |v| v < 120, 255);
-    let kernel_size = 5.max(13.min(py_round_int(w.min(h) as f64 / 120.0))) as i32;
-    // INFALLIBLE: OpenCV only errors here on OOM or a malformed Mat; inputs are internally built Mats of consistent shape/type.
-    let kernel = imgproc::get_structuring_element(
-        imgproc::MORPH_RECT,
-        Size::new(kernel_size, kernel_size),
-        Point::new(-1, -1),
-    )
-    .expect("structuring_element");
-    let closed_mask = morph(&dark_mask, imgproc::MORPH_CLOSE, &kernel, 2);
-    let mut ranked: Vec<(f64, Vector<Point>)> = contours(&closed_mask, imgproc::RETR_EXTERNAL)
-        .iter()
-        .map(|contour| (area(&contour), contour))
-        .collect();
-    ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    let mut out = vec![];
-    for (contour_area, contour) in ranked {
-        if contour_area < 0.20 * (w * h) as f64 {
-            break;
-        }
-        let rotated = min_area_rect(&contour);
-        let (rw, rh) = (f64::from(rotated.w), f64::from(rotated.h));
-        if rw.min(rh) <= 0.0 {
-            continue;
-        }
-        let rect = contour_area / (rw * rh);
-        let aspect = rw.min(rh) / rw.max(rh);
-        if rect < 0.75 || !(0.58..=0.82).contains(&aspect) {
-            continue;
-        }
-        out.push((contour_area, rotated));
-    }
-    out
-}
-
-/// `estimate_card_skew(gray, (0, 0, w, h))` on a whole card plane.
-/// Edge-line skew in degrees of the dominant vertical strokes (0 when the
-/// frame lacks a strong rectangle or the fit is degenerate).
-pub fn estimate_card_skew(g: &Gray) -> f64 {
-    let (w, h) = (g.w, g.h);
-    let zh = (8usize.max((0.20 * h as f64) as usize)).min(h);
-    let stride = 2.max(w / 180);
-    let (mut xs, mut ys) = (vec![], vec![]);
-    let mut col = (0.08 * w as f64) as usize;
-    let end = (0.92 * w as f64) as usize;
-    while col < end {
-        if let Some(y) = (0..zh).find(|&y| g.at(col, y) < 80) {
-            xs.push(col as f32);
-            ys.push(y as f32);
-        }
-        col += stride;
-    }
-    if xs.len() < 20 {
-        return 0.0;
-    }
-    let yd: Vec<f64> = ys.iter().map(|&v| f64::from(v)).collect();
-    let (low, high) = (
-        super::num::percentile_f64(&yd, 15.0),
-        super::num::percentile_f64(&yd, 85.0),
-    );
-    let keep: Vec<usize> = (0..ys.len())
-        .filter(|&i| f64::from(ys[i]) >= low && f64::from(ys[i]) <= high)
-        .collect();
-    if keep.len() < 12 {
-        return 0.0;
-    }
-    let slope = polyfit1(
-        &keep.iter().map(|&i| xs[i]).collect::<Vec<_>>(),
-        &keep.iter().map(|&i| ys[i]).collect::<Vec<_>>(),
-    );
-    let angle = slope.atan().to_degrees();
-    if angle.abs() >= 3.0 {
-        for (_a, r) in dark_rect_candidates(g, w, h) {
-            let corr = correction(r.w, r.h, r.angle);
-            if corr.abs() <= 15.0 {
-                return corr;
-            }
-        }
-    }
-    angle.clamp(-4.0, 4.0)
-}
-
-/// `float(np.polyfit(x_f32, y_f32, 1)[0])`: scaled Vandermonde in float32,
-/// least squares in double, coefficients cast back to float32.
-fn polyfit1(x: &[f32], y: &[f32]) -> f64 {
-    let (mut s0, mut s1) = (0f32, 0f32);
-    for &v in x {
-        s0 += v * v;
-        s1 += 1.0;
-    }
-    let (c0, c1) = (s0.sqrt(), s1.sqrt());
-    let a: Vec<(f64, f64)> = x
-        .iter()
-        .map(|&v| (f64::from(v / c0), f64::from(1.0f32 / c1)))
-        .collect();
-    let (mut aa, mut ab, mut bb, mut ay, mut by) = (0f64, 0f64, 0f64, 0f64, 0f64);
-    for (i, &(p, q)) in a.iter().enumerate() {
-        let yy = f64::from(y[i]);
-        aa += p * p;
-        ab += p * q;
-        bb += q * q;
-        ay += p * yy;
-        by += q * yy;
-    }
-    let det = aa * bb - ab * ab;
-    let k0 = (ay * bb - ab * by) / det;
-    f64::from((k0 as f32) / c0)
-}
-
-/// `rectify_rotated_card(crop, skew)` → (image, rectified).
-/// Deskew when `|skew| >= 4`: white pad, rotate on the centre, crop.
-/// Returns `(None, false)` when not rotated and on any rect/warp failure
-/// (the caller continues with the unrotated crop, as Python does).
-pub fn rectify_rotated_card(img: &Rgb, skew: f64) -> (Option<Rgb>, bool) {
-    if skew.abs() < 4.0 {
-        return (None, false);
-    }
-    // cv2.cvtColor(RGB2GRAY) — OpenCV's own weights, not Pillow's
-    let mut gm = Mat::default();
-    // INFALLIBLE: OpenCV only errors here on OOM or a malformed Mat; inputs are internally built Mats of consistent shape/type.
-    imgproc::cvt_color_def(
-        &mat_from(&img.px, img.h, img.w, 3),
-        &mut gm,
-        imgproc::COLOR_RGB2GRAY,
-    )
-    .expect("cvt_color");
-    let g = Gray {
-        w: img.w,
-        h: img.h,
-        px: mat_bytes(&gm),
-    };
-    let Some((_a, r)) = dark_rect_candidates(&g, img.w, img.h).into_iter().next() else {
-        return (None, false);
-    };
-    let p = box_points(&r);
-    let sums: [f32; 4] = std::array::from_fn(|i| p[i][0] + p[i][1]);
-    let diffs: [f32; 4] = std::array::from_fn(|i| p[i][1] - p[i][0]);
-    let [tl, tr, br, bl] = [
-        p[argmin(&sums)],
-        p[argmin(&diffs)],
-        p[argmax(&sums)],
-        p[argmax(&diffs)],
-    ];
-    let mut ow = py_round_int(f64::from(norm2(sub(br, bl)).max(norm2(sub(tr, tl)))));
-    let mut oh = py_round_int(f64::from(norm2(sub(tr, br)).max(norm2(sub(tl, bl)))));
-    let mut o = [tl, tr, br, bl];
-    if ow > oh {
-        o = [bl, tl, tr, br];
-        std::mem::swap(&mut ow, &mut oh);
-    }
-    if ow < 100 || oh < 140 {
-        return (None, false);
-    }
-    match warp(img, &o, ow, oh, WarpBorder::Constant([255, 255, 255])) {
-        Ok(r) => (Some(r), true),
-        Err(_) => (None, false),
-    }
-}
+pub use skew::{box_sharpness, estimate_card_skew, rectify_rotated_card};
+pub use warp::{warp, warp_card_quad, warp_cubic_cv5, WarpBorder};
 
 #[cfg(test)]
 mod tests {

@@ -1197,6 +1197,36 @@ struct PrintingOp<'a> {
     hydration: Hydration,
 }
 
+/// Moves a list row's quantity from `from_id` onto `to_id` in one
+/// transaction (merging into an existing `to_id` row).
+fn move_list_card(
+    conn: &Connection,
+    id: &str,
+    from_id: &str,
+    to_id: &str,
+    quantity: &Value,
+) -> Result<(), WriteError> {
+    let mut tx = Tx::begin(conn)?;
+    conn.execute(
+        "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (?1, ?2, ?3)
+         ON CONFLICT(list_id, card_id) DO UPDATE SET quantity = quantity + excluded.quantity",
+        rusqlite::params![
+            SqlValue::Text(id.to_string()),
+            SqlValue::Text(to_id.to_string()),
+            json_to_sql_value(quantity)
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM list_cards WHERE list_id = ?1 AND card_id = ?2",
+        rusqlite::params![
+            SqlValue::Text(id.to_string()),
+            SqlValue::Text(from_id.to_string())
+        ],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Ok(None) = hydration Forward (target printing not cached; Node hydrates
 /// or 404s `Card <id> not found on any card provider.`).
 async fn change_printing(
@@ -1260,24 +1290,8 @@ async fn change_printing(
             "Pick a printing of the same card",
         )));
     }
-    let mut tx = Tx::begin(&conn)?;
-    conn.execute(
-        "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (?1, ?2, ?3)
-         ON CONFLICT(list_id, card_id) DO UPDATE SET quantity = quantity + excluded.quantity",
-        rusqlite::params![
-            SqlValue::Text(id.to_string()),
-            SqlValue::Text(to_id.to_string()),
-            json_to_sql_value(row.get("quantity").unwrap_or(&Value::Null))
-        ],
-    )?;
-    conn.execute(
-        "DELETE FROM list_cards WHERE list_id = ?1 AND card_id = ?2",
-        rusqlite::params![
-            SqlValue::Text(id.to_string()),
-            SqlValue::Text(from_id.to_string())
-        ],
-    )?;
-    tx.commit()?;
+    let quantity = row.get("quantity").unwrap_or(&Value::Null);
+    move_list_card(&conn, id, from_id, to_id, quantity)?;
     Ok(Some(json_response(
         StatusCode::OK,
         &json!({ "message": "Printing changed", "card_id": to_id }),

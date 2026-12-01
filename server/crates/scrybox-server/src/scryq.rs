@@ -477,36 +477,42 @@ struct LeafShape {
     regex: bool,
 }
 
+/// An operator-less word: bare `colorless` is `c:c`, anything else a name.
+fn bare_word_leaf(value: &str, shape: LeafShape) -> Node {
+    let LeafShape { exact, quoted, .. } = shape;
+    if !exact && !quoted && value.eq_ignore_ascii_case("colorless") && value.len() == 9 {
+        return Node::Op(OpLeaf {
+            op: "color".into(),
+            raw: "c".into(),
+            cmp: ":".into(),
+            value: "c".into(),
+            quoted: false,
+            regex: false,
+            catalog: false,
+            color: None,
+        });
+    }
+    Node::Name {
+        value: value.to_lowercase(),
+        exact,
+        quoted,
+    }
+}
+
 fn make_leaf(
     op: Option<&str>,
     cmp: &str,
     value: &str,
     shape: LeafShape,
 ) -> Result<Node, SyntaxError> {
+    let Some(raw) = op else {
+        return Ok(bare_word_leaf(value, shape));
+    };
     let LeafShape {
-        exact,
+        exact: _,
         quoted,
         regex,
     } = shape;
-    let Some(raw) = op else {
-        if !exact && !quoted && value.eq_ignore_ascii_case("colorless") && value.len() == 9 {
-            return Ok(Node::Op(OpLeaf {
-                op: "color".into(),
-                raw: "c".into(),
-                cmp: ":".into(),
-                value: "c".into(),
-                quoted: false,
-                regex: false,
-                catalog: false,
-                color: None,
-            }));
-        }
-        return Ok(Node::Name {
-            value: value.to_lowercase(),
-            exact,
-            quoted,
-        });
-    };
     let op = alias(raw).to_string();
     let mut leaf = OpLeaf {
         op: op.clone(),

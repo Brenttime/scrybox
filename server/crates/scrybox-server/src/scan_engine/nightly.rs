@@ -468,16 +468,10 @@ pub fn gzip_py(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The stock-zlib deflate stream `gzip_py` puts behind its header, with the
-/// exact `zlib.compress(raw, 9, wbits=31)` parameters `CPython`'s gzip module
-/// uses. One small `unsafe` block per zlib call, each with its own SAFETY
-/// argument; the joint invariants are: `s` is a fresh field-by-field
-/// initialisation, `deflateInit2_` (asserted `Z_OK`) is the only owner of
-/// `state`, `deflateEnd` runs exactly once on every exit, the registered
-/// allocator pair is libc calloc/free, and the out window always names
-/// unwritten spare capacity of `out`.
-fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
-    let mut s = z::z_stream {
+/// A fresh, field-by-field initialised (not yet `deflateInit2_`ed) stream
+/// with the libc allocator pair registered.
+fn fresh_z_stream() -> z::z_stream {
+    z::z_stream {
         next_in: std::ptr::null_mut(),
         avail_in: 0,
         total_in: 0,
@@ -492,7 +486,19 @@ fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
         data_type: 0,
         adler: 0,
         reserved: 0,
-    };
+    }
+}
+
+/// The stock-zlib deflate stream `gzip_py` puts behind its header, with the
+/// exact `zlib.compress(raw, 9, wbits=31)` parameters `CPython`'s gzip module
+/// uses. One small `unsafe` block per zlib call, each with its own SAFETY
+/// argument; the joint invariants are: `s` is a fresh field-by-field
+/// initialisation, `deflateInit2_` (asserted `Z_OK`) is the only owner of
+/// `state`, `deflateEnd` runs exactly once on every exit, the registered
+/// allocator pair is libc calloc/free, and the out window always names
+/// unwritten spare capacity of `out`.
+fn zlib_deflate_gzip(raw: &[u8], out: &mut Vec<u8>) {
+    let mut s = fresh_z_stream();
     // SAFETY: `sp` is derived once from the fresh, field-by-field
     // initialisation above and, from here on, `s` is touched *exclusively*
     // through `sp` (no `&mut s` reborrows, no direct field access): the raw

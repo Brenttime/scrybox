@@ -542,6 +542,36 @@ fn normalized_id(obj: Option<&Map<String, Value>>) -> String {
     }
 }
 
+/// `type_line` split into its words (the card's `subtypes`).
+fn subtype_words(type_line: &str) -> Value {
+    Value::Array(
+        split_words(type_line)
+            .into_iter()
+            .map(Value::String)
+            .collect(),
+    )
+}
+
+/// Capitalised `rarity`, `Common` when absent/falsy.
+fn rarity_value(obj: Option<&Map<String, Value>>) -> Value {
+    obj.and_then(|x| x.get("rarity"))
+        .filter(|v| truthy(Some(v)))
+        .map_or_else(
+            || Value::String("Common".into()),
+            |v| Value::String(capitalize(&str_of(v))),
+        )
+}
+
+/// Colour codes mapped to their display names (`types` / `color_identity`).
+fn color_names(codes: &[Value]) -> Value {
+    Value::Array(
+        codes
+            .iter()
+            .map(|c| Value::String(color_name(&str_of(c))))
+            .collect(),
+    )
+}
+
 /// `normalizeCard(raw, lang)` — same field order as the Node object literal
 /// (deepDiff compares key order), same fallbacks (`||` vs `??` distinctions
 /// preserved). `lang_name` is the runSearch `lang` argument (display name).
@@ -595,48 +625,16 @@ pub fn normalize_card(raw: &Value, lang_name: &str) -> Map<String, Value> {
         "supertype".into(),
         Value::String("MTG".into()),
     );
-    o.insert(
-        "subtypes".into(),
-        Value::Array(
-            split_words(&type_line)
-                .into_iter()
-                .map(Value::String)
-                .collect(),
-        ),
-    );
-    o.insert(
-        "types".into(),
-        Value::Array(
-            colors
-                .iter()
-                .map(|c| Value::String(color_name(&str_of(c))))
-                .collect(),
-        ),
-    );
-    o.insert(
-        "rarity".into(),
-        obj.and_then(|x| x.get("rarity"))
-            .filter(|v| truthy(Some(v)))
-            .map_or_else(
-                || Value::String("Common".into()),
-                |v| Value::String(capitalize(&str_of(v))),
-            ),
-    );
+    o.insert("subtypes".into(), subtype_words(&type_line));
+    o.insert("types".into(), color_names(&colors));
+    o.insert("rarity".into(), rarity_value(obj));
     o.insert("set_id".into(), truthy_str(obj, "set").into());
     o.insert("set_name".into(), truthy_str(obj, "set_name").into());
     o.insert("number".into(), truthy_str(obj, "collector_number").into());
     o.insert("image_url".into(), Value::String(image_url));
     insert_prices(&mut o, prices);
     o.insert("cmc".into(), cmc_value(obj));
-    o.insert(
-        "color_identity".into(),
-        Value::Array(
-            color_identity
-                .iter()
-                .map(|c| Value::String(color_name(&str_of(c))))
-                .collect(),
-        ),
-    );
+    o.insert("color_identity".into(), color_names(&color_identity));
     insert_language_and_purchase(&mut o, obj, fobj, lang_name, prices);
     if let Some(f) = obj.and_then(|x| x.get("finishes")).filter(|v| v.is_array()) {
         o.insert("finishes".into(), f.clone());

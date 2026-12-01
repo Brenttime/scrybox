@@ -75,6 +75,24 @@ fn panic_payload(payload: &(dyn std::any::Any + Send)) -> String {
 type Rows = Result<Vec<Map<String, Value>>, String>;
 type DecksAndOwnership = Result<(Vec<Map<String, Value>>, Vec<Map<String, Value>>), String>;
 
+/// The decks leg of [`fetch_all`]: deck rows, then ownership rows on the
+/// same checkout.
+fn deck_and_ownership_rows(pool: &DbPool, user_id: i64) -> DecksAndOwnership {
+    let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
+    let decks = all_rows(&conn, DECK_ROWS_SQL, &[SqlValue::Integer(user_id)])?;
+    // Same gating as Node: ownership only for users who have decks.
+    let own = if decks.is_empty() {
+        Vec::new()
+    } else {
+        all_rows(
+            &conn,
+            OWNERSHIP_SQL,
+            &[SqlValue::Integer(user_id), SqlValue::Integer(user_id)],
+        )?
+    };
+    Ok((decks, own))
+}
+
 /// White-box: exposed for the starvation-pileup tests (tests/stats.rs).
 /// Production callers go through `build_body`.
 pub fn fetch_all(pool: &DbPool, user_id: i64) -> Result<QueryRows, String> {
@@ -119,21 +137,8 @@ pub fn fetch_all(pool: &DbPool, user_id: i64) -> Result<QueryRows, String> {
             let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
             all_rows(&conn, RECENT_ADDED_SQL, &[SqlValue::Integer(user_id)])
         });
-        let h_decks: std::thread::ScopedJoinHandle<'_, DecksAndOwnership> = s.spawn(|| {
-            let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
-            let decks = all_rows(&conn, DECK_ROWS_SQL, &[SqlValue::Integer(user_id)])?;
-            // Same gating as Node: ownership only for users who have decks.
-            let own = if decks.is_empty() {
-                Vec::new()
-            } else {
-                all_rows(
-                    &conn,
-                    OWNERSHIP_SQL,
-                    &[SqlValue::Integer(user_id), SqlValue::Integer(user_id)],
-                )?
-            };
-            Ok((decks, own))
-        });
+        let h_decks: std::thread::ScopedJoinHandle<'_, DecksAndOwnership> =
+            s.spawn(|| deck_and_ownership_rows(pool, user_id));
         (
             h_agg
                 .join()

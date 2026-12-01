@@ -482,6 +482,23 @@ fn json_error(status: StatusCode, msg: &str) -> Response {
     json_response(status, &Value::Object(m))
 }
 
+/// `requireAdmin` twin: the 403 for API-key or non-admin callers.
+fn require_admin(user: &crate::auth::AuthUser) -> Option<Response> {
+    if user.via_api_key {
+        return Some(json_error(
+            StatusCode::FORBIDDEN,
+            "API keys cannot access admin endpoints. Use a login session.",
+        ));
+    }
+    if user.role.as_deref() != Some("admin") {
+        return Some(json_error(
+            StatusCode::FORBIDDEN,
+            "Access denied. Administrator privileges required.",
+        ));
+    }
+    None
+}
+
 /// GET /api/admin/models + POST /api/admin/models/download.
 pub async fn handle_models(State(st): State<AppState>, mut req: Request) -> Response {
     if !(st.db.is_some()
@@ -518,17 +535,8 @@ pub async fn handle_models(State(st): State<AppState>, mut req: Request) -> Resp
     if !is_get {
         crate::stats::on_native_write(&st, user.id);
     }
-    if user.via_api_key {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "API keys cannot access admin endpoints. Use a login session.",
-        );
-    }
-    if user.role.as_deref() != Some("admin") {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "Access denied. Administrator privileges required.",
-        );
+    if let Some(res) = require_admin(&user) {
+        return res;
     }
 
     // express serves HEAD through router.get (Node-zero only; hybrid keeps

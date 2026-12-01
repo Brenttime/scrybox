@@ -343,6 +343,33 @@ struct TwinOptions<'a> {
     portal_content: PortalContent,
 }
 
+/// Portal content arm (server.js removeHeader trio): drop any
+/// existing CSP/CSP-RO/COEP — existing-wins must not resurrect them.
+fn strip_portal_headers(existing: &mut HeaderMap) {
+    for n in [
+        HeaderName::from_static("content-security-policy"),
+        HeaderName::from_static("content-security-policy-report-only"),
+        coep_name(),
+    ] {
+        existing.remove(&n);
+    }
+}
+
+/// Existing-wins slot: replay the existing value of `name` if present,
+/// otherwise the computed twin value (if any).
+fn slot_header(
+    out: &mut HeaderMap,
+    existing: &mut HeaderMap,
+    name: HeaderName,
+    computed: Option<HeaderValue>,
+) {
+    if let Some(prev) = existing.remove(&name) {
+        out.append(name, prev);
+    } else if let Some(v) = computed {
+        out.append(name, v);
+    }
+}
+
 /// Compose a twin'd response header map. Emission order matches Node
 /// exactly: COEP, Vary, helmet (…, HSTS when on), ACAO, then everything the
 /// handler/compression added. Fidelity rule: where the handler response
@@ -355,15 +382,7 @@ struct TwinOptions<'a> {
 fn compose_headers(mut existing: HeaderMap, opts: &TwinOptions<'_>) -> HeaderMap {
     let mut out = HeaderMap::new();
     if opts.portal_content == PortalContent::Strip {
-        // Portal content arm (server.js removeHeader trio): drop any
-        // existing CSP/CSP-RO/COEP — existing-wins must not resurrect them.
-        for n in [
-            HeaderName::from_static("content-security-policy"),
-            HeaderName::from_static("content-security-policy-report-only"),
-            coep_name(),
-        ] {
-            existing.remove(&n);
-        }
+        strip_portal_headers(&mut existing);
     }
     // The caller merged every existing Vary token into `vary` already; drop
     // the raw header so the tail-append below cannot replay it as a second
@@ -371,17 +390,7 @@ fn compose_headers(mut existing: HeaderMap, opts: &TwinOptions<'_>) -> HeaderMap
     // HeaderMap::index returns only the first value, so an equality assert
     // alone cannot see the duplicate).
     existing.remove(header::VARY);
-    let slot = |out: &mut HeaderMap,
-                existing: &mut HeaderMap,
-                name: HeaderName,
-                computed: Option<HeaderValue>| {
-        if let Some(prev) = existing.remove(&name) {
-            out.append(name, prev);
-        } else if let Some(v) = computed {
-            out.append(name, v);
-        }
-    };
-    slot(
+    slot_header(
         &mut out,
         &mut existing,
         coep_name(),
@@ -400,7 +409,7 @@ fn compose_headers(mut existing: HeaderMap, opts: &TwinOptions<'_>) -> HeaderMap
             continue;
         }
         // INFALLIBLE: helmet_pre/post are constant, valid header name/value tables
-        slot(
+        slot_header(
             &mut out,
             &mut existing,
             HeaderName::from_bytes(n.as_bytes()).expect("static helmet header"),
@@ -408,7 +417,7 @@ fn compose_headers(mut existing: HeaderMap, opts: &TwinOptions<'_>) -> HeaderMap
         );
     }
     if opts.hsts == Hsts::On {
-        slot(
+        slot_header(
             &mut out,
             &mut existing,
             HeaderName::from_static("strict-transport-security"),
@@ -419,7 +428,7 @@ fn compose_headers(mut existing: HeaderMap, opts: &TwinOptions<'_>) -> HeaderMap
     }
     for (n, val) in helmet_post() {
         // INFALLIBLE: helmet_pre/post are constant, valid header name/value tables
-        slot(
+        slot_header(
             &mut out,
             &mut existing,
             HeaderName::from_bytes(n.as_bytes()).expect("static helmet header"),
@@ -428,7 +437,7 @@ fn compose_headers(mut existing: HeaderMap, opts: &TwinOptions<'_>) -> HeaderMap
     }
     if let Some(o) = opts.acao {
         if let Ok(v) = HeaderValue::from_str(o) {
-            slot(
+            slot_header(
                 &mut out,
                 &mut existing,
                 header::ACCESS_CONTROL_ALLOW_ORIGIN,

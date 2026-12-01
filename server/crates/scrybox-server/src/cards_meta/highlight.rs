@@ -226,6 +226,22 @@ async fn matched_name_set(
     Ok(matched)
 }
 
+/// Keeps the requested names whose full or front-face name matched.
+fn highlighted_names(names: Vec<String>, matched: &HashSet<String>) -> Vec<Value> {
+    names
+        .into_iter()
+        .filter(|n| {
+            let ln = n.to_lowercase();
+            if matched.contains(&ln) {
+                return true;
+            }
+            let front = n.split(" // ").next().unwrap_or("").to_lowercase();
+            matched.contains(&front)
+        })
+        .map(Value::String)
+        .collect()
+}
+
 pub async fn handle_highlight(State(st): State<AppState>, req: Request) -> Response {
     if !st.owns("cards_meta") || req.method() != Method::POST || st.db.is_none() {
         return crate::proxy(State(st), req).await;
@@ -293,17 +309,6 @@ pub async fn handle_highlight(State(st): State<AppState>, req: Request) -> Respo
         Ok(m) => m,
         Err(r) => return *r,
     };
-    let out: Vec<Value> = names
-        .into_iter()
-        .filter(|n| {
-            let ln = n.to_lowercase();
-            if matched.contains(&ln) {
-                return true;
-            }
-            let front = n.split(" // ").next().unwrap_or("").to_lowercase();
-            matched.contains(&front)
-        })
-        .map(Value::String)
-        .collect();
+    let out = highlighted_names(names, &matched);
     res_json(&obj(&[("names", Value::Array(out))]), &Cond::Post)
 }

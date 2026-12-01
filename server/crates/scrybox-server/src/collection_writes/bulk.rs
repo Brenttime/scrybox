@@ -130,21 +130,7 @@ async fn bulk(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Result<Response
     match action.as_str() {
         "add_to_deck" => bulk_add_to_deck(pool, user_id, value.as_ref(), &id_params, &ph).await,
         "delete" => bulk_delete(pool, user_id, &id_params, &ph).await,
-        "trade" | "untrade" => {
-            let conn = pool.get_async().await?;
-            let set = i64::from(action == "trade");
-            let mut params = vec![SqlValue::Integer(set)];
-            params.extend(id_params.iter().cloned());
-            params.push(SqlValue::Integer(user_id));
-            let changes = conn.execute(
-                &format!("UPDATE collection SET is_trade = ? WHERE id IN ({ph}) AND user_id = ?"),
-                rusqlite::params_from_iter(params.iter()),
-            )?;
-            Ok(json_response(
-                StatusCode::OK,
-                &json!({ "message": format!("Updated {changes} card(s)"), "affected": changes }),
-            ))
-        }
+        "trade" | "untrade" => bulk_set_trade(pool, user_id, &action, &id_params, &ph).await,
         "condition" | "printing" => {
             let allowed: &[&str] = if action == "condition" {
                 BULK_CONDITIONS
@@ -183,6 +169,29 @@ async fn bulk(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Result<Response
         // be one Node itself has no branch for → falls to Unknown action.
         _ => Ok(json_error(StatusCode::BAD_REQUEST, "Unknown action")),
     }
+}
+
+/// `trade` / `untrade`: flips `is_trade` on the selected entries.
+async fn bulk_set_trade(
+    pool: &Arc<DbPool>,
+    user_id: i64,
+    action: &str,
+    id_params: &[SqlValue],
+    ph: &str,
+) -> Result<Response, WriteError> {
+    let conn = pool.get_async().await?;
+    let set = i64::from(action == "trade");
+    let mut params = vec![SqlValue::Integer(set)];
+    params.extend(id_params.iter().cloned());
+    params.push(SqlValue::Integer(user_id));
+    let changes = conn.execute(
+        &format!("UPDATE collection SET is_trade = ? WHERE id IN ({ph}) AND user_id = ?"),
+        rusqlite::params_from_iter(params.iter()),
+    )?;
+    Ok(json_response(
+        StatusCode::OK,
+        &json!({ "message": format!("Updated {changes} card(s)"), "affected": changes }),
+    ))
 }
 
 async fn bulk_delete(

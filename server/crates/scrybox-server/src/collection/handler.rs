@@ -266,6 +266,17 @@ fn ok_response(
     b.body(Body::from(body)).expect("infallible response body")
 }
 
+/// A header's value as an owned string (absent or non-ASCII -> None).
+fn header_string(
+    headers: &axum::http::HeaderMap,
+    name: impl header::AsHeaderName,
+) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
 pub async fn handle(method: Method, State(st): State<AppState>, req: Request) -> Response {
     // The port only owns GET; POST/PUT/DELETE keep their Node home.
     if method != Method::GET {
@@ -287,14 +298,8 @@ pub async fn handle(method: Method, State(st): State<AppState>, req: Request) ->
 
     let raw_query = uri.query().map(str::to_string);
     let p = parse_params(user.id, raw_query.as_deref());
-    let inm = headers
-        .get("if-none-match")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let ae = headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
+    let inm = header_string(headers, "if-none-match");
+    let ae = header_string(headers, header::ACCEPT_ENCODING);
 
     let (rev, deck_rev) = probe_revisions(&pool, &p).await;
 

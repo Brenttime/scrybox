@@ -425,18 +425,10 @@ pub async fn handle(State(st): State<AppState>, incoming: AuthIncoming) -> Respo
     };
 
     if !known {
-        return proxy(
-            State(st.clone()),
-            rebuild_proxy_request(&method, &uri, &headers, peer),
-        )
-        .await;
+        return proxy_to_node(&st, &method, &uri, &headers, peer).await;
     }
     let Some(pool) = st.db.clone() else {
-        return proxy(
-            State(st.clone()),
-            rebuild_proxy_request(&method, &uri, &headers, peer),
-        )
-        .await;
+        return proxy_to_node(&st, &method, &uri, &headers, peer).await;
     };
 
     let verdict = limited.then(|| {
@@ -464,14 +456,25 @@ pub async fn handle(State(st): State<AppState>, incoming: AuthIncoming) -> Respo
         // KNOWN and Route::parse are maintained together; a drift proxies to
         // Node (its own 404) rather than panicking.
         tracing::error!(%method, %path, "auth routes: KNOWN/dispatch table drift");
-        proxy(
-            State(st.clone()),
-            rebuild_proxy_request(&method, &uri, &headers, peer),
-        )
-        .await
+        proxy_to_node(&st, &method, &uri, &headers, peer).await
     };
     let res = add_limit_headers(verdict.as_ref(), res);
     apply_conditional_get(&method, &headers, res)
+}
+
+/// Hands the request back to the Node proxy, rebuilt from its parts.
+async fn proxy_to_node(
+    st: &AppState,
+    method: &Method,
+    uri: &Uri,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+) -> Response {
+    proxy(
+        State(st.clone()),
+        rebuild_proxy_request(method, uri, headers, peer),
+    )
+    .await
 }
 
 /// Express's res.send conditional-GET: on GET/HEAD 2xx with a matching
