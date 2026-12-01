@@ -970,7 +970,7 @@ fn shape_q_row(raw: &[Value]) -> Result<Map<String, Value>, String> {
 /// Which leaf set a local leg answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalLegKind {
-    /// answerLocally (snapshot mode 'rows':0).
+    /// `answerLocally` (snapshot mode 'rows':0).
     Rows,
     /// The Oracle Tags leg (eligibleOnly:true, isReady gate, snapshot mode
     /// 'local':{genId}).
@@ -982,7 +982,7 @@ pub enum LocalLegKind {
 pub enum LocalOrigin {
     /// Chosen by the planner.
     Planned,
-    /// answerLocally reached through the engine-outage catch: Node relabels
+    /// `answerLocally` reached through the engine-outage catch: Node relabels
     /// it cacheStatus/source 'local-fallback' (X-Source emitted).
     OutageFallback,
 }
@@ -1002,7 +1002,7 @@ impl LocalQ {
     fn is_tag_leg(&self) -> bool {
         self.leg == LocalLegKind::Tags
     }
-    /// True when answerLocally was reached through the engine-outage catch.
+    /// True when `answerLocally` was reached through the engine-outage catch.
     pub fn is_outage_fallback(&self) -> bool {
         self.origin == LocalOrigin::OutageFallback
     }

@@ -279,13 +279,7 @@ pub(super) fn plan_collection_q_branch(
             return Plan::CollectionLocalRows(Arc::new(lq));
         }
     }
-    let Some(walk) = plan_collection_q(
-        user_id,
-        pairs,
-        qraw,
-        first,
-        window.expected_snapshot.clone(),
-    ) else {
+    let Some(walk) = plan_collection_q(user_id, pairs, qraw, first, window.clone()) else {
         return Plan::Proxy;
     };
     if let Some(tags) = collq::local_plan(user_id, qraw, window, Tags) {
@@ -772,38 +766,28 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMo
 /// (`searchCards`' `scope === 'collection' && q.trim()` branch). Returns
 /// None (→ proxy) whenever anything outside the ported name + operator-
 /// conjunction subset is involved (duplicate `count` keys carry qs array
-/// semantics). The `snapshot` parameter is carried natively since iter-16:
-/// the string lands in `expected_snapshot` (a duplicated key is a qs array,
-/// which Node reads as `null` → no check).
+/// semantics). `window` is the caller's already-parsed page/limit/count/
+/// snapshot (route maxLimit 2000 for collection+q), so the walk and local
+/// legs can never disagree on it; a duplicated `snapshot` key is a qs array,
+/// which Node reads as `null` → no check.
 pub(super) fn plan_collection_q(
     user_id: i64,
     pairs: &[(String, String)],
     qraw: &str,
     first: impl Fn(&str) -> Option<String>,
-    expected_snapshot: Option<String>,
+    window: collq::QueryWindow,
 ) -> Option<collq::CollectionQ> {
     if pairs.iter().filter(|(k, _)| k == "count").count() > 1 {
         return None;
     }
     let walk_base = collq::walk_base(qraw)?;
     let (lang_code, scry_code) = lang_codes(first("lang").as_deref());
-    // Route-level parsing, collection+q variant: maxLimit is 2000 here.
-    let page = parse_page(&first);
-    let limit = parse_limit(&first, 2000);
-    let has_window = pairs.iter().any(|(k, _)| k == "page" || k == "limit");
-    let include_total = first("count").as_deref() != Some("0");
     Some(collq::CollectionQ {
         user_id,
         walk_base,
         lang_code,
         scry_code,
-        window: collq::QueryWindow {
-            has_window,
-            page,
-            limit,
-            include_total,
-            expected_snapshot,
-        },
+        window,
         by_printing: false,
         fallback_ast: None,
     })
