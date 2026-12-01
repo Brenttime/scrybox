@@ -11,6 +11,7 @@
 //! `data/` volume carries; the recogniser model comes from
 //! `SCRYBOX_OCR_MODEL_DIR`.
 
+pub mod cancel;
 pub mod detect;
 pub mod jobs;
 pub mod nightly;
@@ -410,6 +411,12 @@ fn header<'a>(headers: &'a [(String, String)], k: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+/// The requester went away (#178): nobody reads this answer; it only ends
+/// the blocking job early. 499 = nginx's "client closed request".
+fn cancelled() -> (u16, Value) {
+    (499, json!({"ok": false, "error": cancel::CANCELLED}))
+}
+
 fn busy() -> (u16, Value) {
     (
         429,
@@ -482,7 +489,15 @@ fn route_get(path: &str, eng: &Engine) -> (u16, Value) {
     }
 }
 
-fn route_detect(eng: &Engine, body: &[u8], t0: Instant) -> (u16, Value) {
+fn route_detect(
+    eng: &Engine,
+    body: &[u8],
+    t0: Instant,
+    cancel: &cancel::CancelFlag,
+) -> (u16, Value) {
+    if cancel.is_cancelled() {
+        return cancelled();
+    }
     let Ok(_g) = eng.scan.try_lock() else {
         return busy();
     };
@@ -500,27 +515,32 @@ fn route_detect(eng: &Engine, body: &[u8], t0: Instant) -> (u16, Value) {
     (200, with_request_ms(m, t0))
 }
 
-fn route_scan_frame(
-    eng: &Engine,
-    ctx: &scene::Ctx<'_>,
-    headers: &[(String, String)],
-    body: &[u8],
+/// One POST's inputs for the scan routes (params struct for SB010).
+#[derive(Clone, Copy)]
+struct ScanReq<'a> {
+    headers: &'a [(String, String)],
+    body: &'a [u8],
     t0: Instant,
-) -> (u16, Value) {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut guard = loop {
-        if let Ok(g) = eng.scan.try_lock() {
-            break g;
-        }
-        if Instant::now() >= deadline {
-            return busy();
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    cancel: &'a cancel::CancelFlag,
+}
+
+fn route_scan_frame(eng: &Engine, ctx: &scene::Ctx<'_>, req: &ScanReq<'_>) -> (u16, Value) {
+    let ScanReq {
+        headers,
+        body,
+        t0,
+        cancel,
+    } = *req;
+    let mut guard = match cancel::lock_until(&eng.scan, Duration::from_secs(3), cancel) {
+        Ok(g) => g,
+        Err(cancel::LockWait::Busy) => return busy(),
+        Err(cancel::LockWait::Cancelled) => return cancelled(),
     };
     let session: String = clean_header(headers, "x-scan-session", "_-", 60);
     let session = (!session.is_empty()).then_some(session);
     let m = match scene::scan_frame(ctx, &mut guard, body, session) {
         Ok(m) => m,
+        Err(_) if cancel.is_cancelled() => return cancelled(),
         Err(e) => err_map("invalid frame", &e),
     };
     drop(guard);
@@ -532,18 +552,21 @@ fn route_scan_frame(
     (200, v)
 }
 
-fn route_scan_scene(
-    eng: &Engine,
-    ctx: &scene::Ctx<'_>,
-    headers: &[(String, String)],
-    body: &[u8],
-    t0: Instant,
-) -> (u16, Value) {
+fn route_scan_scene(eng: &Engine, ctx: &scene::Ctx<'_>, req: &ScanReq<'_>) -> (u16, Value) {
+    let ScanReq {
+        headers,
+        body,
+        t0,
+        cancel,
+    } = *req;
     if header(headers, "x-scene-protocol") != Some("3") {
         return (
             409,
             json!({"ok": false, "error": "outdated scanner tab; reload this page"}),
         );
+    }
+    if cancel.is_cancelled() {
+        return cancelled();
     }
     let Ok(_g) = eng.scan.try_lock() else {
         return busy();
@@ -556,6 +579,7 @@ fn route_scan_scene(
     };
     let m = match payload.and_then(|p| scene::scan_scene_batch(ctx, &p)) {
         Ok(m) => m,
+        Err(_) if cancel.is_cancelled() => return cancelled(),
         Err(e) => err_map("invalid scene batch", &e),
     };
     (200, with_request_ms(m, t0))
@@ -569,6 +593,19 @@ pub fn handle(
     headers: &[(String, String)],
     body: &[u8],
 ) -> Option<(u16, Value)> {
+    handle_cancellable(method, path, headers, body, &cancel::CancelFlag::never())
+}
+
+/// [`handle`] that gives up once `cancel` is raised (#178): while queued
+/// for the scan lock and before every OCR call. The scan-lock guard is
+/// RAII, so a cancelled request never keeps the lock.
+pub fn handle_cancellable(
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    cancel: &cancel::CancelFlag,
+) -> Option<(u16, Value)> {
     if http_mode() {
         return None;
     }
@@ -579,8 +616,14 @@ pub fn handle(
         }
     }
     let eng = engine().ok()?;
-    let rec_fn = |s: &[scan_ocr::pil::Rgb]| eng.rec.recognize(s);
-    let call_fn = |s: &scan_ocr::pil::Rgb| eng.rec.recognize_call(s);
+    let rec_fn = |s: &[scan_ocr::pil::Rgb]| {
+        cancel.check()?;
+        eng.rec.recognize(s)
+    };
+    let call_fn = |s: &scan_ocr::pil::Rgb| {
+        cancel.check()?;
+        eng.rec.recognize_call(s)
+    };
     let ctx = eng.ctx(&rec_fn, &call_fn);
     if method == "GET" {
         return Some(route_get(path, &eng));
@@ -589,11 +632,17 @@ pub fn handle(
         return Some((413, json!({"ok": false, "error": "image exceeds 25 MB"})));
     }
     let t0 = Instant::now();
+    let req = ScanReq {
+        headers,
+        body,
+        t0,
+        cancel,
+    };
     Some(match path {
         "/api/scene-complete" => (200, json!({"ok": true})),
-        "/api/detect-cards" => route_detect(&eng, body, t0),
-        "/api/scan-frame" => route_scan_frame(&eng, &ctx, headers, body, t0),
-        "/api/scan-scene" => route_scan_scene(&eng, &ctx, headers, body, t0),
+        "/api/detect-cards" => route_detect(&eng, body, t0, cancel),
+        "/api/scan-frame" => route_scan_frame(&eng, &ctx, &req),
+        "/api/scan-scene" => route_scan_scene(&eng, &ctx, &req),
         _ => (404, json!({"error": "not found"})),
     })
 }

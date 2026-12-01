@@ -127,16 +127,41 @@ pub(super) async fn call_inproc(call: InprocCall<'_>) -> Up {
         vec![("content-type".into(), content_type.to_string())];
     headers.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
     let path = path.to_string();
-    let job = tokio::task::spawn_blocking(move || {
-        crate::scan_engine::handle(method, &path, &headers, &body)
-    });
-    match tokio::time::timeout(timeout, job).await {
-        Ok(Ok(Some((status, json)))) => Up::Resp {
+    let outcome = run_cancellable(timeout, move |cancel| {
+        crate::scan_engine::handle_cancellable(method, &path, &headers, &body, &cancel)
+    })
+    .await;
+    match outcome {
+        Some(Some((status, json))) => Up::Resp {
             status,
             json: Some(json),
         },
-        Ok(Ok(None)) => Up::Down,
-        _ => Up::Failed,
+        Some(None) => Up::Down,
+        None => Up::Failed,
+    }
+}
+
+/// Run `job` on the blocking pool with a [`CancelFlag`] that is raised when
+/// this future is dropped (client disconnect: hyper drops the handler
+/// future) or `timeout` expires (#178). `None` = timed out or the job
+/// panicked. A job that finishes in time is never told to cancel.
+///
+/// [`CancelFlag`]: crate::scan_engine::cancel::CancelFlag
+pub(super) async fn run_cancellable<T, F>(timeout: Duration, job: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce(crate::scan_engine::cancel::CancelFlag) -> T + Send + 'static,
+{
+    let cancel = crate::scan_engine::cancel::CancelFlag::new();
+    let guard = cancel.on_drop();
+    let task = tokio::task::spawn_blocking(move || job(cancel));
+    match tokio::time::timeout(timeout, task).await {
+        Ok(Ok(v)) => {
+            guard.disarm();
+            Some(v)
+        }
+        // Timeout or join error: `guard` drops here and cancels the job.
+        _ => None,
     }
 }
 
@@ -348,4 +373,276 @@ pub(crate) async fn compress(req: Request, next: axum::middleware::Next) -> Resp
     parts.headers.remove(header::CONTENT_LENGTH);
     let b = Body::from(gz);
     Response::from_parts(parts, Body::from_stream(b.into_data_stream()))
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    //! #178: an abandoned in-process scan must stop its blocking OCR job and
+    //! release the engine's scan lock; a scan that is not abandoned must run
+    //! to completion untouched.
+    use super::run_cancellable;
+    use crate::scan_engine::cancel::{lock_until, CancelFlag, LockWait};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{mpsc, Arc, Mutex};
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Outcome {
+        Completed(usize),
+        Cancelled(usize),
+    }
+
+    /// Stand-in for `scan_engine::handle_cancellable`: holds the scan lock
+    /// and runs `calls` OCR calls through the same `cancel.check()?` wrapper
+    /// the engine's recognizers use.
+    struct FakeScan {
+        lock: Arc<Mutex<()>>,
+        started: Arc<AtomicBool>,
+        ocr_calls: Arc<AtomicUsize>,
+        tx: mpsc::Sender<Outcome>,
+        calls: usize,
+    }
+
+    impl FakeScan {
+        fn run(self, cancel: &CancelFlag) -> &'static str {
+            let Ok(_guard) = lock_until(&self.lock, Duration::from_secs(3), cancel) else {
+                return "busy";
+            };
+            self.started.store(true, Ordering::SeqCst);
+            let rec = || -> Result<(), String> {
+                cancel.check()?;
+                std::thread::sleep(Duration::from_millis(20));
+                self.ocr_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            };
+            for _ in 0..self.calls {
+                if rec().is_err() {
+                    let _ = self
+                        .tx
+                        .send(Outcome::Cancelled(self.ocr_calls.load(Ordering::SeqCst)));
+                    return "cancelled";
+                }
+            }
+            let _ = self
+                .tx
+                .send(Outcome::Completed(self.ocr_calls.load(Ordering::SeqCst)));
+            "done"
+        }
+    }
+
+    struct Rig {
+        lock: Arc<Mutex<()>>,
+        started: Arc<AtomicBool>,
+        ocr_calls: Arc<AtomicUsize>,
+        rx: mpsc::Receiver<Outcome>,
+        tx: mpsc::Sender<Outcome>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let (tx, rx) = mpsc::channel();
+            Rig {
+                lock: Arc::new(Mutex::new(())),
+                started: Arc::new(AtomicBool::new(false)),
+                ocr_calls: Arc::new(AtomicUsize::new(0)),
+                rx,
+                tx,
+            }
+        }
+
+        fn scan(&self, calls: usize) -> FakeScan {
+            FakeScan {
+                lock: Arc::clone(&self.lock),
+                started: Arc::clone(&self.started),
+                ocr_calls: Arc::clone(&self.ocr_calls),
+                tx: self.tx.clone(),
+                calls,
+            }
+        }
+
+        async fn wait_started(&self) {
+            let t0 = Instant::now();
+            while !self.started.load(Ordering::SeqCst) {
+                assert!(t0.elapsed() < Duration::from_secs(5), "job never started");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        /// The lock must be free right away: a leaked guard would turn the
+        /// next frame into the 429 "scanner busy" answer.
+        fn assert_lock_free(&self) {
+            let got = lock_until(&self.lock, Duration::from_millis(200), &CancelFlag::never());
+            assert!(got.is_ok(), "scan lock leaked: {:?}", got.err());
+        }
+    }
+
+    const LONG: usize = 500; // 500 x 20 ms = 10 s of "OCR" if never cancelled
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn finished_job_is_not_cancelled_and_returns_its_value() {
+        let rig = Rig::new();
+        let scan = rig.scan(5);
+        let out = run_cancellable(Duration::from_secs(10), move |c| scan.run(&c)).await;
+        assert_eq!(out, Some("done"));
+        assert_eq!(
+            rig.rx.recv_timeout(Duration::from_secs(1)),
+            Ok(Outcome::Completed(5))
+        );
+        rig.assert_lock_free();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropped_request_future_cancels_running_ocr_and_frees_lock() {
+        let rig = Rig::new();
+        let scan = rig.scan(LONG);
+        let fut = tokio::spawn(run_cancellable(Duration::from_secs(60), move |c| {
+            scan.run(&c)
+        }));
+        rig.wait_started().await;
+        let t0 = Instant::now();
+        fut.abort(); // what hyper does to the handler future on disconnect
+        let got = rig.rx.recv_timeout(Duration::from_secs(3));
+        assert!(
+            matches!(got, Ok(Outcome::Cancelled(n)) if n < LONG),
+            "{got:?}"
+        );
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        rig.assert_lock_free();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn timeout_cancels_running_ocr() {
+        let rig = Rig::new();
+        let scan = rig.scan(LONG);
+        let out = run_cancellable(Duration::from_millis(100), move |c| scan.run(&c)).await;
+        assert_eq!(out, None);
+        let got = rig.rx.recv_timeout(Duration::from_secs(3));
+        assert!(
+            matches!(got, Ok(Outcome::Cancelled(n)) if n < LONG),
+            "{got:?}"
+        );
+        rig.assert_lock_free();
+    }
+
+    #[test]
+    fn queued_request_skips_when_cancelled_instead_of_waiting() {
+        let lock = Mutex::new(());
+        let _held = lock.lock().unwrap();
+        let c = CancelFlag::new();
+        c.cancel();
+        let t0 = Instant::now();
+        assert_eq!(
+            lock_until(&lock, Duration::from_secs(3), &c).err(),
+            Some(LockWait::Cancelled)
+        );
+        assert!(t0.elapsed() < Duration::from_millis(500));
+    }
+
+    /// Serve one route whose handler runs a `FakeScan` through
+    /// `run_cancellable`, the way `/api/cardscan/frame` reaches the engine.
+    async fn serve(rig: &Rig, calls: usize, hyper_direct: bool) -> std::net::SocketAddr {
+        let scan = Arc::new(Mutex::new(Some(rig.scan(calls))));
+        let app = axum::Router::new().route(
+            "/scan",
+            axum::routing::post(move || {
+                let scan = Arc::clone(&scan);
+                async move {
+                    let Some(job) = scan.lock().ok().and_then(|mut s| s.take()) else {
+                        return "gone";
+                    };
+                    run_cancellable(Duration::from_secs(60), move |c| job.run(&c))
+                        .await
+                        .unwrap_or("failed")
+                }
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        if hyper_direct {
+            // The TLS listener's shape (tls.rs): hyper http1 per connection.
+            tokio::spawn(async move {
+                let (io, _) = l.accept().await.unwrap();
+                let svc = hyper_util::service::TowerToHyperService::new(app);
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(hyper_util::rt::TokioIo::new(io), svc)
+                    .await;
+            });
+        } else {
+            tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        }
+        addr
+    }
+
+    const REQ: &[u8] = b"POST /scan HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\n";
+
+    async fn disconnect_mid_ocr(hyper_direct: bool) {
+        let rig = Rig::new();
+        let addr = serve(&rig, LONG, hyper_direct).await;
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(REQ).await.unwrap();
+        rig.wait_started().await;
+        tokio::time::sleep(Duration::from_millis(60)).await; // a few OCR calls in
+        let t0 = Instant::now();
+        drop(s); // the phone moved on / the tab closed
+        let got = rig.rx.recv_timeout(Duration::from_secs(5));
+        assert!(
+            matches!(got, Ok(Outcome::Cancelled(n)) if n > 0 && n < LONG),
+            "{got:?}"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(3),
+            "OCR ran on after disconnect"
+        );
+        rig.assert_lock_free();
+    }
+
+    async fn connected_client_gets_full_result(hyper_direct: bool) {
+        let rig = Rig::new();
+        let addr = serve(&rig, 10, hyper_direct).await;
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        s.write_all(REQ).await.unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let t0 = Instant::now();
+        while !String::from_utf8_lossy(&buf).ends_with("done") {
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "no answer: {:?}",
+                String::from_utf8_lossy(&buf)
+            );
+            let n = tokio::time::timeout(Duration::from_secs(5), s.read(&mut chunk))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(n > 0, "closed early: {:?}", String::from_utf8_lossy(&buf));
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        assert!(String::from_utf8_lossy(&buf).starts_with("HTTP/1.1 200"));
+        assert_eq!(
+            rig.rx.recv_timeout(Duration::from_secs(1)),
+            Ok(Outcome::Completed(10))
+        );
+        rig.assert_lock_free();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn axum_serve_client_disconnect_mid_ocr_cancels() {
+        disconnect_mid_ocr(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hyper_http1_client_disconnect_mid_ocr_cancels() {
+        disconnect_mid_ocr(true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn axum_serve_connected_client_is_not_cancelled() {
+        connected_client_gets_full_result(false).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hyper_http1_connected_client_is_not_cancelled() {
+        connected_client_gets_full_result(true).await;
+    }
 }
