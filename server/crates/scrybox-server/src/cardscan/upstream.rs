@@ -564,9 +564,12 @@ mod cancel_tests {
             tokio::spawn(async move {
                 let (io, _) = l.accept().await.unwrap();
                 let svc = hyper_util::service::TowerToHyperService::new(app);
-                let _ = hyper::server::conn::http1::Builder::new()
+                // The client closing mid-request ends the connection with an
+                // error here; that is the case under test.
+                let served = hyper::server::conn::http1::Builder::new()
                     .serve_connection(hyper_util::rt::TokioIo::new(io), svc)
                     .await;
+                drop(served);
             });
         } else {
             tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
