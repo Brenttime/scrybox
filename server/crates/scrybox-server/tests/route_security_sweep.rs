@@ -76,6 +76,9 @@ const A_MARKERS: &[&str] = &[
     "alicesecretquery",
     A_API_KEY,
     A_TOKEN,
+    // card-matches answers `{"<deck/list id>": [names]}`: A's ids as keys.
+    "\"10\":[",
+    "\"20\":[",
 ];
 
 /// Who may call a route.
@@ -279,7 +282,8 @@ const PUBLIC_ROUTES: &[(&str, &str, Option<&str>, u16)] = &[
     ("GET", "/api/auth/config", None, 200),
     ("POST", "/api/auth/login", Some(r#"{"username":"x","password":"y"}"#), 401),
     ("POST", "/api/auth/register", Some(r#"{"username":"newbie","password":"goodpass123"}"#), 403),
-    ("POST", "/api/auth/bootstrap", Some(r#"{"username":"newbie","password":"goodpass123"}"#), 403),
+    // Users exist, so first-run bootstrap is closed.
+    ("POST", "/api/auth/bootstrap", Some(r#"{"username":"newbie","password":"goodpass123"}"#), 409),
     ("GET", "/api/auth/oidc/login", None, 404),
     ("GET", "/api/shared/tok-alice", None, 200),
     ("GET", "/api/shared/no-such-token", None, 404),
@@ -358,6 +362,8 @@ fn seed_db() -> Fixture {
         format!("<!doctype html><html><head>{SPA_MARKER}</head><body></body></html>"),
     )
     .unwrap();
+    std::fs::write(dir.join("languages.json"), r#"[{"code":"en","name":"English","scryfall":"en"}]"#).unwrap();
+    std::fs::create_dir_all(dir.join("models")).unwrap();
     let db = dir.join("bindarr.db");
     std::fs::write(&db, []).unwrap();
     let conn = Connection::open(&db).unwrap();
@@ -403,7 +409,12 @@ fn router(fx: &Fixture) -> axum::Router {
         db_path: Some(fx.db.clone()),
         sidecar_url: None,
     };
-    let st = AppState::new(cfg);
+    let mut st = AppState::new(cfg);
+    // Catalog views (scan-sets, admin catalog languages) answer natively only
+    // with a languages table and a model dir; without them they hand off to
+    // the fallback, which would hide them from the dispatch control.
+    st.shared_dir = Some(fx.dir.clone());
+    st.model_dir = Some(fx.dir.join("models"));
     st.open_traffic_gate_for_test();
     app(st)
 }
@@ -826,8 +837,8 @@ async fn owner_can_read_own_resources_positive_control() {
         ("/api/decks/10", "AliceSecretDeck"),
         ("/api/lists/20", "AliceSecretList"),
         ("/api/manabox-sync/runs/40/report", "AliceRunReport"),
-        ("/api/decks/card-matches?q=Alpha", "AliceSecretDeck"),
-        ("/api/lists/card-matches?q=Alpha", "AliceSecretList"),
+        ("/api/decks/card-matches?q=Alpha", "\"10\":[\"Alpha Card\"]"),
+        ("/api/lists/card-matches?q=Alpha", "\"20\":[\"Alpha Card\"]"),
         ("/api/moxfield", "alice_mfx_author"),
         ("/api/search-history", "alicesecretquery"),
     ] {
