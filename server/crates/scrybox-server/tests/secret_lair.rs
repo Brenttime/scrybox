@@ -335,16 +335,21 @@ fn script_ok_scry(f: &Fix) {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_off_proxies() {
-    let f = lair_fixture(&[]).await;
+async fn empty_rust_routes_still_serves_secret_lair_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` answers
+    // exactly like `secret_lair` (separate fixtures), never via Node.
+    let off = lair_fixture(&[]).await;
+    let on = lair_fixture(&["secret_lair"]).await;
     for (m, p, b) in [
         ("GET", "/api/secret-lair?q=x", None),
         ("GET", "/api/secret-lair/preview?fileName=a", None),
         ("POST", "/api/secret-lair/add", Some(r#"{"fileName":"a"}"#)),
     ] {
-        let (s, h, _) = request(&f.router, m, p, &ADMIN, b).await;
-        assert_eq!(s, 200, "{m} {p}");
-        assert_eq!(given(h.get("x-node")), "1", "{m} {p} must proxy to Node");
+        let (s, h, body) = request(&off.router, m, p, &ADMIN, b).await;
+        let (s_on, _, body_on) = request(&on.router, m, p, &ADMIN, b).await;
+        assert!(h.get("x-node").is_none(), "{m} {p} must stay native");
+        assert_eq!(s, s_on, "{m} {p}");
+        assert_eq!(body, body_on, "{m} {p}");
     }
 }
 

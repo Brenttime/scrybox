@@ -898,26 +898,36 @@ async fn version_check_gate_and_cache_legs() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_proxies_everything() {
+async fn empty_rust_routes_still_serves_settings_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` answers
+    // exactly like `settings` (separate DBs so the PUT cannot leak), never
+    // via Node.
     let dir = tempfile::tempdir().unwrap();
-    let db = seeded_db(dir.path(), "s9.db");
     let node = spawn_fake_node().await;
-    let r = router_for(db, &[], &format!("http://{node}"));
+    let off = router_for(
+        seeded_db(dir.path(), "s9.db"),
+        &[],
+        &format!("http://{node}"),
+    );
+    let on = router_for(
+        seeded_db(dir.path(), "s9-on.db"),
+        &["settings"],
+        &format!("http://{node}"),
+    );
     for (method, path, body) in [
         ("GET", "/api/settings", None),
         ("PUT", "/api/settings", Some("{}")),
         ("GET", "/api/settings/version", None),
     ] {
-        let (st, hd, b) = request(&r, method, path, &ADMIN_JSON, body).await;
+        let (st, hd, b) = request(&off, method, path, &ADMIN_JSON, body).await;
+        let (st_on, _, b_on) = request(&on, method, path, &ADMIN_JSON, body).await;
         assert_eq!(st, StatusCode::OK, "{method} {path}");
-        assert_eq!(
-            hd.get("x-node").map(|_| true),
-            Some(true),
-            "{method} {path} must proxy"
+        assert!(
+            hd.get("x-node").is_none(),
+            "{method} {path} must stay native"
         );
-        let v = json_body(&b);
-        assert_eq!(v["method"], json!(method));
-        assert!(v["pq"].as_str().unwrap().starts_with(path));
+        assert_eq!(st, st_on, "{method} {path}");
+        assert_eq!(b, b_on, "{method} {path}");
     }
 }
 

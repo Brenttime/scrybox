@@ -269,14 +269,24 @@ const BOTH: [&str; 1] = ["decks_combos"];
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_proxies_both_routes() {
-    let (r, prov, _d) = fix(&[]).await;
-    for path in ["/api/decks/101/combos", "/api/decks/101/synergy"] {
-        let (s, h, _) = request(&r, "GET", path, &AUTH, None).await;
-        assert_eq!(s, StatusCode::OK, "{path}");
-        assert_eq!(h.get("x-node").unwrap(), "1", "{path}");
+async fn empty_rust_routes_still_serves_both_routes_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` answers
+    // exactly like the named group and never reaches Node. Paths chosen to
+    // answer before any provider fetch (empty-rows short-circuit, 404s).
+    let (off, prov_off, _d1) = fix(&[]).await;
+    let (on, _prov_on, _d2) = fix(&BOTH).await;
+    for path in [
+        "/api/decks/104/combos",
+        "/api/decks/999/combos",
+        "/api/decks/999/synergy",
+    ] {
+        let (s_off, h, b_off) = request(&off, "GET", path, &AUTH, None).await;
+        let (s_on, _, b_on) = request(&on, "GET", path, &AUTH, None).await;
+        assert!(h.get("x-node").is_none(), "{path} must stay native");
+        assert_eq!(s_off, s_on, "{path}");
+        assert_eq!(b_off, b_on, "{path}");
     }
-    assert_eq!(prov.log(), Vec::<FetchLogEntry>::new());
+    assert_eq!(prov_off.log(), Vec::<FetchLogEntry>::new());
 }
 
 #[tokio::test]

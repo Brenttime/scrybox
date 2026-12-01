@@ -464,16 +464,25 @@ async fn post_never_replays_304_but_gets_the_same_etag() {
 }
 
 #[tokio::test]
-async fn post_kill_switch_off_proxies_everything() {
+async fn post_empty_rust_routes_still_serves_natively() {
+    // #196 removed the per-group kill switch: POST /api/search with an empty
+    // `rust_routes` answers exactly like `search`, never via Node.
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path()), &[], &format!("http://{upstream}"));
+    let off = router_for(seeded_db(dir.path()), &[], &format!("http://{upstream}"));
+    let dir_on = tempfile::tempdir().unwrap();
+    let on = router_for(
+        seeded_db(dir_on.path()),
+        &["search"],
+        &format!("http://{upstream}"),
+    );
 
-    let (s, h, echo) = post(&r, "/api/search", &json_ct(), r#"{"name":"Sol Ring"}"#).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap().to_str().unwrap(), "1");
-    let e: Value = serde_json::from_slice(&echo).unwrap();
-    assert_eq!(e["body"].as_str().unwrap(), r#"{"name":"Sol Ring"}"#);
+    let body = r#"{"name":"Sol Ring"}"#;
+    let (s, h, b) = post(&off, "/api/search", &json_ct(), body).await;
+    let (s_on, _, b_on) = post(&on, "/api/search", &json_ct(), body).await;
+    assert!(h.get("x-node").is_none(), "must stay native");
+    assert_eq!(s, s_on);
+    assert_eq!(b, b_on);
 }
 
 #[tokio::test]
@@ -504,13 +513,24 @@ async fn post_other_methods_still_proxy() {
 }
 
 #[tokio::test]
-async fn kill_switch_off_proxies_everything() {
+async fn empty_rust_routes_still_serves_get_search_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` answers
+    // exactly like `search`, never via Node.
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path()), &[], &format!("http://{upstream}"));
+    let off = router_for(seeded_db(dir.path()), &[], &format!("http://{upstream}"));
+    let dir_on = tempfile::tempdir().unwrap();
+    let on = router_for(
+        seeded_db(dir_on.path()),
+        &["search"],
+        &format!("http://{upstream}"),
+    );
 
-    let (_, h, _) = get(&r, "/api/search?name=Sol%20Ring", &auth()).await;
-    assert_eq!(h.get("x-node").unwrap().to_str().unwrap(), "1");
+    let (s, h, b) = get(&off, "/api/search?name=Sol%20Ring", &auth()).await;
+    let (s_on, _, b_on) = get(&on, "/api/search?name=Sol%20Ring", &auth()).await;
+    assert!(h.get("x-node").is_none(), "must stay native");
+    assert_eq!(s, s_on);
+    assert_eq!(b, b_on);
 }
 
 #[tokio::test]
