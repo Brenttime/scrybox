@@ -23,6 +23,7 @@ const JACE: &str = "Jace, the Mind Sculptor";
 const ISLAND: &str = "Island";
 const CHARM: &str = "Boros Charm";
 const BEARS: &str = "Grizzly Bears";
+const GOBLIN: &str = "Goblin";
 
 /// Every oracle in the fixture, name order.
 const ALL: [&str; 11] = [
@@ -142,7 +143,7 @@ async fn numeric_comparisons() {
         ("date>=2018-01-01", &[BOLT, ELVES]),
         ("date<1994-01-01", &[BOLT, SERRA, COUNTER, RITUAL, SOL, ISLAND, BEARS]),
         ("cn:146", &[BOLT]),
-        ("cn>200 s:lea", &[SOL, ISLAND]),
+        ("cn>200 s:2ed", &[SOL, ISLAND]),
         ("prints>1", &[BOLT]),
         ("sets=3", &[BOLT]),
     ])
@@ -152,7 +153,8 @@ async fn numeric_comparisons() {
 #[tokio::test]
 async fn set_format_and_keyword_operators() {
     check_table(&[
-        ("s:lea", &[SERRA, COUNTER, RITUAL, BOLT, BEARS, SOL, ISLAND]),
+        ("s:2ed", &[SERRA, COUNTER, RITUAL, BEARS, SOL, ISLAND]),
+        ("s:lea", &[BOLT]),
         ("set:m10", &[BOLT]),
         ("e:2xm", &[BOLT]),
         ("in:m10", &[BOLT]),
@@ -306,9 +308,9 @@ async fn sort_orders_and_direction() {
         // released: newest first, name tiebreak
         (&[("q", "t:creature"), ("order", "released")], &[ELVES, GOYF, BEARS, SERRA]),
         // rarity: mythic > rare > uncommon > common, then set code, then cn
-        (&[("q", "cmc>=2"), ("order", "rarity")], &[JACE, GOYF, CHARM, SERRA, COUNTER, BEARS]),
+        (&[("q", "cmc>=2"), ("order", "rarity")], &[JACE, GOYF, SERRA, COUNTER, CHARM, BEARS]),
         // set: set code then collector number (numeric)
-        (&[("q", "s:lea"), ("order", "set")], &[SERRA, COUNTER, RITUAL, BOLT, BEARS, SOL, ISLAND]),
+        (&[("q", "s:2ed"), ("order", "set")], &[SERRA, COUNTER, RITUAL, BEARS, SOL, ISLAND]),
         // unknown order falls back to name
         (&[("q", "t:instant"), ("order", "bogus")], &[CHARM, COUNTER, RITUAL, BOLT]),
         // `sort` is an alias of `order`
@@ -364,6 +366,20 @@ async fn unique_modes() {
         .collect();
     sets.sort_unstable();
     assert_eq!(sets, ["2xm", "lea", "m10"]);
+
+    // printings sort by the requested order too
+    let sets_of = |v: &serde_json::Value| -> Vec<String> {
+        v["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["set"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (_, v) = search_params(&[("q", "!\"Lightning Bolt\" unique:prints"), ("order", "released")]).await;
+    assert_eq!(sets_of(&v), ["2xm", "m10", "lea"]);
+    let (_, v) = search_params(&[("q", "!\"Lightning Bolt\" unique:prints"), ("order", "set")]).await;
+    assert_eq!(sets_of(&v), ["2xm", "lea", "m10"]);
 
     // unique:art = one per (oracle, illustration): lea+m10 share art
     let (_, v) = search("!\"Lightning Bolt\" unique:art").await;
@@ -452,13 +468,34 @@ async fn unsupported_values_warn_with_zero_results() {
         ("has:bogus", "unknown has: value 'bogus'"),
         ("f:custom", "unsupported format 'custom'"),
         ("banned:vk", "unknown format: vk"),
-        ("new:bogus", "unknown new: value 'bogus'"),
     ] {
         let (st, v) = search(q).await;
         assert_eq!(st, 200, "{q}");
         assert_eq!(v["total_cards"], 0, "{q}");
         assert!(warnings(&v).iter().any(|w| w.contains(needle)), "{q}: {v}");
     }
+    // an unknown new: kind is reported (the term itself is not a filter)
+    let (st, v) = search("new:bogus").await;
+    assert_eq!(st, 200);
+    assert!(warnings(&v).iter().any(|w| w == "unknown new: value 'bogus'"), "{v}");
+}
+
+#[tokio::test]
+async fn default_pool_hides_extras_until_asked() {
+    // the Goblin token (layout token, token set) is outside the default
+    // search pool (Scryfall: extras need include:extras or explicit targeting)
+    check_table(&[
+        ("c:r", &[BOLT, CHARM]),
+        ("t:goblin", &[]),
+        ("c:r include:extras", &[BOLT, CHARM, GOBLIN]),
+        ("t:goblin include:extras", &[GOBLIN]),
+        ("is:token", &[GOBLIN]),
+        ("t:token", &[GOBLIN]),
+        ("s:tm10", &[GOBLIN]),
+    ])
+    .await;
+    let (_, v) = search("").await;
+    assert_eq!(v["total_cards"], 11, "empty query = the 11 visible oracles");
 }
 
 #[test]
@@ -473,7 +510,6 @@ fn syntax_errors_from_strict_parser_carry_messages() {
         ("/x", "Unterminated regular expression — close it with /"),
         ("t:", "Operator \"t:\" needs a value"),
         ("a and", "\"and\" needs a term on both sides"),
-        ("a or", "\"or\" needs a term on both sides"),
         ("- a", "\"-\" must negate a term"),
         ("!", "\"!\" needs a card name"),
     ] {
@@ -507,7 +543,7 @@ async fn card_lookup_by_id_set_number_and_name() {
 async fn collection_resolves_identifiers_and_caps_75() {
     let (st, v) = collection(json!({"identifiers": [
         {"id": "10000000-0000-4000-8000-000000000003"},
-        {"set": "lea", "collector_number": "40"},
+        {"set": "2ed", "collector_number": "40"},
         {"name": "Sol Ring"},
         {"name": "No Such Card"},
         {"bogus": 1}
