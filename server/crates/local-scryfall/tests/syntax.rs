@@ -344,6 +344,10 @@ async fn bare_words_match_names() {
     check_table(&[("\"lightning bolt\"", &[BOLT]), ("Lightning", &[BOLT])]).await;
 }
 
+/// Memberships come from the committed SYNTHETIC tag graph
+/// (`fixtures/syntax/oracle-tags.jsonl`), not real Tagger data: e.g. real
+/// `ramp` also tags Dark Ritual, and `cycle-a`/`cycle-b` are invented.
+/// What is tested is otag resolution (hierarchy, aliases, normalisation).
 #[tokio::test]
 async fn oracle_tags_resolve_hierarchy_and_aliases() {
     check_table(&[
@@ -623,8 +627,11 @@ async fn collection_resolves_identifiers_and_caps_75() {
     assert_eq!(v["data"][0]["set"], "2xm");
     assert_eq!(v["not_found"], json!([{"name": "No Such Card"}]));
 
-    let many: Vec<_> = (0..76).map(|_| json!({"name": "Island"})).collect();
-    let (st, v) = collection(json!({ "identifiers": many })).await;
+    // both sides of the documented limit
+    let ids = |n: usize| -> Vec<Value> { (0..n).map(|_| json!({"name": "Island"})).collect() };
+    let (st, v) = collection(json!({ "identifiers": ids(75) })).await;
+    assert_eq!(st, 200, "75 identifiers are allowed: {v}");
+    let (st, v) = collection(json!({ "identifiers": ids(76) })).await;
     assert_eq!(st, 400, "{v}");
 }
 
