@@ -66,7 +66,7 @@ test('cardBack is one shared, offline SVG at the card aspect ratio', () => {
   assert.equal(cardBackFor(), BACK);
   assert.match(BACK, /^data:image\/svg\+xml/);
   const svg = decodeURIComponent(BACK.slice(BACK.indexOf(',') + 1));
-  const viewBox = /viewBox\s*=\s*(["'])(.*?)\1/.exec(svg)[2];
+  const viewBox = /viewBox\s*=\s*(["'])(.*?)\1/s.exec(svg)[2];
   const [, , vw, vh] = viewBox.trim().split(/[\s,]+/).map(Number);
   near(vw / vh, 0.718, 0.002);
   assert.doesNotMatch(svg, /(?:href|src)\s*=\s*["']?\s*(?:https?:)?\/\//i, 'no network fetch from the fallback image');
