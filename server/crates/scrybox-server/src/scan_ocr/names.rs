@@ -549,6 +549,15 @@ mod tests {
         for read in ["recali", "recoll", "eastie", "rcbound"] {
             assert_eq!(o.find_card_by_ocr(read, NAME_MATCH_MIN).0, None, "{read}");
         }
+        // The veto reads every recorded owner, not norm_map's last one: an
+        // alias push that re-owns 'arcbound bruiser' to Rebound must not hide
+        // Arcbound Bruiser (Astra R2/R3).
+        let mut o = Oracle::from_names(
+            vec!["Rebound".to_string(), "Arcbound Bruiser".to_string()],
+            HashSet::new(),
+        );
+        o.push("arcbound bruiser".into(), "Rebound".into());
+        assert_eq!(o.find_card_by_ocr("rcbound", NAME_MATCH_MIN).0, None);
         // An excluded longer name vetoes the same way.
         let o = Oracle::from_names(
             vec!["Recall".to_string()],

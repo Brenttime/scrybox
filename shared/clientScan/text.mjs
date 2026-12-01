@@ -261,7 +261,7 @@ export function findCardByOcrUncached(ix, text, threshold = NAME_MATCH_MIN) {
 // excluded name (crops: 'recali' of Recalibrate must not become Recall,
 // 'rcbound' of Arcbound Bruiser must not become Rebound). Any doubt
 // abstains. It never runs when the ordinary match accepts, so it can only turn an abstention into an
-// exact-modulo-confusion title. Mirrors Oracle::confusion_title (Rust).
+// exact-modulo-confusion title. Mirrors Oracle::confusion_match (Rust).
 export const CONFUSION_MIN_CHARS = 6;
 export function foldConfusions(q) {
   return q.replace(/l/g, 'i').replace(/e/g, 'c');
