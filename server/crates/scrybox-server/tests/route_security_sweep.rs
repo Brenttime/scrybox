@@ -171,8 +171,8 @@ const fn admin_upstream(m: &'static str, p: &'static str, b: Option<&'static str
     }
 }
 
-/// Every protected native `/api` route (src/route_mounts.rs, src/lib.rs,
-/// src/auth_routes.rs KNOWN), one row per served method.
+/// Every protected native `/api` route (`src/route_mounts.rs`, `src/lib.rs`,
+/// `src/auth_routes.rs` KNOWN), one row per served method.
 const ROUTES: &[Route] = &[
     // auth (protected part; public auth routes are in PUBLIC_ROUTES)
     user("GET", "/api/auth/me", None),
@@ -585,9 +585,7 @@ async fn seeded() -> (Fixture, axum::Router) {
         &app,
         "POST",
         "/api/search-history",
-        Some(r#"{"q":"alicesecretquery"}"#),
-        Some(A_TOKEN),
-        &[],
+        RequestOptions::new(Some(r#"{"q":"alicesecretquery"}"#), Some(A_TOKEN)),
     )
     .await;
     assert!(
@@ -596,7 +594,13 @@ async fn seeded() -> (Fixture, axum::Router) {
         rep.status,
         rep.body
     );
-    let rep = send_raw(&app, "GET", "/api/search-history", None, Some(A_TOKEN), &[]).await;
+    let rep = send_raw(
+        &app,
+        "GET",
+        "/api/search-history",
+        RequestOptions::new(None, Some(A_TOKEN)),
+    )
+    .await;
     assert!(
         rep.body.contains("alicesecretquery"),
         "A's history seed is readable: {}",
@@ -642,7 +646,7 @@ fn has_col(conn: &Connection, table: &str, col: &str) -> bool {
     stmt.exists([table, col]).unwrap()
 }
 
-/// Every column of every row owned by A (user_id = 2 in any table, the users
+/// Every column of every row owned by A (`user_id` = 2 in any table, the users
 /// row itself, and the child tables keyed by A's deck/list/author ids).
 fn a_rows(db: &Path) -> Vec<String> {
     let conn = Connection::open(db).unwrap();
@@ -701,31 +705,61 @@ struct Reply {
     body: String,
 }
 
+#[derive(Clone, Copy)]
+struct RequestOptions<'a> {
+    body: Option<&'a str>,
+    token: Option<&'a str>,
+    extra: &'a [(&'a str, &'a str)],
+}
+
+impl<'a> RequestOptions<'a> {
+    fn new(body: Option<&'a str>, token: Option<&'a str>) -> Self {
+        Self {
+            body,
+            token,
+            extra: &[],
+        }
+    }
+
+    fn with_headers(mut self, extra: &'a [(&'a str, &'a str)]) -> Self {
+        self.extra = extra;
+        self
+    }
+}
+
 async fn send(
     app: &axum::Router,
     route: &Route,
     token: Option<&str>,
     extra: &[(&str, &str)],
 ) -> Reply {
-    send_raw(app, route.method, route.path, route.body, token, extra).await
+    send_raw(
+        app,
+        route.method,
+        route.path,
+        RequestOptions::new(route.body, token).with_headers(extra),
+    )
+    .await
+}
+
+async fn send_get(app: &axum::Router, path: &str, token: Option<&str>) -> Reply {
+    send_raw(app, "GET", path, RequestOptions::new(None, token)).await
 }
 
 async fn send_raw(
     app: &axum::Router,
     method: &str,
     path: &str,
-    body: Option<&str>,
-    token: Option<&str>,
-    extra: &[(&str, &str)],
+    options: RequestOptions<'_>,
 ) -> Reply {
     let mut rb = Request::builder().method(method).uri(path);
-    if let Some(t) = token {
+    if let Some(t) = options.token {
         rb = rb.header("authorization", format!("Bearer {t}"));
     }
-    for (k, v) in extra {
+    for (k, v) in options.extra {
         rb = rb.header(*k, *v);
     }
-    let body = match body {
+    let body = match options.body {
         Some(b) => {
             rb = rb.header("content-type", "application/json");
             Body::from(b.to_string())
@@ -752,7 +786,7 @@ async fn send_raw(
     };
     match tokio::time::timeout(Duration::from_secs(20), fut).await {
         Ok(r) => r,
-        Err(_) => panic!("{method} {path} did not complete within 20s"),
+        Err(error) => panic!("{method} {path} did not complete within 20s: {error}"),
     }
 }
 
@@ -764,9 +798,25 @@ fn label(route: &Route) -> String {
 #[derive(Default)]
 struct Findings(Vec<String>);
 
+#[derive(Clone, Copy)]
+enum CheckOutcome {
+    Passed,
+    Failed,
+}
+
+impl From<bool> for CheckOutcome {
+    fn from(passed: bool) -> Self {
+        if passed {
+            Self::Passed
+        } else {
+            Self::Failed
+        }
+    }
+}
+
 impl Findings {
-    fn check(&mut self, ok: bool, msg: impl FnOnce() -> String) {
-        if !ok {
+    fn check(&mut self, outcome: impl Into<CheckOutcome>, msg: impl FnOnce() -> String) {
+        if matches!(outcome.into(), CheckOutcome::Failed) {
             self.0.push(msg());
         }
     }
@@ -859,7 +909,7 @@ async fn anonymous_head_on_protected_get_routes_is_401_without_body() {
     let (_fx, app) = seeded().await;
     let mut f = Findings::default();
     for route in ROUTES.iter().filter(|r| r.method == "GET") {
-        let rep = send_raw(&app, "HEAD", route.path, None, None, &[]).await;
+        let rep = send_raw(&app, "HEAD", route.path, RequestOptions::new(None, None)).await;
         f.check(
             rep.status == StatusCode::UNAUTHORIZED && rep.body.is_empty(),
             || {
@@ -913,7 +963,13 @@ async fn api_key_still_authenticates_get_routes() {
         ("/api/auth/me", "alice"),
         ("/api/collection", "card-a"),
     ] {
-        let rep = send_raw(&app, "GET", path, None, Some(A_API_KEY), &[]).await;
+        let rep = send_raw(
+            &app,
+            "GET",
+            path,
+            RequestOptions::new(None, Some(A_API_KEY)),
+        )
+        .await;
         f.check(
             rep.status == StatusCode::OK && rep.body.contains(needle),
             || {
@@ -987,9 +1043,7 @@ async fn dispatch_control_every_local_row_reaches_its_handler() {
         &app,
         "PATCH",
         "/api/decks/10",
-        Some("{}"),
-        Some(ADMIN_TOKEN),
-        &[],
+        RequestOptions::new(Some("{}"), Some(ADMIN_TOKEN)),
     )
     .await;
     f.check(
@@ -1061,9 +1115,10 @@ async fn mixed_bulk_actions_touch_only_the_callers_rows() {
         &app,
         "POST",
         "/api/collection/bulk",
-        Some(r#"{"entry_ids":[30,31],"action":"trade"}"#),
-        Some(B_TOKEN),
-        &[],
+        RequestOptions::new(
+            Some(r#"{"entry_ids":[30,31],"action":"trade"}"#),
+            Some(B_TOKEN),
+        ),
     )
     .await;
     f.check(rep.status.is_success(), || {
@@ -1091,9 +1146,7 @@ async fn mixed_bulk_actions_touch_only_the_callers_rows() {
             &app,
             "POST",
             "/api/collection/bulk",
-            Some(body),
-            Some(B_TOKEN),
-            &[],
+            RequestOptions::new(Some(body), Some(B_TOKEN)),
         )
         .await;
         f.headers(what, "member B", &rep);
@@ -1111,9 +1164,7 @@ async fn mixed_bulk_actions_touch_only_the_callers_rows() {
         &app,
         "PUT",
         "/api/lists/order",
-        Some(r#"{"ids":[21,20]}"#),
-        Some(B_TOKEN),
-        &[],
+        RequestOptions::new(Some(r#"{"ids":[21,20]}"#), Some(B_TOKEN)),
     )
     .await;
     f.headers("list reorder", "member B", &rep);
@@ -1142,7 +1193,7 @@ async fn owner_can_read_own_resources_positive_control() {
         ("/api/moxfield", "alice_mfx_author"),
         ("/api/search-history", "alicesecretquery"),
     ] {
-        let rep = send_raw(&app, "GET", path, None, Some(A_TOKEN), &[]).await;
+        let rep = send_raw(&app, "GET", path, RequestOptions::new(None, Some(A_TOKEN))).await;
         f.check(
             rep.status == StatusCode::OK && rep.body.contains(needle),
             || {
@@ -1209,9 +1260,7 @@ async fn backup_download_is_confined_to_the_backup_dir() {
         &app,
         "POST",
         "/api/admin/backups",
-        Some("{}"),
-        Some(ADMIN_TOKEN),
-        &[],
+        RequestOptions::new(Some("{}"), Some(ADMIN_TOKEN)),
     )
     .await;
     assert_eq!(rep.status, StatusCode::CREATED, "{}", rep.body);
@@ -1223,9 +1272,7 @@ async fn backup_download_is_confined_to_the_backup_dir() {
         &app,
         "GET",
         &format!("/api/admin/backups/{file}/download"),
-        None,
-        Some(ADMIN_TOKEN),
-        &[],
+        RequestOptions::new(None, Some(ADMIN_TOKEN)),
     )
     .await;
     f.check(
@@ -1246,7 +1293,13 @@ async fn backup_download_is_confined_to_the_backup_dir() {
         "/api/admin/backups/bindarr.db/download",
         "/api/admin/backups/..%2Fbindarr.db/download",
     ] {
-        let rep = send_raw(&app, "GET", path, None, Some(ADMIN_TOKEN), &[]).await;
+        let rep = send_raw(
+            &app,
+            "GET",
+            path,
+            RequestOptions::new(None, Some(ADMIN_TOKEN)),
+        )
+        .await;
         f.check(rep.status == StatusCode::NOT_FOUND, || {
             format!("{path}: want 404, got {} {}", rep.status, rep.body)
         });
@@ -1264,7 +1317,7 @@ async fn public_routes_answer_anonymously_with_security_headers() {
     let (_fx, app) = seeded().await;
     let mut f = Findings::default();
     for (method, path, body, want) in PUBLIC_ROUTES {
-        let rep = send_raw(&app, method, path, *body, None, &[]).await;
+        let rep = send_raw(&app, method, path, RequestOptions::new(*body, None)).await;
         f.check(rep.status.as_u16() == *want, || {
             format!(
                 "{method} {path} anonymous: want {want}, got {} {}",
@@ -1279,23 +1332,13 @@ async fn public_routes_answer_anonymously_with_security_headers() {
         &app,
         "POST",
         "/api/auth/login",
-        Some(r#"{"username":"x","password":"y"}"#),
-        None,
-        &[],
+        RequestOptions::new(Some(r#"{"username":"x","password":"y"}"#), None),
     )
     .await;
     f.check(rep.body.contains("Invalid username or password"), || {
         format!("login: want the credential error, got {}", rep.body)
     });
-    let rep = send_raw(
-        &app,
-        "GET",
-        "/api/auth/oidc/callback?code=x&state=y",
-        None,
-        None,
-        &[],
-    )
-    .await;
+    let rep = send_get(&app, "/api/auth/oidc/callback?code=x&state=y", None).await;
     f.check(
         rep.body.contains("OIDC authentication is not enabled."),
         || {
@@ -1305,7 +1348,7 @@ async fn public_routes_answer_anonymously_with_security_headers() {
             )
         },
     );
-    let rep = send_raw(&app, "GET", "/api/card-art/card-a.png", None, None, &[]).await;
+    let rep = send_get(&app, "/api/card-art/card-a.png", None).await;
     f.check(rep.body.contains("sweep-art"), || {
         format!(
             "card-art png: want the seeded file, got {} {}",
@@ -1313,13 +1356,13 @@ async fn public_routes_answer_anonymously_with_security_headers() {
         )
     });
     for path in ["/", "/some/spa/path"] {
-        let rep = send_raw(&app, "GET", path, None, None, &[]).await;
+        let rep = send_raw(&app, "GET", path, RequestOptions::new(None, None)).await;
         f.check(rep.body.contains(SPA_MARKER), || {
             format!("GET {path}: SPA index not served: {}", rep.body)
         });
     }
     // B never enabled sharing: its token must not expose anything.
-    let rep = send_raw(&app, "GET", "/api/shared/tok-bob", None, None, &[]).await;
+    let rep = send_get(&app, "/api/shared/tok-bob", None).await;
     f.check(
         rep.status == StatusCode::NOT_FOUND || rep.status == StatusCode::FORBIDDEN,
         || {
@@ -1330,7 +1373,7 @@ async fn public_routes_answer_anonymously_with_security_headers() {
         },
     );
     // A definite native 404 for an authenticated unknown API path.
-    let rep = send_raw(&app, "GET", "/api/no-such-route", None, Some(A_TOKEN), &[]).await;
+    let rep = send_get(&app, "/api/no-such-route", Some(A_TOKEN)).await;
     f.check(rep.status == StatusCode::NOT_FOUND, || {
         format!("unknown /api route: want 404, got {}", rep.status)
     });
@@ -1348,9 +1391,7 @@ async fn collection_cardlist_is_per_user() {
         &app,
         "GET",
         "/api/collection/cardlist",
-        None,
-        Some(B_TOKEN),
-        &[],
+        RequestOptions::new(None, Some(B_TOKEN)),
     )
     .await;
     f.check(
@@ -1369,9 +1410,7 @@ async fn collection_cardlist_is_per_user() {
         &app,
         "GET",
         "/api/collection/cardlist",
-        None,
-        Some(A_TOKEN),
-        &[],
+        RequestOptions::new(None, Some(A_TOKEN)),
     )
     .await;
     f.check(
