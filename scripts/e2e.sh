@@ -2,104 +2,113 @@
 # Scrybox browser E2E: boot a THROWAWAY Scrybox container from an image built
 # from this checkout, seed it, run the Playwright suite in e2e/, tear it down.
 #
-#   scripts/e2e.sh                       # build image locally, run all projects
+#   scripts/e2e.sh                                    # build image locally, run all projects
 #   SCRYBOX_E2E_IMAGE=scrybox-rust:x scripts/e2e.sh   # reuse an existing image
 #   scripts/e2e.sh --remote-build user@host           # build on a bigger box, load here
 #   scripts/e2e.sh -- --project=desktop --grep decks  # extra args -> playwright test
+#   KEEP=1 scripts/e2e.sh                             # keep the instance + run dir afterwards
 #
-# Isolation (see docs/E2E.md): the container joins a per-run `--internal`
-# Docker network (no egress, so no Scryfall/network calls can leak out and no
-# host port is published), gets a fresh per-run named volume for
-# /app/database, and loads the committed 192-card bulk fixture
-# (server/crates/scrybox-server/tests/fixtures/lsf/default-cards.jsonl.gz) as
-# its local Scryfall data. The production container `bindarr`, its volume and
-# ports 3001-3002/3443/13443 on the host are never touched.
+# Isolation (docs/E2E.md): the container joins a per-run `--internal` Docker
+# network (no egress, no published host port), gets a fresh per-run volume for
+# /app/database and loads the committed 192-card bulk fixture as its local
+# Scryfall data. Every resource carries the label scrybox.e2e.run=<run id>, and
+# only resources this invocation created are removed. The production container
+# `bindarr`, its volume and the host ports 3001-3002/3443/13443 are never used.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-RUN_ID="e2e-$(date +%s)-$$"
-NAME="scrybox-$RUN_ID"
-NET="scrybox-$RUN_ID-net"
-VOL="scrybox-$RUN_ID-db"
 REMOTE=""
 PW_ARGS=()
-
 while [ $# -gt 0 ]; do
   case "$1" in
-    --remote-build) REMOTE="$2"; shift 2 ;;
+    --remote-build) REMOTE="${2:?--remote-build needs user@host}"; shift 2 ;;
     --) shift; PW_ARGS=("$@"); break ;;
     *) PW_ARGS+=("$1"); shift ;;
   esac
 done
 
-case "$NAME$VOL" in
-  *bindarr*) echo "refusing: generated names must never collide with production 'bindarr'" >&2; exit 2 ;;
-esac
+RUN_ID="e2e-$(date +%s)-$(od -An -N4 -tx4 /dev/urandom | tr -d ' \n')"
+NAME="scrybox-$RUN_ID"
+NET="$NAME-net"
+VOL="$NAME-db"
+LABEL="scrybox.e2e.run=$RUN_ID"
+case "$NAME" in *bindarr*) echo "refusing: generated name contains 'bindarr'" >&2; exit 2 ;; esac
+
+# Private run dir: fixture copy, run manifest, session token. The trap goes in
+# first so every later failure path cleans up whatever exists so far.
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/scrybox-e2e.XXXXXX")"
+MADE_CONTAINER=""; MADE_NET=""; MADE_VOL=""; REMOTE_DIR=""; BASE_URL=""
+SSH=(ssh -F /dev/null "$REMOTE")
+
+cleanup() {
+  local rc=$? failed=0
+  if [ "${KEEP:-0}" = 1 ] && [ -n "$MADE_CONTAINER" ]; then
+    echo "KEEP=1: instance $NAME at $BASE_URL"
+    echo "  rerun:   cd e2e && SCRYBOX_E2E_RUN_DIR=$TMP npx playwright test"
+    echo "  cleanup: docker rm -f $NAME; docker network rm $NET; docker volume rm $VOL; rm -rf $TMP"
+    return
+  fi
+  if [ $rc -ne 0 ] && [ -n "$MADE_CONTAINER" ]; then
+    echo "==> container log tail ($NAME)"; docker logs --tail 60 "$NAME" 2>&1 || true
+  fi
+  if [ -n "$MADE_CONTAINER" ]; then docker rm -f "$NAME" >/dev/null || { echo "cleanup: could not remove container $NAME" >&2; failed=1; }; fi
+  if [ -n "$MADE_NET" ]; then docker network rm "$NET" >/dev/null || { echo "cleanup: could not remove network $NET" >&2; failed=1; }; fi
+  if [ -n "$MADE_VOL" ]; then docker volume rm "$VOL" >/dev/null || { echo "cleanup: could not remove volume $VOL" >&2; failed=1; }; fi
+  if [ -n "$REMOTE_DIR" ]; then "${SSH[@]}" "rm -rf '$REMOTE_DIR'" || { echo "cleanup: could not remove $REMOTE:$REMOTE_DIR" >&2; failed=1; }; fi
+  rm -rf "$TMP"
+  if [ $failed -ne 0 ] && [ $rc -eq 0 ]; then exit 1; fi
+}
+trap cleanup EXIT
 
 SHA="$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null || echo local)"
 IMAGE="${SCRYBOX_E2E_IMAGE:-scrybox-rust:e2e-$SHA}"
-
 if [ -z "${SCRYBOX_E2E_IMAGE:-}" ]; then
   if [ -n "$REMOTE" ]; then
     echo "==> building $IMAGE on $REMOTE"
-    SSH=(ssh -F /dev/null "$REMOTE")
-    git -C "$ROOT" archive HEAD | "${SSH[@]}" "rm -rf ~/scrybox-ci/e2e-build && mkdir -p ~/scrybox-ci/e2e-build && tar x -C ~/scrybox-ci/e2e-build"
-    "${SSH[@]}" "cd ~/scrybox-ci/e2e-build && docker build -q -f Dockerfile.rust -t $IMAGE ." >/dev/null
+    REMOTE_DIR="$("${SSH[@]}" 'mktemp -d "${TMPDIR:-/tmp}/scrybox-e2e-build.XXXXXX"')"
+    git -C "$ROOT" archive HEAD | "${SSH[@]}" "tar x -C '$REMOTE_DIR'"
+    "${SSH[@]}" "cd '$REMOTE_DIR' && docker build -q -f Dockerfile.rust -t '$IMAGE' ." >/dev/null
     # Separate command: build -q prints the image id and must not share the save pipe.
-    "${SSH[@]}" "docker save $IMAGE | gzip -1" | gunzip | docker load
+    "${SSH[@]}" "docker save '$IMAGE' | gzip -1" | gunzip | docker load
   else
     echo "==> building $IMAGE locally (slow on small hosts; see --remote-build)"
     docker build -q -f "$ROOT/Dockerfile.rust" -t "$IMAGE" "$ROOT" >/dev/null
   fi
 fi
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/scrybox-e2e.XXXXXX")"
 mkdir -p "$TMP/lsf"
 cp "$ROOT/server/crates/scrybox-server/tests/fixtures/lsf/default-cards.jsonl.gz" "$TMP/lsf/"
 chmod -R a+rwX "$TMP/lsf"
 
-cleanup() {
-  local rc=$?
-  if [ "${KEEP:-0}" = 1 ]; then
-    echo "KEEP=1: left $NAME ($BASE_URL), volume $VOL, network $NET, dir $TMP"
-    return
-  fi
-  if [ $rc -ne 0 ]; then
-    echo "==> container log tail ($NAME)"; docker logs --tail 60 "$NAME" 2>&1 || true
-  fi
-  docker rm -f "$NAME" >/dev/null 2>&1 || true
-  docker network rm "$NET" >/dev/null 2>&1 || true
-  docker volume rm "$VOL" >/dev/null 2>&1 || true
-  rm -rf "$TMP"
-}
-BASE_URL=""
-trap cleanup EXIT
-
-docker network create --internal "$NET" >/dev/null
-docker volume create "$VOL" >/dev/null
+# Fail rather than adopt anything that already exists under these names
+# (`docker volume create` would silently reuse an existing volume).
+if docker volume inspect "$VOL" >/dev/null 2>&1; then echo "volume $VOL already exists" >&2; exit 1; fi
+docker network create --internal --label "$LABEL" "$NET" >/dev/null && MADE_NET=1
+docker volume create --label "$LABEL" "$VOL" >/dev/null && MADE_VOL=1
 echo "==> starting $NAME from $IMAGE"
-docker run -d --name "$NAME" --network "$NET" \
+docker run -d --name "$NAME" --label "$LABEL" --network "$NET" \
   -v "$VOL:/app/database" \
   -v "$TMP/lsf:/e2e-lsf" \
   -e SCRYBOX_LSF_DATA_DIR=/e2e-lsf \
   -e SCRYBOX_LSF_FETCH=off \
   -e RUST_JOBS= \
-  "$IMAGE" >/dev/null
+  "$IMAGE" >/dev/null && MADE_CONTAINER=1
 
 IP="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NET\").IPAddress}}" "$NAME")"
 BASE_URL="http://$IP:3001"
-echo "==> waiting for $BASE_URL"
-for i in $(seq 1 120); do
-  if curl -sf "$BASE_URL/api/health" >/dev/null 2>&1 \
-     && curl -sf "$BASE_URL/scryfall-portal/api/search?q=lightning" 2>/dev/null | grep -q '"total_cards"'; then
-    break
-  fi
-  if [ "$i" = 120 ]; then echo "server not ready after 120 s" >&2; exit 1; fi
+printf '{"runId":"%s","container":"%s","network":"%s","volume":"%s","base":"%s"}\n' \
+  "$RUN_ID" "$NAME" "$NET" "$VOL" "$BASE_URL" > "$TMP/run.json"
+
+echo "==> waiting for $BASE_URL (health + a non-empty fixture search)"
+deadline=$((SECONDS + 120))
+until curl -sf --max-time 3 "$BASE_URL/api/health" >/dev/null 2>&1 \
+   && curl -sf --max-time 3 "$BASE_URL/scryfall-portal/api/search?q=lightning" 2>/dev/null | grep -Eq '"total_cards": ?[1-9]'; do
+  if [ $SECONDS -ge $deadline ]; then echo "server not ready after 120 s" >&2; exit 1; fi
   sleep 1
 done
 
 cd "$ROOT/e2e"
 [ -d node_modules ] || npm ci --no-audit --no-fund
-export SCRYBOX_E2E_BASE_URL="$BASE_URL"
+export SCRYBOX_E2E_RUN_DIR="$TMP"
 node seed.mjs
 npx playwright test "${PW_ARGS[@]}"

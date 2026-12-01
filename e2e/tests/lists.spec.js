@@ -6,11 +6,14 @@ const B = 'E2E List B';
 
 const listNames = async (api) => (await api.get('/api/lists')).map((l) => l.name);
 const listByName = async (api, name) => (await api.get('/api/lists')).find((l) => l.name === name);
+const tile = (page, name) => page.locator('.hold-reorder').filter({ has: page.locator('.list-tile', { hasText: name }) });
+const shownNames = (page) => page.locator('.list-tile-title').evaluateAll((els) => els.map((e) => e.firstElementChild.firstElementChild.textContent));
 
-async function openLists(page) {
+async function openLists(page, expectNames) {
   await openApp(page);
   await goTab(page, 'Lists');
   await expect(page.getByRole('button', { name: 'New List' })).toBeVisible();
+  if (expectNames) await expect.poll(() => shownNames(page)).toEqual(expectNames);
 }
 
 async function createList(page, name) {
@@ -20,67 +23,73 @@ async function createList(page, name) {
   await dialog.getByRole('button', { name: /^(Create|Save)/ }).click();
 }
 
-const tile = (page, name) => page.locator('.list-tile', { hasText: name });
+test.afterEach(async ({ api }) => {
+  for (const l of await api.get('/api/lists')) if (l.name === A || l.name === B) await api.del(`/api/lists/${l.id}`);
+});
 
-test.describe.serial('lists', () => {
-  test('create two lists', async ({ page, api }) => {
+test('list lifecycle: create, add a card, reorder, delete', async ({ page, api }) => {
+  const seeded = await listNames(api);
+  expect(seeded).toEqual(['Seed List']);
+  const elves = seed().cards.elves.name;
+
+  await test.step('create two lists', async () => {
     await openLists(page);
     await createList(page, A);
     await expect.poll(() => listNames(api)).toContain(A);
     await openLists(page);
     await createList(page, B);
-    await expect.poll(() => listNames(api)).toContain(B);
+    await expect.poll(async () => (await listNames(api)).sort()).toEqual([A, B, 'Seed List'].sort());
   });
 
-  test('add a card to a list from Add Cards', async ({ page, api }) => {
+  await test.step('add a card to a list from Add Cards', async () => {
     await openApp(page);
     await goTab(page, 'Add Cards');
     await page.getByRole('tab', { name: 'Search cards' }).click();
     await page.getByRole('combobox', { name: 'Add to' }).selectOption({ label: A });
     const box = page.getByRole('main').getByRole('searchbox').first();
-    await box.fill(seed().cards.elves.name);
+    await box.fill(elves);
     await box.press('Enter');
-    await page.getByRole('button', { name: `Add one ${seed().cards.elves.name}`, exact: true }).first().click();
+    await page.getByRole('button', { name: `Add one ${elves}`, exact: true }).first().click();
     const { id } = await listByName(api, A);
-    await expect.poll(async () => (await api.get(`/api/lists/${id}`)).cards.map((c) => c.name)).toEqual(['Llanowar Elves']);
-    // The list detail view shows it.
+    await expect.poll(async () => (await api.get(`/api/lists/${id}`)).cards.map((c) => [c.name, c.quantity])).toEqual([[elves, 1]]);
     await openLists(page);
-    await tile(page, A).click();
+    await page.locator('.list-tile', { hasText: A }).click();
     await expect(page.getByRole('heading', { name: A, level: 2 })).toBeVisible();
-    await expect(page.getByRole('main').getByText('Llanowar Elves').first()).toBeVisible();
+    await expect(page.getByRole('main').getByRole('img', { name: elves })).toBeVisible();
   });
 
-  test('reorder lists by hold-and-drag', async ({ page, api }) => {
-    await openLists(page);
+  await test.step('reorder by hold-and-drag', async () => {
     const before = await listNames(api);
+    await openLists(page, before);
+    // Drag the later of the two E2E lists onto the earlier one.
     const [first, second] = before.indexOf(A) < before.indexOf(B) ? [A, B] : [B, A];
-    // Drag the later tile onto the earlier one.
+    const want = [...before];
+    want.splice(want.indexOf(second), 1);
+    want.splice(want.indexOf(first), 0, second);
     const from = await tile(page, second).boundingBox();
     const to = await tile(page, first).boundingBox();
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await page.mouse.down();
-    await page.waitForTimeout(700); // hold to arm (useHoldReorder HOLD_MS)
+    await expect(tile(page, second)).toHaveClass(/is-dragging/); // the hold armed the drag
     await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 12 });
     const saved = page.waitForResponse((r) => r.url().endsWith('/api/lists/order') && r.request().method() === 'PUT');
     await page.mouse.up();
     expect((await saved).ok()).toBe(true);
-    await expect.poll(async () => { const n = await listNames(api); return n.indexOf(second) < n.indexOf(first); }).toBe(true);
-    // And the new order survives a reload.
-    await openLists(page);
-    const shown = await page.locator('.list-tile').evaluateAll((els) => els.map((e) => e.innerText));
-    expect(shown.findIndex((t) => t.includes(second))).toBeLessThan(shown.findIndex((t) => t.includes(first)));
+    await expect.poll(() => listNames(api)).toEqual(want);
+    await openLists(page, want); // persisted: a fresh load renders the new order
   });
 
-  test('delete both lists', async ({ page, api }) => {
+  await test.step('delete both lists', async () => {
     for (const name of [A, B]) {
       await openLists(page);
-      await tile(page, name).click();
+      await page.locator('.list-tile', { hasText: name }).click();
       await expect(page.getByRole('heading', { name, level: 2 })).toBeVisible();
       await page.getByRole('button', { name: 'More list actions' }).click();
       acceptNextConfirm(page);
       await page.getByRole('menuitem', { name: 'Delete List' }).click();
       await expect.poll(() => listNames(api)).not.toContain(name);
     }
-    expect(await listNames(api)).toContain('Seed List');
+    expect(await listNames(api)).toEqual(seeded);
+    await openLists(page, seeded);
   });
 });

@@ -6,9 +6,30 @@ export async function goTab(page, name) {
   await page.getByRole('button', { name, exact: true }).first().click();
 }
 
-/** Open the app root and wait for the logged-in shell. */
+/**
+ * Open the app root on the Dashboard and wait for the logged-in shell.
+ * Within one test the app remembers the last tab/deck/list (utils/viewMemory.js)
+ * and restores it on load; forget that so each step starts from a known view.
+ * A modal closing just before (utils/useBackGuard.js pops its history entry
+ * with history.back()) can abort the navigation with ERR_ABORTED; that is the
+ * app's own navigation winning the race, so retry it.
+ */
 export async function openApp(page) {
-  await page.goto('/');
+  if (page.url().startsWith('http')) {
+    await page.evaluate(() => {
+      for (const k of Object.keys(localStorage)) {
+        if (/^scrybox_view_|^bindarr_last_(deck|list)$/.test(k)) localStorage.removeItem(k);
+      }
+    });
+  }
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await page.goto('/');
+      break;
+    } catch (e) {
+      if (attempt >= 3 || !/ERR_ABORTED/.test(e.message)) throw e;
+    }
+  }
   await expect(page.getByRole('banner').getByRole('heading', { name: /Scry\s*box/ })).toBeVisible();
 }
 

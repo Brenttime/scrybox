@@ -1,5 +1,5 @@
 import { test, expect } from '../fixtures/test.js';
-import { CREDS } from '../fixtures/constants.js';
+import { CREDS } from '../target.mjs';
 import { goTab } from '../fixtures/helpers.js';
 
 async function submitLogin(page, password) {

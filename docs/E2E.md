@@ -10,38 +10,55 @@ scripts/e2e.sh                                   # build the image from HEAD her
 scripts/e2e.sh --remote-build user@buildhost     # build on a bigger Docker host, `docker load` it here
 SCRYBOX_E2E_IMAGE=scrybox-rust:<tag> scripts/e2e.sh   # reuse an image you already built
 scripts/e2e.sh -- --project=desktop --grep decks      # anything after -- goes to `playwright test`
-KEEP=1 scripts/e2e.sh                            # leave the container up afterwards (prints its URL)
+KEEP=1 scripts/e2e.sh                            # leave the instance + run dir up afterwards
 ```
 
-Needs Docker, Node 18+, and the Playwright Chromium build
-(`cd e2e && npm ci && npx playwright install chromium` once). The image build is
+Needs Docker, Node 20+ (the pinned Playwright requires it), the Playwright
+Chromium build (`cd e2e && npm ci && npx playwright install chromium` once),
+and a host that can reach Docker bridge IPs directly (Linux; not Docker
+Desktop's VM), because the container publishes no port. The image build is
 the slow part (~25 min cold on 12 cores, far longer on small hosts); the suite
 itself runs in about 3 minutes.
 
-HTML report: `e2e/playwright-report/` (`npx playwright show-report` in `e2e/`).
-Failures keep a trace, screenshot and page snapshot under `e2e/test-results/`.
+Reports and failure artifacts (trace, screenshot, page snapshot) go to
+`e2e/runs/<run id>/` (git-ignored; `npx playwright show-report runs/<run id>/report`).
 
 ## What `scripts/e2e.sh` does
 
-1. Builds (or reuses) the image from the current checkout.
-2. Creates a per-run `--internal` Docker network (no internet egress), a fresh
-   named volume for `/app/database`, and a temp dir holding the committed
-   192-card bulk fixture `server/crates/scrybox-server/tests/fixtures/lsf/default-cards.jsonl.gz`
-   as the in-process local-Scryfall data (`SCRYBOX_LSF_DATA_DIR`, with
-   `SCRYBOX_LSF_FETCH=off` and `RUST_JOBS` empty so nothing tries to download).
-3. Starts `scrybox-e2e-<time>-<pid>` on that network. No host port is published:
-   the host reaches the container by its network IP, so the suite can never
-   collide with the production ports (3001-3002, 3443, 13443).
-4. Waits for `/api/health` and for the portal search to answer.
-5. `e2e/seed.mjs`: creates the owner account through the real first-run
-   bootstrap API, marks setup complete, adds 4 cards from the fixture
-   (Lightning Bolt x4, Llanowar Elves x2, Counterspell, Black Bolt), one deck
-   and one list, and writes `e2e/.seed.json` (ids + the session token).
-6. Runs `npx playwright test`, then removes the container, network, volume and
-   temp dir (and prints the container log tail on failure).
+1. Generates a run id (`e2e-<epoch>-<random>`) and a private run dir
+   (`mktemp -d`), and installs the cleanup trap before anything else.
+2. Builds (or reuses) the image from the current checkout. `--remote-build`
+   uses a private `mktemp -d` dir on the build host and removes it afterwards.
+3. Creates a per-run `--internal` Docker network (no internet egress), a fresh
+   named volume for `/app/database` (refusing to reuse an existing one), and
+   starts `scrybox-<run id>` on that network, all labelled
+   `scrybox.e2e.run=<run id>`. The committed 192-card bulk fixture
+   `server/crates/scrybox-server/tests/fixtures/lsf/default-cards.jsonl.gz`
+   is the in-process local-Scryfall data (`SCRYBOX_LSF_DATA_DIR`, with
+   `SCRYBOX_LSF_FETCH=off` and `RUST_JOBS` empty so nothing downloads).
+   No host port is published: the host reaches the container by its network
+   IP, so the suite can never collide with the production ports (3001-3002,
+   3443, 13443).
+4. Writes the run manifest `<run dir>/run.json` (run id, container, network,
+   volume, base URL) and waits (3 s per probe, 120 s overall) for
+   `/api/health` and a non-empty fixture search.
+5. `e2e/seed.mjs` verifies the target (below), refuses unless the instance is
+   fresh (`setupRequired === true`), creates the owner account through the real
+   first-run bootstrap API, marks setup complete, adds 4 cards from the fixture
+   (Lightning Bolt x4, Llanowar Elves x2, Counterspell, Black Bolt), one deck and
+   one list, and writes `<run dir>/session.json` (ids + session token).
+6. Runs `npx playwright test`, then removes exactly the container, network,
+   volume and dirs it created, reporting (and failing on) any removal error.
+   On failure it prints the container log tail first.
 
-It never touches the production container `bindarr`, its volume, or its ports;
-`seed.mjs` also refuses a base URL that looks like production.
+### Target verification (`e2e/target.mjs`)
+
+Nothing takes a URL from the environment. The seed and `playwright.config.js`
+read the base URL from the run manifest and, before any HTTP request, check
+with `docker inspect` that the named container carries this run's
+`scrybox.e2e.run` label, is attached only to the run's network, that network is
+`--internal`, no host ports are published, and the base URL is that container's
+network IP on port 3001. Names containing `bindarr` are refused outright.
 
 ## Coverage
 
@@ -49,15 +66,15 @@ It never touches the production container `bindarr`, its volume, or its ports;
 | --- | --- |
 | `auth.spec.js` | UI login, logout (token cleared, survives reload), wrong password (401 + message) |
 | `dashboard.spec.js` | Dashboard renders; the Cards tile equals the API's owned-copy count; tool buttons |
-| `collection.spec.js` | Collection search with Scryfall syntax `c:r`, `t:creature`, `set:dmr`, `r:rare`, `is:commander` (exact result sets); add a card from Add Cards; edit quantity + foil; delete a copy |
-| `decks.spec.js` | Create deck, add a card via deck search, remove it, delete the deck |
-| `lists.spec.js` | Create lists, add a card to a list via Add Cards' destination, hold-and-drag reorder (persisted, survives reload), delete |
-| `settings.spec.js` | Collection-sharing toggle saves and survives reload; Export CSV / JSON downloads contain the collection |
-| `tools.spec.js` | Local Scryfall portal loads and searches (`t:legendary t:creature` -> the 2 fixture legends); Commander Wheel opens and spins |
+| `collection.spec.js` | Collection search with Scryfall syntax `c:r`, `t:creature`, `set:dmr`, `r:rare`, `is:commander` (exact result sets); one lifecycle test: add a card from Add Cards, edit quantity + foil, delete a copy |
+| `decks.spec.js` | One lifecycle test: create deck, add a card via deck search, remove it, delete the deck (UI and API) |
+| `lists.spec.js` | One lifecycle test: create lists, add a card via Add Cards' destination, hold-and-drag reorder (full order in API and after a reload), delete (UI and API) |
+| `settings.spec.js` | Collection-sharing toggle saves and survives reload; Export CSV / JSON parsed and compared, card by card, to the API's copy counts |
+| `tools.spec.js` | In-app Local Scryfall view and the standalone `/scryfall-portal/` site both search the fixture (`t:legendary t:creature` -> exactly the 2 fixture legends); Commander Wheel opens, filters to owned, spins onto the one owned commander |
 
-Each mutating flow is asserted through the API as well as the UI, and the
-`describe.serial` blocks clean up after themselves so the specs stay
-order-independent across files.
+Each mutating flow is one test with named `test.step`s, asserted through both
+the UI and the API, with an `afterEach` that deletes whatever it created by
+name, so a failure midway never leaks into other specs.
 
 Projects: `desktop` (Desktop Chrome) runs everything; `mobile` (iPhone 15
 viewport/UA/touch on Chromium) runs the tests tagged `@mobile` (login/logout,
@@ -65,16 +82,18 @@ dashboard, collection search, portal).
 
 ## Guards built into every test (`e2e/fixtures/test.js`)
 
-- **No console errors.** Any `console.error` or uncaught page exception fails
-  the test. Allowed: `/api/cardscan/status` answering 503 (the scanner's ~300 MB
+- **No console errors.** Any `console.error` or uncaught exception in any page
+  of the test's browser context (popups included) fails the test. Allowed: `/api/cardscan/status` answering 503 (the scanner's ~300 MB
   OCR indexes are not shipped to the test container), plus per-test
   `test.use({ allowedConsoleError: /.../ })` for errors a test provokes on
   purpose (the wrong-password test's 401).
-- **No network.** Every request to another origin (card art on
-  `cards.scryfall.io`, etc.) is answered locally with a 1x1 PNG; the container
-  itself has no egress.
+- **No network.** Off-origin image requests (card art on `cards.scryfall.io`)
+  are answered locally with a 1x1 PNG; any other off-origin request is aborted
+  and fails the test. Service workers are blocked so they cannot bypass the
+  routing, and the container itself has no egress.
 - **One session.** The server rate-limits auth routes (20 per 15 min per IP), so
   specs reuse the token minted by `seed.mjs` instead of logging in per test.
+  It is injected only into pages on the run's verified origin.
 - The origin is plain HTTP on a container IP; Chromium is told to treat it as
   secure (`--unsafely-treat-insecure-origin-as-secure`) so COOP/COEP behave as on
   the production HTTPS/localhost origins.
@@ -85,10 +104,13 @@ dashboard, collection search, portal).
   `@playwright/test`) to get the login, console and network guards.
 - Use the `api` fixture (`api.get/post/put/del`, owner token) to arrange and to
   assert server state; prefer role/name locators.
-- Data you create: give it an `E2E ...` name and delete it in the same
-  `describe.serial` block. Do not rely on another spec's leftovers.
+- Write a lifecycle as one test with `test.step`s and delete what it created in
+  an `afterEach` (by name or id). Do not rely on another spec's leftovers.
+- `openApp(page)` (fixtures/helpers.js) starts each step from the Dashboard: it
+  clears the app's remembered tab/deck/list and retries a navigation aborted
+  by the app's own `history.back()`.
 - Tag a test `@mobile` to also run it on the iPhone project.
-- Iterate against a kept instance: `KEEP=1 SCRYBOX_E2E_IMAGE=... scripts/e2e.sh -- --list`,
-  then `cd e2e && SCRYBOX_E2E_BASE_URL=http://<ip>:3001 npx playwright test ...`.
-  Remove it afterwards with `docker rm -f`, `docker network rm`, `docker volume rm`
-  on the printed names.
+- Iterate against a kept instance: `KEEP=1 SCRYBOX_E2E_IMAGE=... scripts/e2e.sh -- --list`
+  seeds it and prints both the rerun command
+  (`cd e2e && SCRYBOX_E2E_RUN_DIR=<run dir> npx playwright test ...`) and the
+  cleanup command (container, network, volume and run dir).

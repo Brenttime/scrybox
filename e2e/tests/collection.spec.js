@@ -45,53 +45,58 @@ test.describe('collection search (Scryfall syntax via local-scryfall)', () => {
   });
 });
 
-test.describe.serial('collection add / edit / delete', () => {
+test.describe('collection add / edit / delete', () => {
   const SHOCK = 'Shock';
   // Scrybox stores one row per physical copy (stacks split), so a card's
-  // owned state is the multiset of its rows.
+  // owned state is the multiset of its rows' printings.
   const rowsFor = async (api, name) => (await api.get('/api/collection')).filter((r) => r.name === name);
   const copies = async (api, name) => (await rowsFor(api, name)).flatMap((r) => Array(r.quantity).fill(r.printing)).sort();
 
-  test.afterAll(async ({ api }) => {
+  test.afterEach(async ({ api }) => {
     for (const r of await rowsFor(api, SHOCK)) await api.del(`/api/collection/${r.entry_id}`);
   });
 
-  test('add a card from Add Cards search', async ({ page, api }) => {
+  test('add a card, edit quantity + foil, delete a copy', async ({ page, api }) => {
     expect(await copies(api, SHOCK)).toEqual([]);
-    await openApp(page);
-    await goTab(page, 'Add Cards');
-    await page.getByRole('tab', { name: 'Search cards' }).click();
-    const box = page.getByRole('main').getByRole('searchbox').first();
-    await box.fill(SHOCK);
-    await box.press('Enter');
-    await page.getByRole('button', { name: `Add one ${SHOCK}`, exact: true }).first().click();
-    await expect.poll(() => copies(api, SHOCK)).toEqual(['Normal']);
-  });
+    const seededBolts = await copies(api, seed().cards.bolt.name);
 
-  test('edit quantity and foil in the card inspector', async ({ page, api }) => {
-    await openCollection(page);
-    await searchCollection(page, SHOCK);
-    await page.getByRole('main').getByRole('img', { name: SHOCK }).first().click();
-    await page.getByRole('button', { name: 'Edit Card' }).click();
-    await page.getByRole('button', { name: 'Increase quantity' }).click();
-    await page.getByRole('button', { name: 'Increase quantity' }).click();
-    await expect(page.getByRole('textbox', { name: 'Quantity' })).toHaveValue('3');
-    await page.getByRole('button', { name: 'Non-foil' }).click();
-    await expect(page.getByRole('button', { name: 'Foil', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: 'Save Changes' }).click();
-    await expect.poll(() => copies(api, SHOCK)).toEqual(['Holofoil', 'Holofoil', 'Holofoil']);
-  });
+    await test.step('add from Add Cards search', async () => {
+      await openApp(page);
+      await goTab(page, 'Add Cards');
+      await page.getByRole('tab', { name: 'Search cards' }).click();
+      const box = page.getByRole('main').getByRole('searchbox').first();
+      await box.fill(SHOCK);
+      await box.press('Enter');
+      await page.getByRole('button', { name: `Add one ${SHOCK}`, exact: true }).first().click();
+      await expect.poll(() => copies(api, SHOCK)).toEqual(['Normal']);
+    });
 
-  test('delete a copy from the card inspector', async ({ page, api }) => {
-    await openCollection(page);
-    await searchCollection(page, SHOCK);
-    await page.getByRole('main').getByRole('img', { name: SHOCK }).first().click();
-    await page.getByRole('button', { name: 'Edit Card' }).click();
-    acceptNextConfirm(page);
-    await page.getByRole('button', { name: 'Delete Card' }).click();
-    await expect.poll(() => copies(api, SHOCK)).toEqual(['Holofoil', 'Holofoil']);
-    await expect(page.getByRole('button', { name: 'Delete Card' })).toHaveCount(0);
-    // The seeded cards are untouched.
-    expect(await copies(api, seed().cards.bolt.name)).toHaveLength(4);
+    await test.step('edit quantity and foil in the card inspector', async () => {
+      await openCollection(page);
+      await searchCollection(page, SHOCK);
+      await expect.poll(() => collectionNames(page)).toEqual([SHOCK]);
+      await page.getByRole('main').getByRole('img', { name: SHOCK }).first().click();
+      await page.getByRole('button', { name: 'Edit Card' }).click();
+      await page.getByRole('button', { name: 'Increase quantity' }).click();
+      await page.getByRole('button', { name: 'Increase quantity' }).click();
+      await expect(page.getByRole('textbox', { name: 'Quantity' })).toHaveValue('3');
+      await page.getByRole('button', { name: 'Non-foil' }).click();
+      await expect(page.getByRole('button', { name: 'Foil', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Save Changes' }).click();
+      await expect.poll(() => copies(api, SHOCK)).toEqual(['Holofoil', 'Holofoil', 'Holofoil']);
+    });
+
+    await test.step('delete one copy', async () => {
+      await openCollection(page);
+      await searchCollection(page, SHOCK);
+      await page.getByRole('main').getByRole('img', { name: SHOCK }).first().click();
+      await page.getByRole('button', { name: 'Edit Card' }).click();
+      acceptNextConfirm(page);
+      await page.getByRole('button', { name: 'Delete Card' }).click();
+      await expect.poll(() => copies(api, SHOCK)).toEqual(['Holofoil', 'Holofoil']);
+      await expect(page.getByRole('button', { name: 'Delete Card' })).toHaveCount(0);
+      // Other cards are untouched.
+      expect(await copies(api, seed().cards.bolt.name)).toEqual(seededBolts);
+    });
   });
 });

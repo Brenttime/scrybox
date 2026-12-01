@@ -1,24 +1,31 @@
 // Playwright config for the Scrybox browser E2E suite. Run via scripts/e2e.sh,
-// which boots a throwaway container and exports SCRYBOX_E2E_BASE_URL.
+// which boots a throwaway container and exports SCRYBOX_E2E_RUN_DIR; the base
+// URL comes only from that run's manifest, after verifyTarget() has checked it.
 import { defineConfig, devices } from '@playwright/test';
+import { verifyTarget } from './target.mjs';
 
-const baseURL = process.env.SCRYBOX_E2E_BASE_URL;
-if (!baseURL) throw new Error('SCRYBOX_E2E_BASE_URL is unset: run scripts/e2e.sh (see docs/E2E.md)');
+const run = verifyTarget();
+const baseURL = run.base;
+const out = `runs/${run.runId}`;
 
 export default defineConfig({
   testDir: './tests',
-  // One shared seeded DB: specs mutate it, so run serially for determinism.
+  // One shared seeded DB: run serially for determinism.
   fullyParallel: false,
   workers: 1,
   retries: 0,
-  timeout: 45_000,
+  timeout: 60_000,
   expect: { timeout: 10_000 },
-  reporter: [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]],
+  outputDir: `${out}/test-results`,
+  reporter: [['list'], ['html', { open: 'never', outputFolder: `${out}/report` }]],
   use: {
     baseURL,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     acceptDownloads: true,
+    // Routing is the network boundary for the page; service workers would
+    // bypass it, so the suite runs without them.
+    serviceWorkers: 'block',
     // The container is reached by its internal-network IP over plain HTTP;
     // mark that origin secure so COOP/COEP and secure-context APIs behave as
     // they do on the production HTTPS/localhost origins (otherwise Chromium

@@ -1,20 +1,41 @@
 import { test, expect } from '../fixtures/test.js';
 import { goTab, openApp } from '../fixtures/helpers.js';
 
-test('Scryfall portal loads and searches the local index @mobile', async ({ page }) => {
+const LEGENDS = ['Black Bolt, Inhuman King', "D'Vana Tendi, Optimistic Ensign"];
+
+test('in-app Local Scryfall view searches the local index @mobile', async ({ page }) => {
   await openApp(page);
   await goTab(page, 'Search cards');
-  await expect(page.getByRole('heading', { name: 'Local Scryfall' })).toBeVisible();
-  const box = page.getByRole('main').getByRole('searchbox', { name: 'Search' });
+  const main = page.getByRole('main');
+  await expect(main.getByRole('heading', { name: 'Local Scryfall' })).toBeVisible();
+  const box = main.getByRole('searchbox', { name: 'Search' });
   await box.fill('t:legendary t:creature');
   const res = page.waitForResponse((r) => r.url().includes('/search') && r.url().includes('legendary'));
   await box.press('Enter');
   expect((await res).ok()).toBe(true);
   // The 192-card fixture holds exactly two legendary creatures.
-  const main = page.getByRole('main');
   await expect(main.getByText('2 cards', { exact: true })).toBeVisible();
-  await expect(main.getByRole('img', { name: 'Black Bolt, Inhuman King' })).toBeVisible();
-  await expect(main.getByRole('img', { name: "D'Vana Tendi, Optimistic Ensign" })).toBeVisible();
+  for (const n of LEGENDS) await expect(main.getByRole('img', { name: n })).toBeVisible();
+});
+
+test.describe('standalone /scryfall-portal/ site', () => {
+  test.use({ anonymous: true }); // public page, no app session involved
+
+  test('loads and its search form returns the fixture results @mobile', async ({ page }) => {
+    await page.goto('/scryfall-portal/');
+    await expect(page).toHaveTitle(/Scryfall/i);
+    const field = page.getByRole('textbox', { name: 'Search for Magic cards' }).first();
+    await field.fill('t:legendary t:creature');
+    await field.press('Enter');
+    await expect(page).toHaveURL(/\/scryfall-portal\/\?q=t%3Alegendary\+t%3Acreature/);
+    const main = page.getByRole('main');
+    await expect(main.getByText('2 cards', { exact: true })).toBeVisible();
+    for (const n of LEGENDS) await expect(main.getByRole('img', { name: `${n} card image` })).toBeVisible();
+    // A query with no hits says so instead of showing stale results.
+    await field.fill('t:legendary c:r');
+    await field.press('Enter');
+    await expect(main.getByRole('img', { name: `${LEGENDS[0]} card image` })).toHaveCount(0);
+  });
 });
 
 test('Commander Wheel opens, spins, and lands on an owned commander', async ({ page }) => {
@@ -30,5 +51,5 @@ test('Commander Wheel opens, spins, and lands on an owned commander', async ({ p
   await expect(main.getByText(/\b1 of 3 commanders are in your collection/)).toBeVisible();
   await main.getByRole('button', { name: 'Spin' }).click();
   await expect(main.getByRole('status').getByRole('heading', { level: 3 }))
-    .toHaveText('Black Bolt, Inhuman King', { timeout: 15_000 });
+    .toHaveText(LEGENDS[0], { timeout: 15_000 });
 });

@@ -9,47 +9,64 @@ async function openSection(page, name) {
   await page.getByRole('button', { name }).click();
 }
 
-test.describe.serial('settings', () => {
-  test('collection sharing toggle saves and survives a reload', async ({ page, api }) => {
-    const before = (await api.get('/api/auth/me')).user;
-    const was = !!before.share_enabled;
-    await openSection(page, 'Collection Sharing');
-    // The checkbox is visually hidden inside a styled switch; click the switch.
-    const box = page.getByRole('main').getByRole('checkbox').first();
-    const flip = async () => {
-      const saved = page.waitForResponse((r) => r.url().endsWith('/api/auth/settings') && r.request().method() === 'PUT');
-      await page.locator('label.switch-control').first().click();
-      expect((await saved).ok()).toBe(true);
-    };
+test('settings: collection sharing toggle saves and survives a reload', async ({ page, api }) => {
+  const me = async () => !!(await api.get('/api/auth/me')).user.share_enabled;
+  const was = await me();
+  await openSection(page, 'Collection Sharing');
+  // The checkbox is visually hidden inside a styled switch; click the switch.
+  const box = page.getByRole('main').getByRole('checkbox').first();
+  const flip = async () => {
+    const saved = page.waitForResponse((r) => r.url().endsWith('/api/auth/settings') && r.request().method() === 'PUT');
+    await page.locator('label.switch-control').first().click();
+    expect((await saved).ok()).toBe(true);
+  };
+  try {
     await expect(box).toBeChecked({ checked: was });
     await flip();
-    const me = async () => !!(await api.get('/api/auth/me')).user.share_enabled;
     await expect.poll(me).toBe(!was);
     await page.reload();
     await page.getByRole('button', { name: 'Collection Sharing' }).click();
     await expect(box).toBeChecked({ checked: !was });
-    // Restore for later specs.
-    await flip();
-    await expect.poll(me).toBe(was);
-  });
+  } finally {
+    if ((await me()) !== was) await api.put('/api/auth/settings', { share_enabled: was });
+  }
 });
 
+// RFC 4180 parse (quoted cells, "" escapes, commas inside quotes).
+function parseCsv(text) {
+  const rows = []; let row = []; let cell = ''; let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') q = false; else cell += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ',') { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  const [head, ...body] = rows.filter((r) => r.length > 1);
+  return body.map((r) => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+}
+
+const totals = (rows, name, qty) => rows.reduce((m, r) => ({ ...m, [name(r)]: (m[name(r)] ?? 0) + Number(qty(r)) }), {});
+
 test.describe('export', () => {
-  for (const [label, ext, check] of [
-    ['Export CSV', 'csv', (t) => expect(t.split('\n')[0]).toMatch(/name/i)],
-    ['Export JSON', 'json', (t) => expect(Array.isArray(JSON.parse(t)) || typeof JSON.parse(t) === 'object').toBe(true)],
-  ]) {
-    test(`${label} downloads the collection`, async ({ page }) => {
+  const formats = [
+    ['Export CSV', 'csv', (t) => parseCsv(t), (r) => r.Name, (r) => r.Quantity],
+    ['Export JSON', 'json', (t) => JSON.parse(t), (r) => r.name, (r) => r.quantity],
+  ];
+  for (const [label, ext, parse, name, qty] of formats) {
+    test(`${label} downloads exactly the owned cards and copy counts`, async ({ page, api }) => {
+      const want = totals(await api.get('/api/collection'), (r) => r.name, (r) => r.quantity);
+      expect(Object.keys(want)).toEqual(expect.arrayContaining(['Lightning Bolt', 'Black Bolt, Inhuman King']));
       await openSection(page, 'Collection Backup & Data');
       const dl = page.waitForEvent('download');
       await page.getByRole('button', { name: label }).click();
       const file = await dl;
       expect(file.suggestedFilename()).toBe(`scrybox_collection.${ext}`);
-      const text = readFileSync(await file.path(), 'utf8');
-      check(text);
-      for (const name of ['Lightning Bolt', 'Llanowar Elves', 'Counterspell', 'Black Bolt, Inhuman King']) {
-        expect(text).toContain(name);
-      }
+      const rows = parse(readFileSync(await file.path(), 'utf8'));
+      expect(totals(rows, name, qty)).toEqual(want);
     });
   }
 });
