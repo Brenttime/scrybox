@@ -292,6 +292,15 @@ test('#179 review R8-B1: split and digit-leading codes after a padded number ("0
   }
 });
 
+test('#179 review R9-S1: a digit-bearing code is never read across a word or number boundary ("rna 250/259 c")', async () => {
+  const index = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['rna', 'a25'], printings: [['r250', 'rna', '250'], ['r259', 'rna', '259'], ['a', 'a25', '1']], byTitle: { shock: [0, 1, 2] }, uniqueAlias: {} });
+  assert.ok(footerNumbers(['rna 250/259 c'], index).includes('250'));
+  let strip = 0;
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : strip++ % 2 ? 'rna en' : 'rna 250/259 c'), { index });
+  const r = (await reader.read(sharpFrame(), small)).results[0];
+  assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(r.scryfallId, 'r250', JSON.stringify(r));
+});
+
 test('#179 review R5-S1: set-code spans and number tokens share lowercase coordinates ("İİİ m21")', () => {
   const x = shockIx([['21', 'm21', '21'], ['max', 'm21', '300']], [0]);
   assert.equal(footerGroup(x, 'shock', ['İİİ m21', 'İİİ m21']), null);

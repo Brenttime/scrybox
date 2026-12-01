@@ -407,7 +407,14 @@ export function setCodeSpans(ix, raw) {
   for (let i = 0; i < text.length; i++) if (/[a-z0-9]/.test(text[i])) { chars.push(text[i]); at.push(i); }
   const compact = chars.join('');
   for (const code of digitSetCodes(ix)) {
-    for (let p = compact.indexOf(code); p >= 0; p = compact.indexOf(code, p + 1)) spans.push([at[p], at[p + code.length - 1] + 1]);
+    for (let p = compact.indexOf(code); p >= 0; p = compact.indexOf(code, p + 1)) {
+      const s = at[p], e = at[p + code.length - 1] + 1;
+      // Keep word and number boundaries: a code never starts inside a word
+      // ('rna 250' is not 'a25') or ends inside a number ('a25' in '250').
+      if (/[a-z]/.test(code[0]) && /[a-z]/.test(text[s - 1] || '')) continue;
+      if (/\d/.test(code[code.length - 1]) && /\d/.test(text[e] || '')) continue;
+      spans.push([s, e]);
+    }
   }
   const c = ix.setLengths && ix.setRank ? footerCodeAt(ix, text) : null;
   if (c && /\d/.test(c.code)) spans.push([c.start, c.end]);
