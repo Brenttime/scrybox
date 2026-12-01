@@ -664,7 +664,7 @@ mod portal_extensions {
     /// Follow a `next_page` link exactly as a client would.
     async fn follow(link: &str) -> (u16, Value) {
         let path = &link[link.find("/cards/search").unwrap()..];
-        crate::support::http("GET", path, None).await
+        support::http("GET", path, None).await
     }
 
     /// README "API contract": `limit`, `page` (1-based) or `offset`, and a
