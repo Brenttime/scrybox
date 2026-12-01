@@ -100,7 +100,10 @@ fn all_ignored(q: &str, st: u16, v: &Value) -> Result<(), String> {
     if ok {
         Ok(())
     } else {
-        Err(format!("{q}: {st} {v}"))
+        Err(format!(
+            "{q}: status {st}, object {}, code {}, details {}, total_cards {}",
+            v["object"], v["code"], v["details"], v["total_cards"]
+        ))
     }
 }
 
@@ -327,7 +330,9 @@ async fn negation_boolean_logic_and_grouping() {
         ("((t:angel))", &[SERRA]),
         ("(t:angel or (t:elf and pow=1))", &[SERRA, ELVES]),
         ("-(-c:g) t:creature", &[ELVES, GOYF, BEARS]),
-        ("t:creature -pow>=2", &[ELVES, GOYF]),
+        // no `-pow>=2` row: upstream does not negate a bare comparison
+        // (probed: all four fixture creatures come back), so it is no
+        // documented contract either way
         // implicit AND of two different filters
         ("c:g cmc=2", &[GOYF, BEARS]),
     ])
