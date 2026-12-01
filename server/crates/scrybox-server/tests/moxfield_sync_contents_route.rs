@@ -233,6 +233,10 @@ async fn sync_contents_route_auth_ownership_and_proxy() {
 
     let resp = post_sync_contents(&router, "88001", Some("tok-api")).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN, "api key is read-only");
+    assert_eq!(
+        body_of(resp).await,
+        json!({"error": "API keys are read-only. Use a login session for this request."})
+    );
 
     let resp = post_sync_contents(&router, "999", Some("tok-session")).await;
     assert_eq!(resp.status(), StatusCode::NOT_FOUND, "unknown author");
@@ -249,7 +253,7 @@ async fn sync_contents_route_auth_ownership_and_proxy() {
         json!({"error": "Moxfield author not found"})
     );
     assert!(
-        mock.hits_for("GET ").is_empty(),
+        mock.hits_for("").is_empty(),
         "rejected requests never reach Moxfield"
     );
     assert!(!content_check_stamped(&fx, 88001), "no check stamped");
@@ -285,7 +289,7 @@ async fn sync_contents_route_no_enabled_decks_skips_upstream() {
         body_of(resp).await,
         json!({"ok": true, "checked": 0, "updated": 0, "skipped": 0})
     );
-    assert!(mock.hits_for("GET ").is_empty(), "no upstream call");
+    assert!(mock.hits_for("").is_empty(), "no upstream call");
     assert_eq!(
         count(
             &fx,
