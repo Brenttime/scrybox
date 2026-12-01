@@ -729,7 +729,7 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
 async fn no_db_falls_through_to_the_proxy_leg() {
     // Marked fake upstream: its `x-node` marker can only come from the
     // proxy leg, never from the native twin.
-    let fake = axum::Router::new().fallback(|| async { ([("x-node", "1")], "from-upstream") });
+    let fake = Router::new().fallback(|| async { ([("x-node", "1")], "from-upstream") });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, fake).await.unwrap() });

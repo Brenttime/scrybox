@@ -930,13 +930,52 @@ async fn write_bumps_user_generation() {
     let st = AppState::new(cfg);
     let cache = std::sync::Arc::clone(&st.stats_cache);
     let r = app(st);
-    const USER: i64 = 1; // tok-stats-rich
 
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "miss");
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit");
 
+    assert_each_write_bumps_once(&r, &cache).await;
+
+    // HEAD and unauthenticated writes must NOT bump (Node's middleware skips
+    // HEAD and never reaches a user for unauth) — on the native path and on
+    // the proxied one.
+    let before = cache.gen_of(STATS_RICH_USER);
+    let (s, _, _) = request(
+        &r,
+        "POST",
+        "/api/collection",
+        &[("authorization", "Bearer bogus")],
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (_, h, _) = request(
+        &r,
+        "POST",
+        "/api/no-such-native-route",
+        &[("authorization", "Bearer bogus")],
+    )
+    .await;
+    assert_eq!(h["x-node"], "1");
+    request(&r, "HEAD", "/api/collection", &auth()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert_eq!(
+        cache.gen_of(STATS_RICH_USER),
+        before,
+        "unauth/HEAD writes never bump"
+    );
+    let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
+    assert_eq!(h["x-stats-cache"], "hit", "unauth/HEAD writes never bump");
+}
+
+/// tok-stats-rich's user id.
+const STATS_RICH_USER: i64 = 1;
+
+/// Every authenticated write (native collection writes, proxied writes on an
+/// unowned path) must move the writer's generation by exactly one and make
+/// the next /api/stats a miss.
+async fn assert_each_write_bumps_once(r: &Router, cache: &scrybox_server::stats::StatsCache) {
     for (method, path, body, native) in [
         (
             "POST",
@@ -960,8 +999,8 @@ async fn write_bumps_user_generation() {
         ("PUT", "/api/no-such-native-route", Some("{}"), false),
         ("DELETE", "/api/no-such-native-route", None, false),
     ] {
-        let before = cache.gen_of(USER);
-        let (s, h, b) = request_body(&r, method, path, &auth_json(), body).await;
+        let before = cache.gen_of(STATS_RICH_USER);
+        let (s, h, b) = request_body(r, method, path, &auth_json(), body).await;
         assert!(
             s.is_success(),
             "{method} {path}: {s} {}",
@@ -972,46 +1011,20 @@ async fn write_bumps_user_generation() {
             native,
             "{method} {path} native={native}"
         );
-        let mut after = cache.gen_of(USER);
+        let mut after = cache.gen_of(STATS_RICH_USER);
         for _ in 0..50 {
             if after > before {
                 break;
             }
             // The proxied-leg bump is fire-and-forget; give it a moment.
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            after = cache.gen_of(USER);
+            after = cache.gen_of(STATS_RICH_USER);
         }
         assert_eq!(after, before + 1, "{method} {path} must bump exactly once");
-        let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
+        let (_, h, _) = request(r, "GET", "/api/stats", &auth()).await;
         assert_eq!(h["x-stats-cache"], "miss", "{method} {path}");
-        get_stats_until(&r, "hit", 2000).await;
+        get_stats_until(r, "hit", 2000).await;
     }
-
-    // HEAD and unauthenticated writes must NOT bump (Node's middleware skips
-    // HEAD and never reaches a user for unauth) — on the native path and on
-    // the proxied one.
-    let before = cache.gen_of(USER);
-    let (s, _, _) = request(
-        &r,
-        "POST",
-        "/api/collection",
-        &[("authorization", "Bearer bogus")],
-    )
-    .await;
-    assert_eq!(s, StatusCode::UNAUTHORIZED);
-    let (_, h, _) = request(
-        &r,
-        "POST",
-        "/api/no-such-native-route",
-        &[("authorization", "Bearer bogus")],
-    )
-    .await;
-    assert_eq!(h["x-node"], "1");
-    request(&r, "HEAD", "/api/collection", &auth()).await;
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert_eq!(cache.gen_of(USER), before, "unauth/HEAD writes never bump");
-    let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
-    assert_eq!(h["x-stats-cache"], "hit", "unauth/HEAD writes never bump");
 }
 
 // --- encoding / ETag --------------------------------------------------------

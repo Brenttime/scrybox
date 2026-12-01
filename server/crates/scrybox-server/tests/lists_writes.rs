@@ -666,7 +666,7 @@ async fn order_number_filter_and_index() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_and_shape_guards() {
+async fn empty_rust_routes_still_serves_meta_writes_natively() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     // #196 removed the per-group kill switch: an empty `rust_routes` serves
@@ -694,6 +694,12 @@ async fn kill_switch_and_shape_guards() {
         assert_eq!(s, s_on, "{m} {p}");
         assert_eq!(body, body_on, "{m} {p}");
     }
+}
+
+#[tokio::test]
+async fn kill_switch_and_shape_guards() {
+    let dir = tempfile::tempdir().unwrap();
+    let upstream = spawn_fake_node().await;
     // Naming only lists_writes: since #196 lists_reads mounts anyway, so
     // the GET shapes are native; the methods neither group owns still
     // forward to the upstream (never 405/404 here).
