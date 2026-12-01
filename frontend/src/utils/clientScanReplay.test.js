@@ -240,7 +240,7 @@ test('CLI setup errors exit 2 instead of passing', () => {
     const t = run(frames, '--no-sharp', '--baseline');
     assert.equal(t.code, 2, t.out); assert.match(t.out, /--baseline needs a value/);
     // Spellings that would silently drop the gate or the frame selection.
-    for (const extra of [['--every', 'typo'], ['--every', '0'], ['--every', '-1'], ['--threads', '1.5'], [`--baseline=${baseline}`], ['--baseline', ''], ['--baseline-file', baseline], ['--two-phase', '--two-phase']]) {
+    for (const extra of [['--every', 'typo'], ['--every', '0'], ['--every', '-1'], ['--threads', '1.5'], ['--every', '9'.repeat(310)], [`--baseline=${baseline}`], ['--baseline', ''], ['--baseline-file', baseline], ['--two-phase', '--two-phase']]) {
       const r = run(frames, '--no-sharp', '--limit', '1', ...extra);
       assert.equal(r.code, 2, `${extra.join(' ')}: ${r.out}`);
     }

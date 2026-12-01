@@ -8,7 +8,8 @@
 // scores each frame against the cardscan sidecar's saved answer
 // (CARDSCAN_DEBUG_DIR writes <stamp>.jpg + <stamp>.json). Frames without a
 // .json (e.g. server/crates/scrybox-server/tests/fixtures/scan_engine) are
-// replayed too and only take part in the baseline diff.
+// replayed, counted (clientOnly/bothMiss, timings) and diffed against a
+// baseline too, but cannot be scored wrong.
 //
 //   node scripts/client-scan-replay.mjs <assets dir> <frames dir>... [options]
 //   node scripts/client-scan-replay.mjs --compare <baseline.json> <candidate.json>
@@ -107,7 +108,7 @@ if ((!readerModule && !assets) || !frameDirs.length) die('usage: client-scan-rep
 const intOpt = (k, d, min) => {
   const v = opt(k);
   if (v === undefined) return d;
-  if (!/^\d+$/.test(v) || Number(v) < min) die(`${k} needs an integer >= ${min}, got ${v}`);
+  if (!/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)) || Number(v) < min) die(`${k} needs an integer >= ${min}, got ${v}`);
   return Number(v);
 };
 const limit = intOpt('--limit', 0, 0) || Infinity;   // 0 = unlimited, as before
