@@ -1,6 +1,8 @@
 import { test, expect } from '../fixtures/test.js';
 import { goTab, openApp } from '../fixtures/helpers.js';
 
+// The portal's current query, decoded (independent of + vs %20 encoding).
+const portalQuery = (page) => { const u = new URL(page.url()); return u.pathname === '/scryfall-portal/' ? u.searchParams.get('q') : null; };
 const LEGENDS = ['Black Bolt, Inhuman King', "D'Vana Tendi, Optimistic Ensign"];
 
 test('in-app Local Scryfall view searches the local index @mobile', async ({ page }) => {
@@ -27,14 +29,14 @@ test.describe('standalone /scryfall-portal/ site', () => {
     const field = page.getByRole('textbox', { name: 'Search for Magic cards' }).first();
     await field.fill('t:legendary t:creature');
     await field.press('Enter');
-    await expect(page).toHaveURL(/\/scryfall-portal\/\?q=t%3Alegendary\+t%3Acreature/);
+    await expect.poll(() => portalQuery(page)).toBe('t:legendary t:creature');
     const main = page.getByRole('main');
     await expect(main.getByText('2 cards', { exact: true })).toBeVisible();
     for (const n of LEGENDS) await expect(main.getByRole('img', { name: `${n} card image` })).toBeVisible();
     // A query with no hits says so instead of showing stale results.
     await field.fill('t:legendary c:r');
     await field.press('Enter');
-    await expect(page).toHaveURL(/q=t%3Alegendary\+c%3Ar/);
+    await expect.poll(() => portalQuery(page)).toBe('t:legendary c:r');
     await expect(main.getByText(/^No cards match your search/)).toBeVisible();
     await expect(main.getByRole('img', { name: / card image$/ })).toHaveCount(0);
   });
