@@ -406,28 +406,36 @@ mod cancel_tests {
 
     impl FakeScan {
         fn run(self, cancel: &CancelFlag) -> &'static str {
-            let Ok(_guard) = lock_until(&self.lock, Duration::from_secs(3), cancel) else {
-                return "busy";
-            };
-            self.started.store(true, Ordering::SeqCst);
-            let rec = || -> Result<(), String> {
-                cancel.check()?;
-                std::thread::sleep(Duration::from_millis(20));
-                self.ocr_calls.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            };
-            for _ in 0..self.calls {
-                if rec().is_err() {
-                    let _ = self
-                        .tx
-                        .send(Outcome::Cancelled(self.ocr_calls.load(Ordering::SeqCst)));
-                    return "cancelled";
+            // The outcome is sent only after the lock guard is dropped, so a
+            // receiver may assert an immediate `try_lock`.
+            let outcome = {
+                let Ok(_guard) = lock_until(&self.lock, Duration::from_secs(3), cancel) else {
+                    let _ = self.tx.send(Outcome::Cancelled(0));
+                    return "skipped";
+                };
+                self.started.store(true, Ordering::SeqCst);
+                let rec = || -> Result<(), String> {
+                    cancel.checkpoint()?;
+                    std::thread::sleep(Duration::from_millis(20));
+                    self.ocr_calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                };
+                let mut outcome = None;
+                for _ in 0..self.calls {
+                    if rec().is_err() {
+                        outcome = Some(Outcome::Cancelled(self.ocr_calls.load(Ordering::SeqCst)));
+                        break;
+                    }
                 }
+                outcome.unwrap_or(Outcome::Completed(self.ocr_calls.load(Ordering::SeqCst)))
+            };
+            let done = matches!(outcome, Outcome::Completed(_));
+            let _ = self.tx.send(outcome);
+            if done {
+                "done"
+            } else {
+                "cancelled"
             }
-            let _ = self
-                .tx
-                .send(Outcome::Completed(self.ocr_calls.load(Ordering::SeqCst)));
-            "done"
         }
     }
 
@@ -461,19 +469,25 @@ mod cancel_tests {
             }
         }
 
-        async fn wait_started(&self) {
+        /// Wait until the job holds the lock and finished `n` OCR calls
+        /// (a work handshake, not a sleep).
+        async fn wait_ocr_calls(&self, n: usize) {
             let t0 = Instant::now();
-            while !self.started.load(Ordering::SeqCst) {
-                assert!(t0.elapsed() < Duration::from_secs(5), "job never started");
-                tokio::time::sleep(Duration::from_millis(5)).await;
+            while !self.started.load(Ordering::SeqCst) || self.ocr_calls.load(Ordering::SeqCst) < n
+            {
+                assert!(
+                    t0.elapsed() < Duration::from_secs(5),
+                    "job never reached OCR call {n}"
+                );
+                tokio::time::sleep(Duration::from_millis(2)).await;
             }
         }
 
-        /// The lock must be free right away: a leaked guard would turn the
-        /// next frame into the 429 "scanner busy" answer.
+        /// The outcome is sent after the guard drops, so the lock must be
+        /// free right now: a leaked guard would turn the next frame into the
+        /// 429 "scanner busy" answer.
         fn assert_lock_free(&self) {
-            let got = lock_until(&self.lock, Duration::from_millis(200), &CancelFlag::never());
-            assert!(got.is_ok(), "scan lock leaked: {:?}", got.err());
+            assert!(self.lock.try_lock().is_ok(), "scan lock leaked");
         }
     }
 
@@ -499,7 +513,7 @@ mod cancel_tests {
         let fut = tokio::spawn(run_cancellable(Duration::from_secs(60), move |c| {
             scan.run(&c)
         }));
-        rig.wait_started().await;
+        rig.wait_ocr_calls(1).await;
         let t0 = Instant::now();
         fut.abort(); // what hyper does to the handler future on disconnect
         let got = rig.rx.recv_timeout(Duration::from_secs(3));
@@ -515,11 +529,15 @@ mod cancel_tests {
     async fn timeout_cancels_running_ocr() {
         let rig = Rig::new();
         let scan = rig.scan(LONG);
-        let out = run_cancellable(Duration::from_millis(100), move |c| scan.run(&c)).await;
-        assert_eq!(out, None);
+        // 1 s: far past the job's start, far short of its 10 s of OCR.
+        let fut = tokio::spawn(run_cancellable(Duration::from_secs(1), move |c| {
+            scan.run(&c)
+        }));
+        rig.wait_ocr_calls(1).await;
+        assert_eq!(fut.await.unwrap(), None, "timed out");
         let got = rig.rx.recv_timeout(Duration::from_secs(3));
         assert!(
-            matches!(got, Ok(Outcome::Cancelled(n)) if n < LONG),
+            matches!(got, Ok(Outcome::Cancelled(n)) if n > 0 && n < LONG),
             "{got:?}"
         );
         rig.assert_lock_free();
@@ -584,8 +602,7 @@ mod cancel_tests {
         let addr = serve(&rig, LONG, hyper_direct).await;
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
         s.write_all(REQ).await.unwrap();
-        rig.wait_started().await;
-        tokio::time::sleep(Duration::from_millis(60)).await; // a few OCR calls in
+        rig.wait_ocr_calls(2).await; // mid-OCR: two calls done, more queued
         let t0 = Instant::now();
         drop(s); // the phone moved on / the tab closed
         let got = rig.rx.recv_timeout(Duration::from_secs(5));

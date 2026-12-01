@@ -4,8 +4,70 @@
 use super::{
     batch_scene_printings, crop, decode, detect, env, ev_resolved, identify_exact_printing, json,
     ms, ms_between, ms_of, norm_name, py_round, scan_ocr, truthy, AcceptedCard, Ctx, Duration,
-    Evidence, Gray, Instant, LockExt, Map, Rgb, Value, OCR_BACKEND, SCAN_DEADLINE_S,
+    Evidence, Gray, History, Instant, LockExt, Map, Rgb, Value, OCR_BACKEND, SCAN_DEADLINE_S,
 };
+
+/// An accepted card's history write, staged until the batch commit point
+/// (#178: an abandoned scan must not record history). Owned twin of
+/// `AcceptedCard`.
+struct StagedRecord {
+    name: String,
+    image: Value,
+    set_name: Value,
+    rarity: Value,
+    scryfall_id: Value,
+    set_code: Value,
+    collector_number: Value,
+}
+
+impl StagedRecord {
+    fn accepted(&self) -> AcceptedCard<'_> {
+        AcceptedCard {
+            name: &self.name,
+            image: &self.image,
+            set_name: &self.set_name,
+            rarity: &self.rarity,
+            scryfall_id: &self.scryfall_id,
+            set_code: &self.set_code,
+            collector_number: &self.collector_number,
+        }
+    }
+}
+
+/// The batch commit point: every OCR call is done. A requester that went
+/// away meanwhile gets no history writes (#178); otherwise the staged
+/// records are written in card order (the order the old per-card writes
+/// used, so `entry`/`new` are unchanged) and fill each card's `history`.
+///
+/// # Errors
+///
+/// `CANCELLED` when the requester is gone; the record-refused message when
+/// a staged card lacks its printing fields (pre-validated, so unreachable).
+fn commit_history(
+    ctx: &Ctx<'_>,
+    results: &mut [Value],
+    staged: Vec<(usize, StagedRecord)>,
+) -> Result<(), String> {
+    ctx.cancel.check()?;
+    if staged.is_empty() {
+        return Ok(());
+    }
+    // Recovery is intentional: history is in-memory only and never read
+    // back, so a stale guard is safe to use after a recording panic.
+    let mut history = ctx.history.guard();
+    for (at, rec) in staged {
+        let Some((entry, is_new)) = history.record(&rec.accepted()) else {
+            return Err("history accepts exact physical printings only".into());
+        };
+        if let Some(Value::Object(r)) = results.get_mut(at) {
+            r.insert(
+                "history".into(),
+                json!({"entry": entry, "new": is_new, "recorded": true}),
+            );
+        }
+    }
+    Ok(())
+}
 
 /// Whether the scene-batch footer pass already resolved this card's printing
 /// before `scan_image_scene` ran (enum over the former `checked: bool`,
@@ -222,16 +284,16 @@ fn visible_card_name(card: &Map<String, Value>, name: &str) -> (String, Value) {
 }
 
 /// Assemble the success payload of a matched scene-batch card: identify the
-/// visible name, record the accepted card in the session history and build
+/// visible name, stage the accepted card's history record (written by
+/// `commit_history`, which also fills the `history` placeholder) and build
 /// the response (Python key order preserved).
 ///
 /// # Errors
 /// The accepted card lacks the fields a physical printing must carry.
 fn scene_matched_payload(
-    ctx: &Ctx<'_>,
     mut out: Map<String, Value>,
     req: SceneMatched<'_>,
-) -> Result<Map<String, Value>, String> {
+) -> Result<(Map<String, Value>, StagedRecord), String> {
     let SceneMatched {
         exact: card,
         footer,
@@ -248,24 +310,18 @@ fn scene_matched_payload(
     let (visible, printed) = visible_card_name(&card, name);
     let t_background = t0.elapsed();
     let g0 = |k: &str| card.get(k).cloned().unwrap_or(Value::Null);
-    let accepted = AcceptedCard {
-        name: &visible,
-        image: &g0("image"),
-        set_name: &g0("set_name"),
-        rarity: &g0("rarity"),
-        scryfall_id: &g0("id"),
-        set_code: &g0("set"),
-        collector_number: &g0("num"),
+    let staged = StagedRecord {
+        name: visible.clone(),
+        image: g0("image"),
+        set_name: g0("set_name"),
+        rarity: g0("rarity"),
+        scryfall_id: g0("id"),
+        set_code: g0("set"),
+        collector_number: g0("num"),
     };
-    let rec = {
-        // Recovery is intentional: history is in-memory only and never read
-        // back, so a stale guard is safe to use after a recording panic.
-        let mut history = ctx.history.guard();
-        history.record(&accepted)
-    };
-    let Some((entry, is_new)) = rec else {
+    if !History::accepts(&staged.accepted()) {
         return Err("history accepts exact physical printings only".into());
-    };
+    }
     let t_record = t0.elapsed();
     let now = chrono::Local::now();
     out.insert("ok".into(), json!(true));
@@ -289,10 +345,8 @@ fn scene_matched_payload(
     out.insert("printing_exact".into(), json!(true));
     out.insert("footer_ocr".into(), Value::Object(footer));
     out.insert("card".into(), Value::Object(card));
-    out.insert(
-        "history".into(),
-        json!({"entry": entry, "new": is_new, "recorded": true}),
-    );
+    // Placeholder keeps the key order; `commit_history` fills it.
+    out.insert("history".into(), Value::Null);
     out.insert("box".into(), json!(bx));
     out.insert("orientation".into(), json!(0));
     out.insert("skew".into(), json!(py_round(skew, 2)));
@@ -372,7 +426,10 @@ fn scene_retry_with_timings(
 /// Takes the prepared card by value: the batch caller builds a temporary per
 /// card, and printing resolution consumes `hint`/`evidence`, so the fields are
 /// moved out up front rather than cloned for the retry step.
-fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String, Value>, String> {
+fn scan_image_scene(
+    ctx: &Ctx<'_>,
+    card: SceneCardScan<'_>,
+) -> Result<(Map<String, Value>, Option<StagedRecord>), String> {
     let SceneCardScan {
         image,
         name,
@@ -431,10 +488,9 @@ fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String
             footer: &mut footer,
             err,
         };
-        return Ok(scene_retry_with_timings(retry, out, t0));
+        return Ok((scene_retry_with_timings(retry, out, t0), None));
     };
-    scene_matched_payload(
-        ctx,
+    let (out, staged) = scene_matched_payload(
         out,
         SceneMatched {
             exact,
@@ -449,7 +505,8 @@ fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String
             marks,
             t0,
         },
-    )
+    )?;
+    Ok((out, Some(staged)))
 }
 
 /// `_scan_prepared_scene(prepared, numbers, started)`.
@@ -471,6 +528,7 @@ pub fn scan_prepared_scene(
     let printed = started.elapsed();
     let fallback_off = env("CARDSCAN_SCENE_FALLBACK", "1") == "0";
     let mut results = vec![];
+    let mut staged: Vec<(usize, StagedRecord)> = vec![];
     for (((&number, image), t), (hint, ev)) in numbers
         .iter()
         .zip(&prepared)
@@ -490,7 +548,7 @@ pub fn scan_prepared_scene(
         } else {
             PrintingChecked::Pending
         };
-        let mut r = scan_image_scene(
+        let (mut r, rec) = scan_image_scene(
             ctx,
             SceneCardScan {
                 image,
@@ -503,8 +561,12 @@ pub fn scan_prepared_scene(
             },
         )?;
         r.insert("scene_number".into(), json!(number));
+        if let Some(rec) = rec {
+            staged.push((results.len(), rec));
+        }
         results.push(Value::Object(r));
     }
+    commit_history(ctx, &mut results, staged)?;
     let matched = results
         .iter()
         .filter(|r| r.get("ok").is_some_and(truthy))

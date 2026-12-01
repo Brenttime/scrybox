@@ -393,8 +393,14 @@ pub fn boot() {
 }
 
 impl Engine {
-    fn ctx<'a>(&'a self, rec: scene::Recognize<'a>, call: scene::RecCall<'a>) -> scene::Ctx<'a> {
+    fn ctx<'a>(
+        &'a self,
+        rec: scene::Recognize<'a>,
+        call: scene::RecCall<'a>,
+        cancel: &'a cancel::CancelFlag,
+    ) -> scene::Ctx<'a> {
         scene::Ctx {
+            cancel,
             oracle: &self.oracle,
             printings: &self.printings,
             rec,
@@ -616,15 +622,10 @@ pub fn handle_cancellable(
         }
     }
     let eng = engine().ok()?;
-    let rec_fn = |s: &[scan_ocr::pil::Rgb]| {
-        cancel.check()?;
-        eng.rec.recognize(s)
-    };
-    let call_fn = |s: &scan_ocr::pil::Rgb| {
-        cancel.check()?;
-        eng.rec.recognize_call(s)
-    };
-    let ctx = eng.ctx(&rec_fn, &call_fn);
+    let gate = || cancel.checkpoint();
+    let rec_fn = |s: &[scan_ocr::pil::Rgb]| eng.rec.recognize_checked(s, &gate);
+    let call_fn = |s: &scan_ocr::pil::Rgb| eng.rec.recognize_call_checked(s, &gate);
+    let ctx = eng.ctx(&rec_fn, &call_fn, cancel);
     if method == "GET" {
         return Some(route_get(path, &eng));
     }

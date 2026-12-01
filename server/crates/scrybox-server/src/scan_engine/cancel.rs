@@ -13,7 +13,7 @@
 //! A request that is not cancelled never observes the flag: every check is a
 //! pass-through, so its result is unchanged.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,16 @@ pub const CANCELLED: &str = "scan cancelled: client went away";
 
 /// Shared "the requester is gone" flag (cheap to clone).
 #[derive(Clone, Debug, Default)]
-pub struct CancelFlag(Arc<AtomicBool>);
+pub struct CancelFlag(Arc<Inner>);
+
+#[derive(Debug, Default)]
+struct Inner {
+    cancelled: AtomicBool,
+    /// OCR checkpoints passed so far (one per ORT batch).
+    checkpoints: AtomicUsize,
+    /// Test hook: raise the flag right after this checkpoint passes (0 = off).
+    trip_after: AtomicUsize,
+}
 
 impl CancelFlag {
     #[must_use]
@@ -36,13 +45,43 @@ impl CancelFlag {
         Self::default()
     }
 
+    /// Test hook: a flag that raises itself right after OCR checkpoint `n`
+    /// passes, i.e. the client disconnects while that ORT batch is running.
+    #[must_use]
+    pub fn trip_after(n: usize) -> Self {
+        let f = Self::default();
+        f.0.trip_after.store(n, Ordering::Relaxed);
+        f
+    }
+
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.cancelled.store(true, Ordering::Release);
     }
 
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.cancelled.load(Ordering::Acquire)
+    }
+
+    /// OCR checkpoints passed so far.
+    #[must_use]
+    pub fn checkpoints(&self) -> usize {
+        self.0.checkpoints.load(Ordering::Acquire)
+    }
+
+    /// Gate before one ORT batch: [`CancelFlag::check`] plus the checkpoint
+    /// count the `trip_after` test hook keys on.
+    ///
+    /// # Errors
+    ///
+    /// [`CANCELLED`] when the flag has been raised.
+    pub fn checkpoint(&self) -> Result<(), String> {
+        self.check()?;
+        let n = self.0.checkpoints.fetch_add(1, Ordering::AcqRel) + 1;
+        if n == self.0.trip_after.load(Ordering::Relaxed) {
+            self.cancel();
+        }
+        Ok(())
     }
 
     /// `Err(CANCELLED)` once raised, for `?` at OCR checkpoints.
@@ -153,6 +192,22 @@ mod tests {
         let f = CancelFlag::new();
         f.on_drop().disarm();
         assert!(!f.is_cancelled());
+    }
+
+    #[test]
+    fn checkpoint_counts_and_trip_after_raises_after_the_nth() {
+        let f = CancelFlag::trip_after(2);
+        assert_eq!(f.checkpoint(), Ok(()));
+        assert!(!f.is_cancelled());
+        assert_eq!(f.checkpoint(), Ok(()), "the 2nd batch itself still runs");
+        assert!(f.is_cancelled(), "raised while batch 2 runs");
+        assert_eq!(f.checkpoint(), Err(CANCELLED.to_string()));
+        assert_eq!(f.checkpoints(), 2);
+        let never = CancelFlag::never();
+        for _ in 0..5 {
+            assert_eq!(never.checkpoint(), Ok(()));
+        }
+        assert!(!never.is_cancelled());
     }
 
     #[test]

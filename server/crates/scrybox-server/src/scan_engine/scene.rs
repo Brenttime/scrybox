@@ -32,6 +32,10 @@ pub struct Ctx<'a> {
     pub rec: Recognize<'a>,
     pub rec_call: RecCall<'a>,
     pub history: &'a std::sync::Mutex<History>,
+    /// #178: raised when the requester is gone. OCR checkpoints poll it via
+    /// the recognizers; the batch commit point (`scan_prepared_scene`)
+    /// checks it before any history write.
+    pub cancel: &'a super::cancel::CancelFlag,
 }
 
 fn env(k: &str, d: &str) -> String {
@@ -1004,6 +1008,18 @@ pub struct AcceptedCard<'a> {
 }
 
 impl History {
+    /// Whether [`History::record`] would accept `card` (exact physical
+    /// printing fields present). Pure, so callers can validate before the
+    /// write is committed.
+    #[must_use]
+    pub fn accepts(card: &AcceptedCard<'_>) -> bool {
+        !card.name.is_empty()
+            && truthy(card.scryfall_id)
+            && truthy(card.set_code)
+            && truthy(card.collector_number)
+            && truthy(card.image)
+    }
+
     /// `ScanHistory.record(...)` (in memory; Scrybox never reads it back).
     pub fn record(&mut self, card: &AcceptedCard<'_>) -> Option<(Map<String, Value>, bool)> {
         let AcceptedCard {
@@ -1016,7 +1032,7 @@ impl History {
             collector_number,
         } = *card;
         let (id, num) = (scryfall_id, collector_number);
-        if name.is_empty() || !truthy(id) || !truthy(set_code) || !truthy(num) || !truthy(image) {
+        if !Self::accepts(card) {
             return None;
         }
         let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
