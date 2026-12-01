@@ -652,13 +652,15 @@ async fn deck_card_matches_groups_by_deck_and_isolates_users() {
                (101,'vt-1',1,0),(101,'vt-2',1,0);",
         )
         .unwrap();
-    let (_, _, b) = request(&r, "GET", "/api/decks/card-matches?q=vial", &AUTH, None).await;
+    let (s, _, b) = request(&r, "GET", "/api/decks/card-matches?q=vial", &AUTH, None).await;
+    assert_eq!(s, StatusCode::OK);
     assert_eq!(
         String::from_utf8(b).unwrap(),
         r#"{"9":["Aether Vial"],"101":["Aether Vial","Vial Smasher"],"102":["Aether Vial"]}"#
     );
     // The query is trimmed before matching.
-    let (_, _, b) = request(&r, "GET", "/api/decks/card-matches?q=%20plains%20", &AUTH, None).await;
+    let (s, _, b) = request(&r, "GET", "/api/decks/card-matches?q=%20plains%20", &AUTH, None).await;
+    assert_eq!(s, StatusCode::OK);
     assert_eq!(json_body(&b), json!({ "102": ["Plains"], "103": ["Plains"] }));
 }
 
