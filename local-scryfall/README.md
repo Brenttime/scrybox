@@ -46,7 +46,7 @@ SCRYFALL_DATA_DIR=./data ./fetch-data.sh   # first time: pulls bulk files (~86 M
 
 ```sh
 docker build -f local-scryfall/Dockerfile -t scryfall-local .
-docker run -d --name scryfall-local -v scryfall-data:/data -p 8420:8420 scryfall-local
+docker run -d --name scryfall-local -v scryfall-data:/data -p 127.0.0.1:8420:8420 scryfall-local
 ```
 
 The entrypoint runs `fetch-data.sh` first (network-tolerant: warns and
