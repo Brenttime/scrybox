@@ -3,7 +3,7 @@
 //! sweep) from `backend/src/scryfallApi.js`, plus the server.js timer
 //! schedule. Gated by `RUST_JOBS=scryfall`; when a job is enabled here the
 //! Node twin in the test container is disabled via
-//! SCRYBOX_DISABLE_SETS_REFRESH / SCRYBOX_DISABLE_PRICE_SWEEP (server.js).
+//! `SCRYBOX_DISABLE_SETS_REFRESH` / `SCRYBOX_DISABLE_PRICE_SWEEP` (`server.js`).
 
 use std::collections::HashMap;
 
@@ -20,51 +20,128 @@ use crate::scryfall::{Scry, ScryEnv, ScryOpts};
 /// Scryfall's bulk lookup takes at most 75 identifiers per request.
 const COLLECTION_BATCH: usize = 75;
 
+/// Node's `force` flag for the jobs: whether the freshness gate is honoured.
+/// `From<bool>` keeps the bool call sites (CLI bin, integration tests)
+/// compiling unchanged while the job internals speak the enum (SB011).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Force {
+    /// Ignore the gate: sync/fetch even when already populated or recently swept.
+    Always,
+    /// Respect the gate: skip when sets exist / the sweep interval has not elapsed.
+    IfStale,
+}
+
+/// FOLLOW-UP (review round 2): `From<bool>` is a temporary bridge for
+/// callers outside this lane (CLI bin, integration tests pass bare bools,
+/// e.g. `fetch_and_cache_sets(conn, &scry, true)`). Migrate them to
+/// `Force::{Always, IfStale}` and delete this impl so SB011 holds at the
+/// call sites too.
+impl From<bool> for Force {
+    fn from(v: bool) -> Self {
+        if v {
+            Force::Always
+        } else {
+            Force::IfStale
+        }
+    }
+}
+
+/// Whether this install runs every job family itself (Node-free image) or
+/// leaves the Node-owned families to the Node twin. `From<bool>` keeps the
+/// bool call sites compiling unchanged (SB011).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standalone {
+    /// No Node upstream: `scryfall` implies oracle + sessions too.
+    Yes,
+    /// Pair mode: unlisted families stay with Node.
+    No,
+}
+
+/// FOLLOW-UP (review round 2): same temporary `From<bool>` bridge as
+/// [`Force`]; move the out-of-lane callers to `Standalone::{Yes, No}` and
+/// delete this impl.
+impl From<bool> for Standalone {
+    fn from(v: bool) -> Self {
+        if v {
+            Standalone::Yes
+        } else {
+            Standalone::No
+        }
+    }
+}
+
 /// `fetchAndCacheSets(force)`: pull the Scryfall /sets list into the shared
 /// `sets` table. Skips when already populated unless forced. Set ids carry
 /// the `mtg-` prefix so a Scryfall code is unambiguous on the PK.
-pub async fn fetch_and_cache_sets(conn: &Connection, scry: &Scry, force: bool) -> Result<usize, String> {
-    let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM sets", [], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    if !force && count > 0 {
-        tracing::info!("MTG sets already populated ({count} sets). Skipping fetch.");
+pub async fn fetch_and_cache_sets(
+    conn: &Connection,
+    scry: &Scry,
+    force: impl Into<Force>,
+) -> Result<usize, String> {
+    if sets_fetch_skipped(conn, force.into())? {
         return Ok(0);
     }
     tracing::info!("Fetching sets from Scryfall...");
-    let resp = scry.get("/sets", &ScryOpts::default()).await.map_err(|e| e.to_string())?;
-    let sets = resp
-        .as_ref()
-        .and_then(|v| v.get("data"))
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
+    let sets = fetch_sets_list(scry).await?;
     for s in &sets {
-        let g = |k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let count_num = s.get("card_count").and_then(|v| v.as_i64()).unwrap_or(0);
-        let code = g("code");
-        conn.execute(
-            "INSERT OR REPLACE INTO sets (id, name, series, printed_total, total, release_date, set_code, symbol_url, logo_url)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            params![
-                format!("mtg-{code}"),
-                g("name"),
-                g("set_type"),
-                count_num,
-                count_num,
-                g("released_at"),
-                code,
-                g("icon_svg_uri"),
-                g("icon_svg_uri")
-            ],
-        )
-        .map_err(|e| e.to_string())?;
+        upsert_set(conn, s)?;
     }
     tracing::info!("Cached {} MTG sets.", sets.len());
     Ok(sets.len())
 }
 
-/// A sweep row: the card_id being priced plus its identity columns.
+/// The unforced skip gate of `fetchAndCacheSets`: true (logged) when the
+/// `sets` table is already populated.
+fn sets_fetch_skipped(conn: &Connection, force: Force) -> Result<bool, String> {
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sets", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if force == Force::IfStale && count > 0 {
+        tracing::info!("MTG sets already populated ({count} sets). Skipping fetch.");
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// The `data` array of the Scryfall /sets list (missing/non-array -> empty).
+async fn fetch_sets_list(scry: &Scry) -> Result<Vec<Value>, String> {
+    let resp = scry
+        .get("/sets", &ScryOpts::default())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(resp
+        .as_ref()
+        .and_then(|v| v.get("data"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default())
+}
+
+/// One /sets row into the shared `sets` table (Node's INSERT OR REPLACE).
+fn upsert_set(conn: &Connection, s: &Value) -> Result<(), String> {
+    let g = |k: &str| s.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let count_num = s.get("card_count").and_then(Value::as_i64).unwrap_or(0);
+    let code = g("code");
+    conn.execute(
+        "INSERT OR REPLACE INTO sets (id, name, series, printed_total, total, release_date, set_code, symbol_url, logo_url)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            format!("mtg-{code}"),
+            g("name"),
+            g("set_type"),
+            count_num,
+            count_num,
+            g("released_at"),
+            code,
+            g("icon_svg_uri"),
+            g("icon_svg_uri")
+        ],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// A sweep row: the `card_id` being priced plus its identity columns.
 #[derive(Debug, Clone)]
 pub struct SweepRow {
     pub card_id: String,
@@ -73,7 +150,7 @@ pub struct SweepRow {
     pub name: String,
 }
 
-const SWEEP_SQL: &str = r#"
+const SWEEP_SQL: &str = r"
   WITH deck_card_keys AS (
     SELECT DISTINCT LOWER(TRIM(COALESCE(deck_cc.name, ''))) AS card_key
     FROM deck_cards dc
@@ -88,7 +165,7 @@ const SWEEP_SQL: &str = r#"
   SELECT DISTINCT cc.id AS card_id, cc.set_id, cc.number, cc.name
   FROM card_cache cc INDEXED BY idx_card_cache_logical_key
   JOIN deck_card_keys deck_key ON deck_key.card_key = LOWER(TRIM(COALESCE(cc.name, '')))
-"#;
+";
 
 /// The sweep row set (exposed for tests; same query the job runs).
 pub fn sweep_rows(conn: &Connection) -> rusqlite::Result<Vec<SweepRow>> {
@@ -96,9 +173,21 @@ pub fn sweep_rows(conn: &Connection) -> rusqlite::Result<Vec<SweepRow>> {
     let rows = stmt.query_map([], |r| {
         Ok(SweepRow {
             card_id: r.get::<_, String>(0)?,
-            set_id: r.get::<_, Option<String>>(1).ok().flatten().unwrap_or_default(),
-            number: r.get::<_, Option<String>>(2).ok().flatten().unwrap_or_default(),
-            name: r.get::<_, Option<String>>(3).ok().flatten().unwrap_or_default(),
+            set_id: r
+                .get::<_, Option<String>>(1)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            number: r
+                .get::<_, Option<String>>(2)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            name: r
+                .get::<_, Option<String>>(3)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
         })
     })?;
     rows.collect()
@@ -117,7 +206,7 @@ pub struct SweepOutcome {
 
 /// `bulkFetchByIdentifier(rows)` — POST /cards/collection in batches of 75
 /// against the REAL API (sidecar or not: only Scryfall carries live
-/// TCGplayer prices). Match by `id:<uuid>`, `sn:<set>:<num>`, `n:<name>`
+/// `TCGplayer` prices). Match by `id:<uuid>`, `sn:<set>:<num>`, `n:<name>`
 /// exactly like Node, so a row never lands on another printing's price.
 async fn bulk_fetch_by_identifier(
     scry: &Scry,
@@ -132,44 +221,9 @@ async fn bulk_fetch_by_identifier(
     let mut pairs: Vec<(SweepRow, f64)> = Vec::new();
     let mut not_found = 0usize;
     for chunk in rows.chunks(COLLECTION_BATCH) {
-        // Node's exact contract: identifiers are OBJECTS — {id} | {set,
-        // collector_number} | {name}. Strings are rejected by the real API,
-        // so the mock mirrors that too (see tests/mock_scryfall.rs).
-        let identifiers: Vec<Value> = chunk
-            .iter()
-            .map(|r| {
-                if let Some(u) = scryfall_uuid(Some(&r.card_id)) {
-                    serde_json::json!({ "id": u })
-                } else if !r.set_id.is_empty() && !r.number.is_empty() {
-                    serde_json::json!({ "set": r.set_id.to_lowercase(), "collector_number": r.number })
-                } else {
-                    serde_json::json!({ "name": r.name })
-                }
-            })
-            .collect();
-        let resp = scry
-            .post_retried(
-                "/cards/collection",
-                Value::Object({
-                    let mut m = Map::new();
-                    m.insert("identifiers".into(), Value::Array(identifiers));
-                    m
-                }),
-                &ScryOpts { upstream: true, ..Default::default() },
-                // Node's scryPostRetried default retries = 4: re-queue on 429,
-                // each retry lining up behind the shared cooldown.
-                4,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        let data: &[Value] = resp
-            .as_ref()
-            .and_then(|v| v.get("data"))
-            .and_then(|v| v.as_array())
-            .map(|a| a.as_slice())
-            .unwrap_or(&[]);
-        let fresh: Vec<Map<String, Value>> =
-            data.iter().map(|raw| normalize_card(raw, None)).filter_map(|v| v.as_object().cloned()).collect();
+        let resp = post_collection_chunk(scry, chunk).await?;
+        let batch: &[Value] = response_items(resp.as_ref(), "data");
+        let fresh: Vec<Map<String, Value>> = normalize_items(batch);
         // Pre-bind the cacheable cards NOW (Node filters price_source before
         // cacheNormalizedCards; the id filter lives in prepare_card) so this
         // chunk's trees are droppable once the pairing below has run.
@@ -179,73 +233,157 @@ async fn bulk_fetch_by_identifier(
                 .filter(|c| matches!(c.get("price_source"), Some(Value::String(_))))
                 .filter_map(prepare_card),
         );
-
-        // Node's pairing: byKey is keyed from the REQUEST rows (id:/sn:/n:),
-        // and each response card resolves its row through the same fallback
-        // chain — id:, then sn: (norm set|number), then n: (norm name).
-        let mut by_key: Vec<(String, &SweepRow)> = Vec::new();
-        for row in chunk {
-            if let Some(u) = scryfall_uuid(Some(&row.card_id)) {
-                by_key.push((format!("id:{}", u.to_lowercase()), row));
-            }
-            if !row.set_id.is_empty() && !row.number.is_empty() {
-                by_key.push((format!("sn:{}|{}", row.set_id.to_lowercase(), row.number.to_lowercase()), row));
-            }
-            by_key.push((format!("n:{}", row.name.to_lowercase()), row));
-        }
-        for (raw, norm) in data.iter().zip(fresh.iter()) {
-            let key_id = raw.get("id").and_then(|v| v.as_str()).map(|s| format!("id:{}", s.to_lowercase()));
-            let key_sn = format!(
-                "sn:{}|{}",
-                norm.get("set_id").and_then(|v| v.as_str()).unwrap_or("").to_lowercase(),
-                norm.get("number").and_then(|v| v.as_str()).unwrap_or("").to_lowercase()
-            );
-            let key_n = format!("n:{}", norm.get("name").and_then(|v| v.as_str()).unwrap_or("").to_lowercase());
-            let row = key_id
-                .as_deref()
-                .and_then(|k| by_key.iter().find(|(bk, _)| bk == k))
-                .or_else(|| by_key.iter().find(|(bk, _)| bk == &key_sn))
-                .or_else(|| by_key.iter().find(|(bk, _)| bk == &key_n))
-                .map(|(_, row)| (*row).clone());
-            if let Some(row) = row {
-                // The recordPrice argument, extracted while the tree is
-                // still alive (recordPrice itself rejects 0/NaN/non-finite).
-                pairs.push((row, norm.get("price_trend").and_then(|v| v.as_f64()).unwrap_or(0.0)));
-            }
-        }
-        not_found += resp
-            .as_ref()
-            .and_then(|v| v.get("not_found"))
-            .and_then(|v| v.as_array())
-            .map(|a| a.len())
-            .unwrap_or(0);
+        pairs.extend(paired_rows(chunk, batch, &fresh));
+        not_found += response_items(resp.as_ref(), "not_found").len();
     }
     Ok((cards, pairs, not_found))
 }
 
+/// POST one batch of ≤75 identifiers to /cards/collection (Node's
+/// scryPostRetried default retries = 4: re-queue on 429, each retry lining
+/// up behind the shared cooldown).
+async fn post_collection_chunk(scry: &Scry, chunk: &[SweepRow]) -> Result<Option<Value>, String> {
+    // Node's exact contract: identifiers are OBJECTS — {id} | {set,
+    // collector_number} | {name}. Strings are rejected by the real API,
+    // so the mock mirrors that too (see tests/mock_scryfall.rs).
+    let identifiers: Vec<Value> = chunk.iter().map(collection_identifier).collect();
+    scry.post_retried(
+        "/cards/collection",
+        Value::Object({
+            let mut m = Map::new();
+            m.insert("identifiers".into(), Value::Array(identifiers));
+            m
+        }),
+        &ScryOpts {
+            upstream: true,
+            ..Default::default()
+        },
+        4,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The one identifier object a sweep row asks with (uuid → set+number → name).
+fn collection_identifier(r: &SweepRow) -> Value {
+    if let Some(u) = scryfall_uuid(Some(&r.card_id)) {
+        serde_json::json!({ "id": u })
+    } else if !r.set_id.is_empty() && !r.number.is_empty() {
+        serde_json::json!({ "set": r.set_id.to_lowercase(), "collector_number": r.number })
+    } else {
+        serde_json::json!({ "name": r.name })
+    }
+}
+
+/// `resp[key]` when it is a JSON array, else empty.
+fn response_items<'a>(resp: Option<&'a Value>, key: &str) -> &'a [Value] {
+    resp.and_then(|v| v.get(key))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Normalize a response batch to owned card objects (Node's map step).
+fn normalize_items(batch: &[Value]) -> Vec<Map<String, Value>> {
+    batch
+        .iter()
+        .map(|raw| normalize_card(raw, None))
+        .filter_map(|v| v.as_object().cloned())
+        .collect()
+}
+
+/// Node's pairing: `byKey` is keyed from the REQUEST rows (`id:`/`sn:`/`n:`), and
+/// each response card resolves its row through the same fallback chain —
+/// `id:`, then `sn:` (norm set|number), then `n:` (norm name). Yields the
+/// (`row`, `price_trend`) arguments Node hands to `recordPrice`.
+fn paired_rows(
+    chunk: &[SweepRow],
+    batch: &[Value],
+    fresh: &[Map<String, Value>],
+) -> Vec<(SweepRow, f64)> {
+    let mut by_key: Vec<(String, &SweepRow)> = Vec::new();
+    for row in chunk {
+        if let Some(u) = scryfall_uuid(Some(&row.card_id)) {
+            by_key.push((format!("id:{}", u.to_lowercase()), row));
+        }
+        if !row.set_id.is_empty() && !row.number.is_empty() {
+            by_key.push((
+                format!(
+                    "sn:{}|{}",
+                    row.set_id.to_lowercase(),
+                    row.number.to_lowercase()
+                ),
+                row,
+            ));
+        }
+        by_key.push((format!("n:{}", row.name.to_lowercase()), row));
+    }
+    let mut pairs = Vec::new();
+    for (raw, norm) in batch.iter().zip(fresh.iter()) {
+        let key_id = raw
+            .get("id")
+            .and_then(Value::as_str)
+            .map(|s| format!("id:{}", s.to_lowercase()));
+        let key_sn = format!(
+            "sn:{}|{}",
+            norm.get("set_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_lowercase(),
+            norm.get("number")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_lowercase()
+        );
+        let key_n = format!(
+            "n:{}",
+            norm.get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_lowercase()
+        );
+        let row = key_id
+            .as_deref()
+            .and_then(|k| by_key.iter().find(|(bk, _)| bk == k))
+            .or_else(|| by_key.iter().find(|(bk, _)| bk == &key_sn))
+            .or_else(|| by_key.iter().find(|(bk, _)| bk == &key_n))
+            .map(|(_, row)| (*row).clone());
+        if let Some(row) = row {
+            // The recordPrice argument, extracted while the tree is
+            // still alive (recordPrice itself rejects 0/NaN/non-finite).
+            pairs.push((
+                row,
+                norm.get("price_trend")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+            ));
+        }
+    }
+    pairs
+}
+
 /// `updateCollectionPrices(force)`: refresh every owned printing plus every
 /// cached printing of a logical card used by a deck (deck minimums compare
-/// alternate printings). The hourly tick asks UNFORCED — `shouldSweepPrices`
-/// decides from the admin's price_refresh_days.
+/// alternate printings). The hourly tick asks UNFORCED — `should_sweep_prices`
+/// decides from the admin's `price_refresh_days`.
 pub async fn update_collection_prices(
     conn: &Connection,
     scry: &Scry,
-    force: bool,
+    force: impl Into<Force>,
 ) -> Result<SweepOutcome, String> {
     update_collection_prices_chunked(
         conn,
         scry,
-        force,
+        force.into(),
         parse_sweep_chunk(&std::env::var("SCRYBOX_SWEEP_CHUNK").unwrap_or_default()),
     )
     .await
 }
 
 /// Write-transaction size for the price sweep (cj L3), from
-/// SCRYBOX_SWEEP_CHUNK. Unset/0/garbage -> None: every write is its own
+/// `SCRYBOX_SWEEP_CHUNK`. Unset/0/garbage -> None: every write is its own
 /// autocommit statement, Node's exact `recordPrice` shape (REVIEW
 /// concurrency-jobs L3 — the row autocommits fire `stats_aux_revision`
-/// through the card_cache triggers plus the `collection_read_revision`
+/// through the `card_cache` triggers plus the `collection_read_revision`
 /// bumps ~20k times per full sweep, churning every 250 ms cache tick).
 /// A positive value runs the per-chunk WRITE phase (cachePreparedCards +
 /// the recordPrice loop) inside one `BEGIN IMMEDIATE … COMMIT`, like Node's
@@ -266,104 +404,27 @@ pub fn parse_sweep_chunk(raw: &str) -> Option<usize> {
 pub async fn update_collection_prices_chunked(
     conn: &Connection,
     scry: &Scry,
-    force: bool,
+    force: impl Into<Force>,
     write_tx_rows: Option<usize>,
 ) -> Result<SweepOutcome, String> {
     let cards = sweep_rows(conn).map_err(|e| e.to_string())?;
     if cards.is_empty() {
         return Ok(SweepOutcome::default());
     }
-    if !force && !should_sweep_prices(conn, "mtg") {
-        tracing::info!("Skipping MTG price update: already swept within the interval (Scryfall updates prices daily).");
+    if sweep_not_due(conn, force.into()) {
         return Ok(SweepOutcome::default());
     }
-    tracing::info!("Starting MTG price update for {} unique cards...", cards.len());
-    // Verified /cards/collection contract: { data, not_found }.
-    let (fresh, pairs, not_found) = match bulk_fetch_by_identifier(scry, &cards).await {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::error!("MTG price update failed: {e}");
-            return Err(e);
-        }
-    };
-    if !fresh.is_empty() || !pairs.is_empty() {
-        match write_tx_rows {
-            // Node twin, verbatim: one autocommit UPSERT for the whole set
-            // (cachePreparedCards), then a per-row recordPrice autocommit.
-            None => {
-                if !fresh.is_empty() {
-                    cache_prepared_cards(conn, &fresh).map_err(|e| e.to_string())?;
-                }
-                for (row, price) in &pairs {
-                    record_price(conn, &row.card_id, *price).map_err(|e| e.to_string())?;
-                }
-            }
-            // cj L3: the same writes, grouped. One BEGIN IMMEDIATE … COMMIT
-            // (Node's db.withTransaction verb) per write_tx_rows priced rows:
-            // the chunk's card_cache UPSERTs + its recordPrice rows land
-            // atomically, so ~20k row autocommits — each firing the
-            // stats/collection revision triggers — collapse to ceil(n/chunk)
-            // commits. Final DB state is identical to the None path (end-state
-            // DB-diff test); intermediate revision values advance per chunk.
-            // A failed sub-chunk rolls back whole; committed prefix is
-            // chunk-granular. recordPrice runs in pair order, cache writes in
-            // data order per sub-chunk; cache-only cards (data rows that
-            // paired to no sweep row) commit last, in one transaction.
-            Some(n) => {
-                let mut by_idx: HashMap<&str, usize> = HashMap::with_capacity(fresh.len());
-                for (i, p) in fresh.iter().enumerate() {
-                    by_idx.entry(p.id.as_str()).or_insert(i);
-                }
-                let mut written = vec![false; fresh.len()];
-                for sub in pairs.chunks(n) {
-                    let mut group: Vec<usize> = Vec::with_capacity(sub.len());
-                    for (row, _) in sub {
-                        if let Some(&idx) = by_idx.get(row.card_id.as_str()) {
-                            if !written[idx] {
-                                written[idx] = true;
-                                group.push(idx);
-                            }
-                        }
-                    }
-                    conn.execute_batch("BEGIN IMMEDIATE TRANSACTION")
-                        .map_err(|e| e.to_string())?;
-                    let writes = || -> rusqlite::Result<()> {
-                        if !group.is_empty() {
-                            let group: Vec<PreparedCard> =
-                                group.iter().map(|i| fresh[*i].clone()).collect();
-                            cache_prepared_cards(conn, &group)?;
-                        }
-                        for (row, price) in sub {
-                            record_price(conn, &row.card_id, *price)?;
-                        }
-                        Ok(())
-                    };
-                    if let Err(e) = writes().and_then(|()| conn.execute_batch("COMMIT")) {
-                        let _ = conn.execute_batch("ROLLBACK");
-                        return Err(e.to_string());
-                    }
-                }
-                let leftover: Vec<PreparedCard> = fresh
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| !written[*i])
-                    .map(|(_, p)| p.clone())
-                    .collect();
-                if !leftover.is_empty() {
-                    conn.execute_batch("BEGIN IMMEDIATE TRANSACTION")
-                        .map_err(|e| e.to_string())?;
-                    if let Err(e) = cache_prepared_cards(conn, &leftover)
-                        .and_then(|()| conn.execute_batch("COMMIT"))
-                    {
-                        let _ = conn.execute_batch("ROLLBACK");
-                        return Err(e.to_string());
-                    }
-                }
-            }
-        }
-    }
+    tracing::info!(
+        "Starting MTG price update for {} unique cards...",
+        cards.len()
+    );
+    let (fresh, pairs, not_found) = fetch_sweep_data(scry, &cards).await?;
+    write_sweep_phase(conn, &fresh, &pairs, write_tx_rows)?;
     mark_prices_swept(conn, "mtg").map_err(|e| e.to_string())?;
-    tracing::info!("MTG price update complete: {} priced, {not_found} not found on Scryfall.", pairs.len());
+    tracing::info!(
+        "MTG price update complete: {} priced, {not_found} not found on Scryfall.",
+        pairs.len()
+    );
     let outcome = refresh_price_estimates(conn, scry).await?;
     Ok(SweepOutcome {
         swept: true,
@@ -375,20 +436,177 @@ pub async fn update_collection_prices_chunked(
     })
 }
 
+/// The unforced interval gate (shouldSweepPrices): true (logged) when the
+/// last sweep is still within the admin's interval.
+fn sweep_not_due(conn: &Connection, force: Force) -> bool {
+    if force == Force::IfStale && !should_sweep_prices(conn, "mtg") {
+        tracing::info!("Skipping MTG price update: already swept within the interval (Scryfall updates prices daily).");
+        return true;
+    }
+    false
+}
+
+/// The fetch leg of the sweep; a failed bulk fetch is logged and propagated
+/// exactly as before.
+async fn fetch_sweep_data(
+    scry: &Scry,
+    cards: &[SweepRow],
+) -> Result<(Vec<PreparedCard>, Vec<(SweepRow, f64)>, usize), String> {
+    // Verified /cards/collection contract: { data, not_found }.
+    bulk_fetch_by_identifier(scry, cards).await.map_err(|e| {
+        tracing::error!("MTG price update failed: {e}");
+        e
+    })
+}
+
+/// The write leg, dispatching on the injected transaction shape.
+fn write_sweep_phase(
+    conn: &Connection,
+    fresh: &[PreparedCard],
+    pairs: &[(SweepRow, f64)],
+    write_tx_rows: Option<usize>,
+) -> Result<(), String> {
+    if fresh.is_empty() && pairs.is_empty() {
+        return Ok(());
+    }
+    match write_tx_rows {
+        // Node twin, verbatim: one autocommit UPSERT for the whole set
+        // (cachePreparedCards), then a per-row recordPrice autocommit.
+        None => write_sweep_autocommits(conn, fresh, pairs),
+        // cj L3: the same writes, grouped (see write_sweep_grouped).
+        Some(n) => write_sweep_grouped(conn, fresh, pairs, n),
+    }
+}
+
+/// Write phase, Node row-autocommit shape: one UPSERT batch, then a
+/// per-row recordPrice autocommit.
+fn write_sweep_autocommits(
+    conn: &Connection,
+    fresh: &[PreparedCard],
+    pairs: &[(SweepRow, f64)],
+) -> Result<(), String> {
+    if !fresh.is_empty() {
+        cache_prepared_cards(conn, fresh).map_err(|e| e.to_string())?;
+    }
+    for (row, price) in pairs {
+        record_price(conn, &row.card_id, *price).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Write phase, cj L3 grouped shape. One BEGIN IMMEDIATE … COMMIT
+/// (the `Node`-side `db.withTransaction` verb) per `write_tx_rows` priced rows:
+/// the chunk's `card_cache` `UPSERT` rows + its `recordPrice` rows land
+/// atomically, so ~20k row autocommits — each firing the
+/// stats/collection revision triggers — collapse to ceil(n/chunk)
+/// commits. Final DB state is identical to the autocommit path
+/// (end-state DB-diff test); intermediate revision values advance per
+/// chunk. A failed sub-chunk rolls back whole; committed prefix is
+/// chunk-granular. recordPrice runs in pair order, cache writes in
+/// data order per sub-chunk; cache-only cards (data rows that
+/// paired to no sweep row) commit last, in one transaction.
+fn write_sweep_grouped(
+    conn: &Connection,
+    fresh: &[PreparedCard],
+    pairs: &[(SweepRow, f64)],
+    n: usize,
+) -> Result<(), String> {
+    let mut by_idx: HashMap<&str, usize> = HashMap::with_capacity(fresh.len());
+    for (i, p) in fresh.iter().enumerate() {
+        by_idx.entry(p.id.as_str()).or_insert(i);
+    }
+    let mut written = vec![false; fresh.len()];
+    for sub in pairs.chunks(n) {
+        let mut group: Vec<usize> = Vec::with_capacity(sub.len());
+        for (row, _) in sub {
+            // Register each cacheable card once, at its first priced pair.
+            let Some(idx) = by_idx.get(row.card_id.as_str()) else {
+                continue;
+            };
+            if written[*idx] {
+                continue;
+            }
+            written[*idx] = true;
+            group.push(*idx);
+        }
+        commit_sub_chunk(conn, fresh, &group, sub)?;
+    }
+    let leftover: Vec<PreparedCard> = fresh
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !written[*i])
+        .map(|(_, p)| p.clone())
+        .collect();
+    if leftover.is_empty() {
+        return Ok(());
+    }
+    conn.execute_batch("BEGIN IMMEDIATE TRANSACTION")
+        .map_err(|e| e.to_string())?;
+    if let Err(e) =
+        cache_prepared_cards(conn, &leftover).and_then(|()| conn.execute_batch("COMMIT"))
+    {
+        rollback_or_log(conn);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+/// One grouped sub-chunk: its cache UPSERTs + recordPrice rows inside a
+/// single BEGIN IMMEDIATE … COMMIT, rolled back whole on any failure.
+fn commit_sub_chunk(
+    conn: &Connection,
+    fresh: &[PreparedCard],
+    group: &[usize],
+    sub: &[(SweepRow, f64)],
+) -> Result<(), String> {
+    conn.execute_batch("BEGIN IMMEDIATE TRANSACTION")
+        .map_err(|e| e.to_string())?;
+    let writes = || -> rusqlite::Result<()> {
+        if !group.is_empty() {
+            let group: Vec<PreparedCard> = group.iter().map(|i| fresh[*i].clone()).collect();
+            cache_prepared_cards(conn, &group)?;
+        }
+        for (row, price) in sub {
+            record_price(conn, &row.card_id, *price)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = writes().and_then(|()| conn.execute_batch("COMMIT")) {
+        rollback_or_log(conn);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+/// Best-effort ROLLBACK after a failed grouped write: the primary error is
+/// what gets reported, but a rollback that ALSO fails is worth a log.
+fn rollback_or_log(conn: &Connection) {
+    if let Err(e) = conn.execute_batch("ROLLBACK") {
+        tracing::warn!("price sweep: ROLLBACK after failed write transaction failed: {e}");
+    }
+}
+
 /// `refreshPriceEstimates()`: fill floorless owned cards from the real API,
 /// then re-estimate the whole cache.
-pub async fn refresh_price_estimates(conn: &Connection, scry: &Scry) -> Result<SweepOutcome, String> {
+pub async fn refresh_price_estimates(
+    conn: &Connection,
+    scry: &Scry,
+) -> Result<SweepOutcome, String> {
     let floors_filled = fill_missing_floors(conn, scry).await?;
     let estimates_changed = refresh_all_estimates(conn).map_err(|e| e.to_string())?;
     tracing::info!("Price estimates: {floors_filled} cards looked up upstream, {estimates_changed} rows estimated.");
-    Ok(SweepOutcome { floors_filled, estimates_changed, ..Default::default() })
+    Ok(SweepOutcome {
+        estimates_changed,
+        floors_filled,
+        ..Default::default()
+    })
 }
 
 /// `cardsMissingFloor(db, 150)`: printings the user holds that are unpriced
 /// AND have no priced sibling cached.
 fn cards_missing_floor(conn: &Connection, limit: i64) -> rusqlite::Result<Vec<(String, String)>> {
     let mut stmt = conn.prepare(&format!(
-        r#"WITH used AS (
+        r"WITH used AS (
              SELECT card_id FROM collection WHERE quantity > 0
              UNION SELECT card_id FROM deck_cards WHERE quantity > 0
              UNION SELECT card_id FROM list_cards WHERE quantity > 0
@@ -397,21 +615,104 @@ fn cards_missing_floor(conn: &Connection, limit: i64) -> rusqlite::Result<Vec<(S
            FROM used JOIN card_cache cc ON cc.id = used.card_id
            WHERE cc.oracle_id IS NOT NULL AND {UNPRICED_SQL}
              AND COALESCE(cc.price_estimated, 0) = 0
-           LIMIT ?1"#
+           LIMIT ?1"
     ))?;
-    let rows = stmt.query_map(params![limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let rows = stmt.query_map(params![limit], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
     rows.collect()
+}
+
+/// Outcome of the paged `/cards/search` leg for one oracle id.
+enum FloorLeg {
+    /// Pages drained (or the 5-page cap reached): count the lookup.
+    Completed,
+    /// 404 — the oracle id is no longer known upstream.
+    NotFound,
+    /// Rate-limited or down: stop the whole sweep (Node breaks the outer loop).
+    Stopped,
+}
+
+/// Page through every printing of one floorless card, caching price-carrying
+/// ones as they arrive.
+async fn fetch_oracle_printings(
+    conn: &Connection,
+    scry: &Scry,
+    oid: &str,
+    gap_ms: u64,
+) -> Result<FloorLeg, String> {
+    let mut url = format!(
+        "/cards/search?q={}&unique=prints&include_extras=true",
+        urlencode(&format!("oracleid:{oid}"))
+    );
+    let mut page = 0;
+    while !url.is_empty() && page < 5 {
+        if gap_ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(gap_ms)).await;
+        }
+        match scry
+            .get(
+                &url,
+                &ScryOpts {
+                    upstream: true,
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            Ok(resp) => {
+                let raw_printings = resp
+                    .as_ref()
+                    .and_then(|v| v.get("data"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let cards: Vec<Map<String, Value>> = raw_printings
+                    .iter()
+                    .map(|raw| normalize_card(raw, None))
+                    .filter_map(|v| v.as_object().cloned())
+                    .filter(|c| matches!(c.get("price_source"), Some(Value::String(_))))
+                    .collect();
+                if !cards.is_empty() {
+                    cache_normalized_cards(conn, &cards).map_err(|e| e.to_string())?;
+                }
+                let has_more = resp
+                    .as_ref()
+                    .and_then(|v| v.get("has_more"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                url = if has_more {
+                    resp.as_ref()
+                        .and_then(|v| v.get("next_page"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                } else {
+                    String::new()
+                };
+            }
+            Err(e) if e.is_status(404) => return Ok(FloorLeg::NotFound),
+            Err(e) => {
+                // Rate-limited or down: stop and let the next sweep pick
+                // up the rest (Node breaks the whole loop, not the card).
+                tracing::error!("price floor lookup stopped at {oid}: {e}");
+                return Ok(FloorLeg::Stopped);
+            }
+        }
+        page += 1;
+    }
+    Ok(FloorLeg::Completed)
 }
 
 /// `fillMissingFloors`: pull every printing of each floorless card from the
 /// real API (sidecar serves no prices), cache, then estimate. Paced by the
 /// shared queue; 1500 ms between lookups like Node's `gapMs`. Remembered per
-/// process (askedOracle) so a never-priced card is not re-asked per sweep.
+/// process (`askedOracle`) so a never-priced card is not re-asked per sweep.
 async fn fill_missing_floors(conn: &Connection, scry: &Scry) -> Result<usize, String> {
     let missing: Vec<(String, String)> = cards_missing_floor(conn, 150)
         .map_err(|e| e.to_string())?
         .into_iter()
-        .filter(|(oid, _)| !scry.asked_oracle_taken(oid))
+        .filter(|(oid, _)| !Scry::asked_oracle_taken(oid))
         .collect();
     if missing.is_empty() {
         return Ok(0);
@@ -419,65 +720,13 @@ async fn fill_missing_floors(conn: &Connection, scry: &Scry) -> Result<usize, St
     let mut asked = 0usize;
     let gap_ms = if scry.env().local { 0u64 } else { 1500 };
     for (oid, _key) in &missing {
-        let mut url = format!(
-            "/cards/search?q={}&unique=prints&include_extras=true",
-            urlencode(&format!("oracleid:{oid}"))
-        );
-        let mut page = 0;
-        let mut failed = false;
-        while !url.is_empty() && page < 5 {
-            if gap_ms > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(gap_ms)).await;
+        match fetch_oracle_printings(conn, scry, oid, gap_ms).await? {
+            FloorLeg::Completed => {
+                asked += 1;
+                Scry::mark_asked_oracle(oid);
             }
-            match scry.get(&url, &ScryOpts { upstream: true, ..Default::default() }).await {
-                Ok(resp) => {
-                    let data = resp
-                        .as_ref()
-                        .and_then(|v| v.get("data"))
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    let cards: Vec<Map<String, Value>> = data
-                        .iter()
-                        .map(|raw| normalize_card(raw, None))
-                        .filter_map(|v| v.as_object().cloned())
-                        .filter(|c| matches!(c.get("price_source"), Some(Value::String(_))))
-                        .collect();
-                    if !cards.is_empty() {
-                        cache_normalized_cards(conn, &cards).map_err(|e| e.to_string())?;
-                    }
-                    let has_more = resp
-                        .as_ref()
-                        .and_then(|v| v.get("has_more"))
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    url = if has_more {
-                        resp.as_ref()
-                            .and_then(|v| v.get("next_page"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string()
-                    } else {
-                        String::new()
-                    };
-                }
-                Err(e) if e.is_status(404) => {
-                    scry.mark_asked_oracle(oid);
-                    failed = true;
-                    break;
-                }
-                Err(e) => {
-                    // Rate-limited or down: stop and let the next sweep pick
-                    // up the rest (Node breaks the whole loop, not the card).
-                    tracing::error!("price floor lookup stopped at {oid}: {e}");
-                    return Ok(asked);
-                }
-            }
-            page += 1;
-        }
-        if !failed {
-            asked += 1;
-            scry.mark_asked_oracle(oid);
+            FloorLeg::NotFound => Scry::mark_asked_oracle(oid),
+            FloorLeg::Stopped => return Ok(asked),
         }
     }
     let keys: Vec<String> = missing.iter().map(|(_, k)| k.clone()).collect();
@@ -486,13 +735,18 @@ async fn fill_missing_floors(conn: &Connection, scry: &Scry) -> Result<usize, St
 
 /// Minimal percent-encoding for the Scryfall query parameter.
 fn urlencode(s: &str) -> String {
+    const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::new();
     for b in s.as_bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*b as char)
+                out.push(*b as char);
             }
-            _ => out.push_str(&format!("%{b:02X}")),
+            _ => {
+                out.push('%');
+                out.push(HEX_UPPER[(b >> 4) as usize] as char);
+                out.push(HEX_UPPER[(b & 0xF) as usize] as char);
+            }
         }
     }
     out
@@ -506,19 +760,27 @@ fn urlencode(s: &str) -> String {
 
 /// Spawn the job timers: weekly sets refresh, hourly (gated) price sweep,
 /// and the boot catch-up 30 s after start. `db_path` is the same
-/// SCRYBOX_DB_PATH copy the routes read. The jobs hold a rusqlite
+/// `SCRYBOX_DB_PATH` copy the routes read. The jobs hold a rusqlite
 /// Connection across awaits (Scryfall fetches in the middle of a write
 /// transaction sequence), so they live on a dedicated thread with a
-/// current-thread runtime + LocalSet — the future is !Send by design and
+/// current-thread runtime + `LocalSet` — the future is !Send by design and
 /// never crosses threads.
 pub fn start_job_timers(db_path: std::path::PathBuf, memo: crate::sets::ScryfallSetsMemo) {
-    start_job_timers_with(db_path, memo, JobSet { scryfall: true, oracle: false, sessions: false });
+    start_job_timers_with(
+        db_path,
+        memo,
+        JobSet {
+            scryfall: true,
+            oracle: false,
+            sessions: false,
+        },
+    );
 }
 
 /// Which job families the jobs thread runs. `scryfall` = sets + prices
-/// (RUST_JOBS=scryfall); `oracle` = oracleTags.startOracleTagsService +
+/// (`RUST_JOBS=scryfall`); `oracle` = `oracleTags.startOracleTagsService` +
 /// the boot catch-up's runMaintenance leg; `sessions` = server.js's daily
-/// PRAGMA optimize + expired-session purge.
+/// `PRAGMA optimize` + expired-session purge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JobSet {
     pub scryfall: bool,
@@ -527,13 +789,14 @@ pub struct JobSet {
 }
 
 impl JobSet {
-    /// Parse RUST_JOBS (comma list). Explicit tokens: `scryfall`,
-    /// `oracle`, `sessions`, `all`. Node-free (standalone, empty
-    /// SCRYBOX_NODE_UPSTREAM) installs have no Node left to run oracle tags
+    /// Parse `RUST_JOBS` (comma list). Explicit tokens: `scryfall`,
+    /// `oracle`, `sessions`, `all`. Node-free (`Standalone::Yes`, empty
+    /// `SCRYBOX_NODE_UPSTREAM`) installs have no Node left to run oracle tags
     /// or the session purge, so `scryfall` there implies both — the
-    /// Dockerfile.rust image sets only RUST_JOBS=scryfall. In pair mode
+    /// Dockerfile.rust image sets only `RUST_JOBS=scryfall`. In pair mode
     /// (Node upstream present) they stay with Node unless named.
-    pub fn parse(raw: &str, standalone: bool) -> Self {
+    pub fn parse(raw: &str, standalone: impl Into<Standalone>) -> Self {
+        let standalone = standalone.into() == Standalone::Yes;
         let has = |t: &str| raw.split(',').any(|s| s.trim() == t || s.trim() == "all");
         let scryfall = has("scryfall");
         JobSet {
@@ -542,12 +805,12 @@ impl JobSet {
             sessions: has("sessions") || (standalone && scryfall),
         }
     }
-    pub fn any(&self) -> bool {
+    pub fn any(self) -> bool {
         self.scryfall || self.oracle || self.sessions
     }
 }
 
-/// SCRYBOX_JOB_INTERVAL_SCALE (float, default 1): multiplies every jobs-
+/// `SCRYBOX_JOB_INTERVAL_SCALE` (float, default 1): multiplies every jobs-
 /// thread delay/interval (30 s boot catch-up, hourly, daily, weekly). Ops/
 /// test knob only — Node has no equivalent; unset keeps Node's schedule.
 pub fn interval_scale() -> f64 {
@@ -562,14 +825,29 @@ fn scaled(secs: u64) -> std::time::Duration {
     std::time::Duration::from_secs_f64((secs as f64 * interval_scale()).max(0.001))
 }
 
-pub fn start_job_timers_with(db_path: std::path::PathBuf, memo: crate::sets::ScryfallSetsMemo, jobs: JobSet) {
-    std::thread::Builder::new()
+pub fn start_job_timers_with(
+    db_path: std::path::PathBuf,
+    memo: crate::sets::ScryfallSetsMemo,
+    jobs: JobSet,
+) {
+    // A thread-spawn or runtime-build failure is an OS resource exhaustion
+    // at boot; aborting the whole server (the old .expect) is worse than
+    // running job-less with a loud error (no panicking in production, SB002).
+    let spawned = std::thread::Builder::new()
         .name("scry-jobs".into())
         .spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
+            let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .expect("jobs runtime");
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    tracing::error!(
+                        "scry-jobs: could not build the jobs runtime — jobs disabled: {e}"
+                    );
+                    return;
+                }
+            };
             let local = tokio::task::LocalSet::new();
             // REVIEW concurrency-jobs L4: boot_catchup and hourly_loop share
             // one running flag — a sweep longer than an hour (floor fills on
@@ -580,7 +858,10 @@ pub fn start_job_timers_with(db_path: std::path::PathBuf, memo: crate::sets::Scr
             if jobs.scryfall {
                 local.spawn_local(boot_sets_sync(db_path.clone()));
                 local.spawn_local(weekly_loop(db_path.clone(), memo));
-                local.spawn_local(hourly_loop(db_path.clone(), std::sync::Arc::clone(&sweeping)));
+                local.spawn_local(hourly_loop(
+                    db_path.clone(),
+                    std::sync::Arc::clone(&sweeping),
+                ));
             }
             if jobs.oracle {
                 local.spawn_local(oracle_loop(db_path.clone(), std::rc::Rc::clone(&maint)));
@@ -592,20 +873,20 @@ pub fn start_job_timers_with(db_path: std::path::PathBuf, memo: crate::sets::Scr
                 local.spawn_local(boot_catchup(db_path, sweeping, jobs, maint));
             }
             rt.block_on(local);
-        })
-        .expect("spawn scry-jobs thread");
+        });
+    if let Err(e) = spawned {
+        tracing::error!("scry-jobs: could not spawn the jobs thread — jobs disabled: {e}");
+    }
 }
 
 /// oracleTags.runMaintenance de-dup: a call while one is running waits for
 /// it and returns (Node hands back the in-flight promise) instead of
 /// running a second pass.
 async fn oracle_maintenance(db: &std::path::Path, maint: &tokio::sync::Mutex<()>) {
-    let _g = match maint.try_lock() {
-        Ok(g) => g,
-        Err(_) => {
-            let _ = maint.lock().await;
-            return;
-        }
+    let Ok(_running) = maint.try_lock() else {
+        // Someone is mid-maintenance: wait for it, then return.
+        let _in_flight = maint.lock().await;
+        return;
     };
     let scry = Scry::new(ScryEnv::from_env());
     let http = crate::oracle_tags::BulkHttp::from_scry(&scry);
@@ -617,7 +898,7 @@ async fn oracle_maintenance(db: &std::path::Path, maint: &tokio::sync::Mutex<()>
     }
 }
 
-/// startOracleTagsService: first run START_DELAY (30 s), then hourly.
+/// `startOracleTagsService`: first run `START_DELAY` (30 s), then hourly.
 async fn oracle_loop(db: std::path::PathBuf, maint: std::rc::Rc<tokio::sync::Mutex<()>>) {
     tokio::time::sleep(scaled(crate::oracle_tags::START_DELAY_MS / 1000)).await;
     oracle_maintenance(&db, &maint).await;
@@ -627,10 +908,14 @@ async fn oracle_loop(db: std::path::PathBuf, maint: std::rc::Rc<tokio::sync::Mut
     }
 }
 
-/// server.js daily timer: PRAGMA optimize + purge expired sessions.
+/// server.js daily timer: `PRAGMA optimize` + purge expired sessions.
 pub fn purge_sessions(conn: &Connection) -> rusqlite::Result<usize> {
-    let _ = conn.execute_batch("PRAGMA optimize");
-    conn.execute("DELETE FROM sessions WHERE expires_at <= DATETIME('now')", [])
+    // Best-effort Node-twin hint: a failing PRAGMA must not fail the purge.
+    conn.execute_batch("PRAGMA optimize").ok();
+    conn.execute(
+        "DELETE FROM sessions WHERE expires_at <= DATETIME('now')",
+        [],
+    )
 }
 
 async fn sessions_loop(db: std::path::PathBuf) {
@@ -663,7 +948,8 @@ fn try_begin_sweep(sweeping: &std::sync::Arc<std::sync::atomic::AtomicBool>) -> 
 
 fn open_conn(db: &std::path::Path) -> Result<Connection, String> {
     let conn = Connection::open(db).map_err(|e| e.to_string())?;
-    conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000))
+        .map_err(|e| e.to_string())?;
     Ok(conn)
 }
 
@@ -708,13 +994,23 @@ async fn weekly_loop(db: std::path::PathBuf, memo: crate::sets::ScryfallSetsMemo
     }
 }
 
-async fn sweep_once(db: &std::path::Path, force: bool, sweeping: &std::sync::Arc<std::sync::atomic::AtomicBool>) {
+async fn sweep_once(
+    db: &std::path::Path,
+    force: Force,
+    sweeping: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
     // L4 overlap guard: a tick that finds the previous sweep still running
     // is skipped (logged), never queued.
     let Some(_guard) = try_begin_sweep(sweeping) else {
         tracing::info!("Price sweep tick skipped: previous sweep still running");
         return;
     };
+    run_price_sweep(db, force).await;
+}
+
+/// Open the jobs DB and run one price sweep (forced or gated), logging
+/// failures without aborting the tick.
+async fn run_price_sweep(db: &std::path::Path, force: Force) {
     let scry = Scry::new(ScryEnv::from_env());
     match open_conn(db) {
         Ok(conn) => {
@@ -726,13 +1022,16 @@ async fn sweep_once(db: &std::path::Path, force: bool, sweeping: &std::sync::Arc
     }
 }
 
-async fn hourly_loop(db: std::path::PathBuf, sweeping: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+async fn hourly_loop(
+    db: std::path::PathBuf,
+    sweeping: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
     // Hourly price sweep tick, NOT forced: shouldSweepPrices decides from the
     // admin's price_refresh_days (the daily timer this replaced made that
     // setting dead code — server.js comment, ported verbatim).
     loop {
         tokio::time::sleep(scaled(3600)).await;
-        sweep_once(&db, false, &sweeping).await;
+        sweep_once(&db, Force::IfStale, &sweeping).await;
         // server.js: `.finally(() => oracleTags.checkpointWal())`.
         if let Ok(c) = open_conn(&db) {
             crate::oracle_tags::checkpoint_wal(&c);
@@ -751,7 +1050,11 @@ pub async fn boot_price_catchup(
     scry: &Scry,
 ) -> Result<(SweepOutcome, Option<SweepOutcome>), String> {
     let sweep = update_collection_prices(conn, scry, false).await?;
-    let est = if sweep.swept { None } else { Some(refresh_price_estimates(conn, scry).await?) };
+    let est = if sweep.swept {
+        None
+    } else {
+        Some(refresh_price_estimates(conn, scry).await?)
+    };
     Ok((sweep, est))
 }
 
@@ -771,15 +1074,7 @@ async fn boot_catchup(
     }
     if jobs.scryfall {
         if let Some(_guard) = try_begin_sweep(&sweeping) {
-            let scry = Scry::new(ScryEnv::from_env());
-            match open_conn(&db) {
-                Ok(conn) => {
-                    if let Err(e) = boot_price_catchup(&conn, &scry).await {
-                        tracing::error!("MTG boot price catch-up failed: {e}");
-                    }
-                }
-                Err(e) => tracing::error!("MTG boot price catch-up: db open failed: {e}"),
-            }
+            run_boot_price_catchup(&db).await;
         }
     }
     if let Ok(c) = open_conn(&db) {
@@ -787,11 +1082,25 @@ async fn boot_catchup(
     }
 }
 
+/// Open the jobs DB and run the boot catch-up price leg, logging failures
+/// without aborting the catch-up.
+async fn run_boot_price_catchup(db: &std::path::Path) {
+    let scry = Scry::new(ScryEnv::from_env());
+    match open_conn(db) {
+        Ok(conn) => {
+            if let Err(e) = boot_price_catchup(&conn, &scry).await {
+                tracing::error!("MTG boot price catch-up failed: {e}");
+            }
+        }
+        Err(e) => tracing::error!("MTG boot price catch-up: db open failed: {e}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_sweep_chunk, try_begin_sweep};
-    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
 
     #[test]
     fn sweep_chunk_env_parses_to_node_parity_default() {
@@ -801,7 +1110,11 @@ mod tests {
             assert_eq!(parse_sweep_chunk(raw), None, "SCRYBOX_SWEEP_CHUNK={raw:?}");
         }
         assert_eq!(parse_sweep_chunk(" 7 "), Some(7));
-        assert_eq!(parse_sweep_chunk("1"), Some(1), "1 = one transaction per write");
+        assert_eq!(
+            parse_sweep_chunk("1"),
+            Some(1),
+            "1 = one transaction per write"
+        );
         assert_eq!(parse_sweep_chunk("500"), Some(500));
     }
 
@@ -809,10 +1122,19 @@ mod tests {
     fn sweep_guard_serializes_ticks() {
         let flag = Arc::new(AtomicBool::new(false));
         let first = try_begin_sweep(&flag).expect("idle sweep acquires");
-        assert!(try_begin_sweep(&flag).is_none(), "overlap tick is refused while running");
-        assert!(try_begin_sweep(&flag).is_none(), "refusal is stable until release");
+        assert!(
+            try_begin_sweep(&flag).is_none(),
+            "overlap tick is refused while running"
+        );
+        assert!(
+            try_begin_sweep(&flag).is_none(),
+            "refusal is stable until release"
+        );
         drop(first);
-        assert!(try_begin_sweep(&flag).is_some(), "release re-opens the gate");
+        assert!(
+            try_begin_sweep(&flag).is_some(),
+            "release re-opens the gate"
+        );
     }
 
     #[test]
@@ -820,10 +1142,14 @@ mod tests {
         // A leaked guard (panic-unwind path on the jobs thread) would wedge
         // the flag; Drop must fire on unwind too — assert via catch_unwind.
         let flag = Arc::new(AtomicBool::new(false));
-        let _ = std::panic::catch_unwind(|| {
+        let unwound = std::panic::catch_unwind(|| {
             let _g = try_begin_sweep(&flag).unwrap();
             panic!("sweep blew up mid-flight");
         });
+        assert!(
+            unwound.is_err(),
+            "the simulated mid-sweep panic must unwind"
+        );
         assert!(try_begin_sweep(&flag).is_some(), "unwind released the gate");
     }
 }

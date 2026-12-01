@@ -8,7 +8,7 @@
 //! Versioning: `PRAGMA user_version` is written as `TARGET_USER_VERSION` at
 //! the end of a full pass. A boot that already sees the target version skips
 //! the whole body (the Node twin runs the idempotent ladder every boot;
-//! Rust owns the migration under SCRYBOX_SKIP_DB_INIT and the schema is
+//! Rust owns the migration under `SCRYBOX_SKIP_DB_INIT` and the schema is
 //! pinned, so a version gate is the honest contract — bump the constant when
 //! the Node twin changes).
 //!
@@ -31,13 +31,13 @@ pub struct MigOpts {
     /// `process.env.DEFAULT_ADMIN_PASSWORD` twin. `None`/empty = no seed
     /// (first-visit bootstrap creates the owner), exactly like Node.
     pub admin_password: Option<String>,
-    /// `CV_MODEL_DIR` (historically cardArt.js MODEL_DIR). The scrybox
-    /// Docker image always sets CV_MODEL_DIR (Dockerfile.rust ENV), so
+    /// `CV_MODEL_DIR` (historically `cardArt.js` `MODEL_DIR`). The scrybox
+    /// Docker image always sets `CV_MODEL_DIR` (`Dockerfile.rust` `ENV`), so
     /// containers never hit the unset case; a bare source install running
-    /// RUST_MIGRATIONS without the env loses the retired-model sweep —
-    /// main.rs warns at startup in that case.
+    /// `RUST_MIGRATIONS` without the env loses the retired-model sweep —
+    /// `main.rs` warns at startup in that case.
     pub model_dir: Option<PathBuf>,
-    /// cardArt.js USER_DIR. `None` = `<db dir>/card-art`, like Node.
+    /// `cardArt.js` `USER_DIR`. `None` = `<db dir>/card-art`, like Node.
     pub user_art_dir: Option<PathBuf>,
 }
 
@@ -53,8 +53,8 @@ pub struct MigReport {
 }
 
 /// Open the migration connection with the same connect-time PRAGMAs as
-/// `backend/src/db.js` (writer-side: foreign_keys ON matters for the
-/// rebuild blocks, busy_timeout for the writer Node may hold).
+/// `backend/src/db.js` (writer-side: `foreign_keys` ON matters for the
+/// rebuild blocks, `busy_timeout` for the writer Node may hold).
 pub fn open_migration_conn(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch(
@@ -77,7 +77,7 @@ pub fn run_boot_migration(path: &Path, opts: &MigOpts) -> rusqlite::Result<MigRe
 }
 
 /// `resolveDbPath` from backend/src/db.js (lines 22-40): an old
-/// pokemon_cards.db is renamed to bindarr.db (WAL sidecars included) BEFORE
+/// `pokemon_cards.db` is renamed to `bindarr.db` (WAL sidecars included) BEFORE
 /// anything opens it — SQLite happily creates an empty DB at a missing path,
 /// which looks exactly like the app wiping the collection. Node does this at
 /// module load; in pair mode the Rust front opens the file first, so the
@@ -98,7 +98,7 @@ pub fn resolve_legacy_db_path(target: &Path) -> PathBuf {
     }
     for suffix in ["", "-wal", "-shm"] {
         let from = format!("{}{}", legacy.display(), suffix);
-        if std::path::Path::new(&from).exists() {
+        if Path::new(&from).exists() {
             let to = format!("{}{}", target.display(), suffix);
             if let Err(err) = std::fs::rename(&from, &to) {
                 tracing::warn!(
@@ -124,7 +124,11 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
     // Node runs these via sqlite3 `dbConnection.run(...)` with no callback —
     // an error is logged, never propagated, and the open proceeds. Mirror
     // that: optimize must never kill the boot.
-    let _ = conn.execute_batch("PRAGMA analysis_limit = 1000;\nPRAGMA optimize = 0x10002;");
+    if let Err(err) =
+        conn.execute_batch("PRAGMA analysis_limit = 1000;\nPRAGMA optimize = 0x10002;")
+    {
+        tracing::warn!("Connect-time PRAGMA optimize failed (non-fatal, mirrors Node): {err}");
+    }
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version >= TARGET_USER_VERSION {
         // Node runs the WHOLE initDb every boot; the ladder above is
@@ -139,6 +143,97 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
         return Ok(report);
     }
 
+    create_base_tables(conn)?;
+
+    // ---- app_settings ladder (db.js 437-492; cols snapshot taken once,
+    // reused verbatim by the Moxfield cadence checks below) ----
+    let app_settings_cols = table_cols(conn, "app_settings")?;
+    add_app_settings_columns(conn, &app_settings_cols)?;
+
+    upgrade_card_cache(conn)?;
+
+    create_oracle_tag_tables(conn)?;
+
+    upgrade_collection_and_lists(conn)?;
+
+    // ---- Pokemon/grading removal, one transaction (db.js 703-921) ----
+    remove_legacy_games(conn)?;
+
+    remove_storage(conn)?;
+
+    drop_legacy_notes_table(conn)?;
+
+    upgrade_users(conn)?;
+
+    upgrade_deck_cards(conn)?;
+
+    install_sync_and_indexes(conn, &app_settings_cols)?;
+
+    // ---- boot-every tail: seed + orphan adoption + retired-data sweep ----
+    run_boot_tail(conn, db_path, opts, &mut report)?;
+
+    conn.execute_batch(&format!("PRAGMA user_version = {TARGET_USER_VERSION}"))?;
+    Ok(report)
+}
+
+/// notes table removal (db.js 1008-1017).
+fn drop_legacy_notes_table(conn: &Connection) -> rusqlite::Result<()> {
+    if !has_table(conn, "notes") {
+        return Ok(());
+    }
+    tracing::info!("Removing notes table...");
+    conn.execute_batch("DROP TABLE IF EXISTS notes")?;
+    tracing::info!("Notes table removed.");
+    Ok(())
+}
+
+/// Moxfield sync tables, revision triggers and perf indexes — the schema
+/// tail of the ladder, kept out of `migrate` so the top stays a table of
+/// steps.
+fn install_sync_and_indexes(
+    conn: &Connection,
+    app_settings_cols: &[String],
+) -> rusqlite::Result<()> {
+    create_moxfield_sync_tables(conn, app_settings_cols)?;
+    install_collection_revision_triggers(conn)?;
+    install_read_stats_revision_triggers(conn)?;
+    create_perf_indexes(conn)?;
+    Ok(())
+}
+
+/// One immediate transaction around the Pokemon/grading removal ladder,
+/// with the Node-visible completion log.
+fn remove_legacy_games(conn: &Connection) -> rusqlite::Result<()> {
+    with_immediate_transaction(conn, pokedex_removal)?;
+    tracing::info!("Legacy non-MTG and grading schema cleanup complete; MTG rows preserved.");
+    Ok(())
+}
+
+/// `deck_cards` ladder (db.js 1058-1066).
+fn upgrade_deck_cards(conn: &Connection) -> rusqlite::Result<()> {
+    let deck_cards_cols = table_cols(conn, "deck_cards")?;
+    add_col_if_missing(
+        conn,
+        &deck_cards_cols,
+        "deck_cards",
+        "checked_out",
+        "INTEGER DEFAULT 0",
+    )?;
+    add_col_if_missing(
+        conn,
+        &deck_cards_cols,
+        "deck_cards",
+        "is_commander",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    Ok(())
+}
+
+/// Shared bump statement for every `deck_list_revision` trigger
+/// (db.js 1175-1246).
+const DECK_LIST_BUMP: &str = "UPDATE deck_list_revision SET revision = revision + 1 WHERE id = 1;";
+
+fn create_base_tables(conn: &Connection) -> rusqlite::Result<()> {
     // ---- CREATE TABLE block (db.js 195-435) ----
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS users (\n      id INTEGER PRIMARY KEY AUTOINCREMENT,\n      username TEXT UNIQUE NOT NULL,\n      password_hash TEXT NOT NULL,\n      role TEXT CHECK(role IN ('admin', 'member')) NOT NULL DEFAULT 'member',\n      share_token TEXT UNIQUE NOT NULL,\n      share_enabled INTEGER DEFAULT 0,\n      oidc_sub TEXT,\n      created_at DATETIME DEFAULT CURRENT_TIMESTAMP\n    )\n  ",
@@ -149,7 +244,10 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS app_settings (\n      id INTEGER PRIMARY KEY CHECK (id = 1),\n      public_base_url TEXT DEFAULT '',\n      oracle_tags_checked_at INTEGER,\n      oracle_id_backfill_completed_at INTEGER\n    )\n  ",
     )?;
-    conn.execute("INSERT OR IGNORE INTO app_settings (id, public_base_url) VALUES (1, '')", [])?;
+    conn.execute(
+        "INSERT OR IGNORE INTO app_settings (id, public_base_url) VALUES (1, '')",
+        [],
+    )?;
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS sets (\n      id TEXT PRIMARY KEY,\n      name TEXT NOT NULL,\n      series TEXT,\n      printed_total INTEGER,\n      total INTEGER,\n      release_date TEXT,\n      set_code TEXT,\n      symbol_url TEXT,\n      logo_url TEXT\n    )\n  ",
     )?;
@@ -195,35 +293,120 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
             "\n      CREATE TABLE IF NOT EXISTS collection_query_cache (\n        query TEXT NOT NULL,\n        lang TEXT NOT NULL DEFAULT '',\n        names TEXT NOT NULL,\n        upstream_total INTEGER,\n        fetched_count INTEGER NOT NULL DEFAULT 0,\n        complete INTEGER NOT NULL DEFAULT 1,\n        resolved_at INTEGER NOT NULL,\n        expires_at INTEGER NOT NULL,\n        PRIMARY KEY (query, lang)\n      )\n    ",
         )?;
     }
+    Ok(())
+}
 
-    // ---- app_settings ladder (db.js 437-492; cols snapshot taken once) ----
-    let app_settings_cols = table_cols(conn, "app_settings")?;
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "mtg_prices_swept_at", "DATETIME")?;
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "price_refresh_days", "INTEGER NOT NULL DEFAULT 1")?;
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "allow_member_set_builds", "INTEGER NOT NULL DEFAULT 0")?;
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "scan_exclude_tokens", "INTEGER NOT NULL DEFAULT 0")?;
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "scan_exclude_art_cards", "INTEGER NOT NULL DEFAULT 0")?;
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "scan_exclude_jumpstart", "INTEGER NOT NULL DEFAULT 0")?;
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "scan_exclude_promos", "INTEGER NOT NULL DEFAULT 0")?;
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "setup_complete", "INTEGER NOT NULL DEFAULT 0")?;
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "oracle_tags_checked_at", "INTEGER")?;
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "oracle_id_backfill_completed_at", "INTEGER")?;
+fn add_app_settings_columns(
+    conn: &Connection,
+    app_settings_cols: &[String],
+) -> rusqlite::Result<()> {
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "mtg_prices_swept_at",
+        "DATETIME",
+    )?;
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "price_refresh_days",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "allow_member_set_builds",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "scan_exclude_tokens",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "scan_exclude_art_cards",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "scan_exclude_jumpstart",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "scan_exclude_promos",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "setup_complete",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "oracle_tags_checked_at",
+        "INTEGER",
+    )?;
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "oracle_id_backfill_completed_at",
+        "INTEGER",
+    )?;
+    Ok(())
+}
 
+fn upgrade_card_cache(conn: &Connection) -> rusqlite::Result<()> {
     // ---- card_cache ladder (db.js 494-582; one snapshot) ----
     let card_cache_cols = table_cols(conn, "card_cache")?;
     add_col_if_missing(conn, &card_cache_cols, "card_cache", "oracle_id", "TEXT")?;
-    if !card_cache_cols.iter().any(|c| c == "scryfall_search_eligible") {
+    if !card_cache_cols
+        .iter()
+        .any(|c| c == "scryfall_search_eligible")
+    {
         conn.execute_batch(
             "ALTER TABLE card_cache ADD COLUMN scryfall_search_eligible INTEGER\n      CHECK(scryfall_search_eligible IN (0, 1))",
         )?;
-        conn.execute("UPDATE app_settings SET oracle_id_backfill_completed_at = NULL WHERE id = 1", [])?;
+        conn.execute(
+            "UPDATE app_settings SET oracle_id_backfill_completed_at = NULL WHERE id = 1",
+            [],
+        )?;
     }
-    add_col_if_missing(conn, &card_cache_cols, "card_cache", "language", "TEXT DEFAULT 'English'")?;
+    add_col_if_missing(
+        conn,
+        &card_cache_cols,
+        "card_cache",
+        "language",
+        "TEXT DEFAULT 'English'",
+    )?;
     add_col_if_missing(conn, &card_cache_cols, "card_cache", "printed_name", "TEXT")?;
     for col in ["tcgplayer_url", "cardmarket_url"] {
         add_col_if_missing(conn, &card_cache_cols, "card_cache", col, "TEXT")?;
     }
-    add_col_if_missing(conn, &card_cache_cols, "card_cache", "price_currency", "TEXT DEFAULT 'USD'")?;
+    add_col_if_missing(
+        conn,
+        &card_cache_cols,
+        "card_cache",
+        "price_currency",
+        "TEXT DEFAULT 'USD'",
+    )?;
     if !card_cache_cols.iter().any(|c| c == "price_source") {
         conn.execute_batch("ALTER TABLE card_cache ADD COLUMN price_source TEXT")?;
         conn.execute(
@@ -231,7 +414,13 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
             [],
         )?;
     }
-    add_col_if_missing(conn, &card_cache_cols, "card_cache", "price_estimated", "INTEGER NOT NULL DEFAULT 0")?;
+    add_col_if_missing(
+        conn,
+        &card_cache_cols,
+        "card_cache",
+        "price_estimated",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
     add_col_if_missing(conn, &card_cache_cols, "card_cache", "price_etched", "REAL")?;
     add_col_if_missing(conn, &card_cache_cols, "card_cache", "oracle_text", "TEXT")?;
     add_col_if_missing(conn, &card_cache_cols, "card_cache", "oracle_faces", "TEXT")?;
@@ -251,7 +440,10 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
             )?;
         }
     }
+    Ok(())
+}
 
+fn create_oracle_tag_tables(conn: &Connection) -> rusqlite::Result<()> {
     // ---- Oracle Tags tables (db.js 584-655) ----
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS oracle_tag_generations (\n      id INTEGER PRIMARY KEY AUTOINCREMENT,\n      source_updated_at TEXT NOT NULL,\n      imported_at INTEGER NOT NULL,\n      active INTEGER NOT NULL DEFAULT 0 CHECK(active IN (0, 1))\n    )\n  ",
@@ -280,15 +472,48 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS oracle_tag_closure (\n      generation_id INTEGER NOT NULL,\n      ancestor_tag_id TEXT NOT NULL,\n      descendant_tag_id TEXT NOT NULL,\n      PRIMARY KEY (generation_id, ancestor_tag_id, descendant_tag_id),\n      FOREIGN KEY (generation_id, ancestor_tag_id)\n        REFERENCES oracle_tags(generation_id, tag_id) ON DELETE CASCADE,\n      FOREIGN KEY (generation_id, descendant_tag_id)\n        REFERENCES oracle_tags(generation_id, tag_id) ON DELETE CASCADE\n    )\n  ",
     )?;
+    Ok(())
+}
 
+fn upgrade_collection_and_lists(conn: &Connection) -> rusqlite::Result<()> {
     // ---- collection / card_lists ladder (db.js 657-701) ----
     let collection_cols = table_cols(conn, "collection")?;
-    add_col_if_missing(conn, &collection_cols, "collection", "user_id", "INTEGER REFERENCES users(id) ON DELETE CASCADE")?;
-    add_col_if_missing(conn, &collection_cols, "collection", "is_trade", "INTEGER DEFAULT 0")?;
-    add_col_if_missing(conn, &collection_cols, "collection", "favorite", "INTEGER DEFAULT 0")?;
-    add_col_if_missing(conn, &collection_cols, "collection", "notes", "TEXT DEFAULT ''")?;
+    add_col_if_missing(
+        conn,
+        &collection_cols,
+        "collection",
+        "user_id",
+        "INTEGER REFERENCES users(id) ON DELETE CASCADE",
+    )?;
+    add_col_if_missing(
+        conn,
+        &collection_cols,
+        "collection",
+        "is_trade",
+        "INTEGER DEFAULT 0",
+    )?;
+    add_col_if_missing(
+        conn,
+        &collection_cols,
+        "collection",
+        "favorite",
+        "INTEGER DEFAULT 0",
+    )?;
+    add_col_if_missing(
+        conn,
+        &collection_cols,
+        "collection",
+        "notes",
+        "TEXT DEFAULT ''",
+    )?;
     add_col_if_missing(conn, &collection_cols, "collection", "source", "TEXT")?;
-    add_col_if_missing(conn, &collection_cols, "collection", "is_proxy", "INTEGER DEFAULT 0")?;
+    add_col_if_missing(
+        conn,
+        &collection_cols,
+        "collection",
+        "is_proxy",
+        "INTEGER DEFAULT 0",
+    )?;
     let list_cols = table_cols(conn, "card_lists")?;
     if !list_cols.is_empty() {
         add_col_if_missing(conn, &list_cols, "card_lists", "source", "TEXT")?;
@@ -298,13 +523,10 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS manabox_sync_runs (\n      id INTEGER PRIMARY KEY AUTOINCREMENT,\n      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,\n      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n      summary TEXT NOT NULL,\n      report TEXT NOT NULL\n    )\n  ",
     )?;
+    Ok(())
+}
 
-    // ---- Pokemon/grading removal, one transaction (db.js 703-921) ----
-    {
-        with_immediate_transaction(conn, pokedex_removal)?;
-        tracing::info!("Legacy non-MTG and grading schema cleanup complete; MTG rows preserved.");
-    }
-
+fn remove_storage(conn: &Connection) -> rusqlite::Result<()> {
     // ---- Storage removal (db.js 923-1006; table drops OUTSIDE any
     // transaction because PRAGMA foreign_keys is a no-op inside one) ----
     {
@@ -319,7 +541,9 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
                 AND name IN ('locations', 'compartments', 'compartment_assignments')",
         )?;
         if has_placement || !storage_tables.is_empty() {
-            tracing::info!("Removing storage schema (locations, compartments, placement columns)...");
+            tracing::info!(
+                "Removing storage schema (locations, compartments, placement columns)..."
+            );
             let keep_list = mig_cols
                 .iter()
                 .filter(|c| *c != "location_id" && *c != "compartment_id" && *c != "position")
@@ -347,27 +571,22 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
                     c.execute_batch(
                         "\n            CREATE TABLE collection_new (\n              id INTEGER PRIMARY KEY AUTOINCREMENT,\n              card_id TEXT NOT NULL,\n              quantity INTEGER DEFAULT 1,\n              condition TEXT CHECK(condition IN ('Near Mint', 'Lightly Played', 'Moderately Played', 'Heavily Played', 'Damaged')) DEFAULT 'Near Mint',\n              printing TEXT CHECK(printing IN ('Normal', 'Holofoil')) DEFAULT 'Normal',\n              language TEXT DEFAULT 'English',\n              purchase_price REAL,\n              favorite INTEGER DEFAULT 0,\n              is_trade INTEGER DEFAULT 0,\n              added_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n              notes TEXT DEFAULT '',\n              user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,\n              source TEXT,\n              is_proxy INTEGER DEFAULT 0,\n              FOREIGN KEY(card_id) REFERENCES card_cache(id)\n            )\n          ",
                     )?;
-                    c.execute_batch(&format!(
-                        "INSERT INTO collection_new ({k}) SELECT {k} FROM collection",
-                        k = keep_list
-                    ))?;
+                    c.execute_batch(&format!("INSERT INTO collection_new ({keep_list}) SELECT {keep_list} FROM collection"))?;
                     c.execute_batch("DROP TABLE collection")?;
                     c.execute_batch("ALTER TABLE collection_new RENAME TO collection")?;
                     Ok(())
                 })?;
             }
-            conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_collection_user ON collection(user_id)")?;
+            conn.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_collection_user ON collection(user_id)",
+            )?;
             tracing::info!("Storage schema removed; collection rows preserved.");
         }
     }
+    Ok(())
+}
 
-    // ---- notes table removal (db.js 1008-1017) ----
-    if has_table(conn, "notes")? {
-        tracing::info!("Removing notes table...");
-        conn.execute_batch("DROP TABLE IF EXISTS notes")?;
-        tracing::info!("Notes table removed.");
-    }
-
+fn upgrade_users(conn: &Connection) -> rusqlite::Result<()> {
     // ---- users ladder (db.js 1019-1056; one snapshot) ----
     let users_cols = table_cols(conn, "users")?;
     add_col_if_missing(conn, &users_cols, "users", "api_key", "TEXT")?;
@@ -389,27 +608,50 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
     conn.execute_batch(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_oidc_sub ON users(oidc_sub) WHERE oidc_sub IS NOT NULL",
     )?;
+    Ok(())
+}
 
-    // ---- deck_cards ladder (db.js 1058-1066) ----
-    let deck_cards_cols = table_cols(conn, "deck_cards")?;
-    add_col_if_missing(conn, &deck_cards_cols, "deck_cards", "checked_out", "INTEGER DEFAULT 0")?;
-    add_col_if_missing(conn, &deck_cards_cols, "deck_cards", "is_commander", "INTEGER NOT NULL DEFAULT 0")?;
-
+fn create_moxfield_sync_tables(
+    conn: &Connection,
+    app_settings_cols: &[String],
+) -> rusqlite::Result<()> {
     // ---- Moxfield sync tables (db.js 1068-1149) ----
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS moxfield_authors (\n      id INTEGER PRIMARY KEY AUTOINCREMENT,\n      user_id INTEGER NOT NULL,\n      moxfield_user TEXT NOT NULL,\n      display_name TEXT,\n      profile_image_url TEXT,\n      last_decklist_sync_at DATETIME,\n      last_content_check_at DATETIME,\n      last_error TEXT,\n      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,\n      UNIQUE(user_id, moxfield_user)\n    )\n  ",
     )?;
     let mfx_author_cols = table_cols(conn, "moxfield_authors")?;
-    add_col_if_missing(conn, &mfx_author_cols, "moxfield_authors", "last_content_check_at", "DATETIME")?;
-    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_mfx_author_user ON moxfield_authors(user_id)")?;
+    add_col_if_missing(
+        conn,
+        &mfx_author_cols,
+        "moxfield_authors",
+        "last_content_check_at",
+        "DATETIME",
+    )?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_mfx_author_user ON moxfield_authors(user_id)",
+    )?;
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS moxfield_decks (\n      id INTEGER PRIMARY KEY AUTOINCREMENT,\n      author_id INTEGER NOT NULL REFERENCES moxfield_authors(id) ON DELETE CASCADE,\n      public_id TEXT NOT NULL,\n      name TEXT NOT NULL,\n      format TEXT,\n      mainboard_count INTEGER,\n      sideboard_count INTEGER,\n      maybeboard_count INTEGER,\n      commander_count INTEGER,\n      last_updated_at TEXT,\n      last_synced_updated_at TEXT,\n      bindarr_deck_id INTEGER,\n      last_content_sync_at DATETIME,\n      last_error TEXT,\n      enabled INTEGER NOT NULL DEFAULT 1,\n      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n      UNIQUE(author_id, public_id)\n    )\n  ",
     )?;
-    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_mfx_deck_author ON moxfield_decks(author_id)")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_mfx_deck_author ON moxfield_decks(author_id)",
+    )?;
     let mfx_deck_cols = table_cols(conn, "moxfield_decks")?;
-    add_col_if_missing(conn, &mfx_deck_cols, "moxfield_decks", "enabled", "INTEGER NOT NULL DEFAULT 1")?;
+    add_col_if_missing(
+        conn,
+        &mfx_deck_cols,
+        "moxfield_decks",
+        "enabled",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
     let mfx_decks_cols = table_cols(conn, "decks")?;
-    add_col_if_missing(conn, &mfx_decks_cols, "decks", "source", "TEXT DEFAULT 'manual'")?;
+    add_col_if_missing(
+        conn,
+        &mfx_decks_cols,
+        "decks",
+        "source",
+        "TEXT DEFAULT 'manual'",
+    )?;
     add_col_if_missing(conn, &mfx_decks_cols, "decks", "moxfield_public_id", "TEXT")?;
     conn.execute_batch("DROP INDEX IF EXISTS idx_decks_mfx_public_id")?;
     conn.execute_batch(
@@ -419,20 +661,68 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
     // Moxfield cadence — NOTE: reuses the appSettingsCols snapshot read
     // BEFORE the moxfield tables existed (db.js 1154 reads the same
     // `appSettingsCols` const from line 442). Faithful: same snapshot.
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "moxfield_decklist_interval_min", "INTEGER NOT NULL DEFAULT 60")?;
-    add_col_if_missing(conn, &app_settings_cols, "app_settings", "moxfield_content_interval_min", "INTEGER NOT NULL DEFAULT 1")?;
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "moxfield_decklist_interval_min",
+        "INTEGER NOT NULL DEFAULT 60",
+    )?;
+    add_col_if_missing(
+        conn,
+        app_settings_cols,
+        "app_settings",
+        "moxfield_content_interval_min",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
 
+    add_deck_style_cols(conn)
+}
+
+/// The `decks` format/category/accent/target-size columns (after the
+/// Moxfield cadence columns, same order as db.js).
+fn add_deck_style_cols(conn: &Connection) -> rusqlite::Result<()> {
     let decks_cols = table_cols(conn, "decks")?;
-    add_col_if_missing(conn, &decks_cols, "decks", "format", "TEXT DEFAULT 'Standard'")?;
-    add_col_if_missing(conn, &decks_cols, "decks", "category", "TEXT DEFAULT 'Competitive'")?;
-    add_col_if_missing(conn, &decks_cols, "decks", "accent_color", "TEXT DEFAULT '#eab308'")?;
-    add_col_if_missing(conn, &decks_cols, "decks", "target_size", "INTEGER DEFAULT 60")?;
+    add_col_if_missing(
+        conn,
+        &decks_cols,
+        "decks",
+        "format",
+        "TEXT DEFAULT 'Standard'",
+    )?;
+    add_col_if_missing(
+        conn,
+        &decks_cols,
+        "decks",
+        "category",
+        "TEXT DEFAULT 'Competitive'",
+    )?;
+    add_col_if_missing(
+        conn,
+        &decks_cols,
+        "decks",
+        "accent_color",
+        "TEXT DEFAULT '#eab308'",
+    )?;
+    add_col_if_missing(
+        conn,
+        &decks_cols,
+        "decks",
+        "target_size",
+        "INTEGER DEFAULT 60",
+    )?;
+    Ok(())
+}
 
+fn install_collection_revision_triggers(conn: &Connection) -> rusqlite::Result<()> {
     // ---- revision counters + triggers (db.js 1175-1279) ----
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS collection_snapshot (\n      id INTEGER PRIMARY KEY CHECK(id = 1),\n      revision INTEGER NOT NULL DEFAULT 0\n    )\n  ",
     )?;
-    conn.execute("INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0)", [])?;
+    conn.execute(
+        "INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0)",
+        [],
+    )?;
     for op in ["INSERT", "UPDATE", "DELETE"] {
         conn.execute_batch(&format!(
             "\n      CREATE TRIGGER IF NOT EXISTS collection_snapshot_after_{name}\n      AFTER {op} ON collection\n      BEGIN\n        UPDATE collection_snapshot SET revision = revision + 1 WHERE id = 1;\n      END\n    ",
@@ -444,35 +734,40 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS deck_list_revision (\n      id INTEGER PRIMARY KEY CHECK(id = 1),\n      revision INTEGER NOT NULL DEFAULT 0\n    )\n  ",
     )?;
-    conn.execute("INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0)", [])?;
-    const DECK_LIST_BUMP: &str = "UPDATE deck_list_revision SET revision = revision + 1 WHERE id = 1;";
+    conn.execute(
+        "INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0)",
+        [],
+    )?;
     for table in ["decks", "deck_cards", "collection", "list_cards"] {
         for op in ["INSERT", "UPDATE", "DELETE"] {
             conn.execute_batch(&format!(
-                "\n        CREATE TRIGGER IF NOT EXISTS deck_list_rev_{table}_{name}\n        AFTER {op} ON {table}\n        BEGIN {bump} END\n      ",
+                "\n        CREATE TRIGGER IF NOT EXISTS deck_list_rev_{table}_{name}\n        AFTER {op} ON {table}\n        BEGIN {DECK_LIST_BUMP} END\n      ",
                 name = op.to_lowercase(),
-                op = op,
-                bump = DECK_LIST_BUMP
+                op = op
             ))?;
         }
     }
     for op in ["INSERT", "DELETE"] {
         conn.execute_batch(&format!(
-            "\n      CREATE TRIGGER IF NOT EXISTS deck_list_rev_card_cache_{name}\n      AFTER {op} ON card_cache\n      BEGIN {bump} END\n    ",
+            "\n      CREATE TRIGGER IF NOT EXISTS deck_list_rev_card_cache_{name}\n      AFTER {op} ON card_cache\n      BEGIN {DECK_LIST_BUMP} END\n    ",
             name = op.to_lowercase(),
-            op = op,
-            bump = DECK_LIST_BUMP
+            op = op
         ))?;
     }
     conn.execute_batch(&format!(
-        "\n    CREATE TRIGGER IF NOT EXISTS deck_list_rev_card_cache_update\n    AFTER UPDATE ON card_cache\n    WHEN OLD.price_trend IS NOT NEW.price_trend OR OLD.price_normal IS NOT NEW.price_normal\n      OR OLD.price_holofoil IS NOT NEW.price_holofoil OR OLD.price_etched IS NOT NEW.price_etched\n      OR OLD.price_currency IS NOT NEW.price_currency OR OLD.image_url IS NOT NEW.image_url\n      OR OLD.name IS NOT NEW.name OR OLD.oracle_id IS NOT NEW.oracle_id\n      OR OLD.color_identity IS NOT NEW.color_identity OR OLD.subtypes IS NOT NEW.subtypes\n    BEGIN {bump} END\n  ",
-        bump = DECK_LIST_BUMP
+        "\n    CREATE TRIGGER IF NOT EXISTS deck_list_rev_card_cache_update\n    AFTER UPDATE ON card_cache\n    WHEN OLD.price_trend IS NOT NEW.price_trend OR OLD.price_normal IS NOT NEW.price_normal\n      OR OLD.price_holofoil IS NOT NEW.price_holofoil OR OLD.price_etched IS NOT NEW.price_etched\n      OR OLD.price_currency IS NOT NEW.price_currency OR OLD.image_url IS NOT NEW.image_url\n      OR OLD.name IS NOT NEW.name OR OLD.oracle_id IS NOT NEW.oracle_id\n      OR OLD.color_identity IS NOT NEW.color_identity OR OLD.subtypes IS NOT NEW.subtypes\n    BEGIN {DECK_LIST_BUMP} END\n  "
     ))?;
+    Ok(())
+}
 
+fn install_read_stats_revision_triggers(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS collection_read_revision (\n      id INTEGER PRIMARY KEY CHECK(id = 1),\n      revision INTEGER NOT NULL DEFAULT 0\n    )\n  ",
     )?;
-    conn.execute("INSERT OR IGNORE INTO collection_read_revision (id, revision) VALUES (1, 0)", [])?;
+    conn.execute(
+        "INSERT OR IGNORE INTO collection_read_revision (id, revision) VALUES (1, 0)",
+        [],
+    )?;
     for table in ["collection", "card_cache"] {
         for op in ["INSERT", "UPDATE", "DELETE"] {
             conn.execute_batch(&format!(
@@ -486,7 +781,10 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS stats_aux_revision (\n      id INTEGER PRIMARY KEY CHECK(id = 1),\n      revision INTEGER NOT NULL DEFAULT 0\n    )\n  ",
     )?;
-    conn.execute("INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0)", [])?;
+    conn.execute(
+        "INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0)",
+        [],
+    )?;
     for table in ["price_history", "sets"] {
         for op in ["INSERT", "UPDATE", "DELETE"] {
             conn.execute_batch(&format!(
@@ -496,7 +794,10 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
             ))?;
         }
     }
+    Ok(())
+}
 
+fn create_perf_indexes(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "\n    CREATE TABLE IF NOT EXISTS tcg_imported_orders (\n      user_id INTEGER NOT NULL,\n      order_number TEXT NOT NULL,\n      imported_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n      PRIMARY KEY (user_id, order_number)\n    )\n  ",
     )?;
@@ -507,26 +808,29 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_collection_user_added\n    ON collection(user_id, added_at DESC, id DESC)",
     )?;
-    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_card_cache_set_num ON card_cache(set_id, number)")?;
-    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_card_cache_oracle_id ON card_cache(oracle_id)")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_card_cache_set_num ON card_cache(set_id, number)",
+    )?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_card_cache_oracle_id ON card_cache(oracle_id)",
+    )?;
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_card_cache_logical_key ON card_cache(LOWER(TRIM(COALESCE(name, ''))))",
     )?;
     conn.execute_batch("DROP INDEX IF EXISTS idx_card_cache_logical_name")?;
-    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_deck_cards_checkout ON deck_cards(deck_id, checked_out)")?;
-    conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_collection_card_user ON collection(card_id, user_id)")?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_deck_cards_checkout ON deck_cards(deck_id, checked_out)",
+    )?;
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_collection_card_user ON collection(card_id, user_id)",
+    )?;
     conn.execute_batch("DROP INDEX IF EXISTS idx_collection_tags_tag_id")?;
     conn.execute_batch("DROP INDEX IF EXISTS idx_audit_logs_user_date")?;
-
-    // ---- boot-every tail: seed + orphan adoption + retired-data sweep ----
-    run_boot_tail(conn, db_path, opts, &mut report)?;
-
-    conn.execute_batch(&format!("PRAGMA user_version = {}", TARGET_USER_VERSION))?;
-    Ok(report)
+    Ok(())
 }
 
 /// The three steps Node's initDb runs on EVERY boot, ladder or not: the
-/// DEFAULT_ADMIN_PASSWORD re-seed check (db.js 1316-1331), orphan adoption
+/// `DEFAULT_ADMIN_PASSWORD` re-seed check (db.js 1316-1331), orphan adoption
 /// (db.js 1333-1349) and cardArt.cleanupRetiredData (db.js 1351-1354;
 /// cardArt.js 109-151). Called both at the end of a full ladder pass and on
 /// the user_version-gated skip, so pair-mode Rust keeps those every-boot
@@ -537,44 +841,8 @@ fn run_boot_tail(
     opts: &MigOpts,
     report: &mut MigReport,
 ) -> rusqlite::Result<()> {
-    // Statements Node's initDb issues on EVERY boot that are not pure
-    // no-ops once the schema exists (found by the unit-4 line-by-line
-    // review): the row upserts and the orphan price-point delete. Without
-    // them a gated boot diverges from a Node boot (deleted settings row
-    // never returns; price orphans created outside the ladder survive).
-    conn.execute("INSERT OR IGNORE INTO app_settings (id, public_base_url) VALUES (1, '')", [])?;
-    conn.execute(
-        "DELETE FROM price_history WHERE card_id NOT IN (SELECT id FROM card_cache)",
-        [],
-    )?;
-    conn.execute("INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0)", [])?;
-    conn.execute("INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0)", [])?;
-    conn.execute("INSERT OR IGNORE INTO collection_read_revision (id, revision) VALUES (1, 0)", [])?;
-    conn.execute("INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0)", [])?;
-
-    let user_count: i64 = conn.query_row("SELECT COUNT(*) as count FROM users", [], |r| r.get(0))?;
-    let mut admin_id: Option<i64> = None;
-    if user_count == 0 {
-        if let Some(pw) = opts.admin_password.as_deref().filter(|s| !s.is_empty()) {
-            let default_pass_hash = hash_password(pw);
-            let default_share_token = random_hex(16);
-            conn.execute(
-                "INSERT INTO users (username, password_hash, role, share_token, share_enabled)
-                 VALUES (?, ?, ?, ?, ?)",
-                params!["admin", default_pass_hash, "admin", default_share_token, 0],
-            )?;
-            admin_id = Some(conn.last_insert_rowid());
-            report.seeded_admin = true;
-            tracing::info!("Created admin user \"admin\" from DEFAULT_ADMIN_PASSWORD.");
-        } else {
-            tracing::info!("No accounts yet. Open the web UI to create the owner account.");
-        }
-    } else {
-        admin_id = conn
-            .query_row("SELECT id FROM users WHERE username = ?", params!["admin"], |r| r.get(0))
-            .ok();
-    }
-    if let Some(admin_id) = admin_id {
+    ensure_every_boot_statements(conn)?;
+    if let Some(admin_id) = seed_or_lookup_admin(conn, opts, report)? {
         adopt_orphan_rows(conn, admin_id)?;
     }
 
@@ -585,23 +853,104 @@ fn run_boot_tail(
         // Node also invalidates cardArt's process-local listIds cache here;
         // Rust card_art has no process cache to poison (iter-3 note).
         tracing::info!(
-            "Removed {} retired scan artifact(s) and {} orphan custom-art file(s).",
-            removed_models,
-            removed_art
+            "Removed {removed_models} retired scan artifact(s) and {removed_art} orphan custom-art file(s)."
         );
     }
     Ok(())
 }
 
+/// The statements Node's initDb issues on EVERY boot that are not pure
+/// no-ops once the schema exists (found by the unit-4 line-by-line
+/// review): the row upserts and the orphan price-point delete. Without
+/// them a gated boot diverges from a Node boot (deleted settings row
+/// never returns; price orphans created outside the ladder survive).
+fn ensure_every_boot_statements(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO app_settings (id, public_base_url) VALUES (1, '')",
+        [],
+    )?;
+    conn.execute(
+        "DELETE FROM price_history WHERE card_id NOT IN (SELECT id FROM card_cache)",
+        [],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0)",
+        [],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0)",
+        [],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO collection_read_revision (id, revision) VALUES (1, 0)",
+        [],
+    )?;
+    conn.execute(
+        "INSERT OR IGNORE INTO stats_aux_revision (id, revision) VALUES (1, 0)",
+        [],
+    )?;
+    Ok(())
+}
+
+/// The `DEFAULT_ADMIN_PASSWORD` re-seed check (db.js 1316-1331) plus the
+/// admin lookup on an existing install. Returns the admin user id whose
+/// orphan rows should be adopted, if there is one.
+fn seed_or_lookup_admin(
+    conn: &Connection,
+    opts: &MigOpts,
+    report: &mut MigReport,
+) -> rusqlite::Result<Option<i64>> {
+    let user_count: i64 =
+        conn.query_row("SELECT COUNT(*) as count FROM users", [], |r| r.get(0))?;
+    if user_count > 0 {
+        return Ok(conn
+            .query_row(
+                "SELECT id FROM users WHERE username = ?",
+                params!["admin"],
+                |r| r.get(0),
+            )
+            .ok());
+    }
+    let Some(pw) = opts.admin_password.as_deref().filter(|s| !s.is_empty()) else {
+        tracing::info!("No accounts yet. Open the web UI to create the owner account.");
+        return Ok(None);
+    };
+    let default_pass_hash = hash_password(pw);
+    let default_share_token = random_hex(16);
+    conn.execute(
+        "INSERT INTO users (username, password_hash, role, share_token, share_enabled)
+         VALUES (?, ?, ?, ?, ?)",
+        params!["admin", default_pass_hash, "admin", default_share_token, 0],
+    )?;
+    let admin_id = conn.last_insert_rowid();
+    report.seeded_admin = true;
+    tracing::info!("Created admin user \"admin\" from DEFAULT_ADMIN_PASSWORD.");
+    Ok(Some(admin_id))
+}
+
+/// Fields copied from a stacked row when splitting it into single copies
+/// (part of `splitStackedEntries`). Named fields beat an 8-element tuple:
+/// read order and write order can no longer drift apart silently.
+struct StackedRowFields {
+    card_id: String,
+    user_id: Option<i64>,
+    condition: Option<String>,
+    printing: Option<String>,
+    language: Option<String>,
+    purchase_price: Option<f64>,
+    is_trade: Option<i64>,
+    favorite: Option<i64>,
+}
+
 /// `splitStackedEntries` (utils/collectionHelpers.js 179-203), called by
-/// server.js on EVERY boot — deliberately NOT part of migrate()/run_boot_tail:
+/// server.js on EVERY boot — deliberately NOT part of `migrate()`/`run_boot_tail`:
 /// the Node goldens capture initDb alone, and the split lives in the server
-/// boot sequence outside initDb. main.rs calls this at startup (unconditional,
+/// boot sequence outside initDb. `main.rs` calls this at startup (unconditional,
 /// idempotent), mirroring server.js 274-277. One card = one row: each stacked
 /// row is reduced to quantity 1 and gains (quantity - 1) sibling rows. The
-/// INSERT column list deliberately mirrors Node's — source/added_at/notes/
-/// is_proxy are NOT carried over, so the siblings are born source NULL with
-/// CURRENT_TIMESTAMP added_at (the split converts stacked ManaBox rows into
+/// INSERT column list deliberately mirrors Node's — `source`/`added_at`/`notes`/
+/// `is_proxy` are NOT carried over, so the siblings are born `source` NULL with
+/// `CURRENT_TIMESTAMP` `added_at` (the split converts stacked `ManaBox` rows into
 /// hand rows; faithful, not pretty). Not wrapped in a transaction, like
 /// Node. JS numeric semantics: the loop is `for (i = 1; i < copies; i++)`,
 /// so a non-integer quantity 2.5 yields 2 siblings — mirrored with the same
@@ -610,26 +959,41 @@ fn run_boot_tail(
 pub fn split_stacked_entries(conn: &Connection) -> rusqlite::Result<i64> {
     let stacked: Vec<(i64, f64)> = {
         let mut stmt = conn.prepare("SELECT id, quantity FROM collection WHERE quantity > 1")?;
-        let x = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let x = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         x
     };
     let mut created = 0i64;
     for (id, copies) in stacked {
-        conn.execute("UPDATE collection SET quantity = 1 WHERE id = ?", params![id])?;
+        conn.execute(
+            "UPDATE collection SET quantity = 1 WHERE id = ?",
+            params![id],
+        )?;
         // Node reuses the fields from its pre-update `SELECT *`; only
         // quantity changed on the row, so re-reading is equivalent.
-        let row: (String, Option<i64>, Option<String>, Option<String>, Option<String>, Option<f64>, Option<i64>, Option<i64>) =
-            conn.query_row(
-                "SELECT card_id, user_id, condition, printing, language, purchase_price, is_trade, favorite FROM collection WHERE id = ?",
-                params![id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
-            )?;
+        let row = conn.query_row(
+            "SELECT card_id, user_id, condition, printing, language, purchase_price, is_trade, favorite FROM collection WHERE id = ?",
+            params![id],
+            |r| {
+                Ok(StackedRowFields {
+                    card_id: r.get("card_id")?,
+                    user_id: r.get("user_id")?,
+                    condition: r.get("condition")?,
+                    printing: r.get("printing")?,
+                    language: r.get("language")?,
+                    purchase_price: r.get("purchase_price")?,
+                    is_trade: r.get("is_trade")?,
+                    favorite: r.get("favorite")?,
+                })
+            },
+        )?;
         let mut i = 1.0f64;
         while i < copies {
             conn.execute(
                 "INSERT INTO collection (card_id, user_id, quantity, condition, printing, language, purchase_price, is_trade, favorite)
                  VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)",
-                params![row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7],
+                params![row.card_id, row.user_id, row.condition, row.printing, row.language, row.purchase_price, row.is_trade, row.favorite],
             )?;
             created += 1;
             i += 1.0;
@@ -640,7 +1004,10 @@ pub fn split_stacked_entries(conn: &Connection) -> rusqlite::Result<i64> {
 
 /// `adoptOrphanRows` (db.js 1363-1365).
 pub fn adopt_orphan_rows(conn: &Connection, user_id: i64) -> rusqlite::Result<()> {
-    conn.execute("UPDATE collection SET user_id = ? WHERE user_id IS NULL", params![user_id])?;
+    conn.execute(
+        "UPDATE collection SET user_id = ? WHERE user_id IS NULL",
+        params![user_id],
+    )?;
     Ok(())
 }
 
@@ -657,7 +1024,7 @@ fn js_string(v: rusqlite::types::Value) -> String {
         Value::Text(s) => s,
         Value::Integer(i) => i.to_string(),
         Value::Real(f) => {
-            if f == f.trunc() && f.is_finite() && f.abs() < 9.007199254740992e15 {
+            if f.fract() == 0.0 && f.is_finite() && f.abs() < 9.007_199_254_740_992e15 {
                 // JS String() of an integral double has no ".0"
                 format!("{}", f as i64)
             } else {
@@ -686,14 +1053,18 @@ where
             Ok(v)
         }
         Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
+            // Best-effort ROLLBACK, mirroring Node: the rollback result is
+            // never surfaced, the original failure is what the caller sees.
+            if let Err(rb_err) = conn.execute_batch("ROLLBACK") {
+                tracing::warn!("ROLLBACK after failed transaction (non-fatal): {rb_err}");
+            }
             Err(e)
         }
     }
 }
 
 fn table_cols(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({})", table))?;
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
     let mut out = Vec::new();
     for r in rows {
@@ -702,10 +1073,13 @@ fn table_cols(conn: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
     Ok(out)
 }
 
-fn has_table(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
-    Ok(conn
-        .query_row("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", params![name], |_r| Ok(()))
-        .is_ok())
+fn has_table(conn: &Connection, name: &str) -> bool {
+    conn.query_row(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+        params![name],
+        |_r| Ok(()),
+    )
+    .is_ok()
 }
 
 fn col_exists(conn: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> {
@@ -720,7 +1094,7 @@ fn add_col_if_missing(
     def: &str,
 ) -> rusqlite::Result<()> {
     if !snapshot.iter().any(|c| c == col) {
-        conn.execute_batch(&format!("ALTER TABLE {} ADD COLUMN {} {}", table, col, def))?;
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"))?;
     }
     Ok(())
 }
@@ -741,7 +1115,7 @@ fn drop_indexes_referencing(conn: &Connection, table: &str, cols: &[&str]) -> ru
     let target: std::collections::HashSet<&str> = cols.iter().copied().collect();
     let mut names = Vec::new();
     {
-        let mut stmt = conn.prepare(&format!("PRAGMA index_list({})", table))?;
+        let mut stmt = conn.prepare(&format!("PRAGMA index_list({table})"))?;
         let rows = stmt.query_map([], |r| {
             // PRAGMA index_list: seq(0) | name(1) | unique(2,INT) | origin(3) | partial(4,INT)
             Ok((r.get::<_, String>(1)?, r.get::<_, Option<String>>(3)?))
@@ -751,15 +1125,11 @@ fn drop_indexes_referencing(conn: &Connection, table: &str, cols: &[&str]) -> ru
             if origin.as_deref() != Some("c") {
                 continue;
             }
-            let mut istmt = conn.prepare(&format!("PRAGMA index_info({})", name))?;
+            let mut istmt = conn.prepare(&format!("PRAGMA index_info({name})"))?;
             let mut hit = false;
             let irows = istmt.query_map([], |r| r.get::<_, Option<String>>(2))?;
             for ir in irows {
-                if let Some(cn) = ir? {
-                    if target.contains(cn.as_str()) {
-                        hit = true;
-                    }
-                }
+                hit |= ir?.is_some_and(|cn| target.contains(cn.as_str()));
             }
             if hit {
                 names.push(name);
@@ -767,7 +1137,7 @@ fn drop_indexes_referencing(conn: &Connection, table: &str, cols: &[&str]) -> ru
         }
     }
     for name in names {
-        conn.execute_batch(&format!("DROP INDEX {}", name))?;
+        conn.execute_batch(&format!("DROP INDEX {name}"))?;
     }
     Ok(())
 }
@@ -776,49 +1146,98 @@ fn drop_indexes_referencing(conn: &Connection, table: &str, cols: &[&str]) -> ru
 fn drop_col(conn: &Connection, table: &str, col: &str) -> rusqlite::Result<()> {
     if col_exists(conn, table, col)? {
         drop_indexes_referencing(conn, table, &[col])?;
-        conn.execute_batch(&format!("ALTER TABLE {} DROP COLUMN {}", table, col))?;
+        conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {col}"))?;
     }
     Ok(())
 }
 
 /// The Pokemon/grading removal transaction (db.js 723-921), verbatim order.
 fn pokedex_removal(conn: &Connection) -> rusqlite::Result<()> {
+    merge_set_ptcgo_code(conn)?;
+    scrub_pokemon_rows(conn)?;
+    drop_retired_game_and_grading_columns(conn)?;
+    rebuild_collection_printing_check(conn)?;
+
+    drop_col(conn, "users", "psa_api_token")?;
+    drop_col(conn, "users", "graded_price_api_key")?;
+    drop_col(conn, "users", "tcg_api_key")?;
+
+    drop_pokemon_settings(conn)?;
+    remove_wishlist(conn)?;
+    rebuild_set_data_gaps(conn)?;
+
+    if has_table(conn, "tcgplayer_catalog") {
+        conn.execute_batch("DROP INDEX IF EXISTS idx_tcgplayer_catalog_pid")?;
+        conn.execute_batch("DROP TABLE tcgplayer_catalog")?;
+    }
+    Ok(())
+}
+
+fn merge_set_ptcgo_code(conn: &Connection) -> rusqlite::Result<()> {
     // ptcgo_code -> set_code (db.js 755-762).
     if col_exists(conn, "sets", "ptcgo_code")? {
         if col_exists(conn, "sets", "set_code")? {
-            conn.execute_batch("UPDATE sets SET set_code = COALESCE(NULLIF(set_code, ''), ptcgo_code)")?;
+            conn.execute_batch(
+                "UPDATE sets SET set_code = COALESCE(NULLIF(set_code, ''), ptcgo_code)",
+            )?;
             drop_col(conn, "sets", "ptcgo_code")?;
         } else {
             conn.execute_batch("ALTER TABLE sets RENAME COLUMN ptcgo_code TO set_code")?;
         }
     }
+    Ok(())
+}
 
+fn scrub_pokemon_rows(conn: &Connection) -> rusqlite::Result<()> {
     // Children first: tcgplayer_product has an FK-named reference to
     // card_cache without ON DELETE (db.js 770-776).
-    if has_table(conn, "tcgplayer_product")? {
+    if has_table(conn, "tcgplayer_product") {
         conn.execute_batch("DROP INDEX IF EXISTS idx_tcgplayer_product_pid")?;
         conn.execute_batch("DROP TABLE tcgplayer_product")?;
     }
     for table in ["collection", "card_cache", "decks", "card_lists", "sets"] {
         if col_exists(conn, table, "game")? {
-            conn.execute_batch(&format!("DELETE FROM {} WHERE game = 'pokemon' OR game IS NULL", table))?;
+            conn.execute_batch(&format!(
+                "DELETE FROM {table} WHERE game = 'pokemon' OR game IS NULL"
+            ))?;
         }
     }
-    conn.execute_batch("DELETE FROM price_history WHERE card_id NOT IN (SELECT id FROM card_cache)")?;
+    conn.execute_batch(
+        "DELETE FROM price_history WHERE card_id NOT IN (SELECT id FROM card_cache)",
+    )?;
+    Ok(())
+}
 
+fn drop_retired_game_and_grading_columns(conn: &Connection) -> rusqlite::Result<()> {
     for table in ["sets", "card_cache", "collection", "decks", "card_lists"] {
         drop_col(conn, table, "game")?;
     }
-    for col in ["market_value_source", "market_value_at", "market_value", "cert_number", "grade", "grader"] {
+    for col in [
+        "market_value_source",
+        "market_value_at",
+        "market_value",
+        "cert_number",
+        "grade",
+        "grader",
+    ] {
         drop_col(conn, "collection", col)?;
     }
-    if has_table(conn, "psa_cert")? {
+    if has_table(conn, "psa_cert") {
         conn.execute_batch("DROP TABLE psa_cert")?;
     }
-    for col in ["price_reverse_holofoil", "price_1st_edition", "price_avg1", "price_avg7", "price_avg30"] {
+    for col in [
+        "price_reverse_holofoil",
+        "price_1st_edition",
+        "price_avg1",
+        "price_avg7",
+        "price_avg30",
+    ] {
         drop_col(conn, "card_cache", col)?;
     }
+    Ok(())
+}
 
+fn rebuild_collection_printing_check(conn: &Connection) -> rusqlite::Result<()> {
     // Rebuild an upgraded collection whose table-level CHECK still admits
     // retired finishes (db.js 811-859). The mtg CHECK is detected textually
     // (regex /CHECK\s*\(\s*printing\s+IN\s*\(\s*'Normal'\s*,\s*'Holofoil'\s*\)\s*\)/i).
@@ -830,7 +1249,10 @@ fn pokedex_removal(conn: &Connection) -> rusqlite::Result<()> {
         )
         .ok()
         .flatten();
-    if !collection_def.as_deref().map(has_mtg_printing_check).unwrap_or(false) {
+    if !collection_def
+        .as_deref()
+        .is_some_and(has_mtg_printing_check)
+    {
         let index_sql = stmt_strings(
             conn,
             "SELECT sql FROM sqlite_master
@@ -857,28 +1279,39 @@ fn pokedex_removal(conn: &Connection) -> rusqlite::Result<()> {
             conn.execute_batch(&sql)?;
         }
     }
+    Ok(())
+}
 
-    drop_col(conn, "users", "psa_api_token")?;
-    drop_col(conn, "users", "graded_price_api_key")?;
-    drop_col(conn, "users", "tcg_api_key")?;
-
+fn drop_pokemon_settings(conn: &Connection) -> rusqlite::Result<()> {
     // app_settings Pokemon-era settings: plain ALTER DROP (no index clear —
     // faithful to db.js 870-875, which does NOT use dropCol here).
-    for col in ["pokemon_provider", "pokemon_prices_swept_at", "tcgdex_prices_swept_at", "tcgcsv_prices_swept_at", "scan_exclude_digital"] {
+    for col in [
+        "pokemon_provider",
+        "pokemon_prices_swept_at",
+        "tcgdex_prices_swept_at",
+        "tcgcsv_prices_swept_at",
+        "scan_exclude_digital",
+    ] {
         if col_exists(conn, "app_settings", col)? {
-            conn.execute_batch(&format!("ALTER TABLE app_settings DROP COLUMN {}", col))?;
+            conn.execute_batch(&format!("ALTER TABLE app_settings DROP COLUMN {col}"))?;
         }
     }
+    Ok(())
+}
 
+fn remove_wishlist(conn: &Connection) -> rusqlite::Result<()> {
     // Wishlist removal (db.js 877-886).
     if col_exists(conn, "collection", "list_type")? {
         conn.execute_batch("DELETE FROM collection WHERE list_type <> 'collection'")?;
         drop_col(conn, "collection", "list_type")?;
     }
+    Ok(())
+}
 
+fn rebuild_set_data_gaps(conn: &Connection) -> rusqlite::Result<()> {
     // set_data_gaps key rebuild (db.js 888-911): copy only MTG rows, dynamic
     // column list from the live schema minus `game`.
-    if has_table(conn, "set_data_gaps")? {
+    if has_table(conn, "set_data_gaps") {
         let old_cols = table_cols(conn, "set_data_gaps")?;
         if old_cols.iter().any(|c| c == "game") {
             let keep = old_cols
@@ -892,17 +1325,11 @@ fn pokedex_removal(conn: &Connection) -> rusqlite::Result<()> {
                 "CREATE TABLE set_data_gaps_new (\n            language TEXT NOT NULL,\n            set_id TEXT NOT NULL,\n            reason TEXT,\n            seen_at DATETIME DEFAULT CURRENT_TIMESTAMP,\n            PRIMARY KEY (language, set_id)\n          )",
             )?;
             conn.execute_batch(&format!(
-                "INSERT INTO set_data_gaps_new ({k}) SELECT {k} FROM set_data_gaps WHERE game = 'mtg'",
-                k = keep
+                "INSERT INTO set_data_gaps_new ({keep}) SELECT {keep} FROM set_data_gaps WHERE game = 'mtg'"
             ))?;
             conn.execute_batch("DROP TABLE set_data_gaps")?;
             conn.execute_batch("ALTER TABLE set_data_gaps_new RENAME TO set_data_gaps")?;
         }
-    }
-
-    if has_table(conn, "tcgplayer_catalog")? {
-        conn.execute_batch("DROP INDEX IF EXISTS idx_tcgplayer_catalog_pid")?;
-        conn.execute_batch("DROP TABLE tcgplayer_catalog")?;
     }
     Ok(())
 }
@@ -923,21 +1350,30 @@ pub fn has_mtg_printing_check(sql: &str) -> bool {
             continue;
         }
         let mut j = i + 5;
-        let tokens: [&[u8]; 10] =
-            [b"(", b"printing", b"in", b"(", b"'normal'", b",", b"'holofoil'", b")", b")", b""];
+        let tokens: [&[u8]; 10] = [
+            b"(",
+            b"printing",
+            b"in",
+            b"(",
+            b"'normal'",
+            b",",
+            b"'holofoil'",
+            b")",
+            b")",
+            b"",
+        ];
         // \s* before each token, and the last token is just the trailing ws run
-        for (k, tok) in tokens.iter().enumerate().take(9) {
+        for tok in tokens.iter().take(9) {
             while j < b.len() && ws(b[j]) {
                 j += 1;
             }
             if !b[j..].starts_with(tok) {
                 i += 1; // advance PAST the failed 'check' candidate — without
-                       // this, `continue 'outer` would re-match "check" at the
-                       // same i forever (caught by the cargo golden tests).
+                        // this, `continue 'outer` would re-match "check" at the
+                        // same i forever (caught by the cargo golden tests).
                 continue 'outer;
             }
             j += tok.len();
-            let _ = k;
         }
         while j < b.len() && ws(b[j]) {
             j += 1;
@@ -948,7 +1384,7 @@ pub fn has_mtg_printing_check(sql: &str) -> bool {
 }
 
 /// cardArt.js `cleanupRetiredData` (lines 109-151): retired scan-catalog
-/// names in MODEL_DIR + orphaned user PNGs in USER_DIR. Idempotent.
+/// names in `MODEL_DIR` + orphaned user PNGs in `USER_DIR`. Idempotent.
 fn cleanup_retired_data(
     conn: &Connection,
     db_path: &Path,
@@ -961,7 +1397,7 @@ fn cleanup_retired_data(
         // `try { readdirSync } catch { absent = clean }` twin.
         let mut names: Vec<String> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(model_dir) {
-            for e in rd.filter_map(|e| e.ok()) {
+            for e in rd.filter_map(Result::ok) {
                 // Node's fs.readdirSync lossily-decodes non-UTF-8 names;
                 // they still take part in the sweep, so mirror that.
                 names.push(e.file_name().to_string_lossy().into_owned());
@@ -972,10 +1408,8 @@ fn cleanup_retired_data(
                 continue;
             }
             let target = model_dir.join(&name);
-            if std::fs::metadata(&target).map(|m| m.is_file()).unwrap_or(false) {
-                if std::fs::remove_file(&target).is_ok() {
-                    removed_models += 1;
-                }
+            if target.is_file() && std::fs::remove_file(&target).is_ok() {
+                removed_models += 1;
             }
         }
     }
@@ -999,7 +1433,7 @@ fn cleanup_retired_data(
     }
     if let Ok(rd) = std::fs::read_dir(&user_dir) {
         let mut names = Vec::new();
-        for e in rd.filter_map(|e| e.ok()) {
+        for e in rd.filter_map(Result::ok) {
             names.push(e.file_name().to_string_lossy().into_owned());
         }
         for name in names {
@@ -1011,10 +1445,8 @@ fn cleanup_retired_data(
                 continue;
             }
             let target = user_dir.join(&name);
-            if std::fs::metadata(&target).map(|m| m.is_file()).unwrap_or(false) {
-                if std::fs::remove_file(&target).is_ok() {
-                    removed_art += 1;
-                }
+            if target.is_file() && std::fs::remove_file(&target).is_ok() {
+                removed_art += 1;
             }
         }
     }

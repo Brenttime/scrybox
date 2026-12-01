@@ -1,4 +1,4 @@
-//! cardscan `norm_name` / `load_oracle` / `find_card_by_ocr` (RapidFuzz
+//! cardscan `norm_name` / `load_oracle` / `find_card_by_ocr` (`RapidFuzz`
 //! branch: `process.extract(q, NORM_LIST, scorer=fuzz.ratio,
 //! score_cutoff=60, limit=2)`), over the sidecar's own data files
 //! (`oracle_titles.json` + `oracle_index.meta.json`).
@@ -14,7 +14,10 @@ pub const NAME_MATCH_MIN: f64 = 0.90;
 
 pub fn norm_name(s: &str) -> String {
     let lowered = s.to_lowercase().replace('\u{2019}', "'");
-    let folded: String = lowered.nfkd().filter(|&c| canonical_combining_class(c) == 0).collect();
+    let folded: String = lowered
+        .nfkd()
+        .filter(|&c| canonical_combining_class(c) == 0)
+        .collect();
     let mut out = String::with_capacity(folded.len());
     let mut gap = false;
     for c in folded.chars() {
@@ -31,11 +34,34 @@ pub fn norm_name(s: &str) -> String {
     out
 }
 
+/// `oracle_index.meta.json`'s `excluded_titles`, norm-folded; a missing or
+/// unparseable meta file means "nothing excluded", matching the sidecar.
+fn read_excluded_titles(meta: &Path) -> HashSet<String> {
+    let mut excluded = HashSet::new();
+    let Ok(raw) = std::fs::read(meta) else {
+        return excluded;
+    };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return excluded;
+    };
+    for n in v
+        .get("excluded_titles")
+        .and_then(|x| x.as_array())
+        .into_iter()
+        .flatten()
+    {
+        if let Some(s) = n.as_str() {
+            excluded.insert(norm_name(s));
+        }
+    }
+    excluded
+}
+
 pub struct Oracle {
-    /// Fuzzy candidate list, `norm_name`-folded (RapidFuzz `choices`).
+    /// Fuzzy candidate list, `norm_name`-folded (`RapidFuzz` `choices`).
     pub norm_list: Vec<String>,
     /// Same strings pre-split to `Vec<char>` (the fuzz kernel's hot input).
-    norm_chars: Vec<Box<[char]>>,
+    pub norm_chars: Vec<Box<[char]>>,
     /// normalised form -> canonical title.
     pub norm_map: HashMap<String, String>,
     /// normalised titles rejected outright (`oracle_index.meta.json`).
@@ -44,7 +70,7 @@ pub struct Oracle {
     pub names: HashSet<String>,
 }
 
-/// RapidFuzz `process.extract(..., scorer=fuzz.ratio, score_cutoff=60)`
+/// `RapidFuzz` `process.extract(..., scorer=fuzz.ratio, score_cutoff=60)`
 /// cutoff (module header).
 const FUZZ_CUTOFF: f64 = 60.0;
 /// Python ranks the drop-lead noisy queries slightly below the raw query.
@@ -65,17 +91,9 @@ impl Oracle {
     pub fn load(dir: &Path) -> Result<Oracle, String> {
         let titles = dir.join("oracle_titles.json");
         let raw = std::fs::read(&titles).map_err(|e| format!("{}: {e}", titles.display()))?;
-        let names: Vec<serde_json::Value> = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
-        let mut excluded = HashSet::new();
-        if let Ok(m) = std::fs::read(dir.join("oracle_index.meta.json")) {
-            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&m) {
-                for n in v.get("excluded_titles").and_then(|x| x.as_array()).into_iter().flatten() {
-                    if let Some(s) = n.as_str() {
-                        excluded.insert(norm_name(s));
-                    }
-                }
-            }
-        }
+        let names: Vec<serde_json::Value> =
+            serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        let excluded = read_excluded_titles(&dir.join("oracle_index.meta.json"));
         let mut seen = HashSet::new();
         let names: Vec<String> = names
             .into_iter()
@@ -88,7 +106,7 @@ impl Oracle {
         Ok(Oracle::from_names(names, excluded))
     }
 
-    /// Python builds NORM_LIST by iterating a `set` (hash-seed order); here
+    /// Python builds `NORM_LIST` by iterating a `set` (hash-seed order); here
     /// the file order is kept, which is deterministic.
     pub fn from_names(names: Vec<String>, excluded: HashSet<String>) -> Oracle {
         let mut norm_list = Vec::with_capacity(names.len());
@@ -99,11 +117,20 @@ impl Oracle {
             norm_list.push(k.clone());
             norm_map.insert(k, n);
         }
-        let norm_chars = norm_list.iter().map(|s: &String| s.chars().collect()).collect();
-        Oracle { norm_list, norm_chars, norm_map, excluded, names: set }
+        let norm_chars = norm_list
+            .iter()
+            .map(|s: &String| s.chars().collect())
+            .collect();
+        Oracle {
+            norm_list,
+            norm_chars,
+            norm_map,
+            excluded,
+            names: set,
+        }
     }
 
-    /// Append one searchable normalized title (NORM_MAP/NORM_LIST push).
+    /// Append one searchable normalized title (`NORM_MAP`/`NORM_LIST` push).
     pub fn push(&mut self, normalized: String, exact: String) {
         self.norm_chars.push(normalized.chars().collect());
         self.norm_list.push(normalized.clone());
@@ -128,7 +155,10 @@ impl Oracle {
             if parts.len() > drop {
                 let dropped: String = parts[..drop].concat();
                 let tail = parts[drop..].join(" ");
-                if dropped.chars().count() <= max_noise && tail.chars().count() >= 4 && !queries.contains(&tail) {
+                if dropped.chars().count() <= max_noise
+                    && tail.chars().count() >= 4
+                    && !queries.contains(&tail)
+                {
                     queries.push(tail);
                 }
             }
@@ -136,7 +166,9 @@ impl Oracle {
         let (mut best, mut best_r, mut best_margin): (Option<usize>, f64, f64) = (None, 0.0, 0.0);
         for (qi, query) in queries.iter().enumerate() {
             let found = self.extract2(query, FUZZ_CUTOFF);
-            let Some((cand, score)) = found[0] else { continue };
+            let Some((cand, score)) = found[0] else {
+                continue;
+            };
             let penalty = if qi == 0 { 1.0 } else { NOISY_QUERY_PENALTY };
             let ratio = score * 0.01 * penalty;
             let runner = match found[1] {
@@ -159,7 +191,7 @@ impl Oracle {
         }
     }
 
-    /// Top-2 by `fuzz.ratio` >= cutoff; ties keep list order (RapidFuzz).
+    /// Top-2 by `fuzz.ratio` >= cutoff; ties keep list order (`RapidFuzz`).
     fn extract2(&self, query: &str, cutoff: f64) -> [Option<(usize, f64)>; 2] {
         let qb: Vec<char> = query.chars().collect();
         let mut top: [Option<(usize, f64)>; 2] = [None, None];
@@ -167,7 +199,11 @@ impl Oracle {
             let cl = cand.len();
             let lensum = qb.len() + cl;
             // Upper bound: ratio <= 2*min/lensum; skip hopeless ones fast.
-            let ub = if lensum == 0 { 100.0 } else { 200.0 * qb.len().min(cl) as f64 / lensum as f64 };
+            let ub = if lensum == 0 {
+                100.0
+            } else {
+                200.0 * qb.len().min(cl) as f64 / lensum as f64
+            };
             if ub < cutoff || top[1].is_some_and(|(_, s)| ub < s) {
                 continue;
             }
@@ -190,7 +226,7 @@ impl Oracle {
     }
 }
 
-/// RapidFuzz `fuzz.ratio` (normalized Indel similarity * 100).
+/// `RapidFuzz` `fuzz.ratio` (normalized Indel similarity * 100).
 pub fn ratio(a: &[char], b: &[char]) -> f64 {
     let lensum = a.len() + b.len();
     if lensum == 0 {
@@ -202,23 +238,27 @@ pub fn ratio(a: &[char], b: &[char]) -> f64 {
     (1.0 - nd) * 100.0
 }
 
-fn lcs_len(a: &[char], b: &[char]) -> usize {
+fn lcs_len(pattern: &[char], text: &[char]) -> usize {
     // Hyyrö bit-parallel LCS (RapidFuzz's kernel) for short ASCII patterns.
-    if a.len() <= 64 && a.iter().all(|c| c.is_ascii()) {
+    if pattern.len() <= 64 && pattern.iter().all(char::is_ascii) {
         let mut pm = [0u64; 128];
-        for (i, &c) in a.iter().enumerate() {
-            pm[c as usize] |= 1u64 << i;
+        for (i, &ch) in pattern.iter().enumerate() {
+            pm[ch as usize] |= 1u64 << i;
         }
-        let mut s: u64 = !0;
-        for &c in b {
-            let m = if c.is_ascii() { pm[c as usize] } else { 0 };
-            let u = s & m;
-            s = s.wrapping_add(u) | (s.wrapping_sub(u));
+        let mut state: u64 = !0;
+        for &ch in text {
+            let hits = if ch.is_ascii() { pm[ch as usize] } else { 0 };
+            let carry_in = state & hits;
+            state = state.wrapping_add(carry_in) | (state.wrapping_sub(carry_in));
         }
-        let mask = if a.len() == 64 { !0 } else { (1u64 << a.len()) - 1 };
-        return (!s & mask).count_ones() as usize;
+        let mask = if pattern.len() == 64 {
+            !0
+        } else {
+            (1u64 << pattern.len()) - 1
+        };
+        return (!state & mask).count_ones() as usize;
     }
-    lcs_dp(a, b)
+    lcs_dp(pattern, text)
 }
 
 fn lcs_dp(a: &[char], b: &[char]) -> usize {
@@ -226,7 +266,11 @@ fn lcs_dp(a: &[char], b: &[char]) -> usize {
     let mut cur = vec![0usize; b.len() + 1];
     for &ca in a {
         for (j, &cb) in b.iter().enumerate() {
-            cur[j + 1] = if ca == cb { prev[j] + 1 } else { cur[j].max(prev[j + 1]) };
+            cur[j + 1] = if ca == cb {
+                prev[j] + 1
+            } else {
+                cur[j].max(prev[j + 1])
+            };
         }
         std::mem::swap(&mut prev, &mut cur);
     }
@@ -238,17 +282,30 @@ mod tests {
     use super::*;
 
     fn oracle() -> Oracle {
-        let names = ["Syr Gwyn, Hero of Ashvale", "Relic Axe", "Cryogen Relic", "Nazgûl", "Fling", "Sentinel"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        Oracle::from_names(names, ["goblin token"].iter().map(|s| s.to_string()).collect())
+        let names = [
+            "Syr Gwyn, Hero of Ashvale",
+            "Relic Axe",
+            "Cryogen Relic",
+            "Nazgûl",
+            "Fling",
+            "Sentinel",
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+        Oracle::from_names(
+            names,
+            ["goblin token"].iter().map(ToString::to_string).collect(),
+        )
     }
 
     #[test]
     fn norm_name_folds_like_python() {
         assert_eq!(norm_name("Nazgûl"), "nazgul");
-        assert_eq!(norm_name("  Hunter\u{2019}s  Insight!! "), "hunter s insight");
+        assert_eq!(
+            norm_name("  Hunter\u{2019}s  Insight!! "),
+            "hunter s insight"
+        );
         assert_eq!(norm_name("Æther Vial"), " ther vial".trim());
     }
 
@@ -256,12 +313,21 @@ mod tests {
     fn ratio_matches_rapidfuzz() {
         let a: Vec<char> = "this is a test".chars().collect();
         let b: Vec<char> = "this is a test!".chars().collect();
-        assert!((ratio(&a, &b) - 96.55172413793103).abs() < 1e-9);
+        assert!((ratio(&a, &b) - 96.551_724_137_931_03).abs() < 1e-9);
     }
 
     #[test]
     fn bitparallel_lcs_equals_dp() {
-        let words = ["", "a", "syr gwyn hero of ashvale", "syrgwyn her0 of ashva1e", "relic axe", "cryogen relic", "aaaa", "abab"];
+        let words = [
+            "",
+            "a",
+            "syr gwyn hero of ashvale",
+            "syrgwyn her0 of ashva1e",
+            "relic axe",
+            "cryogen relic",
+            "aaaa",
+            "abab",
+        ];
         for x in words {
             for y in words {
                 let (a, b): (Vec<char>, Vec<char>) = (x.chars().collect(), y.chars().collect());
@@ -273,7 +339,10 @@ mod tests {
     #[test]
     fn exact_fuzzy_and_excluded() {
         let o = oracle();
-        assert_eq!(o.find_card_by_ocr("Nazgul", 0.9), (Some("Nazgûl".into()), 1.0));
+        assert_eq!(
+            o.find_card_by_ocr("Nazgul", 0.9),
+            (Some("Nazgûl".into()), 1.0)
+        );
         assert_eq!(o.find_card_by_ocr("Goblin Token", 0.9), (None, 0.0));
         let (n, s) = o.find_card_by_ocr("Flinq", 0.9);
         assert_eq!(n, None);

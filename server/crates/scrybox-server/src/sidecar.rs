@@ -18,10 +18,10 @@
 //! walk upserts the walked rows into `card_cache` — the caller (search.rs)
 //! runs them through the shared `card_cache::cache_normalized_cards` twin
 //! before answering, exactly like Node's `await cacheCards(cards)` in
-//! runSearch. That write is observable (suites read card_cache right after
+//! runSearch. That write is observable (suites read `card_cache` right after
 //! the response) and it is what keeps walked cards answerable from the cache
 //! leg when the sidecar/upstream later goes dark. Both servers share the one
-//! card_cache, so both must write it or the two disagree by construction. If
+//! `card_cache`, so both must write it or the two disagree by construction. If
 //! a request errors on the sidecar leg, Rust proxies instead — Node then
 //! answers verbatim, including its own upserts, retries and 503 semantics.
 
@@ -53,13 +53,29 @@ pub struct WalkOutcome {
 
 /// `encodeURIComponent` — the exact set Node's axios sends in `?q=`.
 pub fn encode_uri_component(s: &str) -> String {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => {
                 out.push(*b as char);
             }
-            _ => out.push_str(&format!("%{b:02X}")),
+            _ => {
+                out.push('%');
+                out.push(HEX_DIGITS[usize::from(b >> 4)] as char);
+                out.push(HEX_DIGITS[usize::from(b & 0x0f)] as char);
+            }
         }
     }
     out
@@ -69,75 +85,82 @@ pub fn encode_uri_component(s: &str) -> String {
 /// leading whitespace, optional sign, decimal digits with optional `.` and
 /// exponent; trailing junk is ignored, a non-numeric start is NaN.
 pub fn js_parse_float(s: &str) -> Option<f64> {
-    let t = s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{0}');
-    let b = t.as_bytes();
-    let mut i = 0;
-    let neg = matches!(b.first(), Some(b'-'));
-    if matches!(b.first(), Some(b'-') | Some(b'+')) {
-        i += 1;
+    let text = s.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{0}');
+    let bytes = text.as_bytes();
+    let mut pos = 0;
+    let neg = matches!(bytes.first(), Some(b'-'));
+    if matches!(bytes.first(), Some(b'-' | b'+')) {
+        pos += 1;
     }
-    let start = i;
-    while i < b.len() && b[i].is_ascii_digit() {
-        i += 1;
+    let int_start = pos;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        pos += 1;
     }
-    let int_end = i;
+    let int_end = pos;
     let mut frac = None;
-    if i < b.len() && b[i] == b'.' {
-        let mut j = i + 1;
-        while j < b.len() && b[j].is_ascii_digit() {
-            j += 1;
+    if pos < bytes.len() && bytes[pos] == b'.' {
+        let mut scan = pos + 1;
+        while scan < bytes.len() && bytes[scan].is_ascii_digit() {
+            scan += 1;
         }
-        if j > i + 1 {
-            frac = Some((i + 1, j));
-            i = j;
+        if scan > pos + 1 {
+            frac = Some((pos + 1, scan));
+            pos = scan;
         }
     }
-    let exp = if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
-        let mut j = i + 1;
-        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
-            j += 1;
+    let exp = if pos < bytes.len() && (bytes[pos] == b'e' || bytes[pos] == b'E') {
+        let mut scan = pos + 1;
+        if scan < bytes.len() && (bytes[scan] == b'+' || bytes[scan] == b'-') {
+            scan += 1;
         }
-        let s0 = j;
-        while j < b.len() && b[j].is_ascii_digit() {
-            j += 1;
+        let digits_start = scan;
+        while scan < bytes.len() && bytes[scan].is_ascii_digit() {
+            scan += 1;
         }
-        if j > s0 {
-            Some(&t[i + 1..j])
+        if scan > digits_start {
+            Some(&text[pos + 1..scan])
         } else {
             None
         }
     } else {
         None
     };
-    if start == int_end && frac.is_none() {
+    if int_start == int_end && frac.is_none() {
         return None; // no digits at all → NaN
     }
     // Hand Rust only the digits we validated (JS parseFloat is prefix-tolerant).
-    let mut s2 = String::new();
+    let mut normalized = String::new();
     if neg {
-        s2.push('-');
+        normalized.push('-');
     }
-    s2.push_str(&t[start..int_end]);
-    if let Some((fs, fe)) = frac {
-        s2.push('.');
-        s2.push_str(&t[fs..fe]);
+    normalized.push_str(&text[int_start..int_end]);
+    if let Some((frac_start, frac_end)) = frac {
+        normalized.push('.');
+        normalized.push_str(&text[frac_start..frac_end]);
     }
-    if let Some(e) = exp {
-        s2.push('e');
-        s2.push_str(&e.to_lowercase());
+    if let Some(exp_digits) = exp {
+        normalized.push('e');
+        normalized.push_str(&exp_digits.to_lowercase());
     }
-    s2.parse::<f64>().ok()
+    normalized.parse::<f64>().ok()
 }
 
+/// 2^53 — the integral-double cutoff above which `v as i64` is no longer
+/// exact, so the value must go through `Number::from_f64` like any
+/// non-integral double. (JS `Number.MAX_SAFE_INTEGER` is 2^53−1; the guard
+/// below uses `abs() < TWO_POW_53`, which admits exactly the JS-safe
+/// integers up to 2^53−1.)
+const TWO_POW_53: f64 = (1u64 << 53) as f64;
+
 /// A JS number serialized the way `JSON.stringify` prints it: integral
-/// doubles lose the `.0` serde_json would add (Node's ETag is computed on
+/// doubles lose the `.0` `serde_json` would add (Node's `ETag` is computed on
 /// `3`, not `3.0`, and while parity compares parsed JSON, byte-identical
-/// bodies are the contract the ETag cross-check expects).
+/// bodies are the contract the `ETag` cross-check expects).
 fn js_number(v: f64) -> Value {
-    if v.fract() == 0.0 && v.abs() < 9.007199254740992e15 {
+    if v.fract() == 0.0 && v.abs() < TWO_POW_53 {
         Value::from(v as i64)
     } else {
-        serde_json::Number::from_f64(v).map(Value::Number).unwrap_or(Value::Null)
+        serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number)
     }
 }
 
@@ -145,9 +168,9 @@ fn truthy(v: Option<&Value>) -> bool {
     match v {
         None | Some(Value::Null) => false,
         Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0 && !f.is_nan()).unwrap_or(true),
+        Some(Value::Number(n)) => n.as_f64().is_none_or(|f| f != 0.0 && !f.is_nan()),
         Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Array(_)) | Some(Value::Object(_)) => true,
+        Some(Value::Array(_) | Value::Object(_)) => true,
     }
 }
 
@@ -173,24 +196,47 @@ fn js_string_of(v: &Value) -> String {
 // normalizeCard port (scryfallApi.js normalizeCard + utils/oracleId)
 // ---------------------------------------------------------------------------
 
-const COLOR_NAMES: [(&str, &str); 5] =
-    [("W", "White"), ("U", "Blue"), ("B", "Black"), ("R", "Red"), ("G", "Green")];
+const COLOR_NAMES: [(&str, &str); 5] = [
+    ("W", "White"),
+    ("U", "Blue"),
+    ("B", "Black"),
+    ("R", "Red"),
+    ("G", "Green"),
+];
+
+/// Layouts `default_search_eligible` marks ineligible (Node's EXTRA list).
+const EXTRA_LAYOUTS: [&str; 7] = [
+    "planar",
+    "scheme",
+    "vanguard",
+    "token",
+    "double_faced_token",
+    "emblem",
+    "art_series",
+];
 
 fn color_name(c: &str) -> String {
-    COLOR_NAMES.iter().find(|(k, _)| *k == c).map(|(_, v)| v.to_string()).unwrap_or_else(|| c.to_string())
+    COLOR_NAMES
+        .iter()
+        .find(|(k, _)| *k == c)
+        .map_or_else(|| c.to_string(), |(_, v)| v.to_string())
 }
 
 fn split_words(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_ascii_alphabetic())
         .filter(|p| !p.is_empty())
-        .map(|p| p.to_string())
+        .map(str::to_string)
         .collect()
 }
 
 fn capitalize(s: &str) -> String {
     let mut ch = s.chars();
     match ch.next() {
-        Some(c) => c.to_uppercase().collect::<String>() + ch.as_str(),
+        Some(c) => {
+            let mut out: String = c.to_uppercase().collect();
+            out.push_str(ch.as_str());
+            out
+        }
         None => String::new(),
     }
 }
@@ -206,7 +252,11 @@ fn oracle_id_for(card: Option<&Value>) -> Option<String> {
     let faces = o.get("card_faces").and_then(|v| v.as_array())?;
     let mut ids: Vec<String> = Vec::new();
     for f in faces {
-        if let Some(oid) = f.as_object().and_then(|f| f.get("oracle_id")).filter(|v| truthy(Some(v))) {
+        if let Some(oid) = f
+            .as_object()
+            .and_then(|f| f.get("oracle_id"))
+            .filter(|v| truthy(Some(v)))
+        {
             let s = str_of(oid);
             if !ids.contains(&s) {
                 ids.push(s);
@@ -214,8 +264,8 @@ fn oracle_id_for(card: Option<&Value>) -> Option<String> {
         }
     }
     if ids.len() == 1 {
-        // INFALLIBLE: ids.len() == 1 checked on the line above
-        Some(ids.into_iter().next().expect("len checked == 1"))
+        // len == 1 checked above, so next() is Some; no panic path needed.
+        ids.into_iter().next()
     } else {
         None
     }
@@ -223,9 +273,10 @@ fn oracle_id_for(card: Option<&Value>) -> Option<String> {
 
 fn default_search_eligible(raw: &Value) -> Value {
     let layout = raw.get("layout").filter(|v| truthy(Some(v)));
-    let Some(layout) = layout else { return Value::Null };
-    const EXTRA: [&str; 7] = ["planar", "scheme", "vanguard", "token", "double_faced_token", "emblem", "art_series"];
-    if EXTRA.contains(&str_of(layout).to_lowercase().as_str()) {
+    let Some(layout) = layout else {
+        return Value::Null;
+    };
+    if EXTRA_LAYOUTS.contains(&str_of(layout).to_lowercase().as_str()) {
         Value::from(0)
     } else {
         Value::from(1)
@@ -234,7 +285,7 @@ fn default_search_eligible(raw: &Value) -> Value {
 
 /// Node: `const money = (v) => v != null ? parseFloat(v) : null;` — returns
 /// Some(NaN) for unparseable values (JS NaN is `!= null`, so it passes the
-/// price_trend fallback chain but serializes to null), None for JS null.
+/// `price_trend` fallback chain but serializes to null), None for JS null.
 fn money_opt(v: Option<&Value>) -> Option<f64> {
     match v {
         None | Some(Value::Null) => None,
@@ -253,98 +304,313 @@ fn money_value(v: Option<f64>) -> Value {
     }
 }
 
-/// `normalizeCard(raw, lang)` — same field order as the Node object literal
-/// (deepDiff compares key order), same fallbacks (`||` vs `??` distinctions
-/// preserved). `lang_name` is the runSearch `lang` argument (display name).
-pub fn normalize_card(raw: &Value, lang_name: &str) -> Map<String, Value> {
-    let obj = raw.as_object();
-    // const face = raw && !raw.image_uris && Array.isArray(raw.card_faces) && raw.card_faces.length ? raw.card_faces[0] : raw;
-    let face: &Value = match obj {
+/// Node: `const face = raw && !raw.image_uris && Array.isArray(raw.card_faces)
+/// && raw.card_faces.length ? raw.card_faces[0] : raw;`
+fn face_of<'a>(raw: &'a Value, obj: Option<&'a Map<String, Value>>) -> &'a Value {
+    match obj {
         Some(o)
             if !truthy(o.get("image_uris"))
-                && o.get("card_faces").map(|v| v.is_array()).unwrap_or(false)
-                && o.get("card_faces").and_then(|v| v.as_array()).map(|a| !a.is_empty()).unwrap_or(false) =>
+                && o.get("card_faces").is_some_and(Value::is_array)
+                && o.get("card_faces")
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|a| !a.is_empty()) =>
         {
             &o["card_faces"][0]
         }
         _ => raw,
-    };
-    let fobj = face.as_object();
+    }
+}
 
-    let prices = obj.and_then(|o| o.get("prices")).filter(|v| matches!(v, Value::Object(_)));
-    let has_prices = prices.is_some();
-
-    let type_line = obj
-        .and_then(|o| o.get("type_line"))
+/// First truthy string for `key` on the raw object (Node's `raw[k] || ''`).
+fn truthy_str(obj: Option<&Map<String, Value>>, key: &str) -> String {
+    obj.and_then(|o| o.get(key))
         .filter(|v| truthy(Some(v)))
-        .or_else(|| fobj.and_then(|f| f.get("type_line")).filter(|v| truthy(Some(v))))
-        .map(str_of)
-        .unwrap_or_default();
-    let colors_raw = obj.and_then(|o| o.get("colors")).filter(|v| v.is_array()).cloned().or_else(|| fobj.and_then(|f| f.get("colors")).filter(|v| v.is_array()).cloned());
-    let color_identity_raw = obj.and_then(|o| o.get("color_identity")).filter(|v| v.is_array()).cloned().or_else(|| fobj.and_then(|f| f.get("color_identity")).filter(|v| v.is_array()).cloned());
-    let colors: Vec<Value> = colors_raw.as_ref().and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let color_identity: Vec<Value> = color_identity_raw.as_ref().and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        .map_or_else(String::new, str_of)
+}
 
+/// `image_uris` (raw, then face) reduced to the first truthy of
+/// normal/large/small, stringified ('' when none).
+fn card_image_url(obj: Option<&Map<String, Value>>, fobj: Option<&Map<String, Value>>) -> String {
     let img = obj
         .and_then(|o| o.get("image_uris"))
         .cloned()
         .or_else(|| fobj.and_then(|f| f.get("image_uris")).cloned())
         .unwrap_or(Value::Object(Map::new()));
-    let image_url = ["normal", "large", "small"]
+    ["normal", "large", "small"]
         .iter()
-        .map(|k| img.get(*k).filter(|v| truthy(Some(v))).cloned())
-        .find_map(|v| v)
+        .find_map(|k| img.get(*k).filter(|v| truthy(Some(v))).cloned())
         .map(|v| str_of(&v))
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
 
-    // oracleFields(raw): faces = Array.isArray(card_faces) && len > 1, each
-    // shape-normalized to { name, mana_cost, type_line, oracle_text } (all
-    // `|| ''`); text = raw.oracle_text ?? join(non-empty face texts, "//").
-    let faces: Option<Vec<Value>> = obj
-        .and_then(|o| o.get("card_faces"))
+/// One `oracleFields` face shape-normalized to `{ name, mana_cost, type_line,
+/// oracle_text }` (all `|| ''`).
+fn normalized_face(f: &Value, key: &str) -> String {
+    f.get(key)
+        .filter(|v| truthy(Some(v)))
+        .map_or_else(String::new, str_of)
+}
+
+fn new_oracle_face(f: &Value) -> Value {
+    let mut m = Map::new();
+    m.insert("name".into(), Value::String(normalized_face(f, "name")));
+    m.insert(
+        "mana_cost".into(),
+        Value::String(normalized_face(f, "mana_cost")),
+    );
+    m.insert(
+        "type_line".into(),
+        Value::String(normalized_face(f, "type_line")),
+    );
+    m.insert(
+        "oracle_text".into(),
+        Value::String(normalized_face(f, "oracle_text")),
+    );
+    Value::Object(m)
+}
+
+/// oracleFields' `faces`: `Array.isArray(card_faces) && len > 1`, each face
+/// shape-normalized (None otherwise).
+fn normalized_faces(obj: Option<&Map<String, Value>>) -> Option<Vec<Value>> {
+    obj.and_then(|o| o.get("card_faces"))
         .and_then(|v| v.as_array())
         .filter(|a| a.len() > 1)
-        .map(|a| {
-            a.iter()
-                .map(|f| {
-                    let str_or_empty = |k: &str| f.get(k).filter(|v| truthy(Some(v))).map(str_of).unwrap_or_default();
-                    let mut m = Map::new();
-                    m.insert("name".into(), Value::String(str_or_empty("name")));
-                    m.insert("mana_cost".into(), Value::String(str_or_empty("mana_cost")));
-                    m.insert("type_line".into(), Value::String(str_or_empty("type_line")));
-                    m.insert("oracle_text".into(), Value::String(str_or_empty("oracle_text")));
-                    Value::Object(m)
-                })
-                .collect()
-        });
-    let oracle_text = match obj.and_then(|o| o.get("oracle_text")) {
-        Some(v) if !v.is_null() => Value::String(js_string_of(v)),
-        _ => match &faces {
-            Some(fs) => Value::String(
-                fs.iter()
-                    .filter_map(|f| f.get("oracle_text").map(str_of).filter(|s| !s.is_empty()))
-                    .collect::<Vec<_>>()
-                    .join("\n\n//\n\n"),
-            ),
-            None => Value::String(String::new()),
-        },
+        .map(|a| a.iter().map(new_oracle_face).collect())
+}
+
+/// Node's `raw.colors || face.colors || []` and the `color_identity` twin
+/// (array-or-missing; a non-array is skipped, not coerced).
+fn color_fields(
+    obj: Option<&Map<String, Value>>,
+    fobj: Option<&Map<String, Value>>,
+) -> (Vec<Value>, Vec<Value>) {
+    let pick = |key: &str| -> Vec<Value> {
+        obj.and_then(|o| o.get(key))
+            .filter(|v| v.is_array())
+            .or_else(|| fobj.and_then(|f| f.get(key)).filter(|v| v.is_array()))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
     };
+    (pick("colors"), pick("color_identity"))
+}
+
+/// oracleFields' `text`: `raw.oracle_text ?? join(non-empty face texts, "//")`
+/// (the actual Node joiner is `"\n\n//\n\n"`, mirrored below).
+fn oracle_text_of(obj: Option<&Map<String, Value>>, faces: Option<&[Value]>) -> String {
+    match obj.and_then(|o| o.get("oracle_text")) {
+        Some(v) if !v.is_null() => js_string_of(v),
+        _ => match faces {
+            Some(fs) => fs
+                .iter()
+                .filter_map(|f| f.get("oracle_text").map(str_of).filter(|s| !s.is_empty()))
+                .collect::<Vec<_>>()
+                .join("\n\n//\n\n"),
+            None => String::new(),
+        },
+    }
+}
+
+/// `raw.cmc` unless null: numbers pass through; strings and other types go
+/// through parseFloat → Number (NaN → null).
+fn cmc_value(obj: Option<&Map<String, Value>>) -> Value {
+    obj.and_then(|x| x.get("cmc"))
+        .filter(|v| !v.is_null())
+        .map_or(Value::Null, |v| match v {
+            Value::Number(_) => v.clone(),
+            Value::String(s) => js_parse_float(s).map_or(Value::Null, js_number),
+            other => js_parse_float(&js_string_of(other)).map_or(Value::Null, js_number),
+        })
+}
+
+/// The four money keys: `price_trend` / `price_normal` / `price_holofoil` /
+/// `price_etched`. `price_trend` is null without prices; else the first of
+/// usd, `usd_foil`, `usd_etched` (`!= null` chain passes NaN through — NaN
+/// serializes as null), else 0.
+fn insert_prices(o: &mut Map<String, Value>, prices: Option<&Value>) {
+    let has_prices = prices.is_some();
+    let pget = |k: &str| prices.and_then(|p| p.get(k));
+    let usd = money_opt(pget("usd"));
+    let usd_foil = money_opt(pget("usd_foil"));
+    let usd_etched = money_opt(pget("usd_etched"));
+    o.insert(
+        "price_trend".into(),
+        if has_prices {
+            match usd.or(usd_foil).or(usd_etched) {
+                Some(v) => money_value(Some(v)),
+                None => Value::from(0),
+            }
+        } else {
+            Value::Null
+        },
+    );
+    o.insert(
+        "price_normal".into(),
+        money_value(if has_prices { usd } else { None }),
+    );
+    o.insert(
+        "price_holofoil".into(),
+        money_value(if has_prices { usd_foil } else { None }),
+    );
+    o.insert(
+        "price_etched".into(),
+        money_value(if has_prices { usd_etched } else { None }),
+    );
+}
+
+/// Node's language / `printed_name` / purchase-URI / tcgplayer-id /
+/// `price_source` / `price_currency` block — the object-literal keys that sit
+/// between `color_identity` and `finishes` (Node's key order is the parity
+/// contract, so this stays one contiguous insert run).
+fn insert_language_and_purchase(
+    o: &mut Map<String, Value>,
+    obj: Option<&Map<String, Value>>,
+    fobj: Option<&Map<String, Value>>,
+    lang_name: &str,
+    prices: Option<&Value>,
+) {
+    o.insert(
+        "language".into(),
+        match obj.and_then(|x| x.get("lang")).filter(|v| truthy(Some(v))) {
+            // toName(raw.lang): accepts code/name/provider, unknown → English.
+            Some(l) => Value::String(crate::search::to_name(Some(&str_of(l)))),
+            // raw.lang falsy → toName(lang); lang arrives as a display name.
+            None => Value::String(lang_name.to_string()),
+        },
+    );
+    o.insert(
+        "printed_name".into(),
+        obj.and_then(|x| x.get("printed_name"))
+            .filter(|v| truthy(Some(v)))
+            .or_else(|| {
+                fobj.and_then(|f| f.get("printed_name"))
+                    .filter(|v| truthy(Some(v)))
+            })
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    let purchase = obj
+        .and_then(|x| x.get("purchase_uris"))
+        .filter(|v| matches!(v, Value::Object(_)));
+    o.insert(
+        "tcgplayer_url".into(),
+        purchase
+            .and_then(|p| p.get("tcgplayer"))
+            .filter(|v| truthy(Some(v)))
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    o.insert(
+        "cardmarket_url".into(),
+        purchase
+            .and_then(|p| p.get("cardmarket"))
+            .filter(|v| truthy(Some(v)))
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    // raw.tcgplayer_id ?? raw.tcgplayer_etched_id ?? null
+    o.insert(
+        "tcgplayer_product_id".into(),
+        obj.and_then(|x| x.get("tcgplayer_id"))
+            .filter(|v| !v.is_null())
+            .cloned()
+            .or_else(|| {
+                obj.and_then(|x| x.get("tcgplayer_etched_id"))
+                    .filter(|v| !v.is_null())
+                    .cloned()
+            })
+            .unwrap_or(Value::Null),
+    );
+    o.insert(
+        "price_source".into(),
+        if prices.is_some() {
+            Value::String("scryfall".into())
+        } else {
+            Value::Null
+        },
+    );
+    o.insert("price_currency".into(), Value::String("USD".into()));
+}
+
+/// `id`: `mtg-${raw.id}` — Node prefixes the game tag onto the Scryfall id
+/// (template-literal coercion: a missing/null id yields "mtg-undefined" /
+/// "mtg-null"; scryfall-shaped rows always carry one).
+fn normalized_id(obj: Option<&Map<String, Value>>) -> String {
+    match obj.and_then(|x| x.get("id")) {
+        Some(Value::Null) | None => "mtg-undefined".to_string(),
+        Some(v) => format!("mtg-{}", str_of(v)),
+    }
+}
+
+/// `type_line` split into its words (the card's `subtypes`).
+fn subtype_words(type_line: &str) -> Value {
+    Value::Array(
+        split_words(type_line)
+            .into_iter()
+            .map(Value::String)
+            .collect(),
+    )
+}
+
+/// Capitalised `rarity`, `Common` when absent/falsy.
+fn rarity_value(obj: Option<&Map<String, Value>>) -> Value {
+    obj.and_then(|x| x.get("rarity"))
+        .filter(|v| truthy(Some(v)))
+        .map_or_else(
+            || Value::String("Common".into()),
+            |v| Value::String(capitalize(&str_of(v))),
+        )
+}
+
+/// Colour codes mapped to their display names (`types` / `color_identity`).
+fn color_names(codes: &[Value]) -> Value {
+    Value::Array(
+        codes
+            .iter()
+            .map(|c| Value::String(color_name(&str_of(c))))
+            .collect(),
+    )
+}
+
+/// `normalizeCard(raw, lang)` — same field order as the Node object literal
+/// (deepDiff compares key order), same fallbacks (`||` vs `??` distinctions
+/// preserved). `lang_name` is the runSearch `lang` argument (display name).
+pub fn normalize_card(raw: &Value, lang_name: &str) -> Map<String, Value> {
+    let obj = raw.as_object();
+    let face = face_of(raw, obj);
+    let fobj = face.as_object();
+
+    let prices = obj
+        .and_then(|o| o.get("prices"))
+        .filter(|v| matches!(v, Value::Object(_)));
+    let type_line = obj
+        .and_then(|o| o.get("type_line"))
+        .filter(|v| truthy(Some(v)))
+        .or_else(|| {
+            fobj.and_then(|f| f.get("type_line"))
+                .filter(|v| truthy(Some(v)))
+        })
+        .map(str_of)
+        .unwrap_or_default();
+    let (colors, color_identity) = color_fields(obj, fobj);
+    let image_url = card_image_url(obj, fobj);
+    let faces: Option<Vec<Value>> = normalized_faces(obj);
+    let oracle_text = oracle_text_of(obj, faces.as_deref());
     let oracle_faces = match &faces {
         Some(fs) => Value::Array(fs.clone()),
         None => Value::Null,
     };
 
     let mut o = Map::new();
-    // id: `mtg-${raw.id}` — Node prefixes the game tag onto the Scryfall id
-    // (template-literal coercion: a missing/null id yields "mtg-undefined" /
-    // "mtg-null"; scryfall-shaped rows always carry one).
-    let id = match obj.and_then(|x| x.get("id")) {
-        Some(Value::Null) | None => "mtg-undefined".to_string(),
-        Some(v) => format!("mtg-{}", str_of(v)),
-    };
-    o.insert("id".into(), Value::String(id));
-    o.insert("oracle_id".into(), oracle_id_for(Some(raw)).map(Value::String).unwrap_or(Value::Null));
-    o.insert("scryfall_search_eligible".into(), default_search_eligible(raw));
+    o.insert("id".into(), Value::String(normalized_id(obj)));
+    o.insert(
+        "oracle_id".into(),
+        oracle_id_for(Some(raw)).map_or(Value::Null, Value::String),
+    );
+    o.insert(
+        "scryfall_search_eligible".into(),
+        default_search_eligible(raw),
+    );
     // name: face.name || raw.name || ''
     let name = fobj
         .and_then(|f| f.get("name"))
@@ -359,92 +625,27 @@ pub fn normalize_card(raw: &Value, lang_name: &str) -> Map<String, Value> {
         "supertype".into(),
         Value::String("MTG".into()),
     );
-    o.insert("subtypes".into(), Value::Array(split_words(&type_line).into_iter().map(Value::String).collect()));
-    o.insert("types".into(), Value::Array(colors.iter().map(|c| Value::String(color_name(&str_of(c)))).collect()));
-    o.insert(
-        "rarity".into(),
-        obj.and_then(|x| x.get("rarity"))
-            .filter(|v| truthy(Some(v)))
-            .map(|v| Value::String(capitalize(&str_of(v))))
-            .unwrap_or_else(|| Value::String("Common".into())),
-    );
-    o.insert("set_id".into(), obj.and_then(|x| x.get("set")).filter(|v| truthy(Some(v))).map(str_of).unwrap_or_default().into());
-    o.insert("set_name".into(), obj.and_then(|x| x.get("set_name")).filter(|v| truthy(Some(v))).map(str_of).unwrap_or_default().into());
-    o.insert("number".into(), obj.and_then(|x| x.get("collector_number")).filter(|v| truthy(Some(v))).map(str_of).unwrap_or_default().into());
+    o.insert("subtypes".into(), subtype_words(&type_line));
+    o.insert("types".into(), color_names(&colors));
+    o.insert("rarity".into(), rarity_value(obj));
+    o.insert("set_id".into(), truthy_str(obj, "set").into());
+    o.insert("set_name".into(), truthy_str(obj, "set_name").into());
+    o.insert("number".into(), truthy_str(obj, "collector_number").into());
     o.insert("image_url".into(), Value::String(image_url));
-    let pget = |k: &str| prices.and_then(|p| p.get(k));
-    let usd = money_opt(pget("usd"));
-    let usd_foil = money_opt(pget("usd_foil"));
-    let usd_etched = money_opt(pget("usd_etched"));
-    // price_trend: !hasPrices → null; else usd, usd_foil, usd_etched, 0 —
-    // the `!= null` chain passes NaN through (it serializes as null).
-    o.insert("price_trend".into(), {
-        if !has_prices {
-            Value::Null
-        } else {
-            match usd.or(usd_foil).or(usd_etched) {
-                Some(v) => money_value(Some(v)),
-                None => Value::from(0),
-            }
-        }
-    });
-    o.insert("price_normal".into(), money_value(if has_prices { usd } else { None }));
-    o.insert("price_holofoil".into(), money_value(if has_prices { usd_foil } else { None }));
-    o.insert("price_etched".into(), money_value(if has_prices { usd_etched } else { None }));
-    o.insert(
-        "cmc".into(),
-        obj.and_then(|x| x.get("cmc"))
-            .filter(|v| !v.is_null())
-            .map(|v| match v {
-                Value::Number(_) => v.clone(),
-                Value::String(s) => js_parse_float(s).map(js_number).unwrap_or(Value::Null),
-                other => js_parse_float(&js_string_of(other)).map(js_number).unwrap_or(Value::Null),
-            })
-            .unwrap_or(Value::Null),
-    );
-    o.insert("color_identity".into(), Value::Array(color_identity.iter().map(|c| Value::String(color_name(&str_of(c)))).collect()));
-    o.insert(
-        "language".into(),
-        match obj.and_then(|x| x.get("lang")).filter(|v| truthy(Some(v))) {
-            // toName(raw.lang): accepts code/name/provider, unknown → English.
-            Some(l) => Value::String(crate::search::to_name(Some(&str_of(l)))),
-            // raw.lang falsy → toName(lang); lang arrives as a display name.
-            None => Value::String(lang_name.to_string()),
-        },
-    );
-    o.insert(
-        "printed_name".into(),
-        obj.and_then(|x| x.get("printed_name"))
-            .filter(|v| truthy(Some(v)))
-            .or_else(|| fobj.and_then(|f| f.get("printed_name")).filter(|v| truthy(Some(v))))
-            .cloned()
-            .unwrap_or(Value::Null),
-    );
-    let purchase = obj.and_then(|x| x.get("purchase_uris")).filter(|v| matches!(v, Value::Object(_)));
-    o.insert(
-        "tcgplayer_url".into(),
-        purchase.and_then(|p| p.get("tcgplayer")).filter(|v| truthy(Some(v))).cloned().unwrap_or(Value::Null),
-    );
-    o.insert(
-        "cardmarket_url".into(),
-        purchase.and_then(|p| p.get("cardmarket")).filter(|v| truthy(Some(v))).cloned().unwrap_or(Value::Null),
-    );
-    // raw.tcgplayer_id ?? raw.tcgplayer_etched_id ?? null
-    o.insert(
-        "tcgplayer_product_id".into(),
-        obj.and_then(|x| x.get("tcgplayer_id")).filter(|v| !v.is_null()).cloned()
-            .or_else(|| obj.and_then(|x| x.get("tcgplayer_etched_id")).filter(|v| !v.is_null()).cloned())
-            .unwrap_or(Value::Null),
-    );
-    o.insert("price_source".into(), if has_prices { Value::String("scryfall".into()) } else { Value::Null });
-    o.insert("price_currency".into(), Value::String("USD".into()));
+    insert_prices(&mut o, prices);
+    o.insert("cmc".into(), cmc_value(obj));
+    o.insert("color_identity".into(), color_names(&color_identity));
+    insert_language_and_purchase(&mut o, obj, fobj, lang_name, prices);
     if let Some(f) = obj.and_then(|x| x.get("finishes")).filter(|v| v.is_array()) {
         o.insert("finishes".into(), f.clone());
     }
-    if let Some(r) = obj.and_then(|x| x.get("released_at")).filter(|v| truthy(Some(v))) {
+    if let Some(r) = obj
+        .and_then(|x| x.get("released_at"))
+        .filter(|v| truthy(Some(v)))
+    {
         o.insert("released_at".into(), Value::String(str_of(r)));
     }
-    o.insert("oracle_text".into(), oracle_text);
+    o.insert("oracle_text".into(), Value::String(oracle_text));
     o.insert("oracle_faces".into(), oracle_faces);
     o
 }
@@ -469,17 +670,21 @@ enum PageErr {
 }
 
 async fn scry_page(st: &crate::AppState, base: &str, q: &str, page: i64) -> Result<Page, PageErr> {
-    let uri = format!("{base}/cards/search?q={}&page={}", encode_uri_component(q), page)
-        .parse::<hyper::Uri>()
-        .map_err(|_| PageErr::Failed)?;
+    let uri = format!(
+        "{base}/cards/search?q={}&page={}",
+        encode_uri_component(q),
+        page
+    )
+    .parse::<hyper::Uri>()
+    .map_err(|_source| PageErr::Failed)?;
     let req = hyper::Request::get(uri)
         .header("user-agent", "Scrybox/1.0")
         .body(axum::body::Body::empty())
-        .map_err(|_| PageErr::Failed)?;
+        .map_err(|_source| PageErr::Failed)?;
     let res = tokio::time::timeout(PAGE_TIMEOUT, crate::lsf::send(&st.client, req))
         .await
-        .map_err(|_| PageErr::Failed)?
-        .map_err(|_| PageErr::Failed)?;
+        .map_err(|_elapsed| PageErr::Failed)?
+        .map_err(|_transport| PageErr::Failed)?;
     let status = res.status().as_u16();
     if status == 404 || status == 422 {
         return Err(PageErr::Mismatch);
@@ -489,32 +694,54 @@ async fn scry_page(st: &crate::AppState, base: &str, q: &str, page: i64) -> Resu
     }
     let bytes = http_body_util::BodyExt::collect(res.into_body())
         .await
-        .map_err(|_| PageErr::Failed)?
+        .map_err(|_body_err| PageErr::Failed)?
         .to_bytes();
-    let json: Value = serde_json::from_slice(&bytes).map_err(|_| PageErr::Failed)?;
-    let data = json.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let has_more = json.get("has_more").map(|v| truthy(Some(v))).unwrap_or(false);
+    let json: Value = serde_json::from_slice(&bytes).map_err(|_parse_err| PageErr::Failed)?;
+    let rows = json
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let has_more = json.get("has_more").is_some_and(|v| truthy(Some(v)));
     let total = match json.get("total_cards") {
         Some(Value::Number(n)) => n.as_f64().map(|f| f.max(0.0) as u64),
         Some(Value::Null) | None => None,
         Some(_) => Some(u64::MAX), // non-number total_cards → JS Number(...) → NaN; unreachable with scryfall-local
     };
-    Ok(Page { data, has_more, total })
+    Ok(Page {
+        data: rows,
+        has_more,
+        total,
+    })
+}
+
+/// The `fetchWindow` window coordinates for `try_query` (keeps the helper
+/// under the parameter budget; the four value fields are Node's
+/// fetchWindow(q, lang, offset, limit) arguments).
+struct QueryWindow<'a> {
+    base: &'a str,
+    q: &'a str,
+    lang_name: &'a str,
+    offset: i64,
+    limit: i64,
 }
 
 /// `fetchWindow` + the `tryQuery` wrapper, for the name-only branch (order
-/// undefined, English: no lang keyword, no include_multilingual). Returns
+/// undefined, English: no lang keyword, no `include_multilingual`). Returns
 /// `(cards, total_update)` — `total_update` is `Some` only when the call
 /// returned normally with a non-null total (Node assigns meta.total then);
 /// 404/422 on ANY page discards the window like tryQuery's catch.
-async fn try_query(st: &crate::AppState, base: &str, q: &str, lang_name: &str, offset: i64, limit: i64) -> Result<(Vec<Value>, Option<u64>), WalkFailed> {
-    let mut page = offset.div_euclid(SCRY_PAGE_SIZE) + 1;
-    let mut skip = offset.rem_euclid(SCRY_PAGE_SIZE) as usize;
+async fn try_query(
+    st: &crate::AppState,
+    window: &QueryWindow<'_>,
+) -> Result<(Vec<Value>, Option<u64>), WalkFailed> {
+    let mut page = window.offset.div_euclid(SCRY_PAGE_SIZE) + 1;
+    let mut skip = window.offset.rem_euclid(SCRY_PAGE_SIZE) as usize;
     let mut out: Vec<Value> = Vec::new();
     let mut total: Option<u64> = None;
     let mut has_more = false;
-    while (out.len() as i64) < limit {
-        let p = match scry_page(st, base, q, page).await {
+    while (out.len() as i64) < window.limit {
+        let p = match scry_page(st, window.base, window.q, page).await {
             Ok(p) => p,
             Err(PageErr::Mismatch) => return Ok((Vec::new(), None)), // tryQuery catch: [] and meta.total untouched
             Err(PageErr::Failed) => return Err(WalkFailed),
@@ -522,7 +749,12 @@ async fn try_query(st: &crate::AppState, base: &str, q: &str, lang_name: &str, o
         if p.total.is_some() {
             total = p.total;
         }
-        out.extend(p.data.into_iter().skip(skip).map(|raw| Value::Object(normalize_card(&raw, lang_name))));
+        out.extend(
+            p.data
+                .into_iter()
+                .skip(skip)
+                .map(|raw| Value::Object(normalize_card(&raw, window.lang_name))),
+        );
         skip = 0;
         has_more = p.has_more;
         if !has_more {
@@ -531,7 +763,7 @@ async fn try_query(st: &crate::AppState, base: &str, q: &str, lang_name: &str, o
         page += 1;
     }
     let _ = has_more; // tryQuery discards the window's hasMore
-    out.truncate(limit as usize);
+    out.truncate(window.limit as usize);
     Ok((out, total))
 }
 
@@ -542,7 +774,11 @@ async fn try_query(st: &crate::AppState, base: &str, q: &str, lang_name: &str, o
 /// `if (firstWord && ...)`).
 pub(crate) fn first_word(clean: &str) -> &str {
     fn is_js_ws(c: char) -> bool {
-        matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}')
+        matches!(
+            c,
+            ' ' | '\t' | '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+                ..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+        )
     }
     let end = clean.find(is_js_ws).unwrap_or(clean.len());
     &clean[..end]
@@ -560,12 +796,12 @@ pub struct NamesWalk {
     pub names: Vec<String>,
     /// `!hasMore` — false only when the walk stopped at the page cap.
     pub complete: bool,
-    /// upstream total_cards as the engine reported it (kept as Value to
+    /// upstream `total_cards` as the engine reported it (kept as Value to
     /// round-trip through the durable table byte-exactly).
     pub total: Option<Value>,
     pub fetched_count: u64,
     /// The first `min(500, walk_limit)` RAW cards of the window — the input
-    /// to resolveCollectionQuery's bounded card_cache backfill (unit 7c),
+    /// to resolveCollectionQuery's bounded `card_cache` backfill (unit 7c),
     /// which mirrors Node's `fetched.slice(0, 500)` pre-normalize slice.
     pub fetched: Vec<Value>,
 }
@@ -582,7 +818,7 @@ pub enum NamesWalkErr {
 /// One page for the names walk. Unlike `scry_page` this keeps 404 and
 /// 400/422 distinct because runWalk's catch treats them differently: a 404
 /// ANYWHERE collapses the whole window to a durable empty answer, a 400/422
-/// aborts the request with INVALID_QUERY, anything else is a transport-style
+/// aborts the request with `INVALID_QUERY`, anything else is a transport-style
 /// failure (local-fallback / 503 in Node → proxy in Rust).
 struct NamesPage {
     data: Vec<Value>,
@@ -590,23 +826,48 @@ struct NamesPage {
     total: Option<Value>,
 }
 
-async fn names_page(st: &crate::AppState, base: &str, q: &str, page: i64, multilingual: bool) -> Result<NamesPage, NamesWalkErr> {
-    let mut uri = format!("{base}/cards/search?q={}&page={}", encode_uri_component(q), page);
-    if multilingual {
+/// Whether the names-walk page request carries `include_multilingual=true`
+/// (the non-English leg of langSearch's scoping).
+#[derive(Clone, Copy)]
+enum Multilingual {
+    Include,
+    Omit,
+}
+
+async fn names_page(
+    st: &crate::AppState,
+    base: &str,
+    q: &str,
+    page: i64,
+    multilingual: Multilingual,
+) -> Result<NamesPage, NamesWalkErr> {
+    let mut uri = format!(
+        "{base}/cards/search?q={}&page={}",
+        encode_uri_component(q),
+        page
+    );
+    if matches!(multilingual, Multilingual::Include) {
         uri.push_str("&include_multilingual=true");
     }
-    let req = hyper::Request::get(uri.parse::<hyper::Uri>().map_err(|_| NamesWalkErr::Transport)?)
-        .header("user-agent", "Scrybox/1.0")
-        .body(axum::body::Body::empty())
-        .map_err(|_| NamesWalkErr::Transport)?;
+    let req = hyper::Request::get(
+        uri.parse::<hyper::Uri>()
+            .map_err(|_source| NamesWalkErr::Transport)?,
+    )
+    .header("user-agent", "Scrybox/1.0")
+    .body(axum::body::Body::empty())
+    .map_err(|_source| NamesWalkErr::Transport)?;
     let res = tokio::time::timeout(PAGE_TIMEOUT, crate::lsf::send(&st.client, req))
         .await
-        .map_err(|_| NamesWalkErr::Transport)?
-        .map_err(|_| NamesWalkErr::Transport)?;
+        .map_err(|_elapsed| NamesWalkErr::Transport)?
+        .map_err(|_transport| NamesWalkErr::Transport)?;
     let status = res.status().as_u16();
     if status == 404 {
         // runWalk catch: fetched=[], hasMore=false, total=0.
-        return Ok(NamesPage { data: Vec::new(), has_more: false, total: Some(Value::from(0)) });
+        return Ok(NamesPage {
+            data: Vec::new(),
+            has_more: false,
+            total: Some(Value::from(0)),
+        });
     }
     if status == 400 || status == 422 {
         return Err(NamesWalkErr::Invalid);
@@ -616,29 +877,128 @@ async fn names_page(st: &crate::AppState, base: &str, q: &str, page: i64, multil
     }
     let bytes = http_body_util::BodyExt::collect(res.into_body())
         .await
-        .map_err(|_| NamesWalkErr::Transport)?
+        .map_err(|_body_err| NamesWalkErr::Transport)?
         .to_bytes();
-    let json: Value = serde_json::from_slice(&bytes).map_err(|_| NamesWalkErr::Transport)?;
-    let data = json.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let has_more = json.get("has_more").map(|v| truthy(Some(v))).unwrap_or(false);
+    let json: Value =
+        serde_json::from_slice(&bytes).map_err(|_parse_err| NamesWalkErr::Transport)?;
+    let rows = json
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let has_more = json.get("has_more").is_some_and(|v| truthy(Some(v)));
     let total = match json.get("total_cards") {
         Some(Value::Number(n)) => Some(Value::Number(n.clone())),
         Some(Value::Null) | None => None,
         Some(_) => Some(Value::from(u64::MAX)), // JS Number(non-number) → NaN; unreachable with scryfall-local
     };
-    Ok(NamesPage { data, has_more, total })
+    Ok(NamesPage {
+        data: rows,
+        has_more,
+        total,
+    })
+}
+
+/// runWalk's name mode: collect `mtg-${raw.id}` printing keys instead of
+/// lowercased card names (enum over bool per RUST-STANDARDS).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ByPrinting {
+    Yes,
+    No,
+}
+
+/// Bridge for the caller whose mode is still a stored flag
+/// (`CollectionQ::by_printing`, built in search/plan.rs out of lane).
+impl From<bool> for ByPrinting {
+    fn from(by_printing: bool) -> Self {
+        if by_printing {
+            ByPrinting::Yes
+        } else {
+            ByPrinting::No
+        }
+    }
+}
+
+/// The runWalk inputs, bundled so the engine and its public entry both stay
+/// under the parameter budget.
+pub(crate) struct NamesWalkSpec<'a> {
+    pub(crate) base: &'a str,
+    pub(crate) walk_q: &'a str,
+    pub(crate) lang_code: &'a str,
+    pub(crate) walk_limit: i64,
+    pub(crate) by_printing: ByPrinting,
+}
+
+/// runWalk's by-printing name key: when `raw.id` is truthy the Set key is
+/// `mtg-${raw.id}`.
+fn record_printing_id(
+    raw: &Value,
+    seen: &mut std::collections::HashSet<String>,
+    names: &mut Vec<String>,
+) {
+    let Some(id) = raw.get("id").filter(|v| crate::collection::truthy(v)) else {
+        return;
+    };
+    let id = match id {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let key = format!("mtg-{id}");
+    if seen.insert(key.clone()) {
+        names.push(key);
+    }
+}
+
+/// runWalk's name-set arms: `String(raw.name || '')` trimmed/lowercased,
+/// plus each DFC face part (JS Set dedup via `seen`).
+fn record_card_names(
+    raw: &Value,
+    seen: &mut std::collections::HashSet<String>,
+    names: &mut Vec<String>,
+) {
+    // Falsy (absent, null, false, 0, '') → ''; a number stringifies,
+    // anything else object/bool text.
+    let full = match raw.get("name") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    };
+    let full = full.trim().to_lowercase();
+    if full.is_empty() {
+        return;
+    }
+    if seen.insert(full.clone()) {
+        names.push(full.clone());
+    }
+    if !full.contains(" // ") {
+        return;
+    }
+    for part in full.split(" // ") {
+        let face = part.trim();
+        if !face.is_empty() && seen.insert(face.to_string()) {
+            names.push(face.to_string());
+        }
+    }
 }
 
 /// `fetchWindow(walkQ, lang, 0, walkLimit)` + runWalk's name-set build, for
-/// the collection-scope walk. `walk_q` is the durable-key query already
-/// (parenthesised for non-English per resolveCollectionQuery, ` unique:cards`
-/// appended per fetchCollectionNames); `lang_code`/`multilingual` carry
-/// langSearch's non-English scoping (` lang:xx` keyword + the
-/// include_multilingual parameter — the engine ignores a bare `lang` URL
-/// param, which is why the keyword form is load-bearing).
-pub async fn walk_collection_names(st: &crate::AppState, base: &str, walk_q: &str, lang_code: &str, walk_limit: i64, by_printing: bool) -> Result<NamesWalk, NamesWalkErr> {
-    let non_en = lang_code != "en";
-    let scoped = if non_en { format!("{walk_q} lang:{lang_code}") } else { walk_q.to_string() };
+/// the collection-scope walk (see `walk_collection_names` for the public
+/// entry, which keeps the Node-parity parameter list for collq.rs).
+async fn run_names_walk(
+    st: &crate::AppState,
+    spec: &NamesWalkSpec<'_>,
+) -> Result<NamesWalk, NamesWalkErr> {
+    let non_en = spec.lang_code != "en";
+    let scoped = if non_en {
+        format!("{} lang:{}", spec.walk_q, spec.lang_code)
+    } else {
+        spec.walk_q.to_string()
+    };
+    let multilingual = if non_en {
+        Multilingual::Include
+    } else {
+        Multilingual::Omit
+    };
     let mut page = 1i64;
     let mut out_len: i64 = 0;
     let mut has_more = false;
@@ -648,10 +1008,10 @@ pub async fn walk_collection_names(st: &crate::AppState, base: &str, walk_q: &st
     // resolveCollectionQuery's backfill slice is over the WINDOW (fetched,
     // capped at the walk limit), first 500 — keep exactly that raw prefix
     // without buffering the whole 20k walk.
-    let fetch_cap = walk_limit.min(500).max(0) as usize;
+    let fetch_cap = spec.walk_limit.clamp(0, 500) as usize;
     let mut fetched: Vec<Value> = Vec::new();
-    while out_len < walk_limit {
-        let p = names_page(st, base, &scoped, page, non_en).await?;
+    while out_len < spec.walk_limit {
+        let p = names_page(st, spec.base, &scoped, page, multilingual).await?;
         if p.total.is_some() {
             total = p.total;
         }
@@ -661,42 +1021,10 @@ pub async fn walk_collection_names(st: &crate::AppState, base: &str, walk_q: &st
         }
         out_len += p.data.len() as i64;
         for raw in &p.data {
-            if by_printing {
-                // runWalk: `if (raw.id) names.add(`mtg-${raw.id}`)`.
-                if let Some(id) = raw.get("id").filter(|v| crate::collection::truthy(v)) {
-                    let id = match id {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    };
-                    let k = format!("mtg-{id}");
-                    if seen.insert(k.clone()) {
-                        names.push(k);
-                    }
-                }
-                continue;
-            }
-            // String(raw.name || ''): falsy (absent, null, false, 0, '') →
-            // ''; a number stringifies, anything else object/bool text.
-            let full = match raw.get("name") {
-                Some(Value::String(s)) => s.clone(),
-                Some(Value::Number(n)) => n.to_string(),
-                _ => String::new(),
-            };
-            let full = full.trim().to_lowercase();
-            if full.is_empty() {
-                continue;
-            }
-            let is_dfc = full.contains(" // ");
-            if seen.insert(full.clone()) {
-                names.push(full.clone());
-            }
-            if is_dfc {
-                for part in full.split(" // ") {
-                    let p2 = part.trim();
-                    if !p2.is_empty() && seen.insert(p2.to_string()) {
-                        names.push(p2.to_string());
-                    }
-                }
+            if spec.by_printing == ByPrinting::Yes {
+                record_printing_id(raw, &mut seen, &mut names);
+            } else {
+                record_card_names(raw, &mut seen, &mut names);
             }
         }
         has_more = p.has_more;
@@ -708,27 +1036,85 @@ pub async fn walk_collection_names(st: &crate::AppState, base: &str, walk_q: &st
     // fetchWindow's cut: cards = out.slice(0, limit) and
     // hasMore = hasMore || out.length > limit — a walk that stopped because
     // the window filled is a REAL but INCOMPLETE prefix (runWalk's comment).
-    let truncated = out_len > walk_limit;
-    Ok(NamesWalk { names, complete: !has_more && !truncated, total, fetched_count: out_len.min(walk_limit).max(0) as u64, fetched })
+    let truncated = out_len > spec.walk_limit;
+    Ok(NamesWalk {
+        names,
+        complete: !has_more && !truncated,
+        total,
+        fetched_count: out_len.min(spec.walk_limit).max(0) as u64,
+        fetched,
+    })
+}
+
+/// `fetchWindow(walkQ, lang, 0, walkLimit)` + runWalk's name-set build, for
+/// the collection-scope walk. The spec carries the durable-key query already
+/// (parenthesised for non-English per resolveCollectionQuery, ` unique:cards`
+/// appended per fetchCollectionNames) and the `lang_code` that carries
+/// langSearch's non-English scoping (` lang:xx` keyword + the
+/// `include_multilingual` parameter — the engine ignores a bare `lang` URL
+/// param, which is why the keyword form is load-bearing).
+pub(crate) async fn walk_collection_names(
+    st: &crate::AppState,
+    spec: &NamesWalkSpec<'_>,
+) -> Result<NamesWalk, NamesWalkErr> {
+    run_names_walk(st, spec).await
+}
+
+/// What [`walk_name`] walks: the sidecar base URL, the cleaned card name,
+/// the display language, and Node's `fetchWindow` offset/limit.
+#[derive(Clone, Copy)]
+pub struct NameWalkRequest<'a> {
+    pub base: &'a str,
+    pub clean_name: &'a str,
+    pub lang_name: &'a str,
+    pub offset: i64,
+    pub limit: i64,
 }
 
 /// The field-filter walk for the name-only branch:
 /// `exact = []` (no number ⇒ specificQuery null), broad query, first-word
 /// fallback, dedup-by-id merge, printed-number stable sort. Empty merge →
 /// Node's `[] + X-Source: cache` with the broad query's total.
-pub async fn walk_name(st: &crate::AppState, base: &str, clean_name: &str, lang_name: &str, offset: i64, limit: i64) -> Result<WalkOutcome, WalkFailed> {
+pub async fn walk_name(
+    st: &crate::AppState,
+    req: &NameWalkRequest<'_>,
+) -> Result<WalkOutcome, WalkFailed> {
+    let NameWalkRequest {
+        base,
+        clean_name,
+        lang_name,
+        offset,
+        limit,
+    } = *req;
     let broad_query = format!("{clean_name}{PRINTS}");
     let fw = first_word(clean_name);
-    let fallback_query =
-        if !fw.is_empty() && fw != clean_name { Some(format!("{fw}{PRINTS}")) } else { None };
+    let fallback_query = if !fw.is_empty() && fw != clean_name {
+        Some(format!("{fw}{PRINTS}"))
+    } else {
+        None
+    };
 
     let (mut merged, meta_total) = {
-        let (cards, total) = try_query(st, base, &broad_query, lang_name, offset, limit).await?;
+        let window = QueryWindow {
+            base,
+            q: &broad_query,
+            lang_name,
+            offset,
+            limit,
+        };
+        let (cards, total) = try_query(st, &window).await?;
         (cards, total) // only the broad query may set meta.total
     };
     if merged.is_empty() {
         if let Some(fq) = &fallback_query {
-            let (cards, _ignored) = try_query(st, base, fq, lang_name, offset, limit).await?;
+            let window = QueryWindow {
+                base,
+                q: fq,
+                lang_name,
+                offset,
+                limit,
+            };
+            let (cards, _ignored) = try_query(st, &window).await?;
             merged = cards;
         }
     }
@@ -739,12 +1125,20 @@ pub async fn walk_name(st: &crate::AppState, base: &str, clean_name: &str, lang_
         seen.insert(id)
     });
     if merged.is_empty() {
-        return Ok(WalkOutcome { cards: Vec::new(), total: meta_total, source: "cache" });
+        return Ok(WalkOutcome {
+            cards: Vec::new(),
+            total: meta_total,
+            source: "cache",
+        });
     }
     merged.truncate(limit as usize);
     // exactIds empty ⇒ plain stable sort by parseInt(card.number, 10) || 0.
     merged.sort_by_key(|c| js_int_key(c.get("number")));
-    Ok(WalkOutcome { cards: merged, total: meta_total, source: "scryfall" })
+    Ok(WalkOutcome {
+        cards: merged,
+        total: meta_total,
+        source: "scryfall",
+    })
 }
 
 /// `parseInt(x, 10) || 0` over the normalized `number` string.
@@ -757,6 +1151,38 @@ fn js_int_key(v: Option<&Value>) -> i64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn js_number_matches_json_stringify() {
+        // Integral doubles below 2^53 print without `.0` (Node ETag parity).
+        assert_eq!(js_number(3.0), json!(3));
+        assert_eq!(js_number(3.5), json!(3.5));
+        // The 2^53 cutoff: 2^53 itself is NOT printed as an integer — it
+        // fails the `abs() < TWO_POW_53` guard and goes through
+        // Number::from_f64, staying a *float* Number. serde_json compares an
+        // f64 Number and an i64 Number as different (no arbitrary_precision
+        // feature), so asserting against json!(...i64) here would fail; a
+        // widened bound would silently route huge integral cmc values
+        // through `as i64`.
+        assert_eq!(
+            js_number(9_007_199_254_740_991.0),
+            json!(9_007_199_254_740_991i64)
+        );
+        let at_cutoff = js_number(9_007_199_254_740_992.0);
+        assert!(
+            at_cutoff.is_f64(),
+            "2^53 must stay a float Number, got {at_cutoff}"
+        );
+        assert_eq!(
+            at_cutoff,
+            Value::Number(
+                serde_json::Number::from_f64(9_007_199_254_740_992.0)
+                    .expect("9007199254740992.0 is finite")
+            )
+        );
+        assert_eq!(js_number(1e30), json!(1e30));
+        assert_eq!(js_number(-4.0), json!(-4));
+    }
 
     #[test]
     fn encode_uri_component_matches_js() {
@@ -787,6 +1213,10 @@ mod tests {
         assert_eq!(first_word(""), "");
     }
 
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "assertion battery over one json! fixture — splitting it hides the parity contract"
+    )]
     #[test]
     fn normalize_card_shape_matches_node() {
         let raw = json!({
@@ -808,9 +1238,17 @@ mod tests {
         assert_eq!(m["number"], "12a");
         assert_eq!(m["image_url"], "L", "falls through normal to large");
         assert_eq!(m["cmc"], 2.5);
-        assert_eq!(m["price_normal"], Value::Null, "\"\" parses to NaN → serializes null");
+        assert_eq!(
+            m["price_normal"],
+            Value::Null,
+            "\"\" parses to NaN → serializes null"
+        );
         assert_eq!(m["price_holofoil"], 3.5);
-        assert_eq!(m["price_trend"], Value::Null, "NaN passes the != null chain, serializes null");
+        assert_eq!(
+            m["price_trend"],
+            Value::Null,
+            "NaN passes the != null chain, serializes null"
+        );
         assert_eq!(m["finishes"], json!(["nonfoil"]));
         assert_eq!(m["released_at"], "2020-01-01");
         assert_eq!(m["language"], "English");
@@ -840,7 +1278,10 @@ mod tests {
                 { "name": "Night", "mana_cost": "", "type_line": "Creature", "oracle_text": "" },
             ])
         );
-        assert_eq!(m["oracle_text"], "A", "empty face texts filtered from the join");
+        assert_eq!(
+            m["oracle_text"], "A",
+            "empty face texts filtered from the join"
+        );
         assert_eq!(m["name"], "Day", "face 0 without image_uris");
         assert_eq!(m["oracle_id"], Value::Null);
     }

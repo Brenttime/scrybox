@@ -1,0 +1,15 @@
+# Thresholds for docs/RUST-STANDARDS.md section 3 (H-SIZE) and section 4.
+too-many-arguments-threshold = 5
+too-many-lines-threshold = 80
+cognitive-complexity-threshold = 20
+excessive-nesting-threshold = 5
+max-fn-params-bools = 0
+max-struct-bools = 3
+type-complexity-threshold = 250
+disallowed-names = ["foo", "bar", "baz", "tmp", "temp", "data", "info", "helper", "manager", "util", "utils", "stuff", "thing"]
+avoid-breaking-exported-api = false
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = true

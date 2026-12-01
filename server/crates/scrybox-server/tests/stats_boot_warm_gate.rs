@@ -8,34 +8,42 @@
 //! pre-builds for users who REQUESTED stats (`seen`), and
 //! `hist_store`/sub-route caches are untouched by these paths, so the store
 //! growing is exclusively the boot warm.
+// One-line form: the custom linter reads the attribute head line only, so
+// `reason = ".."` must live on the same line as `#![expect(`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS: tests may unwrap)"
+)]
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-use std::{
-    collections::BTreeSet,
-    path::PathBuf,
-    sync::{Mutex, OnceLock},
-};
+use tokio::sync::Mutex;
+use tokio::sync::MutexGuard;
 
-use axum::{
-    body::Body,
-    extract::Request,
-    http::StatusCode,
-};
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::StatusCode;
 use rusqlite::Connection;
-use scrybox_server::{app, stats::BootWarmMode, AppState, Config};
+use scrybox_server::app;
+use scrybox_server::stats::boot_warm_mode;
+use scrybox_server::stats::BootWarmMode;
+use scrybox_server::AppState;
+use scrybox_server::Config;
 use tower::ServiceExt;
 
-use scrybox_server::stats::boot_warm_mode;
-
 /// Env is process-global and cargo runs test fns in parallel threads — the
-/// scan_match_route.rs convention: hold this across set + call + remove.
-/// Poison-tolerant: a failing assertion must not cascade into lock errors
-/// for the sibling tests (the env is still safe to mutate after a panic).
+/// `scan_match_route.rs` convention: hold this across set + call + remove.
+/// A `tokio::sync::Mutex` cannot be poisoned (its guard is held across the
+/// awaits without a `std::sync` poison flag), so a sibling test panicking
+/// while holding the guard cannot cascade lock errors into the other tests.
 fn env_lock() -> &'static Mutex<()> {
-    static L: OnceLock<Mutex<()>> = OnceLock::new();
-    L.get_or_init(|| Mutex::new(()))
+    static L: Mutex<()> = Mutex::const_new(());
+    &L
 }
-fn env_guard() -> std::sync::MutexGuard<'static, ()> {
-    env_lock().lock().unwrap_or_else(|p| p.into_inner())
+async fn env_guard() -> MutexGuard<'static, ()> {
+    env_lock().lock().await
 }
 
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
@@ -46,7 +54,8 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(include_str!("stats_seed.sql")).unwrap();
     conn.execute_batch(
         "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
@@ -59,7 +68,7 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
 
 fn state_for(db_path: PathBuf) -> AppState {
     let cfg = Config {
-        bind: "127.0.0.1:0".parse().unwrap(),
+        bind: SocketAddr::from(([127, 0, 0, 1], 0)),
         // Empty upstream: standalone shape — /api/health is answered
         // natively, no Node needed, no prober.
         node_upstream: String::new(),
@@ -72,11 +81,19 @@ fn state_for(db_path: PathBuf) -> AppState {
 }
 
 async fn get(st: &AppState, path: &str) -> StatusCode {
-    let req = Request::builder().method("GET").uri(path).body(Body::empty()).unwrap();
+    let req = Request::builder()
+        .method("GET")
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
     app(st.clone()).oneshot(req).await.unwrap().status()
 }
 
-async fn wait_store_len(cache: &scrybox_server::stats::StatsCache, want: usize, budget_ms: u64) -> bool {
+async fn wait_store_len(
+    cache: &scrybox_server::stats::StatsCache,
+    want: usize,
+    budget_ms: u64,
+) -> bool {
     for _ in 0..budget_ms / 20 {
         if cache.store_len() >= want {
             return true;
@@ -90,12 +107,12 @@ async fn wait_store_len(cache: &scrybox_server::stats::StatsCache, want: usize, 
 /// real native request = warm runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boot_warm_defers_until_first_real_request() {
-    let _g = env_guard();
+    let _g = env_guard().await;
     std::env::remove_var("SCRYBOX_STATS_PREWARM");
     assert_eq!(boot_warm_mode(), BootWarmMode::Traffic);
     let dir = tempfile::tempdir().unwrap();
     let st = state_for(seeded_db(dir.path(), "gate-traffic.db"));
-    let cache = st.stats_cache.clone();
+    let cache = Arc::clone(&st.stats_cache);
 
     scrybox_server::stats::spawn_boot_warm(&st);
 
@@ -114,7 +131,11 @@ async fn boot_warm_defers_until_first_real_request() {
     // lib.rs traffic layer and the wait below times out.)
     assert_eq!(get(&st, "/api/health").await, StatusCode::OK);
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(cache.store_len(), 0, "health probes alone must not start the warm");
+    assert_eq!(
+        cache.store_len(),
+        0,
+        "health probes alone must not start the warm"
+    );
 
     // First REAL request opens the gate: the layer sits AHEAD of the
     // handler, so even an unauthenticated 401 on /api/stats counts as real
@@ -135,11 +156,11 @@ async fn boot_warm_defers_until_first_real_request() {
 /// works — warm runs with no traffic at all.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boot_warm_boot_mode_warms_without_traffic() {
-    let _g = env_guard();
+    let _g = env_guard().await;
     std::env::set_var("SCRYBOX_STATS_PREWARM", "boot");
     let dir = tempfile::tempdir().unwrap();
     let st = state_for(seeded_db(dir.path(), "gate-eager.db"));
-    let cache = st.stats_cache.clone();
+    let cache = Arc::clone(&st.stats_cache);
 
     scrybox_server::stats::spawn_boot_warm(&st);
     assert!(
@@ -153,16 +174,20 @@ async fn boot_warm_boot_mode_warms_without_traffic() {
 /// Kill switch stays pure lazy (`=0`): no traffic + no warm ever.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boot_warm_off_mode_never_warms() {
-    let _g = env_guard();
+    let _g = env_guard().await;
     std::env::set_var("SCRYBOX_STATS_PREWARM", "0");
     let dir = tempfile::tempdir().unwrap();
     let st = state_for(seeded_db(dir.path(), "gate-off.db"));
-    let cache = st.stats_cache.clone();
+    let cache = Arc::clone(&st.stats_cache);
 
     scrybox_server::stats::spawn_boot_warm(&st);
     // Open the gate anyway: Off must not warm even then.
     st.open_traffic_gate_for_test();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert_eq!(cache.store_len(), 0, "=0 must stay pure lazy even with traffic");
+    assert_eq!(
+        cache.store_len(),
+        0,
+        "=0 must stay pure lazy even with traffic"
+    );
     std::env::remove_var("SCRYBOX_STATS_PREWARM");
 }

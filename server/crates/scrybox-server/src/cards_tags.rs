@@ -31,23 +31,24 @@ pub(crate) fn json_response(status: StatusCode, v: &Value) -> Response {
     let bytes = serde_json::to_vec(v).unwrap_or_else(|_| b"{}".to_vec());
     (
         status,
-        [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json; charset=utf-8"),
-            ),
-        ],
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        )],
         Body::from(bytes),
     )
         .into_response()
 }
 
 pub(crate) fn json_error(status: StatusCode, msg: &str) -> Response {
-    json_response(status, &Value::Object({
-        let mut m = Map::new();
-        m.insert("error".into(), Value::String(msg.to_string()));
-        m
-    }))
+    json_response(
+        status,
+        &Value::Object({
+            let mut m = Map::new();
+            m.insert("error".into(), Value::String(msg.to_string()));
+            m
+        }),
+    )
 }
 
 /// `encodeURIComponent` (unreserved set A-Za-z0-9-_.!~*'()).
@@ -60,14 +61,18 @@ fn encode_uri_component(s: &str) -> String {
         {
             out.push(c);
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            // Node pads to exactly two hex digits (no %uXXXX).
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push('%');
+            out.push(HEX[usize::from(b >> 4)] as char);
+            out.push(HEX[usize::from(b & 0xf)] as char);
         }
     }
     out
 }
 
 /// `decodeURIComponent` for path params: returns None on malformed % escapes
-/// (Node's Express router throws URIError there and the global error handler
+/// (Node's `Express` router throws `URIError` there and the global error handler
 /// answers 500 {error:'Internal server error'}).
 pub(crate) fn decode_uri_component(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
@@ -136,26 +141,27 @@ fn active_generation(conn: &rusqlite::Connection) -> Result<Option<i64>, String>
 /// Capped sibling of `collection_writes::read_parts` (REVIEW-auth.md H1):
 /// streams at most `cap+1` bytes, reports oversize instead of buffering the
 /// whole stream, and clears `content-length` on the oversize parts.
-pub(crate) async fn read_body(req: Request, cap: usize) -> (axum::http::request::Parts, Vec<u8>, bool) {
+pub(crate) async fn read_body(
+    req: Request,
+    cap: usize,
+) -> (axum::http::request::Parts, Vec<u8>, bool) {
     let (parts, body) = req.into_parts();
-    match axum::body::to_bytes(body, cap.saturating_add(1)).await {
-        Ok(b) => (parts, b.to_vec(), false),
-        Err(_) => {
-            let mut parts = parts;
-            parts.headers.remove(axum::http::header::CONTENT_LENGTH);
-            (parts, Vec::new(), true)
-        }
+    if let Ok(b) = axum::body::to_bytes(body, cap.saturating_add(1)).await {
+        return (parts, b.to_vec(), false);
     }
+    let mut parts = parts;
+    parts.headers.remove(header::CONTENT_LENGTH);
+    (parts, Vec::new(), true)
 }
 
 // ---------------------------------------------------------------------------
 // GET /api/cards/:id/oracle — scryfallApi.getOracleText + routes/stats.js:537
 // ---------------------------------------------------------------------------
 
-fn oracle_shape(oracle_text: Option<String>, oracle_faces: Option<String>) -> Value {
+fn oracle_shape(oracle_text: Option<String>, oracle_faces: Option<&str>) -> Value {
     // shape(r): faces = parse(r.oracle_faces) || null on parse failure;
     // { oracle_text: r.oracle_text || '', faces }
-    let faces = match &oracle_faces {
+    let faces = match oracle_faces {
         Some(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
         None => Value::Null,
     };
@@ -179,7 +185,10 @@ fn oracle_cached(conn: &rusqlite::Connection, card_id: &str) -> Option<Result<Va
         .ok();
     if let Some((oracle_text, oracle_faces)) = &row {
         if oracle_text.is_some() {
-            return Some(Ok(oracle_shape(oracle_text.clone(), oracle_faces.clone())));
+            return Some(Ok(oracle_shape(
+                oracle_text.clone(),
+                oracle_faces.as_deref(),
+            )));
         }
     }
     if !card_id.starts_with("mtg-") {
@@ -191,12 +200,8 @@ fn oracle_cached(conn: &rusqlite::Connection, card_id: &str) -> Option<Result<Va
 /// getOracleText, phase 3: normalize the fetched card, backfill only the
 /// rules-text columns (a full re-cache would also overwrite the row's
 /// prices/art outside the normal refresh path — Node comment), answer.
-fn oracle_after_fetch(
-    conn: &rusqlite::Connection,
-    card_id: &str,
-    data: &Value,
-) -> Value {
-    let norm = normalize_card(data, None);
+fn oracle_after_fetch(conn: &rusqlite::Connection, card_id: &str, fetched_card: &Value) -> Value {
+    let norm = normalize_card(fetched_card, None);
     let text = norm
         .get("oracle_text")
         .and_then(|v| v.as_str())
@@ -204,7 +209,9 @@ fn oracle_after_fetch(
         .to_string();
     let faces = norm.get("oracle_faces").cloned().unwrap_or(Value::Null);
     let exists: Option<i64> = conn
-        .query_row("SELECT 1 FROM card_cache WHERE id = ?", [card_id], |_| Ok(1))
+        .query_row("SELECT 1 FROM card_cache WHERE id = ?", [card_id], |_| {
+            Ok(1)
+        })
         .ok();
     if exists.is_some() {
         let faces_json = if faces.is_null() {
@@ -212,15 +219,45 @@ fn oracle_after_fetch(
         } else {
             Some(serde_json::to_string(&faces).unwrap_or_default())
         };
-        let _ = conn.execute(
+        // Fire-and-forget backfill (Node does not await the UPDATE either):
+        // a failure only costs the cache warm-up, never the response.
+        if let Err(e) = conn.execute(
             "UPDATE card_cache SET oracle_text = ?, oracle_faces = ? WHERE id = ?",
             rusqlite::params![text, faces_json, card_id],
-        );
+        ) {
+            tracing::debug!(error = ?e, "oracle backfill update failed");
+        }
     }
     let mut m = Map::new();
     m.insert("oracle_text".into(), Value::String(text));
     m.insert("faces".into(), faces);
     Value::Object(m)
+}
+
+/// Run `f` on a read-pool connection; checkout failure answers the generic
+/// 500 (boxed: Response is large, these closures must stay cheap to move).
+fn with_read_pool<T>(
+    pool: &crate::db::DbPool,
+    f: impl FnOnce(&rusqlite::Connection) -> T,
+) -> Result<T, Box<Response>> {
+    let conn = pool.get().map_err(|e| {
+        tracing::warn!(error = ?e, "read pool checkout failed");
+        Box::new(json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal server error",
+        ))
+    })?;
+    Ok(f(&conn))
+}
+
+/// The `:id` path param of GET /api/cards/:id/oracle — None when the path is
+/// not ours (embedded slash / empty id ⇒ proxy).
+fn oracle_path_id(path: &str) -> Option<String> {
+    let raw = path.strip_prefix("/api/cards/")?.strip_suffix("/oracle")?;
+    if raw.is_empty() || raw.contains('/') {
+        return None;
+    }
+    Some(raw.to_string())
 }
 
 pub async fn handle_oracle(State(st): State<AppState>, req: Request) -> Response {
@@ -234,34 +271,24 @@ pub async fn handle_oracle(State(st): State<AppState>, req: Request) -> Response
         return crate::proxy(State(st.clone()), req).await;
     };
     let path = req.uri().path().to_string();
-    let raw_id = match path
-        .strip_prefix("/api/cards/")
-        .and_then(|p| p.strip_suffix("/oracle"))
-    {
-        Some(id) if !id.is_empty() && !id.contains('/') => id.to_string(),
-        _ => return crate::proxy(State(st.clone()), req).await,
+    let Some(raw_id) = oracle_path_id(&path) else {
+        return crate::proxy(State(st.clone()), req).await;
     };
     let Some(card_id) = decode_uri_component(&raw_id) else {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
     };
     let headers = req.headers().clone();
     // authenticateToken: Bearer session; API keys answer GETs.
-    let token = bearer_token(&headers).map(|s| s.to_string());
+    let token = bearer_token(&headers).map(str::to_string);
     if let Err(res) = authenticate(&pool, token.as_deref(), true) {
         return node_exact(res).await;
     }
-    let scry = st.scry.clone();
+    let scry = std::sync::Arc::clone(&st.scry);
     // Phase 1: cached answer or fetch decision (conn dropped before await —
     // rusqlite connections are not Send).
-    let cached = (|| -> Result<Option<Result<Value, ()>>, Response> {
-        let conn = pool.get().map_err(|_| {
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
-        })?;
-        Ok(oracle_cached(&conn, &card_id))
-    })();
-    let cached = match cached {
+    let cached = match with_read_pool(&pool, |conn| oracle_cached(conn, &card_id)) {
         Ok(c) => c,
-        Err(res) => return res,
+        Err(res) => return *res,
     };
     match cached {
         Some(Ok(v)) => return json_response(StatusCode::OK, &v),
@@ -273,7 +300,7 @@ pub async fn handle_oracle(State(st): State<AppState>, req: Request) -> Response
     let fetched = scry
         .get_retried(&format!("/cards/{uuid}"), &ScryOpts::default(), 4)
         .await;
-    let data = match fetched {
+    let fetched_card = match fetched {
         // Node: resp = axios response, `resp.data` is the parsed body — the
         // client's Ok(Some(v)) already IS resp.data (no /sets-style envelope).
         Ok(Some(card)) => card,
@@ -288,15 +315,11 @@ pub async fn handle_oracle(State(st): State<AppState>, req: Request) -> Response
         }
     };
     // Phase 3: normalize + rules-text-only backfill.
-    let out = (|| -> Result<Value, Response> {
-        let conn = pool.get().map_err(|_| {
-            json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
-        })?;
-        Ok(oracle_after_fetch(&conn, &card_id, &data))
-    })();
-    match out {
+    match with_read_pool(&pool, |conn| {
+        oracle_after_fetch(conn, &card_id, &fetched_card)
+    }) {
         Ok(v) => json_response(StatusCode::OK, &v),
-        Err(res) => res,
+        Err(res) => *res,
     }
 }
 
@@ -304,8 +327,154 @@ pub async fn handle_oracle(State(st): State<AppState>, req: Request) -> Response
 // GET /api/cards/:id/oracle-tags — utils/cardOracleTags.js
 // ---------------------------------------------------------------------------
 
-fn row_str(r: &rusqlite::Row, i: usize) -> Result<Option<String>, rusqlite::Error> {
+fn row_str(r: &rusqlite::Row<'_>, i: usize) -> Result<Option<String>, rusqlite::Error> {
     r.get::<_, Option<String>>(i)
+}
+
+/// Whether the Oracle Tags generation table has an active generation.
+#[derive(Clone, Copy)]
+enum TagReady {
+    No,
+    Yes,
+}
+
+/// The `{ready, oracle_id, tags, inherited}` answer shape.
+fn tag_view(ready: TagReady, oracle_id: Value, tags: Vec<Value>, inherited: Vec<Value>) -> Value {
+    let mut m = Map::new();
+    m.insert("ready".into(), Value::Bool(matches!(ready, TagReady::Yes)));
+    m.insert("oracle_id".into(), oracle_id);
+    m.insert("tags".into(), Value::Array(tags));
+    m.insert("inherited".into(), Value::Array(inherited));
+    Value::Object(m)
+}
+
+/// One grouped ancestor-tag row of the inherited leg.
+struct InheritedEntry {
+    slug: Option<String>,
+    label: Option<String>,
+    description: Option<String>,
+    via: Vec<String>,
+}
+
+/// Direct tags: ORDER BY `t.slug`; `strip(tag_id)` keeps {slug,label,description}.
+/// Also returns the set of directly-assigned `tag_ids` (the inherited leg
+/// subtracts these).
+fn direct_tag_entries(
+    conn: &rusqlite::Connection,
+    gen: i64,
+    oracle_id: &str,
+) -> Result<(Vec<Value>, HashSet<String>), String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT t.tag_id, t.slug, t.label, t.description
+    FROM oracle_tag_assignments a
+    JOIN oracle_tags t ON t.generation_id = a.generation_id AND t.tag_id = a.tag_id
+    WHERE a.generation_id = ? AND a.oracle_id = ?
+    ORDER BY t.slug
+  ",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(rusqlite::params![gen, oracle_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                row_str(r, 1)?,
+                row_str(r, 2)?,
+                row_str(r, 3)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut tags: Vec<Value> = Vec::new();
+    let mut direct: HashSet<String> = HashSet::new();
+    for r in rows {
+        let (tag_id, slug, label, description) = r.map_err(|e| e.to_string())?;
+        direct.insert(tag_id);
+        let mut m = Map::new();
+        m.insert("slug".into(), slug.map_or(Value::Null, Value::String));
+        m.insert("label".into(), label.map_or(Value::Null, Value::String));
+        m.insert(
+            "description".into(),
+            description.map_or(Value::Null, Value::String),
+        );
+        tags.push(Value::Object(m));
+    }
+    Ok((tags, direct))
+}
+
+/// Inherited: closure edges minus self rows, grouped by ancestor `tag_id` in
+/// row order (ORDER BY `anc.slug`, `d.slug`), `via` lists deduped per tag.
+fn inherited_tag_entries(
+    conn: &rusqlite::Connection,
+    gen: i64,
+    oracle_id: &str,
+    direct: &HashSet<String>,
+) -> Result<Vec<Value>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT anc.tag_id, anc.slug, anc.label, anc.description, d.slug AS via
+    FROM oracle_tag_assignments a
+    JOIN oracle_tag_closure c ON c.generation_id = a.generation_id AND c.descendant_tag_id = a.tag_id
+    JOIN oracle_tags anc ON anc.generation_id = c.generation_id AND anc.tag_id = c.ancestor_tag_id
+    JOIN oracle_tags d ON d.generation_id = a.generation_id AND d.tag_id = a.tag_id
+    WHERE a.generation_id = ? AND a.oracle_id = ? AND c.ancestor_tag_id != c.descendant_tag_id
+    ORDER BY anc.slug, d.slug
+  ",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(rusqlite::params![gen, oracle_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                row_str(r, 1)?,
+                row_str(r, 2)?,
+                row_str(r, 3)?,
+                row_str(r, 4)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut inherited: Vec<(String, InheritedEntry)> = Vec::new();
+    for r in rows {
+        let (tag_id, slug, label, description, via) = r.map_err(|e| e.to_string())?;
+        if direct.contains(&tag_id) {
+            continue;
+        }
+        let pos = if let Some(p) = inherited.iter().position(|(id, _)| *id == tag_id) {
+            p
+        } else {
+            inherited.push((
+                tag_id,
+                InheritedEntry {
+                    slug,
+                    label,
+                    description,
+                    via: Vec::new(),
+                },
+            ));
+            inherited.len() - 1
+        };
+        if let Some(v) = via {
+            if !inherited[pos].1.via.iter().any(|x| x == &v) {
+                inherited[pos].1.via.push(v);
+            }
+        }
+    }
+    Ok(inherited
+        .into_iter()
+        .map(|(_, it)| {
+            let mut m = Map::new();
+            m.insert("slug".into(), it.slug.map_or(Value::Null, Value::String));
+            m.insert("label".into(), it.label.map_or(Value::Null, Value::String));
+            m.insert(
+                "description".into(),
+                it.description.map_or(Value::Null, Value::String),
+            );
+            m.insert(
+                "via".into(),
+                Value::Array(it.via.into_iter().map(Value::String).collect()),
+            );
+            Value::Object(m)
+        })
+        .collect())
 }
 
 fn oracle_tags_query(
@@ -314,12 +483,7 @@ fn oracle_tags_query(
     fallback: Option<&str>,
 ) -> Result<Value, String> {
     let Some(gen) = active_generation(conn)? else {
-        let mut m = Map::new();
-        m.insert("ready".into(), Value::Bool(false));
-        m.insert("oracle_id".into(), Value::Null);
-        m.insert("tags".into(), Value::Array(vec![]));
-        m.insert("inherited".into(), Value::Array(vec![]));
-        return Ok(Value::Object(m));
+        return Ok(tag_view(TagReady::No, Value::Null, vec![], vec![]));
     };
     let row: Option<Option<String>> = conn
         .query_row(
@@ -329,145 +493,22 @@ fn oracle_tags_query(
         )
         .ok()
         .flatten();
-    let oracle_id = row
+    let Some(oracle_id) = row
         .flatten()
         .filter(|s| !s.is_empty())
-        .or_else(|| fallback.map(|s| s.to_string()));
-    let Some(oracle_id) = oracle_id else {
-        let mut m = Map::new();
-        m.insert("ready".into(), Value::Bool(true));
-        m.insert("oracle_id".into(), Value::Null);
-        m.insert("tags".into(), Value::Array(vec![]));
-        m.insert("inherited".into(), Value::Array(vec![]));
-        return Ok(Value::Object(m));
+        .or_else(|| fallback.map(str::to_string))
+    else {
+        return Ok(tag_view(TagReady::Yes, Value::Null, vec![], vec![]));
     };
 
-    // Direct tags: ORDER BY t.slug; strip(tag_id) keeps {slug,label,description}.
-    let mut tags: Vec<Value> = Vec::new();
-    let mut direct: HashSet<String> = HashSet::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT t.tag_id, t.slug, t.label, t.description
-    FROM oracle_tag_assignments a
-    JOIN oracle_tags t ON t.generation_id = a.generation_id AND t.tag_id = a.tag_id
-    WHERE a.generation_id = ? AND a.oracle_id = ?
-    ORDER BY t.slug
-  ",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(rusqlite::params![gen, oracle_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    row_str(r, 1)?,
-                    row_str(r, 2)?,
-                    row_str(r, 3)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        for r in rows {
-            let (tag_id, slug, label, description) = r.map_err(|e| e.to_string())?;
-            direct.insert(tag_id);
-            let mut m = Map::new();
-            m.insert("slug".into(), slug.map(Value::String).unwrap_or(Value::Null));
-            m.insert("label".into(), label.map(Value::String).unwrap_or(Value::Null));
-            m.insert(
-                "description".into(),
-                description.map(Value::String).unwrap_or(Value::Null),
-            );
-            tags.push(Value::Object(m));
-        }
-    }
-
-    // Inherited: closure edges minus self rows, grouped by ancestor tag_id in
-    // row order (ORDER BY anc.slug, d.slug), `via` lists deduped per tag.
-    struct Inherited {
-        slug: Option<String>,
-        label: Option<String>,
-        description: Option<String>,
-        via: Vec<String>,
-    }
-    let mut inherited: Vec<(String, Inherited)> = Vec::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT anc.tag_id, anc.slug, anc.label, anc.description, d.slug AS via
-    FROM oracle_tag_assignments a
-    JOIN oracle_tag_closure c ON c.generation_id = a.generation_id AND c.descendant_tag_id = a.tag_id
-    JOIN oracle_tags anc ON anc.generation_id = c.generation_id AND anc.tag_id = c.ancestor_tag_id
-    JOIN oracle_tags d ON d.generation_id = a.generation_id AND d.tag_id = a.tag_id
-    WHERE a.generation_id = ? AND a.oracle_id = ? AND c.ancestor_tag_id != c.descendant_tag_id
-    ORDER BY anc.slug, d.slug
-  ",
-            )
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map(rusqlite::params![gen, oracle_id], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    row_str(r, 1)?,
-                    row_str(r, 2)?,
-                    row_str(r, 3)?,
-                    row_str(r, 4)?,
-                ))
-            })
-            .map_err(|e| e.to_string())?;
-        for r in rows {
-            let (tag_id, slug, label, description, via) = r.map_err(|e| e.to_string())?;
-            if direct.contains(&tag_id) {
-                continue;
-            }
-            let pos = match inherited.iter().position(|(id, _)| *id == tag_id) {
-                Some(p) => p,
-                None => {
-                    inherited.push((
-                        tag_id,
-                        Inherited {
-                            slug,
-                            label,
-                            description,
-                            via: Vec::new(),
-                        },
-                    ));
-                    inherited.len() - 1
-                }
-            };
-            if let Some(v) = via {
-                if !inherited[pos].1.via.iter().any(|x| x == &v) {
-                    inherited[pos].1.via.push(v);
-                }
-            }
-        }
-    }
-
-    let inherited_vals: Vec<Value> = inherited
-        .into_iter()
-        .map(|(_, it)| {
-            let mut m = Map::new();
-            m.insert("slug".into(), it.slug.map(Value::String).unwrap_or(Value::Null));
-            m.insert(
-                "label".into(),
-                it.label.map(Value::String).unwrap_or(Value::Null),
-            );
-            m.insert(
-                "description".into(),
-                it.description.map(Value::String).unwrap_or(Value::Null),
-            );
-            m.insert(
-                "via".into(),
-                Value::Array(it.via.into_iter().map(Value::String).collect()),
-            );
-            Value::Object(m)
-        })
-        .collect();
-
-    let mut m = Map::new();
-    m.insert("ready".into(), Value::Bool(true));
-    m.insert("oracle_id".into(), Value::String(oracle_id));
-    m.insert("tags".into(), Value::Array(tags));
-    m.insert("inherited".into(), Value::Array(inherited_vals));
-    Ok(Value::Object(m))
+    let (tags, direct) = direct_tag_entries(conn, gen, &oracle_id)?;
+    let inherited = inherited_tag_entries(conn, gen, &oracle_id, &direct)?;
+    Ok(tag_view(
+        TagReady::Yes,
+        Value::String(oracle_id),
+        tags,
+        inherited,
+    ))
 }
 
 pub async fn handle_oracle_tags(State(st): State<AppState>, req: Request) -> Response {
@@ -492,8 +533,8 @@ pub async fn handle_oracle_tags(State(st): State<AppState>, req: Request) -> Res
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error");
     };
     let headers = req.headers().clone();
-    let query = req.uri().query().map(|s| s.to_string());
-    let token = bearer_token(&headers).map(|s| s.to_string());
+    let query = req.uri().query().map(str::to_string);
+    let token = bearer_token(&headers).map(str::to_string);
     if let Err(res) = authenticate(&pool, token.as_deref(), true) {
         return node_exact(res).await;
     }
@@ -515,7 +556,11 @@ pub async fn handle_oracle_tags(State(st): State<AppState>, req: Request) -> Res
 // POST /api/cards/role-tags — routes/stats.js:560
 // ---------------------------------------------------------------------------
 
-fn role_tags(conn: &rusqlite::Connection, ids: &[String], slugs: &[String]) -> Result<Value, String> {
+fn role_tags(
+    conn: &rusqlite::Connection,
+    ids: &[String],
+    slugs: &[String],
+) -> Result<Value, String> {
     let Some(gen) = active_generation(conn)? else {
         let mut m = Map::new();
         m.insert("ready".into(), Value::Bool(false));
@@ -601,7 +646,7 @@ pub async fn handle_role_tags(State(st): State<AppState>, req: Request) -> Respo
         }
         BodyOutcome::Parsed(v) => v,
     };
-    let token = bearer_token(&headers).map(|s| s.to_string());
+    let token = bearer_token(&headers).map(str::to_string);
     let user = match authenticate(&pool, token.as_deref(), false) {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -634,7 +679,7 @@ pub async fn handle_role_tags(State(st): State<AppState>, req: Request) -> Respo
 // POST /api/cards/tag-stats — routes/stats.js:592
 // ---------------------------------------------------------------------------
 
-/// routes/stats.js TAG_NOISE: `^(cycle|synergy-|...|name-|has-|mentions-|
+/// `routes/stats.js` `TAG_NOISE`: `^(cycle|synergy-|...|name-|has-|mentions-|
 /// references-)` plus the `.*-art$` alternative (suffix match).
 const TAG_NOISE_PREFIXES: &[&str] = &[
     "cycle",
@@ -685,13 +730,23 @@ fn js_locale_cmp(a: &str, b: &str) -> std::cmp::Ordering {
     a.as_bytes().cmp(b.as_bytes())
 }
 
-fn tag_stats(conn: &rusqlite::Connection, ids: &[String]) -> Result<Value, String> {
-    let Some(gen) = active_generation(conn)? else {
-        let mut m = Map::new();
-        m.insert("ready".into(), Value::Bool(false));
-        m.insert("tags".into(), Value::Array(vec![]));
-        return Ok(Value::Object(m));
-    };
+/// One aggregated tag bucket of the tag-stats scan.
+struct Bucket {
+    label: String,
+    cards: Vec<String>,
+}
+
+/// The `(slug, label, card_id)` scan rows over the requested card ids.
+///
+/// `TagStatRow` is the raw triple: slug/label are NULL when the row's tag
+/// view carries no annotation, `card_id` is always present.
+type TagStatRow = (Option<String>, Option<String>, String);
+
+fn tag_stat_rows(
+    conn: &rusqlite::Connection,
+    gen: i64,
+    ids: &[String],
+) -> Result<Vec<TagStatRow>, String> {
     let sql = format!(
         "
       SELECT anc.slug AS slug, anc.label AS label, cc.id AS card_id
@@ -714,21 +769,26 @@ fn tag_stats(conn: &rusqlite::Connection, ids: &[String]) -> Result<Value, Strin
                 r.get::<_, String>(2)?,
             ))
         })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
+    Ok(rows)
+}
 
-    struct Bucket {
-        label: String,
-        cards: Vec<String>,
-    }
+/// Group scan rows into first-seen slug order, deduping card ids per bucket.
+fn group_tag_buckets(
+    rows: Vec<(Option<String>, Option<String>, String)>,
+) -> (Vec<String>, HashMap<String, Bucket>) {
     let mut order: Vec<String> = Vec::new();
     let mut by_slug: HashMap<String, Bucket> = HashMap::new();
-    for r in rows {
-        let (slug, label, card_id) = r.map_err(|e| e.to_string())?;
+    for (slug, label, card_id) in rows {
         let Some(slug) = slug else { continue }; // anc.slug NULL: Map key 'undefined' — no deck rows carry it
         if is_noise_slug(&slug) {
             continue;
         }
-        let label = label.filter(|l| !l.is_empty()).unwrap_or_else(|| slug.clone());
+        let label = label
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| slug.clone());
         let bucket = by_slug.entry(slug.clone()).or_insert_with(|| {
             order.push(slug.clone());
             Bucket {
@@ -740,6 +800,11 @@ fn tag_stats(conn: &rusqlite::Connection, ids: &[String]) -> Result<Value, Strin
             bucket.cards.push(card_id);
         }
     }
+    (order, by_slug)
+}
+
+/// Drop noise singletons, sort (count DESC, locale slug ASC), take top 40.
+fn scored_tag_values(order: Vec<String>, mut by_slug: HashMap<String, Bucket>) -> Vec<Value> {
     let mut scored: Vec<(String, Bucket)> = order
         .into_iter()
         .filter_map(|s| by_slug.remove(&s).map(|b| (s, b)))
@@ -751,7 +816,7 @@ fn tag_stats(conn: &rusqlite::Connection, ids: &[String]) -> Result<Value, Strin
             .cmp(&a.cards.len())
             .then_with(|| js_locale_cmp(sa, sb))
     });
-    let tags: Vec<Value> = scored
+    scored
         .into_iter()
         .take(40)
         .map(|(slug, b)| {
@@ -764,10 +829,24 @@ fn tag_stats(conn: &rusqlite::Connection, ids: &[String]) -> Result<Value, Strin
             );
             Value::Object(m)
         })
-        .collect();
+        .collect()
+}
+
+fn tag_stats(conn: &rusqlite::Connection, ids: &[String]) -> Result<Value, String> {
+    let Some(gen) = active_generation(conn)? else {
+        let mut m = Map::new();
+        m.insert("ready".into(), Value::Bool(false));
+        m.insert("tags".into(), Value::Array(vec![]));
+        return Ok(Value::Object(m));
+    };
+    let rows = tag_stat_rows(conn, gen, ids)?;
+    let (order, by_slug) = group_tag_buckets(rows);
     let mut out = Map::new();
     out.insert("ready".into(), Value::Bool(true));
-    out.insert("tags".into(), Value::Array(tags));
+    out.insert(
+        "tags".into(),
+        Value::Array(scored_tag_values(order, by_slug)),
+    );
     Ok(Value::Object(out))
 }
 
@@ -800,7 +879,7 @@ pub async fn handle_tag_stats(State(st): State<AppState>, req: Request) -> Respo
         }
         BodyOutcome::Parsed(v) => v,
     };
-    let token = bearer_token(&headers).map(|s| s.to_string());
+    let token = bearer_token(&headers).map(str::to_string);
     let user = match authenticate(&pool, token.as_deref(), false) {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,

@@ -1,6 +1,10 @@
 //! Micro-profile of the cached-hit blocking work: auth lookup + revision
 //! probe + cache probe, as the handlers run them per request. Run with
 //! `cargo test --release -- --ignored --nocapture`.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::time::Instant;
 
@@ -15,7 +19,8 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(include_str!("stats_seed.sql")).unwrap();
     conn.execute_batch(
         "INSERT INTO collection_read_revision (id, revision) VALUES (1, 1);
@@ -27,10 +32,11 @@ fn seeded_db(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-#[ignore]
+#[ignore = "micro-profile benchmark: run manually with --release -- --ignored --nocapture"]
 fn profile_hit_path() {
+    const N: u32 = 50_000;
     let dir = std::env::temp_dir().join("srx6-profile");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _cleanup = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = seeded_db(&dir, "p.db");
     let pool = DbPool::open(&path, 16).unwrap();
@@ -52,9 +58,8 @@ fn profile_hit_path() {
         axum::http::header::AUTHORIZATION,
         axum::http::HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
     );
-    let token = auth::bearer_token(&hm).map(|s| s.to_string());
+    let token = auth::bearer_token(&hm).map(ToString::to_string);
 
-    const N: u32 = 50_000;
     // Warm
     for _ in 0..1000 {
         auth::authenticate(&pool, token.as_deref(), true).ok();
@@ -63,7 +68,10 @@ fn profile_hit_path() {
     for _ in 0..N {
         auth::authenticate(&pool, token.as_deref(), true).ok();
     }
-    println!("authenticate: {:.2} us/call", t.elapsed().as_secs_f64() * 1e6 / N as f64);
+    println!(
+        "authenticate: {:.2} us/call",
+        t.elapsed().as_secs_f64() * 1e6 / f64::from(N)
+    );
 
     let conn = pool.get().unwrap();
     for _ in 0..1000 {
@@ -73,7 +81,10 @@ fn profile_hit_path() {
     for _ in 0..N {
         scrybox_server::db::current_revision(&conn).unwrap();
     }
-    println!("current_revision: {:.2} us/call", t.elapsed().as_secs_f64() * 1e6 / N as f64);
+    println!(
+        "current_revision: {:.2} us/call",
+        t.elapsed().as_secs_f64() * 1e6 / f64::from(N)
+    );
 
     // Full per-request blocking sequence as stats handler does it today:
     // two separate pool checkouts.
@@ -86,7 +97,10 @@ fn profile_hit_path() {
         scrybox_server::db::current_revision(&c2).unwrap();
         drop(c2);
     }
-    println!("checkout+auth+checkout+rev: {:.2} us/call", t.elapsed().as_secs_f64() * 1e6 / N as f64);
+    println!(
+        "checkout+auth+checkout+rev: {:.2} us/call",
+        t.elapsed().as_secs_f64() * 1e6 / f64::from(N)
+    );
 
     // Merged: one checkout, both reads on one connection.
     let t = Instant::now();
@@ -96,5 +110,8 @@ fn profile_hit_path() {
         scrybox_server::db::current_revision(&c).unwrap();
         drop(c);
     }
-    println!("one-checkout auth+rev: {:.2} us/call", t.elapsed().as_secs_f64() * 1e6 / N as f64);
+    println!(
+        "one-checkout auth+rev: {:.2} us/call",
+        t.elapsed().as_secs_f64() * 1e6 / f64::from(N)
+    );
 }

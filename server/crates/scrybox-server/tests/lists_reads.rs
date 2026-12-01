@@ -6,10 +6,14 @@
 //! pin the contract locally: kill-switch proxying on all four shapes, the
 //! auth gate with parse-before-auth order, the never-405 dispatcher (PUT/
 //! DELETE on the /:id shape go to the proxy, not 405), the collection fold
-//! (sort_order ordering, totals, minimum-value maths), the card-matches
+//! (`sort_order` ordering, totals, minimum-value maths), the card-matches
 //! object (short-q {}, LIKE-escape, numeric-key ascending order), the detail
-//! 404/422/200 paths (owned_qty, current vs minimum totals, parseCardRow
+//! 404-422-200 paths (`owned_qty`, current vs minimum totals, `parseCardRow`
 //! arrays), and the cardlist text twin (plain/detailed/missing=1, ETag/304).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 
@@ -31,7 +35,10 @@ async fn spawn_fake_node() -> SocketAddr {
         let (parts, body) = req.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
         (
             StatusCode::OK,
             out,
@@ -43,7 +50,8 @@ async fn spawn_fake_node() -> SocketAddr {
         )
             .into_response()
     });
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
+    let health =
+        axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -54,7 +62,8 @@ async fn spawn_fake_node() -> SocketAddr {
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "CREATE TABLE card_lists (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -109,14 +118,23 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
     app(AppState::new(cfg))
 }
 
-async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+async fn request(
+    r: &Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut rb = Request::builder().method(method).uri(path);
     for &(k, v) in headers {
         rb = rb.header(k, v);
@@ -125,7 +143,10 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)],
     let resp = r.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -143,7 +164,11 @@ const AUTH: [(&str, &str); 1] = [("authorization", "Bearer sess-1")];
 async fn kill_switch_proxies_all_four_reads() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "ks.db"), &[], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "ks.db"),
+        &[],
+        &format!("http://{upstream}"),
+    );
     for path in [
         "/api/lists",
         "/api/lists/card-matches?q=alpha",
@@ -160,11 +185,24 @@ async fn kill_switch_proxies_all_four_reads() {
 async fn unauthenticated_reads_get_node_401() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "auth.db"), &["lists_reads"], &format!("http://{upstream}"));
-    for path in ["/api/lists", "/api/lists/card-matches?q=ab", "/api/lists/201", "/api/lists/201/cardlist"] {
+    let r = router_for(
+        seeded_db(dir.path(), "auth.db"),
+        &["lists_reads"],
+        &format!("http://{upstream}"),
+    );
+    for path in [
+        "/api/lists",
+        "/api/lists/card-matches?q=ab",
+        "/api/lists/201",
+        "/api/lists/201/cardlist",
+    ] {
         let (s, _, b) = request(&r, "GET", path, &[], None).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED, "{path}");
-        assert_eq!(json_body(&b), json!({ "error": "Access denied. No token provided." }), "{path}");
+        assert_eq!(
+            json_body(&b),
+            json!({ "error": "Access denied. No token provided." }),
+            "{path}"
+        );
     }
 }
 
@@ -173,7 +211,11 @@ async fn bad_json_body_500s_before_auth() {
     // express.json runs ahead of the auth gate (iter-28 pin, shared rule).
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "badbody.db"), &["lists_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "badbody.db"),
+        &["lists_reads"],
+        &format!("http://{upstream}"),
+    );
     let h = [("content-type", "application/json")];
     let (s, _, b) = request(&r, "GET", "/api/lists", &h, Some("{nope")).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
@@ -186,25 +228,50 @@ async fn writes_on_owned_shapes_never_405() {
     // Node, never 405 from Rust (kill-switch semantics for the write group).
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "w.db"), &["lists_reads"], &format!("http://{upstream}"));
-    let j = [("content-type", "application/json")];
-    let (s, h, b) = request(&r, "PUT", "/api/lists/201", &j, Some("{\"name\":\"x\"}")).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    assert_eq!(json_body(&b)["method"], json!("PUT"));
-    assert_eq!(json_body(&b)["pq"], json!("/api/lists/201"));
-    let (s, h, _) = request(&r, "DELETE", "/api/lists/201", &[], None).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
+    let router = router_for(
+        seeded_db(dir.path(), "w.db"),
+        &["lists_reads"],
+        &format!("http://{upstream}"),
+    );
+    let json_hdr = [("content-type", "application/json")];
+    let (status, hdrs, body) = request(
+        &router,
+        "PUT",
+        "/api/lists/201",
+        &json_hdr,
+        Some("{\"name\":\"x\"}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hdrs.get("x-node").unwrap(), "1");
+    assert_eq!(json_body(&body)["method"], json!("PUT"));
+    assert_eq!(json_body(&body)["pq"], json!("/api/lists/201"));
+    let (status, hdrs, _) = request(&router, "DELETE", "/api/lists/201", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hdrs.get("x-node").unwrap(), "1");
     // Bulk-ish shapes are not mounted at all -> proxy fallback.
-    let (s, h, _) = request(&r, "POST", "/api/lists/201/cards", &j, Some("{}")).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
+    let (status, hdrs, _) = request(
+        &router,
+        "POST",
+        "/api/lists/201/cards",
+        &json_hdr,
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hdrs.get("x-node").unwrap(), "1");
     // /api/lists/order must not collide with /:id — PUT proxies.
-    let (s, h, b) = request(&r, "PUT", "/api/lists/order", &j, Some("{\"ids\":[201]}")).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    assert_eq!(json_body(&b)["pq"], json!("/api/lists/order"));
+    let (status, hdrs, body) = request(
+        &router,
+        "PUT",
+        "/api/lists/order",
+        &json_hdr,
+        Some("{\"ids\":[201]}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hdrs.get("x-node").unwrap(), "1");
+    assert_eq!(json_body(&body)["pq"], json!("/api/lists/order"));
 }
 
 // ---------------------------------------------------------------------------
@@ -215,18 +282,34 @@ async fn writes_on_owned_shapes_never_405() {
 async fn collection_shape_totals_minimum_and_order() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "c.db"), &["lists_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "c.db"),
+        &["lists_reads"],
+        &format!("http://{upstream}"),
+    );
     let (s, h, b) = request(&r, "GET", "/api/lists", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "application/json; charset=utf-8");
+    assert_eq!(
+        h.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
     assert!(h.get(header::ETAG).is_some());
     let list = json_body(&b);
     let arr = list.as_array().unwrap();
     // user 1 only; (sort_order IS NULL) DESC, sort_order ASC, created_at DESC
     // -> NULLs first (201, 203 by created_at DESC), then sorted 202.
-    assert_eq!(arr.iter().map(|l| l["id"].as_i64().unwrap()).collect::<Vec<_>>(), vec![201, 203, 202]);
+    assert_eq!(
+        arr.iter()
+            .map(|l| l["id"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![201, 203, 202]
+    );
     let l201 = &arr[0];
-    assert_eq!(l201["total_card_types"], json!(3), "alpha fold counts as one logical card");
+    assert_eq!(
+        l201["total_card_types"],
+        json!(3),
+        "alpha fold counts as one logical card"
+    );
     assert_eq!(l201["total_cards"], json!(5));
     assert_eq!(l201["unresolved_card_types"], json!(0));
     // alpha fold 2 x cheapest(0.2) + beta 2 x 0.5 = 1.4; EUR unpriced.
@@ -236,16 +319,32 @@ async fn collection_shape_totals_minimum_and_order() {
     assert_eq!(l201["unpriced_card_types"], json!(1));
     let l203 = &arr[1];
     assert_eq!(l203["unresolved_card_types"], json!(1));
-    assert_eq!(l203["total_card_types"], json!(1), "missing rows count as 'missing:'||card_id");
+    assert_eq!(
+        l203["total_card_types"],
+        json!(1),
+        "missing rows count as 'missing:'||card_id"
+    );
     assert_eq!(l203["total_cards"], json!(1));
     assert_eq!(l203["minimum_value"], json!(0));
     // key order: row columns then minimums (express spread order).
     let keys: Vec<&String> = l201.as_object().unwrap().keys().collect();
     assert_eq!(
         keys,
-        vec!["id", "name", "description", "accent_color", "icon", "created_at",
-             "total_card_types", "total_cards", "unresolved_card_types",
-             "minimum_value", "minimum_value_currency", "unpriced_cards", "unpriced_card_types"]
+        vec![
+            "id",
+            "name",
+            "description",
+            "accent_color",
+            "icon",
+            "created_at",
+            "total_card_types",
+            "total_cards",
+            "unresolved_card_types",
+            "minimum_value",
+            "minimum_value_currency",
+            "unpriced_cards",
+            "unpriced_card_types"
+        ]
     );
 }
 
@@ -253,13 +352,20 @@ async fn collection_shape_totals_minimum_and_order() {
 async fn collection_etag_304_and_no_cache_gate() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "etag.db"), &["lists_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "etag.db"),
+        &["lists_reads"],
+        &format!("http://{upstream}"),
+    );
     let (_, h, _) = request(&r, "GET", "/api/lists", &AUTH, None).await;
     let tag = h.get(header::ETAG).unwrap().to_str().unwrap().to_string();
-    let inm = [("authorization", "Bearer sess-1"), ("if-none-match", tag.as_str())];
+    let inm = [
+        ("authorization", "Bearer sess-1"),
+        ("if-none-match", tag.as_str()),
+    ];
     let (s, _, b) = request(&r, "GET", "/api/lists", &inm, None).await;
     assert_eq!(s, StatusCode::NOT_MODIFIED);
-    assert!(b.is_empty());
+    assert_eq!(b, Vec::<u8>::new());
     let nc = [
         ("authorization", "Bearer sess-1"),
         ("if-none-match", tag.as_str()),
@@ -267,7 +373,7 @@ async fn collection_etag_304_and_no_cache_gate() {
     ];
     let (s, _, b) = request(&r, "GET", "/api/lists", &nc, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert!(!b.is_empty());
+    assert_ne!(b, Vec::<u8>::new());
 }
 
 // ---------------------------------------------------------------------------
@@ -278,9 +384,20 @@ async fn collection_etag_304_and_no_cache_gate() {
 async fn card_matches_short_q_answers_empty_object() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "cm1.db"), &["lists_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "cm1.db"),
+        &["lists_reads"],
+        &format!("http://{upstream}"),
+    );
     for q in ["", "a"] {
-        let (s, _, b) = request(&r, "GET", &format!("/api/lists/card-matches?q={q}"), &AUTH, None).await;
+        let (s, _, b) = request(
+            &r,
+            "GET",
+            &format!("/api/lists/card-matches?q={q}"),
+            &AUTH,
+            None,
+        )
+        .await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(json_body(&b), json!({}));
     }
@@ -293,13 +410,20 @@ async fn card_matches_short_q_answers_empty_object() {
 async fn card_matches_groups_by_list_numeric_key_order() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "cm2.db"), &["lists_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "cm2.db"),
+        &["lists_reads"],
+        &format!("http://{upstream}"),
+    );
     // 'Card' matches alpha (201,202), beta (201,202), est (202), eur (201).
     let (s, _, b) = request(&r, "GET", "/api/lists/card-matches?q=Card", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     let v = json_body(&b);
-    assert_eq!(v["201"], json!(["Alpha Card", "Alpha Card ", "Beta Card", "Eur Card"]),
-               "DISTINCT over raw names — the trailing-space printing is its own name");
+    assert_eq!(
+        v["201"],
+        json!(["Alpha Card", "Alpha Card ", "Beta Card", "Eur Card"]),
+        "DISTINCT over raw names — the trailing-space printing is its own name"
+    );
     assert_eq!(v["202"], json!(["Alpha Card", "Beta Card", "Est Card"]));
     // JS object integer-key order: 201 before 202 (ascending numeric).
     let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
@@ -309,7 +433,7 @@ async fn card_matches_groups_by_list_numeric_key_order() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json_body(&b), json!({}));
     // foreign user's list name never matches for user 1.
-    let (s, _, b) = request(&r, "GET", "/api/lists/card-matches?q=Foreign", &AUTH, None).await;
+    let (_, _, b) = request(&r, "GET", "/api/lists/card-matches?q=Foreign", &AUTH, None).await;
     assert_eq!(json_body(&b), json!({}));
 }
 
@@ -321,27 +445,50 @@ async fn card_matches_groups_by_list_numeric_key_order() {
 async fn detail_fold_prices_and_owned_qty() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "d.db"), &["lists_reads"], &format!("http://{upstream}"));
-    let (s, h, b) = request(&r, "GET", "/api/lists/201", &AUTH, None).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "application/json; charset=utf-8");
-    let v = json_body(&b);
-    assert_eq!(v["id"], json!(201));
-    assert_eq!(v["minimum_value"], json!(1.4));
-    assert_eq!(v["unpriced_cards"], json!(1));
+    let router = router_for(
+        seeded_db(dir.path(), "d.db"),
+        &["lists_reads"],
+        &format!("http://{upstream}"),
+    );
+    let (status, hdrs, body) = request(&router, "GET", "/api/lists/201", &AUTH, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        hdrs.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
+    let detail = json_body(&body);
+    assert_eq!(detail["id"], json!(201));
+    assert_eq!(detail["minimum_value"], json!(1.4));
+    assert_eq!(detail["unpriced_cards"], json!(1));
     // current axis is PER list_cards row (unfolded): 1x1.0 + 1x0.2 + 2x0.5 = 2.2.
-    assert_eq!(v["current_printing_value"], json!(2.2));
-    assert_eq!(v["current_unpriced_cards"], json!(1));
-    assert_eq!(v["current_estimated_cards"], json!(0));
-    let cards = v["cards"].as_array().unwrap();
+    assert_eq!(detail["current_printing_value"], json!(2.2));
+    assert_eq!(detail["current_unpriced_cards"], json!(1));
+    assert_eq!(detail["current_estimated_cards"], json!(0));
+    let cards = detail["cards"].as_array().unwrap();
     // fold: alpha(+b) one row qty 2 rep=MIN(id)='z-alpha'; ORDER BY cc.name.
     assert_eq!(cards.len(), 3);
     assert_eq!(cards[0]["name"], json!("Alpha Card"));
     assert_eq!(cards[0]["quantity"], json!(2));
-    assert_eq!(cards[0]["id"], json!("z-alpha"), "MIN(card_id) representative");
-    assert_eq!(cards[0]["subtypes"], json!(["Creature"]), "parseCardRow JSON columns");
-    assert_eq!(cards[0]["color_identity"], json!([]), "SELECT omits color_identity -> parseCardRow []");
-    assert_eq!(cards[0]["owned_qty"], json!(1), "user owns z-alpha-b 1 -> same logical card");
+    assert_eq!(
+        cards[0]["id"],
+        json!("z-alpha"),
+        "MIN(card_id) representative"
+    );
+    assert_eq!(
+        cards[0]["subtypes"],
+        json!(["Creature"]),
+        "parseCardRow JSON columns"
+    );
+    assert_eq!(
+        cards[0]["color_identity"],
+        json!([]),
+        "SELECT omits color_identity -> parseCardRow []"
+    );
+    assert_eq!(
+        cards[0]["owned_qty"],
+        json!(1),
+        "user owns z-alpha-b 1 -> same logical card"
+    );
     assert_eq!(cards[1]["name"], json!("Beta Card"));
     assert_eq!(cards[1]["owned_qty"], json!(2));
     assert_eq!(cards[2]["name"], json!("Eur Card"));
@@ -355,7 +502,11 @@ async fn detail_fold_prices_and_owned_qty() {
 async fn detail_estimated_and_errors() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "d2.db"), &["lists_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "d2.db"),
+        &["lists_reads"],
+        &format!("http://{upstream}"),
+    );
     let (s, _, b) = request(&r, "GET", "/api/lists/202", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     let v = json_body(&b);
@@ -389,17 +540,31 @@ async fn detail_estimated_and_errors() {
 async fn cardlist_plain_detailed_missing_and_304() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "cl.db"), &["lists_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "cl.db"),
+        &["lists_reads"],
+        &format!("http://{upstream}"),
+    );
     let (s, h, b) = request(&r, "GET", "/api/lists/201/cardlist", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "text/plain; charset=utf-8");
+    assert_eq!(
+        h.get(header::CONTENT_TYPE).unwrap(),
+        "text/plain; charset=utf-8"
+    );
     let tag = h.get(header::ETAG).unwrap().to_str().unwrap().to_string();
     assert_eq!(
         String::from_utf8(b).unwrap(),
         "2 Alpha Card\n2 Beta Card\n1 Eur Card",
         "folded quantities, ORDER BY cc.name"
     );
-    let (s, _, b) = request(&r, "GET", "/api/lists/201/cardlist?style=detailed", &AUTH, None).await;
+    let (s, _, b) = request(
+        &r,
+        "GET",
+        "/api/lists/201/cardlist?style=detailed",
+        &AUTH,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(
         String::from_utf8(b).unwrap(),
@@ -411,10 +576,13 @@ async fn cardlist_plain_detailed_missing_and_304() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(String::from_utf8(b).unwrap(), "1 Alpha Card\n1 Eur Card");
     // ETag/304 round trip keeps the text content-type gate.
-    let inm = [("authorization", "Bearer sess-1"), ("if-none-match", tag.as_str())];
+    let inm = [
+        ("authorization", "Bearer sess-1"),
+        ("if-none-match", tag.as_str()),
+    ];
     let (s, h, b) = request(&r, "GET", "/api/lists/201/cardlist", &inm, None).await;
     assert_eq!(s, StatusCode::NOT_MODIFIED);
-    assert!(b.is_empty());
+    assert_eq!(b, Vec::<u8>::new());
     assert_eq!(h.get(header::ETAG).unwrap().to_str().unwrap(), tag);
     // 404/422 wordings.
     let (s, _, b) = request(&r, "GET", "/api/lists/204/cardlist", &AUTH, None).await;

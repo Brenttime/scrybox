@@ -2,10 +2,15 @@
 //! routes, driven against a scripted mock Moxfield (the real client execs
 //! `curl` — the tests exercise that path for real, pointed at localhost) and
 //! the shared Scryfall mock for the card backfill leg. No live upstream.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     net::SocketAddr,
+    os::unix::fs::PermissionsExt,
     sync::{Arc, Mutex},
 };
 
@@ -90,9 +95,9 @@ pub async fn spawn_mfx_mock() -> (SocketAddr, Arc<MockMfx>) {
     *state.users.lock().unwrap() = json!({"data": []});
     *state.pages.lock().unwrap() = vec![json!({"data": [], "totalPages": 1})];
 
-    let app_state = state.clone();
+    let app_state = Arc::clone(&state);
     let router = Router::new().fallback(move |req: Request| {
-        let state = app_state.clone();
+        let state = Arc::clone(&app_state);
         async move {
             let method = req.method().to_string();
             let path = req.uri().path().to_string();
@@ -100,59 +105,66 @@ pub async fn spawn_mfx_mock() -> (SocketAddr, Arc<MockMfx>) {
             let key = format!("{method} {path}");
             state.hits.lock().unwrap().push(format!("{key}?{query}"));
             let status = state.next_status(&key);
-            let json = |status: StatusCode, body: &Value| -> Response {
-                Response::builder()
-                    .status(status)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(body.to_string()))
-                    .unwrap()
-            };
             if status >= 400 {
-                return json(
+                return mfx_json(
                     StatusCode::from_u16(status).unwrap(),
                     &json!({"status_code": status, "mock": path}),
                 );
             }
-            match (method.as_str(), path.as_str()) {
-                ("GET", "/v2/users/search-sfw") => {
-                    json(StatusCode::OK, &state.users.lock().unwrap().clone())
-                }
-                ("GET", "/v2/decks/search-sfw") => {
-                    let idx = state
-                        .hits_for("GET /v2/decks/search-sfw")
-                        .len()
-                        .saturating_sub(1);
-                    let pages = state.pages.lock().unwrap();
-                    let body = pages
-                        .get(idx)
-                        .or_else(|| pages.last())
-                        .cloned()
-                        .unwrap_or_else(|| json!({"data": [], "totalPages": 1}));
-                    json(StatusCode::OK, &body)
-                }
-                ("GET", p) if p.starts_with("/v3/decks/all/") => {
-                    let id = p.trim_start_matches("/v3/decks/all/");
-                    // The URL path is percent-encoded; the map keys are raw.
-                    let id = percent_decode(id);
-                    match state.details.lock().unwrap().get(&id).cloned() {
-                        Some(d) => json(StatusCode::OK, &d),
-                        None => json(
-                            StatusCode::NOT_FOUND,
-                            &json!({"status_code": 404, "mock": "no-deck"}),
-                        ),
-                    }
-                }
-                (m, p) => json(
-                    StatusCode::NOT_FOUND,
-                    &json!({"status_code": 404, "mock": format!("{m} {p}")}),
-                ),
-            }
+            mfx_reply(&state, &method, &path)
         }
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     (addr, state)
+}
+
+fn mfx_json(status: StatusCode, body: &Value) -> Response {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+// Serve the three upstream endpoints the client hits (scripted statuses are
+// applied before this point; `path` is still percent-encoded here).
+fn mfx_reply(state: &MockMfx, method: &str, path: &str) -> Response {
+    match (method, path) {
+        ("GET", "/v2/users/search-sfw") => {
+            mfx_json(StatusCode::OK, &state.users.lock().unwrap().clone())
+        }
+        ("GET", "/v2/decks/search-sfw") => {
+            let idx = state
+                .hits_for("GET /v2/decks/search-sfw")
+                .len()
+                .saturating_sub(1);
+            let pages = state.pages.lock().unwrap();
+            let body = pages
+                .get(idx)
+                .or_else(|| pages.last())
+                .cloned()
+                .unwrap_or_else(|| json!({"data": [], "totalPages": 1}));
+            mfx_json(StatusCode::OK, &body)
+        }
+        ("GET", p) if p.starts_with("/v3/decks/all/") => {
+            let id = p.trim_start_matches("/v3/decks/all/");
+            // The URL path is percent-encoded; the map keys are raw.
+            let id = percent_decode(id);
+            match state.details.lock().unwrap().get(&id).cloned() {
+                Some(d) => mfx_json(StatusCode::OK, &d),
+                None => mfx_json(
+                    StatusCode::NOT_FOUND,
+                    &json!({"status_code": 404, "mock": "no-deck"}),
+                ),
+            }
+        }
+        (m, p) => mfx_json(
+            StatusCode::NOT_FOUND,
+            &json!({"status_code": 404, "mock": format!("{m} {p}")}),
+        ),
+    }
 }
 
 fn percent_decode(s: &str) -> String {
@@ -193,17 +205,29 @@ const UUID_A: &str = "00000000-0000-4000-8000-00000000000a"; // cached
 const UUID_B: &str = "00000000-0000-4000-8000-00000000000b"; // unknown to scryfall
 const UUID_C: &str = "00000000-0000-4000-8000-00000000000c"; // commander
 
-fn seed_card(conn: &Connection, id: &str, name: &str, set: &str, number: &str, source: &str) {
+/// One `card_cache` row for the fixture: everything `seed_card` inserts.
+struct CardSeed<'a> {
+    id: &'a str,
+    name: &'a str,
+    set: &'a str,
+    number: &'a str,
+    source: &'a str,
+}
+
+fn seed_card(conn: &Connection, seed: &CardSeed<'_>) {
     conn.execute(
         "INSERT OR REPLACE INTO card_cache (id, name, types, set_id, set_name, number, price_source, language) VALUES (?, ?, 'Creature', ?, ?, ?, ?, 'English')",
-        rusqlite::params![id, name, set, format!("{set} Set"), number, source],
+        rusqlite::params![seed.id, seed.name, seed.set, format!("{} Set", seed.set), seed.number, seed.source],
     )
     .unwrap();
 }
 
 struct Fixture {
     // Held so the temp DB survives the test body; never read.
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "held only to keep the temp DB alive for the test body"
+    )]
     dir: tempfile::TempDir,
     path: std::path::PathBuf,
 }
@@ -218,16 +242,36 @@ fn seeded_db(name: &str) -> Fixture {
          INSERT OR IGNORE INTO collection_snapshot (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(include_str!("scry_schema.sql")).unwrap();
-    conn.execute_batch(include_str!("moxfield_schema.sql")).unwrap();
+    conn.execute_batch(include_str!("moxfield_schema.sql"))
+        .unwrap();
     conn.execute_batch(
         "INSERT INTO users (id, username, password_hash, role, api_key, share_token) VALUES (1,'u1','x','admin','tok-api','share-1');
          INSERT INTO sessions (token, user_id, expires_at) VALUES ('tok-session', 1, '2099-01-01 00:00:00');",
     )
     .unwrap();
-    seed_card(&conn, &format!("mtg-{UUID_A}"), "Alpha Card", "xyz", "1", "scryfall");
-    seed_card(&conn, &format!("mtg-{UUID_C}"), "Commander Card", "xyz", "3", "scryfall");
+    seed_card(
+        &conn,
+        &CardSeed {
+            id: &format!("mtg-{UUID_A}"),
+            name: "Alpha Card",
+            set: "xyz",
+            number: "1",
+            source: "scryfall",
+        },
+    );
+    seed_card(
+        &conn,
+        &CardSeed {
+            id: &format!("mtg-{UUID_C}"),
+            name: "Commander Card",
+            set: "xyz",
+            number: "3",
+            source: "scryfall",
+        },
+    );
     Fixture { dir, path }
 }
 
@@ -236,7 +280,7 @@ fn engine_state(fx: &Fixture, mfx: Arc<MfxApi>, scry: Option<Scry>) -> AppState 
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: "http://127.0.0.1:1".to_string(),
         static_dir: None,
-        rust_routes: Default::default(),
+        rust_routes: BTreeSet::default(),
         db_path: Some(fx.path.clone()),
         sidecar_url: None,
     };
@@ -254,25 +298,31 @@ fn conn_of(fx: &Fixture) -> Connection {
 
 fn one_row(conn: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Option<Map<String, Value>> {
     let mut stmt = conn.prepare(sql).unwrap();
-    let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
-    let mut rows = stmt.query_map(p, |row| {
-        let mut m = Map::new();
-        for (i, c) in cols.iter().enumerate() {
-            let v: rusqlite::types::Value = row.get(i)?;
-            m.insert(
-                c.clone(),
-                match v {
-                    rusqlite::types::Value::Null => Value::Null,
-                    rusqlite::types::Value::Integer(i) => Value::from(i),
-                    rusqlite::types::Value::Real(r) => Value::from(r),
-                    rusqlite::types::Value::Text(s) => Value::from(s),
-                    rusqlite::types::Value::Blob(_) => Value::from("<blob>"),
-                },
-            );
-        }
-        Ok(m)
-    }).unwrap();
-    rows.next().and_then(|r| r.ok())
+    let cols: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let mut rows = stmt
+        .query_map(p, |row| {
+            let mut m = Map::new();
+            for (i, c) in cols.iter().enumerate() {
+                let v: rusqlite::types::Value = row.get(i)?;
+                m.insert(
+                    c.clone(),
+                    match v {
+                        rusqlite::types::Value::Null => Value::Null,
+                        rusqlite::types::Value::Integer(i) => Value::from(i),
+                        rusqlite::types::Value::Real(r) => Value::from(r),
+                        rusqlite::types::Value::Text(s) => Value::from(s),
+                        rusqlite::types::Value::Blob(_) => Value::from("<blob>"),
+                    },
+                );
+            }
+            Ok(m)
+        })
+        .unwrap();
+    rows.next().and_then(Result::ok)
 }
 
 fn rows_len(conn: &Connection, sql: &str, p: &[&dyn rusqlite::ToSql]) -> i64 {
@@ -320,7 +370,7 @@ fn summary(public_id: &str, name: &str, format: &str, stamp: &str) -> Value {
 fn set_pages(mock: &Arc<MockMfx>, pages: Vec<Value>) {
     *mock.pages.lock().unwrap() = pages;
 }
-fn set_user(mock: &Arc<MockMfx>, entries: Value) {
+fn set_user(mock: &Arc<MockMfx>, entries: &Value) {
     *mock.users.lock().unwrap() = json!({"data": entries});
 }
 fn set_details(mock: &Arc<MockMfx>, public_id: &str, details: Option<Value>) {
@@ -342,7 +392,10 @@ fn set_details(mock: &Arc<MockMfx>, public_id: &str, details: Option<Value>) {
 fn payload_pure_folds() {
     assert_eq!(mfx_format_label(Some(&json!("standard"))), "Standard");
     assert_eq!(mfx_format_label(Some(&json!("EDH"))), "Commander / EDH");
-    assert_eq!(mfx_format_label(Some(&json!("Oathbreaker"))), "Commander / EDH");
+    assert_eq!(
+        mfx_format_label(Some(&json!("Oathbreaker"))),
+        "Commander / EDH"
+    );
     // default branch: the RAW truthy value passes through…
     assert_eq!(mfx_format_label(Some(&json!("Brawl"))), "Brawl");
     // …and falsy collapses to 'Commander / EDH'
@@ -355,7 +408,10 @@ fn payload_pure_folds() {
 
     // Template-literal coercion: a number id never collapses to bare "mtg-".
     assert_eq!(scrybox_card_id(&json!({"scryfall_id": 123})), "mtg-123");
-    assert_eq!(scrybox_card_id(&json!({"scryfall_id": UUID_A})), format!("mtg-{UUID_A}"));
+    assert_eq!(
+        scrybox_card_id(&json!({"scryfall_id": UUID_A})),
+        format!("mtg-{UUID_A}")
+    );
     assert_eq!(scrybox_card_id(&json!({"id": UUID_A})), "mtg-");
     assert_eq!(scrybox_card_id(&Value::Null), "mtg-");
 
@@ -377,13 +433,29 @@ fn payload_pure_folds() {
 
     // Malformed boards never panic: entries without a card/scryfall_id or a
     // zero quantity are skipped exactly like Node's extract.
+    assert_malformed_boards_never_panic();
+}
+
+/// Node's extract skips malformed board entries; the port must too — and
+/// never panic on them.
+fn assert_malformed_boards_never_panic() {
     let junk = json!({"boards": {"mainboard": {"cards": {"a": {"quantity": "3x", "card": {"scryfall_id": "zz"}}}}}});
-    assert_eq!(extract_deck_cards(&junk)[0].quantity, 3); // parseInt("3x")=3
+    assert_eq!(
+        extract_deck_cards(&junk)[0].quantity,
+        3,
+        "parseInt(\"3x\") truncates to 3"
+    );
     let junk0 = json!({"boards": {"mainboard": {"cards": {"a": {"quantity": 0, "card": {"scryfall_id": "zz"}}}}}});
-    assert!(extract_deck_cards(&junk0).is_empty());
+    assert!(
+        extract_deck_cards(&junk0).is_empty(),
+        "zero-quantity entries are skipped"
+    );
     let junk_noc = json!({"boards": {"mainboard": {"cards": {"a": {"quantity": "3"}}}}});
-    assert!(extract_deck_cards(&junk_noc).is_empty());
-    let _ = extract_deck_cards(&json!(null));
+    assert!(
+        extract_deck_cards(&junk_noc).is_empty(),
+        "entries without a card/scryfall_id are skipped"
+    );
+    drop(extract_deck_cards(&json!(null)));
 }
 
 #[test]
@@ -412,17 +484,23 @@ async fn api_reject_ladder() {
     let api = mfx_client(addr);
 
     // 404 → "Moxfield has no …" style with status 404 (get_user path).
-    set_user(&mock, json!([]));
+    set_user(&mock, &json!([]));
     let e = api.get_user("ghost").await.unwrap_err();
     assert_eq!(e.status, 404);
     assert!(e.message.contains("Moxfield has no user named"));
 
     // Scripted HTTP statuses on the details endpoint.
     set_details(&mock, "d1", Some(json!({"name": "x"})));
-    mock.statuses.lock().unwrap().insert("GET /v3/decks/all/d1".into(), vec![403]);
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("GET /v3/decks/all/d1".into(), vec![403]);
     let e = api.get_deck_details("d1").await.unwrap_err();
     assert_eq!(e.status, 403);
-    mock.statuses.lock().unwrap().insert("GET /v3/decks/all/d1".into(), vec![500]);
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("GET /v3/decks/all/d1".into(), vec![500]);
     let e = api.get_deck_details("d1").await.unwrap_err();
     assert_eq!(e.status, 500);
 
@@ -442,7 +520,7 @@ async fn api_get_user_pick_once_and_pagination() {
     // the SAME picked entry.
     set_user(
         &mock,
-        json!([
+        &json!([
             {"userName": "SomeoneElse", "displayName": "Other", "profileImageUrl": "u0"},
             {"userName": "Guido", "profileImageUrl": "u1"}
         ]),
@@ -454,7 +532,7 @@ async fn api_get_user_pick_once_and_pagination() {
     assert_eq!(u.profile_image_url.as_deref(), Some("u1"));
 
     // Falsy userName on the picked entry → 404 even with a first entry.
-    set_user(&mock, json!([{"displayName": "no name"}]));
+    set_user(&mock, &json!([{"displayName": "no name"}]));
     let e = api.get_user("whatever").await.unwrap_err();
     assert_eq!(e.status, 404);
 
@@ -472,7 +550,10 @@ async fn api_get_user_pick_once_and_pagination() {
         .unwrap();
     assert_eq!(rows.len(), 2);
     let hits = mock.hits_for("GET /v2/decks/search-sfw");
-    assert!(hits[0].contains("pageNumber=1") && hits[1].contains("pageNumber=2"), "{hits:?}");
+    assert!(
+        hits[0].contains("pageNumber=1") && hits[1].contains("pageNumber=2"),
+        "{hits:?}"
+    );
     assert!(hits[0].contains("authorUserNames=guido"));
 }
 
@@ -485,19 +566,7 @@ async fn add_author_full_flow() {
     let fx = seeded_db("add.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido", "displayName": "Guido T", "profileImageUrl": "pi"}]));
-    set_pages(
-        &mock,
-        vec![json!({"data": [
-            summary("deckA", "Deck A", "commander", "2026-01-01T00:00:00Z"),
-            summary("deckB", "Deck B", "standard", "2026-01-02T00:00:00Z"),
-        ], "totalPages": 1})],
-    );
-    set_details(&mock, "deckA", Some(deck_details("deckA", "Deck A", "commander", "2026-01-01T00:00:00Z")));
-    set_details(&mock, "deckB", Some(deck_details("deckB", "Deck B", "standard", "2026-01-02T00:00:00Z")));
-    // Scryfall knows UUID_B; the backfill writes it through normalize+cache.
-    *smock.collection_batches.lock().unwrap() =
-        vec![json!({"data": [raw_card(UUID_B, "Mystery Card", "xyz", "2", Some(1.5))], "not_found": []})];
+    seed_add_author_upstream(&mock, &smock);
 
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
     let report = add_author(&st, 1, &json!(" guido ")).await.unwrap();
@@ -507,99 +576,257 @@ async fn add_author_full_flow() {
     assert_eq!(report["decks_removed"], json!(0));
 
     let conn = conn_of(&fx);
-    let author = one_row(&conn, "SELECT * FROM moxfield_authors WHERE user_id=1", &[]).unwrap();
-    assert_eq!(author["moxfield_user"], json!("Guido"));
-    assert_eq!(author["display_name"], json!("Guido T"));
-    assert_eq!(author["profile_image_url"], json!("pi"));
-    assert!(author["last_decklist_sync_at"] != Value::Null);
+    assert_author_tracked(&conn);
+    assert_backfill_written(&smock);
+    let da = assert_deck_mirrors(&conn);
+    assert_deck_a_cards(&conn, da["id"].as_i64().unwrap());
+    assert_tracking_rows(&conn, &da);
+    assert_mock_saw_full_pull(&mock);
 
-    // Backfilled via the Scryfall mock (identifier OBJECTS, uuid form).
+    drop(fx);
+}
+
+/// Scripted upstream for `add_author`: one author, two decks, and the
+/// Scryfall batch that backfills `UUID_B`.
+fn seed_add_author_upstream(mock: &Arc<MockMfx>, smock: &mock_scryfall::MockState) {
+    set_user(
+        mock,
+        &json!([{"userName": "Guido", "displayName": "Guido T", "profileImageUrl": "pi"}]),
+    );
+    set_pages(
+        mock,
+        vec![json!({"data": [
+            summary("deckA", "Deck A", "commander", "2026-01-01T00:00:00Z"),
+            summary("deckB", "Deck B", "standard", "2026-01-02T00:00:00Z"),
+        ], "totalPages": 1})],
+    );
+    set_details(
+        mock,
+        "deckA",
+        Some(deck_details(
+            "deckA",
+            "Deck A",
+            "commander",
+            "2026-01-01T00:00:00Z",
+        )),
+    );
+    set_details(
+        mock,
+        "deckB",
+        Some(deck_details(
+            "deckB",
+            "Deck B",
+            "standard",
+            "2026-01-02T00:00:00Z",
+        )),
+    );
+    // Scryfall knows UUID_B; the backfill writes it through normalize+cache.
+    *smock.collection_batches.lock().unwrap() = vec![
+        json!({"data": [raw_card(UUID_B, "Mystery Card", "xyz", "2", Some(1.5))], "not_found": []}),
+    ];
+}
+
+fn assert_author_tracked(conn: &Connection) {
+    let author = one_row(conn, "SELECT * FROM moxfield_authors WHERE user_id=1", &[]).unwrap();
+    assert_eq!(
+        author["moxfield_user"],
+        json!("Guido"),
+        "author row carries the picked userName"
+    );
+    assert_eq!(
+        author["display_name"],
+        json!("Guido T"),
+        "author row carries the picked displayName"
+    );
+    assert_eq!(
+        author["profile_image_url"],
+        json!("pi"),
+        "author row carries the picked profile image"
+    );
+    assert_ne!(
+        author["last_decklist_sync_at"],
+        Value::Null,
+        "decklist sync stamped the author"
+    );
+}
+
+/// Backfilled via the Scryfall mock (identifier OBJECTS, uuid form).
+fn assert_backfill_written(smock: &mock_scryfall::MockState) {
     let hits = smock.hits_for("POST /cards/collection");
     assert_eq!(hits.len(), 1, "{hits:?}");
     let body: Value = serde_json::from_str(&hits[0].1).unwrap();
-    assert_eq!(body["identifiers"][0]["id"], json!(UUID_B));
+    assert_eq!(
+        body["identifiers"][0]["id"],
+        json!(UUID_B),
+        "backfill asks by the missing card's uuid"
+    );
+}
 
-    // deckA: commander mirror, target 100; deckB: standard mirror, 75.
+/// deckA: commander mirror, target 100; deckB: standard mirror, 75.
+/// Returns the full deckA row.
+fn assert_deck_mirrors(conn: &Connection) -> Value {
     let da = one_row(
-        &conn,
+        conn,
         "SELECT d.* FROM decks d WHERE d.moxfield_public_id='deckA'",
         &[],
     )
     .unwrap();
-    assert_eq!(da["source"], json!("moxfield"));
-    assert_eq!(da["format"], json!("Commander / EDH"));
-    assert_eq!(da["target_size"], json!(100));
+    assert_eq!(
+        da["source"],
+        json!("moxfield"),
+        "deckA is a moxfield mirror"
+    );
+    assert_eq!(
+        da["format"],
+        json!("Commander / EDH"),
+        "deckA format label folded"
+    );
+    assert_eq!(da["target_size"], json!(100), "commander decks target 100");
     let db_ = one_row(
-        &conn,
+        conn,
         "SELECT d.* FROM decks d WHERE d.moxfield_public_id='deckB'",
         &[],
     )
     .unwrap();
-    assert_eq!(db_["target_size"], json!(75));
+    assert_eq!(db_["target_size"], json!(75), "standard decks target 75");
+    Value::Object(da)
+}
 
-    // deckA cards: Alpha x2 (main) + commander x1 = 2 rows.
-    let deck_a_id = da["id"].as_i64().unwrap();
+/// deckA cards: Alpha x2 (main) + commander x1 = 2 rows.
+fn assert_deck_a_cards(conn: &Connection, deck_a_id: i64) {
     assert_eq!(
-        rows_len(&conn, "SELECT 1 FROM deck_cards WHERE deck_id=?", &[&deck_a_id]),
-        2 // Alpha + Commander Card
+        rows_len(
+            conn,
+            "SELECT 1 FROM deck_cards WHERE deck_id=?",
+            &[&deck_a_id]
+        ),
+        2, // Alpha + Commander Card
+        "deckA mirrors exactly the mainboard + commander rows"
     );
     assert_eq!(
-        rows_len(&conn, "SELECT 1 FROM deck_cards WHERE deck_id=? AND quantity=2", &[&deck_a_id]),
-        1 // Alpha x2 only
+        rows_len(
+            conn,
+            "SELECT 1 FROM deck_cards WHERE deck_id=? AND quantity=2",
+            &[&deck_a_id]
+        ),
+        1, // Alpha x2 only
+        "only the Alpha row carries quantity 2"
     );
     let cmd = one_row(
-        &conn,
+        conn,
         "SELECT is_commander FROM deck_cards WHERE deck_id=? AND card_id=?",
         &[&deck_a_id, &format!("mtg-{UUID_C}")],
     )
     .unwrap();
-    assert_eq!(cmd["is_commander"], json!(1));
+    assert_eq!(
+        cmd["is_commander"],
+        json!(1),
+        "the BOARDS commander is flagged"
+    );
     let non_cmd = one_row(
-        &conn,
+        conn,
         "SELECT is_commander FROM deck_cards WHERE deck_id=? AND card_id=?",
         &[&deck_a_id, &format!("mtg-{UUID_A}")],
     )
     .unwrap();
-    assert_eq!(non_cmd["is_commander"], json!(0));
     assert_eq!(
-        rows_len(&conn, "SELECT 1 FROM deck_maybe_cards WHERE deck_id=? AND card_id=?", &[&deck_a_id, &format!("mtg-{UUID_B}")]),
-        1
+        non_cmd["is_commander"],
+        json!(0),
+        "mainboard cards are not commanders"
     );
+    assert_eq!(
+        rows_len(
+            conn,
+            "SELECT 1 FROM deck_maybe_cards WHERE deck_id=? AND card_id=?",
+            &[&deck_a_id, &format!("mtg-{UUID_B}")]
+        ),
+        1,
+        "the maybeboard card lands in deck_maybe_cards"
+    );
+}
 
-    // Synthesized/backfilled card is cached; tracking rows hold stamps and
-    // mirror pointers.
-    assert!(one_row(&conn, "SELECT id FROM card_cache WHERE id=?", &[&format!("mtg-{UUID_B}")]).is_some());
+/// Synthesized/backfilled card is cached; tracking rows hold stamps and
+/// mirror pointers.
+fn assert_tracking_rows(conn: &Connection, da: &Value) {
+    assert!(
+        one_row(
+            conn,
+            "SELECT id FROM card_cache WHERE id=?",
+            &[&format!("mtg-{UUID_B}")]
+        )
+        .is_some(),
+        "the backfilled card row exists"
+    );
     // Regression: the Scryfall-resolved row must SURVIVE the still-missing
     // recheck. An earlier cut read the TEXT id via get::<i64> (always Err →
     // always "missing") and clobbered this row with the synthesized minimal
     // card — price_source would have read 'moxfield' and price_normal null.
     let resolved_b = one_row(
-        &conn,
+        conn,
         "SELECT price_source, price_normal FROM card_cache WHERE id=?",
         &[&format!("mtg-{UUID_B}")],
     )
     .unwrap();
-    assert_eq!(resolved_b["price_source"], json!("scryfall"));
-    assert_eq!(resolved_b["price_normal"], json!(1.5));
+    assert_eq!(
+        resolved_b["price_source"],
+        json!("scryfall"),
+        "Scryfall-resolved pricing survives the recheck"
+    );
+    assert_eq!(
+        resolved_b["price_normal"],
+        json!(1.5),
+        "Scryfall price carried into the cache row"
+    );
     let row = one_row(
-        &conn,
+        conn,
         "SELECT * FROM moxfield_decks WHERE public_id='deckA'",
         &[],
     )
     .unwrap();
-    assert_eq!(row["last_synced_updated_at"], json!("2026-01-01T00:00:00Z"));
-    assert_eq!(row["last_updated_at"], json!("2026-01-01T00:00:00Z"));
-    assert_eq!(row["mainboard_count"], json!(2));
-    assert_eq!(row["commander_count"], json!(1));
-    assert_eq!(row["bindarr_deck_id"], da["id"]);
-    assert_eq!(row["enabled"], json!(1));
+    assert_eq!(
+        row["last_synced_updated_at"],
+        json!("2026-01-01T00:00:00Z"),
+        "deckA synced stamp"
+    );
+    assert_eq!(
+        row["last_updated_at"],
+        json!("2026-01-01T00:00:00Z"),
+        "deckA upstream stamp"
+    );
+    assert_eq!(
+        row["mainboard_count"],
+        json!(2),
+        "deckA mainboard count folded"
+    );
+    assert_eq!(
+        row["commander_count"],
+        json!(1),
+        "deckA commander count folded"
+    );
+    assert_eq!(
+        row["bindarr_deck_id"], da["id"],
+        "tracking row points at the mirror deck"
+    );
+    assert_eq!(row["enabled"], json!(1), "tracked decks default to enabled");
+}
 
-    // The mock saw one decklist pass and both full pulls.
-    assert_eq!(mock.hits_for("GET /v2/decks/search-sfw").len(), 1);
-    assert_eq!(mock.hits_for("GET /v3/decks/all/deckA").len(), 1);
-    assert_eq!(mock.hits_for("GET /v3/decks/all/deckB").len(), 1);
-
-    drop(fx);
+/// The mock saw one decklist pass and both full pulls.
+fn assert_mock_saw_full_pull(mock: &Arc<MockMfx>) {
+    assert_eq!(
+        mock.hits_for("GET /v2/decks/search-sfw").len(),
+        1,
+        "one decklist listing"
+    );
+    assert_eq!(
+        mock.hits_for("GET /v3/decks/all/deckA").len(),
+        1,
+        "deckA pulled once"
+    );
+    assert_eq!(
+        mock.hits_for("GET /v3/decks/all/deckB").len(),
+        1,
+        "deckB pulled once"
+    );
 }
 
 #[tokio::test]
@@ -607,7 +834,7 @@ async fn add_author_validation_and_404() {
     let fx = seeded_db("add404.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, _) = spawn_mock().await;
-    set_user(&mock, json!([]));
+    set_user(&mock, &json!([]));
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
 
     // Non-string username → 400-shape plain error (routes map to 400).
@@ -630,9 +857,16 @@ async fn add_author_already_tracked_pulls_again() {
     let fx = seeded_db("dup.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido"}]));
-    set_pages(&mock, vec![json!({"data": [summary("deckA", "Deck A", "commander", "s1")], "totalPages": 1})]);
-    set_details(&mock, "deckA", Some(deck_details("deckA", "Deck A", "commander", "s1")));
+    set_user(&mock, &json!([{"userName": "Guido"}]));
+    set_pages(
+        &mock,
+        vec![json!({"data": [summary("deckA", "Deck A", "commander", "s1")], "totalPages": 1})],
+    );
+    set_details(
+        &mock,
+        "deckA",
+        Some(deck_details("deckA", "Deck A", "commander", "s1")),
+    );
     *smock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
 
@@ -654,11 +888,17 @@ async fn add_author_initial_pull_failure_records_last_error() {
     let fx = seeded_db("pullfail.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido"}]));
-    set_pages(&mock, vec![json!({"data": [summary("deckA", "Deck A", "commander", "s1")], "totalPages": 1})]);
+    set_user(&mock, &json!([{"userName": "Guido"}]));
+    set_pages(
+        &mock,
+        vec![json!({"data": [summary("deckA", "Deck A", "commander", "s1")], "totalPages": 1})],
+    );
     set_details(&mock, "deckA", Some(json!({}))); // 200 non-JSON body path:
-    // force a scripted 500 instead — details map present but status script wins.
-    mock.statuses.lock().unwrap().insert("GET /v3/decks/all/deckA".into(), vec![500]);
+                                                  // force a scripted 500 instead — details map present but status script wins.
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("GET /v3/decks/all/deckA".into(), vec![500]);
     *smock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
 
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
@@ -666,7 +906,12 @@ async fn add_author_initial_pull_failure_records_last_error() {
     let r = add_author(&st, 1, &json!("guido")).await.unwrap();
     assert_eq!(r["decks_created"], json!(1));
     let conn = conn_of(&fx);
-    let row = one_row(&conn, "SELECT last_error FROM moxfield_decks WHERE public_id='deckA'", &[]).unwrap();
+    let row = one_row(
+        &conn,
+        "SELECT last_error FROM moxfield_decks WHERE public_id='deckA'",
+        &[],
+    )
+    .unwrap();
     let err = row["last_error"].as_str().unwrap();
     assert!(err.contains("HTTP 500"), "{err}");
 }
@@ -680,9 +925,12 @@ async fn decklist_sync_retires_gone_decks_and_conflicts_on_checked_out() {
     let fx = seeded_db("retire.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido"}]));
+    set_user(&mock, &json!([{"userName": "Guido"}]));
     // Remote now only lists deckA; deckB/goneC/goneD must be retired.
-    set_pages(&mock, vec![json!({"data": [summary("deckA", "Deck A", "commander", "s1")], "totalPages": 1})]);
+    set_pages(
+        &mock,
+        vec![json!({"data": [summary("deckA", "Deck A", "commander", "s1")], "totalPages": 1})],
+    );
     *smock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
 
@@ -728,24 +976,65 @@ async fn decklist_sync_retires_gone_decks_and_conflicts_on_checked_out() {
 
     let e = sync_decklist(&st, Some(1), Some(1)).await.unwrap_err();
     assert_eq!(e.kind, ErrKind::Conflict);
-    assert!(e.message.contains("Check this deck in before removing"), "{e:?}");
+    assert!(
+        e.message.contains("Check this deck in before removing"),
+        "{e:?}"
+    );
     // Nothing after the conflict ran: goneD row still present, stamps unset.
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM moxfield_decks WHERE public_id='goneD'", &[]), 1);
+    assert_eq!(
+        rows_len(
+            &conn,
+            "SELECT 1 FROM moxfield_decks WHERE public_id='goneD'",
+            &[]
+        ),
+        1
+    );
 
+    decklist_sync_after_check_in(&st, &conn).await;
+}
+
+/// Tail of `decklist_sync_retires_gone_decks_and_conflicts_on_checked_out`: check deck 11 in and sync again.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn decklist_sync_after_check_in(st: &AppState, conn: &Connection) {
     // Check deck 11 in (deckB's mirror was already retired by the first
     // pass — it wasn't checked out) and sync again: goneC's mirror + cards
     // go, goneD goes.
-    conn.execute("UPDATE decks SET checked_out = 0 WHERE id = 11", []).unwrap();
-    let r = sync_decklist(&st, Some(1), Some(1)).await.unwrap();
+    conn.execute("UPDATE decks SET checked_out = 0 WHERE id = 11", [])
+        .unwrap();
+    let r = sync_decklist(st, Some(1), Some(1)).await.unwrap();
     assert_eq!(r["decks_removed"], json!(2));
     // Only deckA's freshly created mirror survives; deckB/goneC mirrors are gone.
     assert_eq!(
-        rows_len(&conn, "SELECT 1 FROM decks WHERE source='moxfield' AND moxfield_public_id != 'deckA'", &[]),
+        rows_len(
+            conn,
+            "SELECT 1 FROM decks WHERE source='moxfield' AND moxfield_public_id != 'deckA'",
+            &[]
+        ),
         0
     );
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM deck_cards WHERE deck_id=10", &[]), 0);
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM moxfield_decks WHERE public_id IN ('deckB','goneD')", &[]), 0);
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM moxfield_decks WHERE public_id='deckA'", &[]), 1);
+    assert_eq!(
+        rows_len(conn, "SELECT 1 FROM deck_cards WHERE deck_id=10", &[]),
+        0
+    );
+    assert_eq!(
+        rows_len(
+            conn,
+            "SELECT 1 FROM moxfield_decks WHERE public_id IN ('deckB','goneD')",
+            &[]
+        ),
+        0
+    );
+    assert_eq!(
+        rows_len(
+            conn,
+            "SELECT 1 FROM moxfield_decks WHERE public_id='deckA'",
+            &[]
+        ),
+        1
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -757,7 +1046,7 @@ async fn content_sync_pulls_only_changed_stamps() {
     let fx = seeded_db("content.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido"}]));
+    set_user(&mock, &json!([{"userName": "Guido"}]));
     set_pages(
         &mock,
         vec![json!({"data": [
@@ -767,12 +1056,20 @@ async fn content_sync_pulls_only_changed_stamps() {
             summary("c4", "Disabled", "commander", "NEWSTAMP"),      // tracking off → skip
         ], "totalPages": 1})],
     );
-    set_details(&mock, "c1", Some(deck_details("c1", "Changed", "commander", "NEWSTAMP")));
+    set_details(
+        &mock,
+        "c1",
+        Some(deck_details("c1", "Changed", "commander", "NEWSTAMP")),
+    );
     *smock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
 
     let conn = conn_of(&fx);
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')",
+        [],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO moxfield_decks (author_id, public_id, name, format, last_updated_at, last_synced_updated_at, enabled) VALUES
          (1,'c1','Changed','commander','OLD','OLD',1),
@@ -808,12 +1105,22 @@ async fn content_sync_pulls_only_changed_stamps() {
     assert_eq!(mock.hits_for("GET /v3/decks/all/c4").len(), 0);
 
     let conn = conn_of(&fx);
-    let c1 = one_row(&conn, "SELECT * FROM moxfield_decks WHERE public_id='c1'", &[]).unwrap();
+    let c1 = one_row(
+        &conn,
+        "SELECT * FROM moxfield_decks WHERE public_id='c1'",
+        &[],
+    )
+    .unwrap();
     assert_eq!(c1["last_synced_updated_at"], json!("NEWSTAMP"));
-    assert!(c1["last_content_sync_at"] != Value::Null);
+    assert_ne!(c1["last_content_sync_at"], Value::Null);
     assert_eq!(c1["last_error"], Value::Null);
-    let author = one_row(&conn, "SELECT last_content_check_at FROM moxfield_authors WHERE id=1", &[]).unwrap();
-    assert!(author["last_content_check_at"] != Value::Null);
+    let author = one_row(
+        &conn,
+        "SELECT last_content_check_at FROM moxfield_authors WHERE id=1",
+        &[],
+    )
+    .unwrap();
+    assert_ne!(author["last_content_check_at"], Value::Null);
 }
 
 #[tokio::test]
@@ -821,16 +1128,26 @@ async fn content_sync_missing_summary_retires_and_failures_stamp_last_error() {
     let fx = seeded_db("content2.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Guido"}]));
+    set_user(&mock, &json!([{"userName": "Guido"}]));
     // c1 moved (pull will 500), c2 vanished (disabled row → retired).
-    set_pages(&mock, vec![json!({"data": [summary("c1", "One", "commander", "NEW")], "totalPages": 1})]);
+    set_pages(
+        &mock,
+        vec![json!({"data": [summary("c1", "One", "commander", "NEW")], "totalPages": 1})],
+    );
     set_details(&mock, "c1", Some(json!({})));
-    mock.statuses.lock().unwrap().insert("GET /v3/decks/all/c1".into(), vec![502]);
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("GET /v3/decks/all/c1".into(), vec![502]);
     *smock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
 
     let conn = conn_of(&fx);
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')",
+        [],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO moxfield_decks (author_id, public_id, name, last_updated_at, last_synced_updated_at, enabled) VALUES
          (1,'c1','One','OLD','OLD',1),(1,'c2','Two','OLD','OLD',0)",
@@ -843,9 +1160,21 @@ async fn content_sync_missing_summary_retires_and_failures_stamp_last_error() {
     assert_eq!(r["updated"], json!(0));
     assert_eq!(r["removed"], json!(1));
     let conn = conn_of(&fx);
-    let c1 = one_row(&conn, "SELECT last_error FROM moxfield_decks WHERE public_id='c1'", &[]).unwrap();
+    let c1 = one_row(
+        &conn,
+        "SELECT last_error FROM moxfield_decks WHERE public_id='c1'",
+        &[],
+    )
+    .unwrap();
     assert!(c1["last_error"].as_str().unwrap().contains("HTTP 502"));
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM moxfield_decks WHERE public_id='c2'", &[]), 0);
+    assert_eq!(
+        rows_len(
+            &conn,
+            "SELECT 1 FROM moxfield_decks WHERE public_id='c2'",
+            &[]
+        ),
+        0
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -861,15 +1190,25 @@ async fn forced_pull_untracked_and_already_built_skip() {
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
 
     let conn = conn_of(&fx);
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')",
+        [],
+    )
+    .unwrap();
     drop(conn);
 
     // Unknown public id → plain not-found (routes match /not found|not
     // tracked/i → 404, moxfieldSync.js:629).
-    let e = pull_deck_content_by_public_id(&st, 1, "nope").await.unwrap_err();
+    let e = pull_deck_content_by_public_id(&st, 1, "nope")
+        .await
+        .unwrap_err();
     assert_eq!(e.kind, ErrKind::Plain);
     assert!(e.message.contains("not found"), "{e:?}");
-    assert_eq!(mock.hits_for("GET /v3/decks/all").len(), 0, "must not fetch first");
+    assert_eq!(
+        mock.hits_for("GET /v3/decks/all").len(),
+        0,
+        "must not fetch first"
+    );
 }
 
 #[tokio::test]
@@ -877,12 +1216,20 @@ async fn enable_disable_roundtrip_and_checked_out_conflict() {
     let fx = seeded_db("toggle.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_details(&mock, "t1", Some(deck_details("t1", "T One", "commander", "s1")));
+    set_details(
+        &mock,
+        "t1",
+        Some(deck_details("t1", "T One", "commander", "s1")),
+    );
     *smock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
 
     let conn = conn_of(&fx);
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')",
+        [],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO moxfield_decks (author_id, public_id, name, format, last_updated_at, enabled) VALUES (1,'t1','T One','commander','s1',1)",
         [],
@@ -896,13 +1243,34 @@ async fn enable_disable_roundtrip_and_checked_out_conflict() {
     assert_eq!(r["ok"], json!(true));
     assert_eq!(mock.hits_for("GET /v3/decks/all/t1").len(), 1);
     let conn = conn_of(&fx);
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM decks WHERE moxfield_public_id='t1' AND source='moxfield'", &[]), 1);
+    assert_eq!(
+        rows_len(
+            &conn,
+            "SELECT 1 FROM decks WHERE moxfield_public_id='t1' AND source='moxfield'",
+            &[]
+        ),
+        1
+    );
 
     // Disable: mirror + cards are dropped, tracking row survives.
     let r = set_deck_enabled(&st, 1, "t1", false).await.unwrap();
     assert_eq!(r["enabled"], json!(false));
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM decks WHERE moxfield_public_id='t1'", &[]), 0);
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM moxfield_decks WHERE public_id='t1' AND enabled=0", &[]), 1);
+    assert_eq!(
+        rows_len(
+            &conn,
+            "SELECT 1 FROM decks WHERE moxfield_public_id='t1'",
+            &[]
+        ),
+        0
+    );
+    assert_eq!(
+        rows_len(
+            &conn,
+            "SELECT 1 FROM moxfield_decks WHERE public_id='t1' AND enabled=0",
+            &[]
+        ),
+        1
+    );
 
     // Checked-out mirror → conflict on disable.
     conn.execute(
@@ -910,7 +1278,11 @@ async fn enable_disable_roundtrip_and_checked_out_conflict() {
         [],
     )
     .unwrap();
-    conn.execute("UPDATE moxfield_decks SET bindarr_deck_id=40, enabled=1 WHERE public_id='t1'", []).unwrap();
+    conn.execute(
+        "UPDATE moxfield_decks SET bindarr_deck_id=40, enabled=1 WHERE public_id='t1'",
+        [],
+    )
+    .unwrap();
     let e = set_deck_enabled(&st, 1, "t1", false).await.unwrap_err();
     assert_eq!(e.kind, ErrKind::Conflict);
 
@@ -928,7 +1300,11 @@ async fn remove_author_cascades_mirrors() {
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
 
     let conn = conn_of(&fx);
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')",
+        [],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO decks (id, user_id, name, source, moxfield_public_id, checked_out) VALUES (50, 1, 'R', 'moxfield', 'r1', 0)",
         [],
@@ -957,11 +1333,25 @@ async fn remove_author_cascades_mirrors() {
     assert_eq!(rows_len(&conn, "SELECT 1 FROM moxfield_authors", &[]), 0);
     assert_eq!(rows_len(&conn, "SELECT 1 FROM moxfield_decks", &[]), 0);
     assert_eq!(rows_len(&conn, "SELECT 1 FROM decks WHERE id=50", &[]), 0);
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM deck_cards WHERE deck_id=50", &[]), 0);
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM deck_maybe_cards WHERE deck_id=50", &[]), 0);
+    assert_eq!(
+        rows_len(&conn, "SELECT 1 FROM deck_cards WHERE deck_id=50", &[]),
+        0
+    );
+    assert_eq!(
+        rows_len(
+            &conn,
+            "SELECT 1 FROM deck_maybe_cards WHERE deck_id=50",
+            &[]
+        ),
+        0
+    );
 
     // Checked-out mirror → conflict, author survives.
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (2, 1, 'Two')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (2, 1, 'Two')",
+        [],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO decks (id, user_id, name, source, moxfield_public_id, checked_out) VALUES (51, 1, 'C', 'moxfield', 'c1', 1)",
         [],
@@ -974,7 +1364,10 @@ async fn remove_author_cascades_mirrors() {
     .unwrap();
     let e = remove_author(&st, 1, Some(2)).await.unwrap_err();
     assert_eq!(e.kind, ErrKind::Conflict);
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM moxfield_authors WHERE id=2", &[]), 1);
+    assert_eq!(
+        rows_len(&conn, "SELECT 1 FROM moxfield_authors WHERE id=2", &[]),
+        1
+    );
 
     // Unknown / other-user author → not-found.
     let e = remove_author(&st, 1, Some(999)).await.unwrap_err();
@@ -992,7 +1385,7 @@ async fn scheduler_tick_due_order() {
     let fx = seeded_db("tick.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Ticker"}]));
+    set_user(&mock, &json!([{"userName": "Ticker"}]));
     set_pages(
         &mock,
         vec![json!({"data": [summary("td1", "T Deck", "commander", "STAMP1")], "totalPages": 1})],
@@ -1001,7 +1394,11 @@ async fn scheduler_tick_due_order() {
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
 
     let conn = conn_of(&fx);
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (9001, 1, 'Ticker')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (9001, 1, 'Ticker')",
+        [],
+    )
+    .unwrap();
     // One enabled tracked deck: runContentSync short-circuits (no network,
     // no stamp) with zero enabled decks — Node's early return.
     conn.execute(
@@ -1015,16 +1412,26 @@ async fn scheduler_tick_due_order() {
     moxfield::tick(&st).await;
     assert_eq!(mock.hits_for("GET /v2/decks/search-sfw").len(), 1);
     let conn = conn_of(&fx);
-    let a = one_row(&conn, "SELECT last_decklist_sync_at, last_content_check_at FROM moxfield_authors WHERE id=9001", &[]).unwrap();
-    assert!(a["last_decklist_sync_at"] != Value::Null);
+    let a = one_row(
+        &conn,
+        "SELECT last_decklist_sync_at, last_content_check_at FROM moxfield_authors WHERE id=9001",
+        &[],
+    )
+    .unwrap();
+    assert_ne!(a["last_decklist_sync_at"], Value::Null);
     assert_eq!(a["last_content_check_at"], Value::Null);
 
     // Tick 2: decklist not due, content is (last_content clock still 0) —
     // the content check runs (one more summaries call + author stamp).
     moxfield::tick(&st).await;
     assert_eq!(mock.hits_for("GET /v2/decks/search-sfw").len(), 2); // summaries call
-    let a = one_row(&conn, "SELECT last_content_check_at FROM moxfield_authors WHERE id=9001", &[]).unwrap();
-    assert!(a["last_content_check_at"] != Value::Null);
+    let a = one_row(
+        &conn,
+        "SELECT last_content_check_at FROM moxfield_authors WHERE id=9001",
+        &[],
+    )
+    .unwrap();
+    assert_ne!(a["last_content_check_at"], Value::Null);
 
     // Tick 3: neither due (content marked now < 1 min ago) — no upstream call.
     moxfield::tick(&st).await;
@@ -1036,19 +1443,34 @@ async fn scheduler_tick_failure_stamps_author_last_error() {
     let fx = seeded_db("tickfail.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Failer"}]));
-    mock.statuses.lock().unwrap().insert("GET /v2/users/search-sfw".into(), vec![503]);
+    set_user(&mock, &json!([{"userName": "Failer"}]));
+    mock.statuses
+        .lock()
+        .unwrap()
+        .insert("GET /v2/users/search-sfw".into(), vec![503]);
     *smock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
 
     let conn = conn_of(&fx);
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (9002, 1, 'Failer')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (9002, 1, 'Failer')",
+        [],
+    )
+    .unwrap();
     drop(conn);
 
     moxfield::tick(&st).await;
     let conn = conn_of(&fx);
-    let a = one_row(&conn, "SELECT last_error FROM moxfield_authors WHERE id=9002", &[]).unwrap();
-    assert!(a["last_error"].as_str().unwrap().contains("HTTP 503"), "{a:?}");
+    let a = one_row(
+        &conn,
+        "SELECT last_error FROM moxfield_authors WHERE id=9002",
+        &[],
+    )
+    .unwrap();
+    assert!(
+        a["last_error"].as_str().unwrap().contains("HTTP 503"),
+        "{a:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1072,10 +1494,15 @@ async fn boot_catch_up_pulls_stale_authors_skips_fresh() {
     let fx = seeded_db("bootcu.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let (saddr, smock) = spawn_mock().await;
-    set_user(&mock, json!([{"userName": "Stale"}, {"userName": "Fresh"}]));
+    set_user(
+        &mock,
+        &json!([{"userName": "Stale"}, {"userName": "Fresh"}]),
+    );
     set_pages(
         &mock,
-        vec![json!({"data": [summary("bd1", "Boot Deck", "commander", "BSTAMP1")], "totalPages": 1})],
+        vec![
+            json!({"data": [summary("bd1", "Boot Deck", "commander", "BSTAMP1")], "totalPages": 1}),
+        ],
     );
     *smock.collection_batches.lock().unwrap() = vec![json!({"data": [], "not_found": []})];
     let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
@@ -1090,7 +1517,11 @@ async fn boot_catch_up_pulls_stale_authors_skips_fresh() {
         // Far enough from "now" that the 60-min clamp can't flip mid-test.
         base
     };
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (9601, 1, 'Stale')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (9601, 1, 'Stale')",
+        [],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO moxfield_authors (id, user_id, moxfield_user, last_decklist_sync_at)
          VALUES (9602, 1, 'Older', datetime('now', '-2 hours'))",
@@ -1110,26 +1541,63 @@ async fn boot_catch_up_pulls_stale_authors_skips_fresh() {
     // The two stale authors each ran a decklist pass (decklist pulls call
     // the author lookup); the fresh one never touched the network.
     let polled = poll_until(5000, || {
-        mock.hits_for("GET /v2/users/search-sfw").iter().filter(|h| h.contains("Stale")).count() == 1
-            && mock.hits_for("GET /v2/users/search-sfw").iter().filter(|h| h.contains("Older")).count() == 1
+        mock.hits_for("GET /v2/users/search-sfw")
+            .iter()
+            .filter(|h| h.contains("Stale"))
+            .count()
+            == 1
+            && mock
+                .hits_for("GET /v2/users/search-sfw")
+                .iter()
+                .filter(|h| h.contains("Older"))
+                .count()
+                == 1
     })
     .await;
-    assert!(polled, "stale authors did not both run a boot decklist pass: {:?}", mock.hits_for("GET /v2/"));
+    assert!(
+        polled,
+        "stale authors did not both run a boot decklist pass: {:?}",
+        mock.hits_for("GET /v2/")
+    );
     // Give any (wrongly) scheduled Fresh pass a window to appear.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(
-        mock.hits_for("GET /v2/users/search-sfw").iter().all(|h| !h.contains("Fresh")),
+        mock.hits_for("GET /v2/users/search-sfw")
+            .iter()
+            .all(|h| !h.contains("Fresh")),
         "fresh author was re-pulled at boot: {:?}",
         mock.hits_for("GET /v2/users/search-sfw")
     );
 
-    let conn = conn_of(&fx);
+    boot_catch_up_stamps(&fx, &fresh_stamp);
+}
+
+/// Tail of `boot_catch_up_pulls_stale_authors_skips_fresh`: the stale authors are stamped, the fresh one is untouched.
+fn boot_catch_up_stamps(fx: &Fixture, fresh_stamp: &str) {
+    let conn = conn_of(fx);
     for id in [9601, 9602] {
-        let a = one_row(&conn, "SELECT last_decklist_sync_at FROM moxfield_authors WHERE id = ?", &[&id]).unwrap();
-        assert!(a["last_decklist_sync_at"] != Value::Null, "author {id} not stamped");
+        let a = one_row(
+            &conn,
+            "SELECT last_decklist_sync_at FROM moxfield_authors WHERE id = ?",
+            &[&id],
+        )
+        .unwrap();
+        assert!(
+            a["last_decklist_sync_at"] != Value::Null,
+            "author {id} not stamped"
+        );
     }
-    let a = one_row(&conn, "SELECT last_decklist_sync_at FROM moxfield_authors WHERE id = 9603", &[]).unwrap();
-    assert_eq!(a["last_decklist_sync_at"].as_str().unwrap(), fresh_stamp.as_str(), "fresh author's stamp must be untouched");
+    let a = one_row(
+        &conn,
+        "SELECT last_decklist_sync_at FROM moxfield_authors WHERE id = 9603",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        a["last_decklist_sync_at"].as_str().unwrap(),
+        fresh_stamp,
+        "fresh author's stamp must be untouched"
+    );
 }
 
 #[tokio::test]
@@ -1138,7 +1606,7 @@ async fn boot_catch_up_without_db_is_a_noop() {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: "http://127.0.0.1:1".to_string(),
         static_dir: None,
-        rust_routes: Default::default(),
+        rust_routes: BTreeSet::default(),
         db_path: None,
         sidecar_url: None,
     };
@@ -1154,7 +1622,11 @@ async fn boot_catch_up_without_db_is_a_noop() {
 async fn get_status_fold_shapes() {
     let fx = seeded_db("status.db");
     let conn = conn_of(&fx);
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (1, 1, 'Guido')",
+        [],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO moxfield_decks (author_id, public_id, name, format, mainboard_count, last_updated_at, last_synced_updated_at, enabled) VALUES
          (1,'a','A','commander',60,'t2','t2',1),
@@ -1208,7 +1680,7 @@ async fn spawn_fake_node() -> SocketAddr {
     addr
 }
 
-async fn router_for(fx: &Fixture, upstream: &str, mfx: Arc<MfxApi>) -> Router {
+fn router_for(fx: &Fixture, upstream: &str, mfx: Arc<MfxApi>) -> Router {
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
@@ -1230,7 +1702,9 @@ fn with_auth(mut req: Request<Body>, token: &str) -> Request<Body> {
 }
 
 async fn body_of(resp: Response) -> Value {
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
@@ -1239,31 +1713,55 @@ async fn routes_auth_ladder_and_status_shape() {
     let fx = seeded_db("routes.db");
     let (maddr, _mock) = spawn_mfx_mock().await;
     let node = spawn_fake_node().await;
-    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr)).await;
+    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr));
 
-    // No token → 401 'Access denied' (the global /api gate is native).
+    assert_moxfield_gate_and_status(&router).await;
+    assert_author_route_guards(&router).await;
+}
+
+/// Native /api gate (401) and the exact GET status shape.
+async fn assert_moxfield_gate_and_status(router: &Router) {
+    // No token -> 401 'Access denied' (the global /api gate is native).
     let resp = router
         .clone()
         .oneshot(Request::get("/api/moxfield").body(Body::empty()).unwrap())
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(body_of(resp).await["error"], json!("Access denied. No token provided."));
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "no token is 401");
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("Access denied. No token provided."),
+        "401 error body"
+    );
 
     // GET status (authed, empty DB) — exact shape + key order.
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/moxfield").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::get("/api/moxfield").body(Body::empty()).unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::OK, "authed status is 200");
     let native = resp.headers().get("x-node").is_none();
     let body = body_of(resp).await;
-    assert_eq!(body, json!({"authors": [], "intervals": {"decklist_min": 60, "content_min": 1}}));
-    assert_eq!(body.as_object().unwrap().keys().collect::<Vec<_>>(), vec!["authors", "intervals"]);
+    assert_eq!(
+        body,
+        json!({"authors": [], "intervals": {"decklist_min": 60, "content_min": 1}}),
+        "empty status shape"
+    );
+    assert_eq!(
+        body.as_object().unwrap().keys().collect::<Vec<_>>(),
+        vec!["authors", "intervals"],
+        "status key order"
+    );
     assert!(native, "status must be native");
+}
 
-    // POST authors without a token → 401; with an API key → 403 read-only.
+/// Authors POST auth ladder, then the body/PUT/proxy guards.
+async fn assert_author_route_guards(router: &Router) {
+    // POST authors without a token -> 401; with an API key -> 403 read-only.
     let resp = router
         .clone()
         .oneshot(
@@ -1274,7 +1772,11 @@ async fn routes_auth_ladder_and_status_shape() {
         )
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        resp.status(),
+        StatusCode::UNAUTHORIZED,
+        "anonymous POST authors is 401"
+    );
     let resp = router
         .clone()
         .oneshot(with_auth(
@@ -1286,9 +1788,17 @@ async fn routes_auth_ladder_and_status_shape() {
         ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        resp.status(),
+        StatusCode::FORBIDDEN,
+        "api key POST authors is 403"
+    );
+    assert_author_body_put_and_proxy(router).await;
+}
 
-    // Missing username (authed) → 400 'Moxfield username is required'.
+/// Authors POST username validation, PUT 404, proxy fallthrough.
+async fn assert_author_body_put_and_proxy(router: &Router) {
+    // Missing username (authed) -> 400 'Moxfield username is required'.
     let resp = router
         .clone()
         .oneshot(with_auth(
@@ -1300,13 +1810,18 @@ async fn routes_auth_ladder_and_status_shape() {
         ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "missing username is 400"
+    );
     assert_eq!(
         body_of(resp).await["error"],
-        json!("Moxfield username is required")
+        json!("Moxfield username is required"),
+        "400 error body"
     );
 
-    // PUT unknown deck → 404 (Node message pattern), from Rust itself.
+    // PUT unknown deck -> 404 (Node message pattern), from Rust itself.
     let resp = router
         .clone()
         .oneshot(with_auth(
@@ -1318,16 +1833,32 @@ async fn routes_auth_ladder_and_status_shape() {
         ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    assert_eq!(resp.headers().get("x-node").is_none(), true);
+    assert_eq!(
+        resp.status(),
+        StatusCode::NOT_FOUND,
+        "PUT for a ghost deck is 404"
+    );
+    assert!(
+        resp.headers().get("x-node").is_none(),
+        "the 404 is answered natively, not proxied"
+    );
 
-    // Method mismatch → proxied untouched (Node owns unregistered shapes).
+    // Method mismatch -> proxied untouched (Node owns unregistered shapes).
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::delete("/api/moxfield").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::delete("/api/moxfield")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
-    assert_eq!(resp.headers().get("x-node").unwrap(), "1");
+    assert_eq!(
+        resp.headers().get("x-node").unwrap(),
+        "1",
+        "unregistered shapes stay on the Node proxy"
+    );
 }
 
 #[tokio::test]
@@ -1335,48 +1866,12 @@ async fn routes_delete_author_and_forced_sync_shapes() {
     let fx = seeded_db("routes2.db");
     let (maddr, mock) = spawn_mfx_mock().await;
     let node = spawn_fake_node().await;
-    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr)).await;
+    let router = router_for(&fx, &format!("http://{node}"), mfx_client(maddr));
 
-    // DELETE unknown author → 404 'Moxfield author not found'.
-    let resp = router
-        .clone()
-        .oneshot(with_auth(
-            Request::delete("/api/moxfield/authors/999").body(Body::empty()).unwrap(),
-            "tok-session",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    assert_eq!(body_of(resp).await["error"], json!("Moxfield author not found"));
-
-    // POST authors/:id/sync-decklist unknown author → 404.
-    let resp = router
-        .clone()
-        .oneshot(with_auth(
-            Request::post("/api/moxfield/authors/999/sync-decklist").body(Body::empty()).unwrap(),
-            "tok-session",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-
-    // POST decks/:publicId/sync untracked → 404 'not tracked'.
-    let resp = router
-        .clone()
-        .oneshot(with_auth(
-            Request::post("/api/moxfield/decks/ghost/sync").body(Body::empty()).unwrap(),
-            "tok-session",
-        ))
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-    assert!(body_of(resp).await["error"]
-        .as_str()
-        .unwrap()
-        .contains("not found"));
+    assert_unknown_route_404s(&router).await;
 
     // Full native add-author through the route: 201 + report.
-    set_user(&mock, json!([{"userName": "Guido", "displayName": "G"}]));
+    set_user(&mock, &json!([{"userName": "Guido", "displayName": "G"}]));
     set_pages(&mock, vec![json!({"data": [], "totalPages": 1})]);
     let resp = router
         .clone()
@@ -1389,21 +1884,114 @@ async fn routes_delete_author_and_forced_sync_shapes() {
         ))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::CREATED);
+    assert_eq!(
+        resp.status(),
+        StatusCode::CREATED,
+        "native add-author is 201"
+    );
     let body = body_of(resp).await;
-    assert_eq!(body["author"], json!("Guido"));
-    assert_eq!(body["decks_on_moxfield"], json!(0));
+    assert_eq!(
+        body["author"],
+        json!("Guido"),
+        "201 report names the author"
+    );
+    assert_eq!(
+        body["decks_on_moxfield"],
+        json!(0),
+        "201 report counts the decks"
+    );
 
     // GET status now lists the author with the decks fold.
     let resp = router
         .clone()
-        .oneshot(with_auth(Request::get("/api/moxfield").body(Body::empty()).unwrap(), "tok-session"))
+        .oneshot(with_auth(
+            Request::get("/api/moxfield").body(Body::empty()).unwrap(),
+            "tok-session",
+        ))
         .await
         .unwrap();
     let body = body_of(resp).await;
-    assert_eq!(body["authors"].as_array().unwrap().len(), 1);
-    assert_eq!(body["authors"][0]["moxfield_user"], json!("Guido"));
-    assert_eq!(body["authors"][0]["total_decks"], json!(0));
+    assert_eq!(
+        body["authors"].as_array().unwrap().len(),
+        1,
+        "status lists the one author"
+    );
+    assert_eq!(
+        body["authors"][0]["moxfield_user"],
+        json!("Guido"),
+        "status carries the author name"
+    );
+    assert_eq!(
+        body["authors"][0]["total_decks"],
+        json!(0),
+        "status carries the deck fold"
+    );
+}
+
+/// Unknown author/deck routes all 404 natively.
+async fn assert_unknown_route_404s(router: &Router) {
+    // DELETE unknown author -> 404 'Moxfield author not found'.
+    let resp = router
+        .clone()
+        .oneshot(with_auth(
+            Request::delete("/api/moxfield/authors/999")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::NOT_FOUND,
+        "DELETE unknown author is 404"
+    );
+    assert_eq!(
+        body_of(resp).await["error"],
+        json!("Moxfield author not found"),
+        "author 404 error body"
+    );
+
+    // POST authors/:id/sync-decklist unknown author -> 404.
+    let resp = router
+        .clone()
+        .oneshot(with_auth(
+            Request::post("/api/moxfield/authors/999/sync-decklist")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::NOT_FOUND,
+        "sync-decklist for an unknown author is 404"
+    );
+
+    // POST decks/:publicId/sync untracked -> 404 'not tracked'.
+    let resp = router
+        .clone()
+        .oneshot(with_auth(
+            Request::post("/api/moxfield/decks/ghost/sync")
+                .body(Body::empty())
+                .unwrap(),
+            "tok-session",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::NOT_FOUND,
+        "sync of an untracked deck is 404"
+    );
+    assert!(
+        body_of(resp).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("not found"),
+        "sync 404 mentions not found"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1416,7 +2004,7 @@ async fn tick_without_db_is_a_noop() {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: "http://127.0.0.1:1".to_string(),
         static_dir: None,
-        rust_routes: Default::default(),
+        rust_routes: BTreeSet::default(),
         db_path: None,
         sidecar_url: None,
     };
@@ -1434,7 +2022,10 @@ fn in_flight_guard_clears_on_panic() {
         panic!("boom");
     });
     assert!(r.is_err());
-    assert!(moxfield::try_in_flight(77001).is_some(), "author stuck in flight after panic");
+    assert!(
+        moxfield::try_in_flight(77001).is_some(),
+        "author stuck in flight after panic"
+    );
 }
 
 #[tokio::test]
@@ -1443,7 +2034,11 @@ async fn remove_author_deletes_tracked_rows_without_fk_cascade() {
     let (maddr, _mock) = spawn_mfx_mock().await;
     let st = engine_state(&fx, mfx_client(maddr), None);
     let conn = conn_of(&fx);
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (3, 1, 'NoFk')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (3, 1, 'NoFk')",
+        [],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO moxfield_decks (author_id, public_id, name, enabled) VALUES (3,'n1','N',0)",
         [],
@@ -1458,31 +2053,49 @@ async fn remove_author_deletes_tracked_rows_without_fk_cascade() {
     }
     remove_author(&st, 1, Some(3)).await.unwrap();
     let conn = conn_of(&fx);
-    assert_eq!(rows_len(&conn, "SELECT 1 FROM moxfield_decks WHERE author_id=3", &[]), 0);
+    assert_eq!(
+        rows_len(&conn, "SELECT 1 FROM moxfield_decks WHERE author_id=3", &[]),
+        0
+    );
 }
 
 #[tokio::test]
 async fn manual_sync_waits_for_scheduler_in_flight() {
     let fx = seeded_db("manual_wait.db");
     let (maddr, mock) = spawn_mfx_mock().await;
-    set_user(&mock, json!([{"userName": "Waiter"}]));
+    set_user(&mock, &json!([{"userName": "Waiter"}]));
     set_pages(&mock, vec![json!({"data": [], "totalPages": 1})]);
     let conn = conn_of(&fx);
-    conn.execute("INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (77002, 1, 'Waiter')", []).unwrap();
+    conn.execute(
+        "INSERT INTO moxfield_authors (id, user_id, moxfield_user) VALUES (77002, 1, 'Waiter')",
+        [],
+    )
+    .unwrap();
     drop(conn);
-    let router = router_for(&fx, "http://127.0.0.1:1", mfx_client(maddr)).await;
+    let router = router_for(&fx, "http://127.0.0.1:1", mfx_client(maddr));
 
     let guard = moxfield::try_in_flight(77002).unwrap();
     let req = with_auth(
-        Request::post("/api/moxfield/authors/77002/sync-decklist").body(Body::empty()).unwrap(),
+        Request::post("/api/moxfield/authors/77002/sync-decklist")
+            .body(Body::empty())
+            .unwrap(),
         "tok-session",
     );
     let handle = tokio::spawn(async move { router.oneshot(req).await.unwrap() });
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-    assert!(!handle.is_finished(), "manual sync ran while scheduler had the author in flight");
-    assert!(mock.hits_for("GET /v2/").is_empty());
+    assert!(
+        !handle.is_finished(),
+        "manual sync ran while scheduler had the author in flight"
+    );
+    assert!(
+        mock.hits_for("GET /v2/").is_empty(),
+        "scheduler guard must block upstream calls while in flight"
+    );
     drop(guard);
-    let resp = tokio::time::timeout(std::time::Duration::from_secs(20), handle).await.unwrap().unwrap();
+    let resp = tokio::time::timeout(std::time::Duration::from_secs(20), handle)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     // the route released its own guard
     assert!(moxfield::try_in_flight(77002).is_some());
@@ -1492,8 +2105,11 @@ async fn manual_sync_waits_for_scheduler_in_flight() {
 async fn curl_output_over_max_buffer_kills_child_early() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("fake-curl");
-    std::fs::write(&bin, "#!/bin/sh\nhead -c 11000000 /dev/zero\nexec sleep 60\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(
+        &bin,
+        "#!/bin/sh\nhead -c 11000000 /dev/zero\nexec sleep 60\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let api = MfxApi {
         base_url: "http://127.0.0.1:1".into(),
@@ -1503,6 +2119,10 @@ async fn curl_output_over_max_buffer_kills_child_early() {
     };
     let t0 = std::time::Instant::now();
     let err = api.get("/v2/x", &[]).await.unwrap_err();
-    assert!(t0.elapsed() < std::time::Duration::from_secs(15), "took {:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(15),
+        "took {:?}",
+        t0.elapsed()
+    );
     assert!(format!("{err:?}").contains("maxBuffer"), "{err:?}");
 }

@@ -7,7 +7,7 @@
 //! switch off the dev-tree fallbacks (a container must never pick up a
 //! stray `../default-cards.jsonl.gz`).
 
-use crate::api::{card, collection, health, search, set_detail, sets, sets_list_scryfall, suggest, AppState, SharedState};
+use crate::api::{self, AppState, SharedState};
 use crate::index::Index;
 use crate::prints;
 use axum::routing::{get, get_service, post};
@@ -26,14 +26,15 @@ pub struct BootOpts {
     pub data_dir: Option<PathBuf>,
     /// Extra set-metadata dir searched after `SETS_META_DIR` and the data
     /// dir — the vendored `data/` copy (blocks.json, sets-meta.json,
-    /// land_cycles.json).
+    /// `land_cycles.json`).
     pub vendored_dir: Option<PathBuf>,
     /// Keep the sidecar's dev-tree candidates (`../default-cards.jsonl.gz`,
     /// `/home/brenttime/...`). The standalone bin keeps them; the embedded
     /// engine turns them off.
     pub dev_fallbacks: bool,
-    /// Honour the explicit-file envs (CARDS_JSONL_GZ, ORACLE_TAGS_JSONL_GZ,
-    /// LANG_MAP_JSON_GZ, SETS_META_DIR, SCRYFALL_ALL_CARDS_FILE).
+    /// Honour the explicit-file envs (`CARDS_JSONL_GZ`,
+    /// `ORACLE_TAGS_JSONL_GZ`, `LANG_MAP_JSON_GZ`, `SETS_META_DIR`,
+    /// `SCRYFALL_ALL_CARDS_FILE`).
     pub file_envs: bool,
 }
 
@@ -49,6 +50,20 @@ impl BootOpts {
     }
 }
 
+/// Emit one boot-progress line to stderr, matching the sidecar's `main.rs`
+/// output byte-for-byte. Deliberately not `tracing`: this crate's Cargo.toml
+/// sits outside the lane's editable set (an out-of-lane sweep reverted the
+/// tracing dep once and broke the build), and the standalone bin has no
+/// subscriber anyway, so `tracing::info!` would render nothing there.
+fn log_line(args: std::fmt::Arguments<'_>) {
+    use std::io::Write;
+    // Best-effort: a failed stderr write during boot must not abort startup.
+    std::io::stderr()
+        .lock()
+        .write_all(format!("{args}\n").as_bytes())
+        .ok();
+}
+
 const DEFAULT_CANDIDATES: [&str; 3] = [
     "../default-cards.jsonl.gz",
     "./default-cards.jsonl.gz",
@@ -59,7 +74,10 @@ fn env_file(o: &BootOpts, key: &str) -> Option<PathBuf> {
     if !o.file_envs {
         return None;
     }
-    std::env::var(key).ok().map(PathBuf::from).filter(|p| p.exists())
+    std::env::var(key)
+        .ok()
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
 }
 
 /// The default-cards bulk file, or None when nothing is on disk yet.
@@ -99,7 +117,9 @@ pub fn resolve_tags_path(o: &BootOpts, cards_path: &Path) -> PathBuf {
     if o.dev_fallbacks {
         cands.push(PathBuf::from("../oracle-tags.jsonl.gz"));
         cands.push(PathBuf::from("./oracle-tags.jsonl.gz"));
-        cands.push(PathBuf::from("/home/brenttime/projects/local-scryfall/oracle-tags.jsonl.gz"));
+        cands.push(PathBuf::from(
+            "/home/brenttime/projects/local-scryfall/oracle-tags.jsonl.gz",
+        ));
     }
     for c in cands {
         if c.exists() {
@@ -125,7 +145,9 @@ pub fn resolve_lang_map_path(o: &BootOpts, cards_path: &Path) -> PathBuf {
     }
     if o.dev_fallbacks {
         cands.push(PathBuf::from("data/lang_map_full.json.gz"));
-        cands.push(PathBuf::from("/home/brenttime/projects/local-scryfall/lang_map_full.json.gz"));
+        cands.push(PathBuf::from(
+            "/home/brenttime/projects/local-scryfall/lang_map_full.json.gz",
+        ));
     }
     for c in cands {
         if c.exists() {
@@ -153,7 +175,9 @@ pub fn resolve_blocks_path(o: &BootOpts) -> (PathBuf, PathBuf) {
     if o.dev_fallbacks {
         dirs.push(PathBuf::from("data"));
         dirs.push(PathBuf::from("../data"));
-        dirs.push(PathBuf::from("/home/brenttime/projects/local-scryfall/scryfall-api/data"));
+        dirs.push(PathBuf::from(
+            "/home/brenttime/projects/local-scryfall/scryfall-api/data",
+        ));
     }
     for d in dirs {
         let b = d.join("blocks.json");
@@ -162,22 +186,30 @@ pub fn resolve_blocks_path(o: &BootOpts) -> (PathBuf, PathBuf) {
             return (b, m);
         }
     }
-    (PathBuf::from("data/blocks.json"), PathBuf::from("data/sets-meta.json"))
+    (
+        PathBuf::from("data/blocks.json"),
+        PathBuf::from("data/sets-meta.json"),
+    )
 }
 
 fn resolve_side_src(o: &BootOpts) -> Option<PathBuf> {
     // Explicit disable sentinel (SCRYFALL_ALL_CARDS_FILE=none|off|0) so
     // "absent bulk = exact pre-w6a behaviour" can be exercised without
     // deleting the dev fallback file.
-    let env = if o.file_envs { std::env::var("SCRYFALL_ALL_CARDS_FILE").ok() } else { None };
+    let env = if o.file_envs {
+        std::env::var("SCRYFALL_ALL_CARDS_FILE").ok()
+    } else {
+        None
+    };
     if matches!(env.as_deref(), Some("none" | "off" | "0" | "")) {
         return None;
     }
     [
         env.map(PathBuf::from),
         o.data_dir.as_ref().map(|d| d.join("all-cards.jsonl.gz")),
-        o.dev_fallbacks
-            .then(|| PathBuf::from("/home/brenttime/projects/local-scryfall-allprints/all-cards.jsonl.gz")),
+        o.dev_fallbacks.then(|| {
+            PathBuf::from("/home/brenttime/projects/local-scryfall-allprints/all-cards.jsonl.gz")
+        }),
     ]
     .into_iter()
     .flatten()
@@ -185,13 +217,24 @@ fn resolve_side_src(o: &BootOpts) -> Option<PathBuf> {
 }
 
 /// Build the full memory-resident index exactly as the sidecar's boot did
-/// (default-cards + oracle tags + lang map + set meta + all_cards side
-/// index), logging the same lines. None = no default-cards file found.
+/// (default-cards + oracle tags + lang map + set meta + `all_cards` side
+/// index), logging the same lines. None = no default-cards file found, or it
+/// could not be read (missing, corrupt gzip, truncated): the error is logged
+/// and callers keep serving the previous index (in-process) or exit (sidecar).
 pub fn load_index(o: &BootOpts) -> Option<Index> {
     let path = resolve_cards_path(o)?;
     let t = Instant::now();
-    eprintln!("loading index from {}", path.display());
-    let mut ix = Index::load(&path);
+    log_line(format_args!("loading index from {}", path.display()));
+    let mut ix = match Index::try_load(&path) {
+        Ok(ix) => ix,
+        Err(e) => {
+            log_line(format_args!(
+                "cannot load cards jsonl.gz at {}: {e}",
+                path.display()
+            ));
+            return None;
+        }
+    };
     let tags_path = resolve_tags_path(o, &path);
     let tags_ok = ix.load_tags(&tags_path);
     let lang_map_path = resolve_lang_map_path(o, &path);
@@ -207,44 +250,103 @@ pub fn load_index(o: &BootOpts) -> Option<Index> {
     let mut side_ms = 0u128;
     if let Some(src) = &side_src {
         let t = Instant::now();
-        let stem = src
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "all-cards.jsonl".into());
+        let stem = side_index_stem(src);
         let cache = src.with_file_name(format!("{stem}.sideidx"));
         if !prints::load_side_cache(&mut ix, &cache, src) && prints::load_side_gz(&mut ix, src) {
             prints::write_side_cache(&ix, &cache, src);
         }
         side_ms = t.elapsed().as_millis();
     }
-    eprintln!(
-        "all_cards side index: {} ({} printings, {} ms)",
-        if ix.side.loaded { "loaded" } else { "ABSENT — price/cn/artist predicates default-cards-only" },
-        ix.side.prints.len(),
-        side_ms,
-    );
-    eprintln!(
-        "ready: {} cards in {} ms (oracle tags: {} from {}; set meta: {} from {})",
-        ix.cards.len(),
-        t.elapsed().as_millis(),
-        if tags_ok {
-            format!("{} loaded", ix.otags.len())
-        } else {
-            "NOT LOADED — otag: will warn + 0 results".to_string()
-        },
-        tags_path.display(),
-        if meta_ok { "loaded" } else { "MISSING — block/icon fields disabled" },
-        meta_path.display(),
-    );
-    eprintln!(
-        "lang side-table: {} ({} langs, {} oracles mapped)",
-        if langs_ok { "loaded" } else { "NOT LOADED — lang:/in: fall back to the English-slimmed dump" },
-        ix.oracle_lang_idx.len(),
-        ix.oracle_lang_idx.values().map(|b| b.len()).max().unwrap_or(0),
-    );
+    log_side_index(&ix, side_ms);
+    let tags_status = if tags_ok {
+        format!("{} loaded", ix.otags.len())
+    } else {
+        "NOT LOADED — otag: will warn + 0 results".to_string()
+    };
+    let meta_status = if meta_ok {
+        "loaded"
+    } else {
+        "MISSING — block/icon fields disabled"
+    };
+    let langs_status = if langs_ok {
+        "loaded"
+    } else {
+        "NOT LOADED — lang:/in: fall back to the English-slimmed dump"
+    };
+    let tags_report = SideTableReport {
+        status: tags_status.as_str(),
+        path: &tags_path,
+    };
+    let meta_report = SideTableReport {
+        status: meta_status,
+        path: &meta_path,
+    };
+    log_boot_readiness(&ix, t.elapsed().as_millis(), &tags_report, &meta_report);
+    log_lang_side_table(&ix, langs_status);
     ix.strings.shrink_to_fit();
     release_free_heap();
     Some(ix)
+}
+
+/// Load outcome (status text + source path) for one optional side-table,
+/// shared by the boot log lines.
+struct SideTableReport<'a> {
+    status: &'a str,
+    path: &'a Path,
+}
+
+/// Cache-file stem for the side index: the bulk file's name, or the default
+/// bulk name when the path has none.
+fn side_index_stem(src: &Path) -> String {
+    src.file_name().map_or_else(
+        || "all-cards.jsonl".into(),
+        |s| s.to_string_lossy().into_owned(),
+    )
+}
+
+fn log_side_index(ix: &Index, side_ms: u128) {
+    log_line(format_args!(
+        "all_cards side index: {} ({} printings, {} ms)",
+        if ix.side.loaded {
+            "loaded"
+        } else {
+            "ABSENT — price/cn/artist predicates default-cards-only"
+        },
+        ix.side.prints.len(),
+        side_ms,
+    ));
+}
+
+fn log_boot_readiness(
+    ix: &Index,
+    elapsed_ms: u128,
+    tags: &SideTableReport<'_>,
+    meta: &SideTableReport<'_>,
+) {
+    log_line(format_args!(
+        "ready: {} cards in {} ms (oracle tags: {} from {}; set meta: {} from {})",
+        ix.cards.len(),
+        elapsed_ms,
+        tags.status,
+        tags.path.display(),
+        meta.status,
+        meta.path.display(),
+    ));
+}
+
+fn log_lang_side_table(ix: &Index, langs_status: &str) {
+    let max_oracles = ix
+        .oracle_lang_idx
+        .values()
+        .map(roaring::RoaringBitmap::len)
+        .max()
+        .unwrap_or(0);
+    log_line(format_args!(
+        "lang side-table: {} ({} langs, {} oracles mapped)",
+        langs_status,
+        ix.oracle_lang_idx.len(),
+        max_oracles,
+    ));
 }
 
 /// Hand the build's transient heap (parse intermediates, intern maps) back
@@ -265,34 +367,40 @@ pub fn release_free_heap() {
 }
 
 pub fn state(ix: Index) -> SharedState {
-    Arc::new(AppState { ix, started: Instant::now() })
+    Arc::new(AppState {
+        ix,
+        started: Instant::now(),
+    })
 }
 
 /// The sidecar's full route table + static portal, byte-for-byte the router
 /// the standalone binary serves.
 pub fn router(state: SharedState, static_dir: &str) -> Router {
     Router::new()
-        .route("/api/search", get(search))
-        .route("/api/cards/search", get(search))
+        .route("/api/search", get(api::search))
+        .route("/api/cards/search", get(api::search))
         // Scryfall-compatible API aliases: one baseURL swap in the backend
         // (https://api.scryfall.com → this server) has to make the two paths
         // Scrybox actually calls work verbatim.
-        .route("/cards/search", get(search))
+        .route("/cards/search", get(api::search))
         // ...and the card/collection lookups the backend's price refresh and
         // limited mode use. Static routes win over the {id} wildcard.
-        .route("/cards/collection", post(collection))
-        .route("/cards/{*id}", get(card))
-        .route("/api/suggest", get(suggest))
-        .route("/api/sets", get(sets))
-        .route("/api/set/{code}", get(set_detail))
-        .route("/api/card/{*id}", get(card))
-        .route("/api/health", get(health))
-        .route("/api/healthz", get(health))
+        .route("/cards/collection", post(api::collection))
+        .route("/cards/{*id}", get(api::card))
+        .route("/api/suggest", get(api::suggest))
+        .route("/api/sets", get(api::sets))
+        .route("/api/set/{code}", get(api::set_detail))
+        .route("/api/card/{*id}", get(api::card))
+        .route("/api/health", get(api::health))
+        .route("/api/healthz", get(api::health))
         // Scryfall-style paths: /sets is content-negotiated — JSON clients get
         // the Scryfall /sets envelope, browsers get the 301 to the SPA page;
         // /sets/{code} → detail SPA
-        .route("/sets", get(sets_list_scryfall))
-        .route("/sets/{code}", get_service(ServeFile::new(format!("{static_dir}/set.html"))))
+        .route("/sets", get(api::sets_list_scryfall))
+        .route(
+            "/sets/{code}",
+            get_service(ServeFile::new(format!("{static_dir}/set.html"))),
+        )
         .fallback_service(ServeDir::new(static_dir))
         .layer(CompressionLayer::new().gzip(true).br(true))
         .with_state(state)

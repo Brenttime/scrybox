@@ -1,79 +1,83 @@
 //! Native port of the card-list META-WRITE routes from
 //! `backend/src/routes/lists.js`: `POST /` (create, routes/lists.js:96),
 //! `PUT /order` (:292), `PUT /:id` (meta update, :379) and `DELETE /:id` (:410).
-//! Mounted under the `lists_writes` name in RUST_ROUTES; the card-body writes
-//! (POST /:id/cards, bulk, bulk-remove, printing, cheapest-printings,
-//! remove-from-collection) stay proxied to Node — the /api/lists/{id}
-//! dispatcher answers GET natively (lists_reads), PUT/DELETE here, and
-//! forwards every other method, so shapes are never 405'd.
+//! Mounted under the `lists_writes` name in `RUST_ROUTES`; the card-body
+//! writes (POST `/:id/cards`, bulk, bulk-remove, printing,
+//! cheapest-printings, remove-from-collection) stay proxied to Node — the
+//! `/api/lists/{id}` dispatcher answers GET natively (`lists_reads`),
+//! PUT/DELETE here, and forwards every other method, so shapes are never
+//! answered with a bare 405.
 //!
 //! Every status, body and message was written against the actual Node source
-//! (routes/lists.js, utils/listImport.js parseListLine/parseListText/
-//! findCachedCard) plus live byte-pinning against the :3312 container
+//! (routes/lists.js, utils/listImport.js `parseListLine`/`parseListText`/
+//! `findCachedCard`) plus live byte-pinning against the :3312 container
 //! (lw_* parity cases) and the Node-oracle fixture table
-//! (tests/fixtures/list_import_oracle.json, generated from the real
+//! (`tests/fixtures/list_import_oracle.json`, generated from the real
 //! listImport.js).
 //!
 //! Key JS semantics reproduced deliberately:
 //!   * POST create's Scryfall-hydration leg stays Node-side: if ANY parsed
-//!     list_text name misses the cache, the WHOLE request is forwarded
-//!     verbatim BEFORE any local INSERT (the decks_writes create/
+//!     `list_text` name misses the cache, the WHOLE request is forwarded
+//!     verbatim BEFORE any local INSERT (the `decks_writes` create/
 //!     add-card idiom) — zero partial-write risk, Node's own lastID and
 //!     cache writes proceed untouched. The native path therefore only ever
 //!     answers the all-cached shape; `unmatched` is structurally empty.
-//!   * parseListLine is a hand-rolled twin of the three JS regexes: the
-//!     /\s+/g collapse (JS \s class, which swallows \u2028/\u2029/nbsp so
-//!     the later '.'-and-\s* logic only ever sees single spaces), the
-//!     HEADER /^(deck|main ?deck|...)\s*:?\s*$/i (ASCII-only folding —
+//!   * `parseListLine` is a hand-rolled twin of the three JS regexes: the
+//!     `/\\s+/g` collapse (JS `\\s` class, which swallows `\\u2028`/`\\u2029`/nbsp
+//!     so the later `'.'`-and-`\\s*` logic only ever sees single spaces), the
+//!     HEADER `/^(deck|main ?deck|...)\\s*:?\\s*$/i` (ASCII-only folding —
 //!     Node-oracle-verified: İ/ı/ſ do NOT match), the qty
-//!     /^(\d+)\s*x?\s+(.+)$/i with full JS backtracking preference ("4 x
+//!     `/^(\\d+)\\s*x?\\s+(.+)$/i` with full JS backtracking preference ("4 x
 //!     Bolt" -> qty 4 name "Bolt" via the x?-then-fail path, "4 xtra
-//!     stuff" -> qty 4 name "xtra stuff" via the \s*-shrink path), and the
+//!     stuff" -> qty 4 name "xtra stuff" via the `\\s*`-shrink path), and the
 //!     trailing "(SET) num//foil *X*" ref whose backtracking is emulated
-//!     in preference order. ref[0] always spans to end-of-input, so JS's
+//!     in preference order. `ref[0]` always spans to end-of-input, so JS's
 //!     unit-indexed `slice(0, len - ref[0].length)` is exactly the
 //!     character prefix before the match start.
-//!   * qty = Math.max(1, parseInt(digits,10) || 1): pure ASCII digits,
+//!   * qty = `Math.max(1, parseInt(digits,10) || 1)`: pure ASCII digits,
 //!     nearest-double decimal, 0 -> 1; a > i64 run binds as REAL like
 //!     node-sqlite3 + INTEGER affinity would.
 //!   * PUT /order: `Array.isArray(req.body?.ids)` then map(Number).filter(
 //!     Number.isInteger) — null -> 0 survives, true -> 1 survives, {} ->
-//!     NaN dies, '4' -> 4 survives, 4.5 dies; sort_order is the POST-FILTER
+//!     NaN dies, '4' -> 4 survives, 4.5 dies; `sort_order` is the POST-FILTER
 //!     index. Empty or >1000 answers 400 without touching the DB.
 //!   * PUT /:id accent gate: `accent_color != null && accent_color
 //!     .startsWith('#')` — a present non-string non-null value throws
-//!     TypeError on the Node side -> caught -> 500 'Failed to update list'.
+//!     `TypeError` on the Node side -> caught -> 500 'Failed to update list'.
 //!     The create gate is different: `typeof accent_color === 'string' &&
 //!     startsWith('#')` -> any non-string just falls back to '#10b981'.
 //!   * DELETE relies on Node's `PRAGMA foreign_keys = ON` cascade for
-//!     list_cards; Rust's pool does not enable FK enforcement, so the
-//!     cascade is mirrored explicitly (delete list_cards rows, then the
-//!     parent, in one BEGIN IMMEDIATE) — same as the decks_writes delete
+//!     `list_cards`; Rust's pool does not enable FK enforcement, so the
+//!     cascade is mirrored explicitly (delete `list_cards` rows, then the
+//!     parent, in one BEGIN IMMEDIATE) — same as the `decks_writes` delete
 //!     precedent, same observable end state.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use axum::body::Body;
+use axum::extract::Request;
 use axum::extract::{Path, State};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::extract::Request;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::auth::{authenticate_async, bearer_token};
 use crate::collection_writes::{
     get_row_map, internal_error, js_falsy, js_to_string, json_error, json_response,
-    json_to_sql_value, node_exact, parse_body, read_parts, too_large, BodyOutcome, Tx,
+    json_to_sql_value, node_exact, parse_body, read_parts, too_large, BodyOutcome, Tx, WriteError,
 };
-use crate::decks_reads::{js_number, js_trim};
 use crate::db::DbPool;
+use crate::decks_reads::{js_number, js_trim};
 use crate::AppState;
 
 // ---------------------------------------------------------------------------
 // Route entries
 // ---------------------------------------------------------------------------
 
-/// /api/lists collection dispatcher: GET stays with lists_reads when that
+/// /api/lists collection dispatcher: GET stays with `lists_reads` when that
 /// group is on, POST create is native here, everything else forwards.
 pub async fn route_collection(State(st): State<AppState>, req: Request) -> Response {
     let req = crate::decks_reads::head_as_get(&st, req);
@@ -87,22 +91,24 @@ pub async fn route_collection(State(st): State<AppState>, req: Request) -> Respo
 }
 
 /// POST /api/lists (routes/lists.js:96). express.json runs before the auth
-/// gate, so a malformed body outranks 401 (parse -> auth, decks_writes twin).
+/// gate, so a malformed body outranks 401 (parse -> auth, `decks_writes` twin).
 pub async fn handle_create(State(st): State<AppState>, req: Request) -> Response {
     if !st.owns("lists_writes") || req.method() != Method::POST {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     let body = match parse_body(&parts.headers, &bytes) {
         BodyOutcome::TooLarge => return too_large(),
         BodyOutcome::Invalid => return internal_error(),
         BodyOutcome::Parsed(b) => b,
     };
-    let token = bearer_token(&parts.headers).map(|s| s.to_string());
+    let token = bearer_token(&parts.headers).map(ToOwned::to_owned);
     let user = match authenticate_async(&pool, token.as_deref(), false).await {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -115,28 +121,36 @@ pub async fn handle_create(State(st): State<AppState>, req: Request) -> Response
     // through /cards/collection (sidecar-swapped, cached), and let
     // create_list match natively; anything still unresolved reports as
     // `unmatched` exactly like Node's post-fetch loop.
-    if let Some(Value::String(t)) = body.get("list_text") {
-        let lines = parse_list_text(t);
-        if !lines.is_empty() {
-            if let Ok(conn) = pool.get() {
-                let mut missing: Vec<String> = Vec::new();
-                let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-                for l in &lines {
-                    if find_cached_card(&conn, &l.name).ok().flatten().is_none()
-                        && seen.insert(l.name.to_lowercase())
-                    {
-                        missing.push(l.name.clone());
-                    }
-                }
-                drop(conn);
-                if !missing.is_empty() {
-                    bulk_resolve_names(&st, &missing).await;
-                }
-            }
-        }
-    }
+    hydrate_list_names(&st, &pool, &body).await;
     match create_list(&pool, user.id, &body) {
         CreateOutcome::Response(res) => res,
+    }
+}
+
+/// Cache-missed `list_text` names from the create body, resolved through the
+/// batched Scryfall collection endpoint (Unit 7c). No-op unless the body
+/// carries a string `list_text` whose parsed lines miss the card cache.
+async fn hydrate_list_names(st: &AppState, pool: &DbPool, body: &Value) {
+    let Some(Value::String(text)) = body.get("list_text") else {
+        return;
+    };
+    let lines = parse_list_text(text);
+    if lines.is_empty() {
+        return;
+    }
+    let Ok(conn) = pool.get() else { return };
+    let mut missing: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for line in &lines {
+        if find_cached_card(&conn, &line.name).ok().flatten().is_none()
+            && seen.insert(line.name.to_lowercase())
+        {
+            missing.push(line.name.clone());
+        }
+    }
+    drop(conn);
+    if !missing.is_empty() {
+        bulk_resolve_names(st, &missing).await;
     }
 }
 
@@ -153,17 +167,19 @@ pub async fn handle_order(State(st): State<AppState>, req: Request) -> Response 
     if !st.owns("lists_writes") || req.method() != Method::PUT {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     let body = match parse_body(&parts.headers, &bytes) {
         BodyOutcome::TooLarge => return too_large(),
         BodyOutcome::Invalid => return internal_error(),
         BodyOutcome::Parsed(b) => b,
     };
-    let token = bearer_token(&parts.headers).map(|s| s.to_string());
+    let token = bearer_token(&parts.headers).map(ToOwned::to_owned);
     let user = match authenticate_async(&pool, token.as_deref(), false).await {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -175,21 +191,27 @@ pub async fn handle_order(State(st): State<AppState>, req: Request) -> Response 
 }
 
 /// PUT /api/lists/:id (routes/lists.js:379).
-pub async fn handle_update(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_update(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("lists_writes") || req.method() != Method::PUT {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     let body = match parse_body(&parts.headers, &bytes) {
         BodyOutcome::TooLarge => return too_large(),
         BodyOutcome::Invalid => return internal_error(),
         BodyOutcome::Parsed(b) => b,
     };
-    let token = bearer_token(&parts.headers).map(|s| s.to_string());
+    let token = bearer_token(&parts.headers).map(ToOwned::to_owned);
     let user = match authenticate_async(&pool, token.as_deref(), false).await {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -203,21 +225,27 @@ pub async fn handle_update(Path(id): Path<String>, State(st): State<AppState>, r
 /// DELETE /api/lists/:id (routes/lists.js:410). express.json still runs
 /// ahead of auth for DELETE (live-pinned on the decks twin: bad JSON with
 /// no token -> 500), so the body is read and parsed before authenticate.
-pub async fn handle_delete(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_delete(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if !st.owns("lists_writes") || req.method() != Method::DELETE {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let (parts, bytes, oversize) = read_parts(req, crate::collection_writes::BODY_NORMAL).await;
     if oversize && crate::collection_writes::is_json_ct(&parts.headers) {
-        return crate::collection_writes::too_large();
+        return too_large();
     }
     match parse_body(&parts.headers, &bytes) {
         BodyOutcome::TooLarge => return too_large(),
         BodyOutcome::Invalid => return internal_error(),
         BodyOutcome::Parsed(_) => {} // route ignores the body; parse only mirrors error order
     }
-    let token = bearer_token(&parts.headers).map(|s| s.to_string());
+    let token = bearer_token(&parts.headers).map(ToOwned::to_owned);
     let user = match authenticate_async(&pool, token.as_deref(), false).await {
         Ok(u) => u,
         Err(res) => return node_exact(res).await,
@@ -234,10 +262,17 @@ pub async fn handle_delete(Path(id): Path<String>, State(st): State<AppState>, r
 
 /// JS \s (the exact class used by /\s+/g, trim and the regexes' \s tokens).
 fn js_ws(c: char) -> bool {
-    matches!(c,
-        ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | '\u{a0}' | '\u{1680}'
-        | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}'
-        | '\u{205f}' | '\u{3000}' | '\u{feff}')
+    matches!(
+        c,
+        ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202f}'
+                | '\u{205f}'
+                | '\u{3000}'
+                | '\u{feff}'
+    )
 }
 
 /// `String(raw).replace(/\s+/g, ' ')` — every run of JS-\s becomes one space.
@@ -285,8 +320,17 @@ fn is_alpha(c: char) -> bool {
 /// The HEADER regex body words (case-folded). 'main ?deck' expands to both
 /// 'main deck' and 'maindeck'; 'commanders?' / 'tokens?' likewise.
 const HEADER_WORDS: [&str; 11] = [
-    "deck", "main deck", "maindeck", "sideboard", "commander", "commanders",
-    "companion", "maybeboard", "token", "tokens", "about",
+    "deck",
+    "main deck",
+    "maindeck",
+    "sideboard",
+    "commander",
+    "commanders",
+    "companion",
+    "maybeboard",
+    "token",
+    "tokens",
+    "about",
 ];
 
 /// HEADER /^(deck|main ?deck|maindeck|sideboard|commanders?|companion|
@@ -323,9 +367,9 @@ fn header_test(line: &str) -> bool {
 }
 
 /// The qty regex /^(\d+)\s*x?\s+(.+)$/i over the collapsed line. Returns
-/// (qty_digits_str, rest) with the JS backtracking preference order: \s*
-/// greedy-then-shrink, x? try-then-skip, \s+ at least one space, (.+) at
-/// least one char to end-of-input.
+/// (`qty_digits_str`, rest) with the JS backtracking preference order:
+/// `\s*` greedy-then-shrink, x? try-then-skip, `\s+` at least one space,
+/// `(.+)` at least one char to end-of-input.
 fn qty_match(line: &str) -> Option<(String, String)> {
     let chars: Vec<char> = line.chars().collect();
     let mut d = 0usize;
@@ -342,35 +386,29 @@ fn qty_match(line: &str) -> Option<(String, String)> {
         ws_end += 1;
     }
     let mut spaces = ws_end;
-    loop {
+    let name_at = loop {
         let pos = spaces; // index after the consumed \s* run
-        // x? present:
-        if pos < chars.len() && matches!(chars[pos], 'x' | 'X') {
-            let mut p2 = pos + 1;
-            let ws_start = p2;
-            while p2 < chars.len() && chars[p2] == ' ' {
-                p2 += 1;
-            }
-            if p2 > ws_start && p2 < chars.len() {
-                return Some((digits.clone(), chars[p2..].iter().collect()));
-            }
-        }
-        // x? absent:
-        let mut p2 = pos;
-        let ws_start = p2;
-        while p2 < chars.len() && chars[p2] == ' ' {
-            p2 += 1;
-        }
-        if p2 > ws_start && p2 < chars.len() {
-            return Some((digits.clone(), chars[p2..].iter().collect()));
-        }
-        if spaces == d {
-            return None;
+        let after_x = (pos < chars.len() && matches!(chars[pos], 'x' | 'X'))
+            .then(|| name_start_after_spaces(&chars, pos + 1))
+            .flatten();
+        let hit = after_x.or_else(|| name_start_after_spaces(&chars, pos));
+        if hit.is_some() || spaces == d {
+            break hit;
         }
         spaces -= 1;
-    }
+    };
+    name_at.map(|start| (digits, chars[start..].iter().collect()))
 }
 
+/// `\s+` then the capture: at least one space (from `pos`) followed by at
+/// least one character; returns the index where `(.+)` starts.
+fn name_start_after_spaces(chars: &[char], pos: usize) -> Option<usize> {
+    let mut p = pos;
+    while p < chars.len() && chars[p] == ' ' {
+        p += 1;
+    }
+    (p > pos && p < chars.len()).then_some(p)
+}
 
 /// parseInt(digits, 10) || 1 then Math.max(1, _) over a pure-digit run:
 /// nearest-double decimal, 0/NaN -> 1, never below 1.
@@ -384,8 +422,14 @@ fn qty_value(digits: &str) -> SqlValue {
 
 /// JS-Number-as-INTEGER binding probe: an exact i64-representable integer.
 pub(crate) fn exact_int(v: f64) -> Option<i64> {
-    if v.fract() == 0.0 && v.abs() <= 9.223372036854776e18 {
+    if v.fract() == 0.0 && v.abs() <= 9.223_372_036_854_776e18 {
         let i = v as i64;
+        // The round-trip IS the question (JS Number -> INTEGER affinity), so
+        // equality is the semantics here, not an approximation to tolerate.
+        #[expect(
+            clippy::float_cmp,
+            reason = "exact i64->f64 round-trip test decides INTEGER vs REAL binding"
+        )]
         if i as f64 == v {
             Some(i)
         } else {
@@ -430,76 +474,85 @@ fn tail_ok(chars: &[char], mut p: usize) -> bool {
     p == chars.len()
 }
 
-fn try_setref_at(chars: &[char], s: usize) -> Option<()> {
-    let mut p = s;
-    while p < chars.len() && chars[p] == ' ' {
-        p += 1;
-    }
+fn try_setref_at(chars: &[char], start: usize) -> Option<()> {
+    let mut p = skip_spaces(chars, start);
     if p >= chars.len() || chars[p] != '(' {
         return None;
     }
     p += 1;
     // (SET) — greedy [A-Za-z0-9]{2,13} then ')' with shrink-backtracking.
-    let run_start = p;
-    let mut run_end = p;
-    while run_end < chars.len() && is_alnum(chars[run_end]) && run_end - run_start < 13 {
-        run_end += 1;
-    }
-    let mut matched_close = None;
-    let mut k = run_end;
-    while k >= run_start + 2 && k > run_start {
-        if k < chars.len() && chars[k] == ')' {
-            matched_close = Some(k);
-            break;
-        }
-        k -= 1;
-    }
-    let close = matched_close?;
-    p = close + 1;
+    let close = set_close_paren(chars, p)?;
     // ' '* before the optional number group.
-    while p < chars.len() && chars[p] == ' ' {
-        p += 1;
-    }
+    let num_start = skip_spaces(chars, close + 1);
     // Number group present (greedy, with trailing '//digits', both shrunk
     // in JS preference order), then tail.
-    let num_start = p;
-    let mut num_end = p;
+    let mut num_end = num_start;
     while num_end < chars.len() && is_num_char(chars[num_end]) {
         num_end += 1;
     }
-    if num_end > num_start {
-        // with (//digits)? present
-        let w = num_end;
-        if w + 2 <= chars.len() && w + 1 < chars.len() && chars[w] == '/' && chars[w + 1] == '/' {
-            let mut wd = w + 2;
-            while wd < chars.len() && is_digit(chars[wd]) {
-                wd += 1;
-            }
-            if wd > w + 2 {
-                // greedy digits, shrink
-                let mut q = wd;
-                while q > w + 2 {
-                    if tail_ok(chars, q) {
-                        return Some(());
-                    }
-                    q -= 1;
-                }
-            }
-        }
-        // number without //digits, shrink the [A-Za-z0-9-]+ run
-        let mut q = num_end;
-        while q > num_start {
-            if tail_ok(chars, q) {
-                return Some(());
-            }
-            q -= 1;
-        }
-    }
-    // number group absent
-    if tail_ok(chars, num_start) {
+    if num_end > num_start
+        && (slash_digits_tail(chars, num_end) || shrink_tail_ok(chars, num_start, num_end))
+    {
         return Some(());
     }
+    // number group absent
+    tail_ok(chars, num_start).then_some(())
+}
+
+/// `\s*` — the collapsed input only ever has single spaces.
+fn skip_spaces(chars: &[char], from: usize) -> usize {
+    let mut p = from;
+    while p < chars.len() && chars[p] == ' ' {
+        p += 1;
+    }
+    p
+}
+
+/// Index of the `)` closing the greedy `([A-Za-z0-9]{2,13})` run whose
+/// alnum run starts at `run_start`, with JS shrink-backtracking.
+fn set_close_paren(chars: &[char], run_start: usize) -> Option<usize> {
+    let mut run_end = run_start;
+    while run_end < chars.len() && is_alnum(chars[run_end]) && run_end - run_start < 13 {
+        run_end += 1;
+    }
+    let mut k = run_end;
+    while k >= run_start + 2 && k > run_start {
+        if k < chars.len() && chars[k] == ')' {
+            return Some(k);
+        }
+        k -= 1;
+    }
     None
+}
+
+/// The optional `//\d+` after the number run: digits shrink back in JS
+/// preference order, each candidate checked against the tail.
+fn slash_digits_tail(chars: &[char], num_end: usize) -> bool {
+    if !(num_end + 2 <= chars.len()
+        && num_end + 1 < chars.len()
+        && chars[num_end] == '/'
+        && chars[num_end + 1] == '/')
+    {
+        return false;
+    }
+    let mut digits_end = num_end + 2;
+    while digits_end < chars.len() && is_digit(chars[digits_end]) {
+        digits_end += 1;
+    }
+    shrink_tail_ok(chars, num_end + 2, digits_end)
+}
+
+/// Greedy-then-shrink: try the tail at each end position down to (exclusive)
+/// `min_end`, in descending preference order.
+fn shrink_tail_ok(chars: &[char], min_end: usize, greedy_end: usize) -> bool {
+    let mut candidate = greedy_end;
+    while candidate > min_end {
+        if tail_ok(chars, candidate) {
+            return true;
+        }
+        candidate -= 1;
+    }
+    false
 }
 
 /// Parsed list line, utils/listImport.js shape. Only qty/name matter to the
@@ -548,7 +601,13 @@ pub fn parse_list_line(raw: &str) -> Option<ParsedLine> {
     if rest.is_empty() {
         return None;
     }
-    Some(ParsedLine { qty, name: rest, set_ref, set, number })
+    Some(ParsedLine {
+        qty,
+        name: rest,
+        set_ref,
+        set,
+        number,
+    })
 }
 
 /// Extract (SET, number) from a matched ref span (chars starting at the
@@ -558,7 +617,10 @@ fn setref_groups(span: &[char]) -> (String, String) {
     while p < span.len() && span[p] == ' ' {
         p += 1;
     }
-    debug_assert!(p < span.len() && span[p] == '(');
+    debug_assert!(
+        p < span.len() && span[p] == '(',
+        "ref span must open with '(' after leading spaces"
+    );
     p += 1;
     let run_start = p;
     while p < span.len() && is_alnum(span[p]) {
@@ -601,7 +663,7 @@ pub fn parse_list_text(text: &str) -> Vec<ParsedLine> {
 }
 
 /// findCachedCard (utils/listImport.js:36) — exact SQL twin.
-fn find_cached_card(conn: &Connection, name: &str) -> Result<Option<Value>, crate::collection_writes::WriteError> {
+fn find_cached_card(conn: &Connection, name: &str) -> Result<Option<Value>, WriteError> {
     get_row_map(
         conn,
         "SELECT id FROM card_cache
@@ -618,8 +680,8 @@ fn find_cached_card(conn: &Connection, name: &str) -> Result<Option<Value>, crat
     .map(|m| m.and_then(|row| row.get("id").cloned()))
 }
 
-/// cleanIcon: typeof string && /^[a-z0-9-]{1,32}$/.test(v) — the class is
-/// ASCII-only and $ has no multiline meaning in JS test(), so a plain byte
+/// `cleanIcon`: typeof string && `/^[a-z0-9-]{1,32}$/.test(v)` — the class is
+/// ASCII-only and `$` has no multiline meaning in JS `test()`, so a plain byte
 /// scan is exact.
 fn clean_icon(v: Option<&Value>) -> SqlValue {
     match v {
@@ -627,7 +689,9 @@ fn clean_icon(v: Option<&Value>) -> SqlValue {
             let bytes = s.as_bytes();
             if !bytes.is_empty()
                 && bytes.len() <= 32
-                && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+                && bytes
+                    .iter()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
             {
                 SqlValue::Text(s.clone())
             } else {
@@ -638,12 +702,12 @@ fn clean_icon(v: Option<&Value>) -> SqlValue {
     }
 }
 
-/// node-sqlite3 binding of a raw JSON value (decks_writes twin — live-
+/// node-sqlite3 binding of a raw JSON value (`decks_writes` twin — live-
 /// pinned: bool -> INTEGER 1/0, objects/arrays -> '[object Object]').
 pub(crate) fn js_bind(v: &Value) -> SqlValue {
     match v {
         Value::Null => SqlValue::Null,
-        Value::Bool(b) => SqlValue::Integer(if *b { 1 } else { 0 }),
+        Value::Bool(b) => SqlValue::Integer(i64::from(*b)),
         Value::Number(n) => match n.as_i64() {
             Some(i) => SqlValue::Integer(i),
             None => SqlValue::Real(n.as_f64().unwrap_or(f64::NAN)),
@@ -661,8 +725,100 @@ enum CreateOutcome {
     Response(Response),
 }
 
+/// The create-route insert fields parsed once from the request body,
+/// mirroring Node's route-local consts (accent gate, `description || ''`,
+/// cleanIcon, and the parsed `list_text` lines).
+struct ListInsert {
+    accent_color: SqlValue,
+    description: SqlValue,
+    icon: SqlValue,
+    lines: Vec<ParsedLine>,
+}
+
+impl ListInsert {
+    /// `const accent = typeof accent_color === 'string' && accent_color.startsWith('#') ? accent_color : '#10b981';`
+    /// plus `description || ''` — falsy (incl. undefined/null) -> '', truthy
+    /// raw value binds through the driver — and parseListText on the body's
+    /// string `list_text` only.
+    fn from_body(body: &Value) -> Self {
+        let accent_color = match body.get("accent_color") {
+            Some(Value::String(s)) if s.starts_with('#') => SqlValue::Text(s.clone()),
+            _ => SqlValue::Text("#10b981".to_string()),
+        };
+        let description = match body.get("description") {
+            Some(v) if !js_falsy(Some(v)) => js_bind(v),
+            _ => SqlValue::Text(String::new()),
+        };
+        let icon = clean_icon(body.get("icon"));
+        let lines = match body.get("list_text") {
+            Some(Value::String(t)) => parse_list_text(t),
+            _ => Vec::new(),
+        };
+        ListInsert {
+            accent_color,
+            description,
+            icon,
+            lines,
+        }
+    }
+}
+
+/// INSERT the `card_lists` parent row and return its rowid (Node's
+/// `db.run('INSERT INTO card_lists ...')` + lastID).
+fn insert_list_header(
+    conn: &Connection,
+    name: &str,
+    insert: &ListInsert,
+    user_id: i64,
+) -> Result<i64, WriteError> {
+    conn.execute(
+        "INSERT INTO card_lists (name, description, accent_color, icon, user_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![
+            SqlValue::Text(name.to_string()),
+            insert.description.clone(),
+            insert.accent_color.clone(),
+            insert.icon.clone(),
+            SqlValue::Integer(user_id),
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Attach the parsed import lines to the new list (Node's per-line
+/// findCachedCard + upsert loop). Returns (matched, unmatched) with
+/// unmatched entries in Node's `name (setRef)` display shape.
+fn attach_parsed_lines(
+    conn: &Connection,
+    list_id: i64,
+    lines: &[ParsedLine],
+) -> Result<(i64, Vec<Value>), WriteError> {
+    let mut matched: i64 = 0;
+    let mut unmatched: Vec<Value> = Vec::new();
+    for line in lines {
+        let Some(card) = find_cached_card(conn, &line.name)? else {
+            unmatched.push(Value::String(if line.set_ref.is_empty() {
+                line.name.clone()
+            } else {
+                format!("{} ({})", line.name, line.set_ref)
+            }));
+            continue;
+        };
+        conn.execute(
+            "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (?1, ?2, ?3)
+             ON CONFLICT(list_id, card_id) DO UPDATE SET quantity = quantity + EXCLUDED.quantity",
+            rusqlite::params![
+                SqlValue::Integer(list_id),
+                json_to_sql_value(&card),
+                line.qty.clone(),
+            ],
+        )?;
+        matched += 1;
+    }
+    Ok((matched, unmatched))
+}
+
 /// `bulkFetchByIdentifier([{name}…])` (no `upstream` pin — so the shared
-/// Scry client swaps to the sidecar when LOCAL_SCRYFALL is on, exactly like
+/// Scry client swaps to the sidecar when `LOCAL_SCRYFALL` is on, exactly like
 /// Node's default `scryRequest`) + `cacheCards`, for the list-create import
 /// leg (routes/lists.js:120, unit 7c). Batches of 75; `scryPostRetried`
 /// semantics (4 attempts). Any failure logs and returns: Node's route
@@ -670,14 +826,13 @@ enum CreateOutcome {
 /// unresolved line simply lands in `unmatched`.
 async fn bulk_resolve_names(st: &AppState, names: &[String]) {
     const COLLECTION_BATCH: usize = 75;
-    let Some(pool) = st.db.as_ref().map(|p| std::sync::Arc::clone(p)) else { return };
+    let Some(pool) = st.db.as_ref().map(Arc::clone) else {
+        return;
+    };
     let lang_name = crate::search::to_name(None);
     for chunk in names.chunks(COLLECTION_BATCH) {
-        let identifiers: Vec<Value> = chunk
-            .iter()
-            .map(|n| json!({ "name": n }))
-            .collect();
-        let mut body = serde_json::Map::new();
+        let identifiers: Vec<Value> = chunk.iter().map(|n| json!({ "name": n })).collect();
+        let mut body = Map::new();
         body.insert("identifiers".into(), Value::Array(identifiers));
         let resp = st
             .scry
@@ -688,7 +843,7 @@ async fn bulk_resolve_names(st: &AppState, names: &[String]) {
                 4,
             )
             .await;
-        let data = match resp {
+        let batch = match resp {
             Ok(Some(v)) => v
                 .get("data")
                 .and_then(|v| v.as_array())
@@ -702,12 +857,14 @@ async fn bulk_resolve_names(st: &AppState, names: &[String]) {
                 return;
             }
         };
-        if data.is_empty() {
+        if batch.is_empty() {
             continue;
         }
-        let maps: Vec<serde_json::Map<String, Value>> =
-            data.iter().map(|raw| crate::sidecar::normalize_card(raw, &lang_name)).collect();
-        let pool_w = std::sync::Arc::clone(&pool);
+        let maps: Vec<Map<String, Value>> = batch
+            .iter()
+            .map(|raw| crate::sidecar::normalize_card(raw, &lang_name))
+            .collect();
+        let pool_w = Arc::clone(&pool);
         let wrote = tokio::task::spawn_blocking(move || -> Result<(), String> {
             let conn = pool_w.get().map_err(|e| e.to_string())?;
             crate::card_cache::cache_normalized_cards(&conn, &maps).map_err(|e| e.to_string())
@@ -727,24 +884,12 @@ fn create_list(pool: &DbPool, user_id: i64, body: &Value) -> CreateOutcome {
     };
     let name = body.get("name");
     if js_falsy(name) || js_trim(&js_to_string(name)).is_empty() {
-        return CreateOutcome::Response(json_error(StatusCode::BAD_REQUEST, "List name is required"));
+        return CreateOutcome::Response(json_error(
+            StatusCode::BAD_REQUEST,
+            "List name is required",
+        ));
     }
-    // const accent = typeof accent_color === 'string' && accent_color.startsWith('#') ? accent_color : '#10b981';
-    let accent = match body.get("accent_color") {
-        Some(Value::String(s)) if s.starts_with('#') => s.clone(),
-        _ => "#10b981".to_string(),
-    };
-    // description || '' — falsy (incl. undefined/null) -> '', truthy raw value binds through the driver.
-    let desc = match body.get("description") {
-        Some(v) if !js_falsy(Some(v)) => js_bind(v),
-        _ => SqlValue::Text(String::new()),
-    };
-    let icon = clean_icon(body.get("icon"));
-    let lines = match body.get("list_text") {
-        Some(Value::String(t)) => parse_list_text(t),
-        _ => Vec::new(),
-    };
-
+    let insert = ListInsert::from_body(body);
     let conn = match pool.get() {
         Ok(c) => c,
         Err(e) => return CreateOutcome::Response(fail(&e)),
@@ -754,52 +899,18 @@ fn create_list(pool: &DbPool, user_id: i64, body: &Value) -> CreateOutcome {
     // already run Node's batched `/cards/collection` hydration, so any name
     // still missing here is genuinely unresolved and reports as `unmatched`
     // through the post-INSERT loop — Node's exact outcome shape.
-    if let Err(e) = conn.execute(
-        "INSERT INTO card_lists (name, description, accent_color, icon, user_id) VALUES (?1, ?2, ?3, ?4, ?5)",
-        rusqlite::params![
-            SqlValue::Text(js_trim(&js_to_string(name)).to_string()),
-            desc,
-            SqlValue::Text(accent),
-            icon,
-            SqlValue::Integer(user_id),
-        ],
-    ) {
-        return CreateOutcome::Response(fail(&e));
-    }
-    let list_id = conn.last_insert_rowid();
-
-    let mut matched: i64 = 0;
-    let mut unmatched: Vec<Value> = Vec::new();
-    for l in &lines {
-        let card = match find_cached_card(&conn, &l.name) {
-            Ok(c) => c,
-            Err(e) => return CreateOutcome::Response(fail(&e)),
-        };
-        let Some(card) = card else {
-            unmatched.push(Value::String(if l.set_ref.is_empty() {
-                l.name.clone()
-            } else {
-                format!("{} ({})", l.name, l.set_ref)
-            }));
-            continue;
-        };
-        if let Err(e) = conn.execute(
-            "INSERT INTO list_cards (list_id, card_id, quantity) VALUES (?1, ?2, ?3)
-             ON CONFLICT(list_id, card_id) DO UPDATE SET quantity = quantity + EXCLUDED.quantity",
-            rusqlite::params![
-                SqlValue::Integer(list_id),
-                json_to_sql_value(&card),
-                l.qty.clone(),
-            ],
-        ) {
-            return CreateOutcome::Response(fail(&e));
-        }
-        matched += 1;
-    }
+    let list_id = match insert_list_header(&conn, js_trim(&js_to_string(name)), &insert, user_id) {
+        Ok(id) => id,
+        Err(e) => return CreateOutcome::Response(fail(&e)),
+    };
+    let (matched, unmatched) = match attach_parsed_lines(&conn, list_id, &insert.lines) {
+        Ok(counts) => counts,
+        Err(e) => return CreateOutcome::Response(fail(&e)),
+    };
     CreateOutcome::Response(json_response(
         StatusCode::CREATED,
         &json!({ "message": "List created", "id": list_id, "matched": matched,
-                 "unmatched": unmatched, "lines": lines.len() }),
+                 "unmatched": unmatched, "lines": insert.lines.len() }),
     ))
 }
 
@@ -838,7 +949,11 @@ fn reorder_lists(pool: &DbPool, user_id: i64, body: &Value) -> Response {
         let bound = exact_int(*id).map_or(SqlValue::Real(*id), SqlValue::Integer);
         if let Err(e) = conn.execute(
             "UPDATE card_lists SET sort_order = ?1 WHERE id = ?2 AND user_id = ?3",
-            rusqlite::params![SqlValue::Integer(i as i64), bound, SqlValue::Integer(user_id)],
+            rusqlite::params![
+                SqlValue::Integer(i as i64),
+                bound,
+                SqlValue::Integer(user_id)
+            ],
         ) {
             tx.rollback();
             return fail(&e);

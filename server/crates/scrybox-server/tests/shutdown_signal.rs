@@ -1,7 +1,10 @@
 //! Review M1 (REVIEW-concurrency-jobs.md): SIGTERM must trigger a graceful
 //! shutdown (exit 0), not the default signal death.
 #![cfg(unix)]
-use std::{process::Command, time::{Duration, Instant}};
+use std::{
+    process::Command,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn sigterm_exits_cleanly() {
@@ -18,24 +21,38 @@ fn sigterm_exits_cleanly() {
     // Wait for the listener.
     let t0 = Instant::now();
     while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(t0.elapsed() < Duration::from_secs(30), "server never listened");
+        assert!(
+            t0.elapsed() < Duration::from_secs(30),
+            "server never listened"
+        );
         if let Some(st) = child.try_wait().unwrap() {
             panic!("server exited early: {st:?}");
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     let pid = child.id().to_string();
-    assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+    assert!(Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap()
+        .success());
     let t1 = Instant::now();
     let st = loop {
         if let Some(st) = child.try_wait().unwrap() {
             break st;
         }
         if t1.elapsed() > Duration::from_secs(15) {
-            let _ = child.kill();
-            panic!("server did not exit within the drain bound");
+            // Best-effort cleanup so a hung child does not outlive the panic;
+            // the kill result rides in the panic message instead of being
+            // silently dropped.
+            let kill = child.kill();
+            panic!("server did not exit within the drain bound (kill: {kill:?})");
         }
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert_eq!(st.code(), Some(0), "SIGTERM must drain and exit 0, got {st:?}");
+    assert_eq!(
+        st.code(),
+        Some(0),
+        "SIGTERM must drain and exit 0, got {st:?}"
+    );
 }
