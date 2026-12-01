@@ -175,3 +175,30 @@ test('findCardByOcr: memoized, bounded, and identical to the uncached lookup (R2
   for (let i = 0; i < 2000; i++) findCardByOcr(ix, 'noise ' + i);
   assert.ok(ix.__findMemo.size <= 512, 'bounded');
 });
+
+test('findCardByOcr: targeted I/l + c/e confusion rescue (issue #177)', async () => {
+  const { foldConfusions, confusionTitle } = await import('../../../shared/clientScan/text.mjs');
+  const mk = (extra = [], excluded = [], canon = {}) => loadIndex({
+    names: ['icy reception', 'deception', 'grief', ...extra], canon, excluded,
+    sets: [], printings: [], byTitle: {}, uniqueAlias: {},
+  });
+  const ix = mk();
+  // Telemetry c8jizyck-1568/1571: the live read that never matched.
+  for (const read of ['ley Reception', 'lcy Reception', 'Icy Rcccption', 'ley Reeeption']) {
+    const r = findCardByOcr(ix, read);
+    assert.equal(r.name, 'icy reception', read);
+    assert.ok(r.score < 1, `${read}: a rescue is never an exact score`);
+  }
+  // Only the two glyph pairs fold; anything else still abstains (never Deception).
+  assert.equal(findCardByOcr(ix, 'lcy Rcception x').name, null);
+  assert.equal(findCardByOcr(ix, 'Lley Reception').name, null);
+  assert.deepEqual(findCardByOcr(ix, 'Deception'), { name: 'deception', score: 1 });
+  // Collisions abstain: two titles, an excluded name, or an alias of another title.
+  assert.equal(findCardByOcr(mk(['alpha elm', 'alpha eim']), 'aipha clm').name, null);
+  assert.equal(findCardByOcr(mk([], ['icy rcception']), 'ley Reception').name, null);
+  assert.equal(findCardByOcr(mk(['icy rcccption'], [], { 3: 'grief' }), 'ley Reception').name, null);
+  // An alias of the SAME title stays unambiguous.
+  assert.equal(findCardByOcr(mk(['icy reccption'], [], { 3: 'icy reception' }), 'ley Reception').name, 'icy reception');
+  assert.equal(confusionTitle(mk(['lie ice']), 'iic'), null);
+  assert.equal(foldConfusions('ley reception'), 'icy rcccption');
+});

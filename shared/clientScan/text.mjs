@@ -245,7 +245,41 @@ export function findCardByOcrUncached(ix, text, threshold = NAME_MATCH_MIN) {
   });
   const accepted = bestR >= threshold || (q.length >= 12 && bestR >= 0.86 && bestMargin >= 0.12);
   if (best >= 0 && accepted) return { name: ix.canonOf(best), score: bestR };
+  const confused = confusionTitle(ix, q);
+  if (confused) return { name: confused, score: Math.max(bestR, ratio(q, normName(confused))) };
   return { name: null, score: bestR };
+}
+
+// --- targeted OCR confusions (issue #177) ------------------------------------
+// The recognizer reads a title-case 'I' as 'l' and a small 'c' as 'e'
+// ('Icy Reception' -> 'ley Reception', telemetry c8jizyck-1568). Lowering the
+// global threshold would pick Deception, so instead a read that no fuzzy rule
+// accepts is retried with ONLY those glyph pairs folded (i/l -> i, c/e -> c).
+// It names a title only when the folded read equals the folded form of
+// exactly one title (canonical or printed alias) and no excluded name: any
+// collision abstains. It never runs when the ordinary match accepts, so it can
+// only turn an abstention into an exact-modulo-confusion title.
+export const CONFUSION_MIN_CHARS = 6;
+export function foldConfusions(q) {
+  return q.replace(/l/g, 'i').replace(/e/g, 'c');
+}
+function confusionIndex(ix) {
+  if (ix.__foldIx) return ix.__foldIx;
+  const fold = new Map(); // folded -> canonical title, or null when ambiguous
+  const { names } = ix;
+  for (let i = 0; i < names.length; i++) {
+    const k = foldConfusions(names[i]);
+    const canon = ix.excluded.has(names[i]) ? null : ix.canonOf(i);
+    if (!fold.has(k)) fold.set(k, canon);
+    else if (fold.get(k) !== canon) fold.set(k, null);
+  }
+  for (const n of ix.excluded) fold.set(foldConfusions(n), null);
+  ix.__foldIx = fold;
+  return fold;
+}
+export function confusionTitle(ix, q) {
+  if (!q || q.length < CONFUSION_MIN_CHARS) return null;
+  return confusionIndex(ix).get(foldConfusions(q)) ?? null;
 }
 
 // --- title proof (2026-11-20 Zeta round) -------------------------------------
