@@ -609,8 +609,10 @@ export function voteFooterGroup(ix, title, frames, excludeCodes = false) {
     for (const m of String(raw).matchAll(/(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}/dgi)) for (let i = m.indices[1][1]; i < m.index + m[0].length; i++) a[i] = ' ';
     return a.join('');
   };
-  const texts = frames.map(raws => raws.map(blank).flatMap(raw => raw.toLowerCase()
-    .replace(/(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}/g, '$1 ')
+  // (In exclude mode the denominators are already blanked, once, on the
+  // original text: a second pass would match across the blanks.)
+  const texts = frames.map(raws => raws.map(blank).flatMap(raw => (excludeCodes ? raw.toLowerCase() : raw.toLowerCase()
+    .replace(/(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}/g, '$1 '))
     .split(/\s+/).map(tok => tok.replace(/[^a-z0-9]/g, '')).filter(Boolean)));
   const key = (pi) => {
     const n = ph[pi].raw;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadIndex, footerNumbers, footerNumbersPadded, paddedNumbers, strongNumbers, footerCodes, resolveFooter, setCodeSpans, retroNumberAt, inSetCode } from '../../../shared/clientScan/text.mjs';
+import { loadIndex, footerNumbers, footerNumbersPadded, paddedNumbers, strongNumbers, footerCodes, resolveFooter, setCodeSpans, retroNumberAt, inSetCode, voteFooterGroup } from '../../../shared/clientScan/text.mjs';
 import { createReader, CORN_SIZE, sceneFingerprint, sameScene, footerGroup } from '../../../shared/clientScan/pipeline.mjs';
 
 // Issue #179: collector-number edge cases B1 / B3 / B4 and the outline cost
@@ -83,7 +83,9 @@ function fake(textFor, { corners = [0.2, 0.1, 0.8, 0.1, 0.8, 0.9, 0.2, 0.9], ind
       return { y: { data, dims: [n, steps, classes] } };
     },
   };
-  const reader = createReader({ ort, cornelius, rec, chars, index, refineCorners: false, clock: () => 0, listStamp: false });
+  const env = { ort, cornelius, rec, chars, index, refineCorners: false, clock: () => 0, listStamp: false };
+  const reader = createReader({ ...env });
+  reader.__env = env;
   return { reader, calls: () => calls };
 }
 function sharpFrame(w = 200, h = 280) {
@@ -189,6 +191,42 @@ test('#179 review R3-5: guess hints are unchanged by the set-code rule (same gue
   const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : 'm21 en'), { index });
   const r = (await reader.read(sharpFrame(), small, { guess: { sets: ['sta'] } })).results[0];
   assert.equal(r.scryfallId, 'A', JSON.stringify(r)); assert.ok(r.guess);
+});
+
+// Review R4: the cascade is main's; only its answer is filtered.
+const listIx = () => loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['m21', 'sta', 'plst'],
+  printings: [['a', 'm21', '21'], ['l', 'plst', 'M21-21'], ['b', 'sta', '44']], byTitle: { shock: [0, 1, 2] }, uniqueAlias: {} });
+
+test('#179 review R4-B1: a withheld picker keeps main\'s pooled state (no exact answer from a later tall read)', async () => {
+  let frame = 1, batch = 0, last = -1;
+  const { reader } = fake((c, n) => { if (c !== last) { last = c; batch++; } return n === 2 || n === 3 ? 'shock' : frame === 1 ? 'm21 en' : batch === 3 ? 'sta 044' : 'zz'; }, { index: listIx() });
+  batch = 0;
+  const a = (await reader.read(sharpFrame(), small)).results[0];
+  assert.equal(a.ok, false); assert.equal(a.code_digits, true, JSON.stringify(a));
+  frame = 2; batch = 0;
+  const b = (await reader.read(sharpFrame(), small)).results[0];
+  assert.notEqual(b.ok, true, `main answers the pooled picker here, never STA #44: ${JSON.stringify(b)}`);
+});
+
+test('#179 review R4-B2: a withheld answer still records the List-stamp veto (stampAbsentPick never picks the original)', async () => {
+  let frame = 1;
+  const present = { verdict: 'present', ncc: 1, contrast: 100, sharp: 1000, wide: { ncc: 1, contrast: 100 }, occl: { skin: 0, glare: 0 } };
+  const absent = { verdict: 'absent', ncc: 0, contrast: 0, sharp: 1000, wide: { ncc: 0, contrast: 0 }, occl: { skin: 0, glare: 0 } };
+  const f = fake((c, n) => (n === 2 || n === 3 ? 'shock' : frame === 1 ? 'm21 en' : 'm21 021'), { index: listIx() });
+  const reader = createReader({ ...f.reader.__env, stampAbsentPick: true, listStamp: true, stampReader: () => (frame === 1 ? present : absent) });
+  const out = [];
+  for (frame = 1; frame <= 3; frame++) out.push((await reader.read(sharpFrame(), small, { requireStill: true, frameId: frame })).results[0]);
+  assert.notEqual(out[0].ok, true, JSON.stringify(out[0]));
+  for (const r of out) assert.ok(!(r.ok && r.scryfallId === 'a'), `never the original: ${JSON.stringify(r)}`);
+});
+
+test('#179 review R4-B3: the filtered vote equals the plain vote when no set code is involved ("080/303/1847")', () => {
+  const index = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['sta', 'akh'], printings: [['s184', 'sta', '184'], ['k44', 'akh', '44'], ['s300', 'sta', '300']], byTitle: { shock: [0, 1] }, uniqueAlias: {} });
+  for (const t of ['080/303/1847', '080/303', 'akh 044/281 c', '1847 080/303']) {
+    const frames = [[t], [t]];
+    assert.deepEqual(voteFooterGroup(index, 'shock', frames, true), voteFooterGroup(index, 'shock', frames), t);
+  }
+  assert.deepEqual(voteFooterGroup(index, 'shock', [['080/303/1847'], ['080/303/1847']], true), [0], 'premise: the plain vote answers #184 here');
 });
 
 // --- B3: the art-signature cache never emits an identity without OCR ---------
