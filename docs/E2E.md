@@ -60,11 +60,13 @@ network and volume names are the ones derived from it and all three carry the
 `scrybox.e2e.run=<run id>` label; `/app/database` is mounted from that volume;
 the container sits only on that network, which is `--internal`; no host ports
 are published; and the base URL is the container's IP on that network, port
-3001. The seed additionally refuses any instance that already has accounts.
-`e2e/target.test.mjs` exercises each refusal offline (`npm run test:guard`,
-also run by `scripts/e2e.sh` before seeding). Provisioning steps in
-`scripts/e2e.sh` are separate checked commands: a failed create stops the run,
-and only resources whose creation succeeded are removed.
+3001 (the exact string `http://<ip>:3001`). The seed additionally refuses any
+instance that already has accounts. `e2e/target.test.mjs` exercises each
+refusal offline (`npm run test:guard`, also run by `scripts/e2e.sh` before
+seeding). Provisioning steps in `scripts/e2e.sh` are separate checked
+commands: a failed create stops the run, the network and volume are claimed
+only after reading this run's label back from them, and only claimed
+resources are removed.
 
 ## Coverage
 
@@ -79,9 +81,10 @@ and only resources whose creation succeeded are removed.
 | `tools.spec.js` | In-app Local Scryfall view and the standalone `/scryfall-portal/` site both search the fixture (`t:legendary t:creature` -> exactly the 2 fixture legends); Commander Wheel opens, filters to owned, spins onto the one owned commander |
 
 Each mutating flow is one test with named `test.step`s, asserted through both
-the UI and the API. An `afterEach` deletes exactly the rows/decks/lists whose
-ids were not there when the test started, so a failure midway never leaks into
-other specs and never deletes pre-existing data.
+the UI and the API. `cleanupCreated()` (`e2e/fixtures/cleanup.mjs`) snapshots
+ids before each test and afterwards deletes only ids that appeared, so a
+failure midway never leaks into other specs; if the snapshot itself failed it
+deletes nothing (`e2e/cleanup.test.mjs`).
 
 Projects: `desktop` (Desktop Chrome) runs everything; `mobile` (iPhone 15
 viewport/UA/touch on Chromium) runs the tests tagged `@mobile` (login/logout,
@@ -96,10 +99,13 @@ dashboard, collection search, portal).
   purpose (the wrong-password test's 401).
 - **No network from the page.** Off-origin image requests (card art on
   `cards.scryfall.io`) are answered locally with a 1x1 PNG; any other
-  off-origin HTTP request is aborted and fails the test, as does a redirect hop
-  that lands off-origin or an off-origin WebSocket (closed). Service workers are
-  blocked so they cannot bypass routing. The browser itself runs on the host,
-  so this is a page-level guard, not a sandbox; the container has no egress.
+  off-origin HTTP request is aborted before it leaves the browser and fails the
+  test. WebSockets other than the app's own `ws://<ip>:3001` are closed and
+  fail the test. Redirect hops cannot be intercepted by Playwright: a redirect
+  that lands off-origin fails the test but that hop's request may already have
+  left the host browser (the app has no such redirects today). Service workers
+  are blocked so they cannot bypass routing. The browser runs on the host, so
+  this is a page-level guard, not a sandbox; the container has no egress.
 - **One session.** The server rate-limits auth routes (20 per 15 min per IP), so
   specs reuse the token minted by `seed.mjs` instead of logging in per test.
   It is injected only into pages on the run's verified origin.
@@ -113,8 +119,8 @@ dashboard, collection search, portal).
   `@playwright/test`) to get the login, console and network guards.
 - Use the `api` fixture (`api.get/post/put/del`, owner token) to arrange and to
   assert server state; prefer role/name locators.
-- Write a lifecycle as one test with `test.step`s; snapshot ids in
-  `beforeEach` and delete only new ids in `afterEach`. Do not rely on another spec's leftovers.
+- Write a lifecycle as one test with `test.step`s and register
+  `cleanupCreated(test, { path: '/api/...' })` for what it creates. Do not rely on another spec's leftovers.
 - `openApp(page)` (fixtures/helpers.js) starts each step from the Dashboard: it
   clears the app's remembered tab/deck/list and retries a navigation aborted
   by the app's own `history.back()`.

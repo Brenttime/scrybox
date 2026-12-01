@@ -1,5 +1,6 @@
 import { test, expect, seed } from '../fixtures/test.js';
 import { goTab, openApp, acceptNextConfirm } from '../fixtures/helpers.js';
+import { cleanupCreated } from '../fixtures/cleanup.mjs';
 
 const A = 'E2E List A';
 const B = 'E2E List B';
@@ -23,12 +24,8 @@ async function createList(page, name) {
   await dialog.getByRole('button', { name: /^(Create|Save)/ }).click();
 }
 
-// Clean up only lists this test created (ids absent before it started).
-let baseline = new Set();
-test.beforeEach(async ({ api }) => { baseline = new Set((await api.get('/api/lists')).map((l) => l.id)); });
-test.afterEach(async ({ api }) => {
-  for (const l of await api.get('/api/lists')) if (!baseline.has(l.id)) await api.del(`/api/lists/${l.id}`);
-});
+// Delete only lists this test created (see fixtures/cleanup.mjs).
+cleanupCreated(test, { path: '/api/lists' });
 
 test('list lifecycle: create, add a card, reorder, delete', async ({ page, api }) => {
   const seeded = await listNames(api);

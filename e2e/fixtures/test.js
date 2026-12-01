@@ -35,7 +35,14 @@ export const test = base.extend({
       if (!allowed.some((re) => re.test(line))) errors.push(`console: ${line}`);
     });
     context.on('weberror', (e) => errors.push(`pageerror: ${e.error().message}`));
-    const offOrigin = (u) => { const url = new URL(u); return url.origin !== origin && /^(https?|wss?):$/.test(url.protocol); };
+    // The app's own WebSocket endpoint is the same host:port over ws(s).
+    const wsOrigin = origin.replace(/^http/, 'ws');
+    const offOrigin = (u) => {
+      const url = new URL(u);
+      if (/^https?:$/.test(url.protocol)) return url.origin !== origin;
+      if (/^wss?:$/.test(url.protocol)) return url.origin !== wsOrigin;
+      return false;
+    };
     // Off-origin images (card art on cards.scryfall.io) get a local 1x1 PNG;
     // any other off-origin HTTP request is aborted and fails the test.
     await context.route((url) => offOrigin(url.href), (route) => {
@@ -48,10 +55,12 @@ export const test = base.extend({
       errors.push(`unexpected off-origin request: ${route.request().method()} ${route.request().url()}`);
       return route.abort('blockedbyclient');
     });
-    // Routing is not re-applied to redirect hops, but every hop is its own
-    // request event: flag any non-image request that lands off-origin.
+    // Routing is not re-applied to redirect hops (Playwright cannot stop
+    // them), but every hop is its own request event: any redirect that lands
+    // off-origin, images included, fails the test. The app redirects nowhere
+    // off-origin today, so this detects rather than prevents.
     context.on('request', (r) => {
-      if (r.redirectedFrom() && offOrigin(r.url()) && r.resourceType() !== 'image') {
+      if (r.redirectedFrom() && offOrigin(r.url())) {
         errors.push(`off-origin redirect: ${r.redirectedFrom().url()} -> ${r.url()}`);
       }
     });

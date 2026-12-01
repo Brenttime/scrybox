@@ -69,8 +69,10 @@ test('refuses non-internal networks, extra networks and published ports', () => 
 });
 
 test('refuses a base URL that is not the container IP on 3001', () => {
-  refuses({ ...good(), base: 'http://192.168.4.37:3001' }, world(), /internal IP:3001/);
-  refuses({ ...good(), base: 'http://172.30.0.2:3002' }, world(), /internal IP:3001/);
-  refuses({ ...good(), base: 'https://172.30.0.2:3001' }, world(), /internal IP:3001/);
-  refuses({ ...good(), base: 'nonsense' }, world(), /not a URL/);
+  refuses({ ...good(), base: 'http://192.168.4.37:3001' }, world(), /internal IP/);
+  refuses({ ...good(), base: 'http://172.30.0.2:3002' }, world(), /internal IP/);
+  refuses({ ...good(), base: 'https://172.30.0.2:3001' }, world(), /internal IP/);
+  refuses({ ...good(), base: 'nonsense' }, world(), /internal IP/);
+  refuses({ ...good(), base: 'http://172.30.0.2:3001/x?y#z' }, world(), /internal IP/);
+  refuses(good(), world({ mutate: (w) => { w.container.NetworkSettings.Networks[network].IPAddress = ''; } }), /internal IP/);
 });

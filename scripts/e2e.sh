@@ -92,9 +92,15 @@ for kind in network volume container; do
   n="$NET"; [ $kind = volume ] && n="$VOL"; [ $kind = container ] && n="$NAME"
   if docker $kind inspect "$n" >/dev/null 2>&1; then echo "$kind $n already exists" >&2; exit 1; fi
 done
+# `create` can succeed on a name that already exists (volumes) or that
+# appeared since the check; only claim (and later delete) a resource after
+# reading back this run's label on it.
+owned() { [ "$(docker "$1" inspect -f "{{index .Labels \"scrybox.e2e.run\"}}" "$2")" = "$RUN_ID" ]; }
 docker network create --internal --label "$LABEL" "$NET" >/dev/null
+owned network "$NET" || { echo "network $NET is not this run's" >&2; exit 1; }
 MADE_NET=1
 docker volume create --label "$LABEL" "$VOL" >/dev/null
+owned volume "$VOL" || { echo "volume $VOL is not this run's" >&2; exit 1; }
 MADE_VOL=1
 echo "==> starting $NAME from $IMAGE"
 docker create --pull never --name "$NAME" --label "$LABEL" --network "$NET" \

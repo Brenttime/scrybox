@@ -54,10 +54,7 @@ export function verifyTarget(run = loadRun(), inspect = dockerInspect) {
   const db = (c.Mounts ?? []).find((m) => m.Destination === '/app/database');
   if (db?.Type !== 'volume' || db.Name !== volume) fail(`/app/database is not the run volume ${volume}`);
   if (Object.values(c.NetworkSettings?.Ports ?? {}).some((b) => b && b.length)) fail('container publishes host ports');
-  let url;
-  try { url = new URL(base); } catch { fail('base is not a URL'); }
-  if (url.protocol !== 'http:' || !nets[network].IPAddress || url.hostname !== nets[network].IPAddress || url.port !== '3001') {
-    fail('base URL is not the container\'s internal IP:3001');
-  }
+  const ip = nets[network].IPAddress;
+  if (!ip || base !== `http://${ip}:3001`) fail('base URL is not exactly http://<container internal IP>:3001');
   return run;
 }

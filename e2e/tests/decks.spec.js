@@ -1,5 +1,6 @@
 import { test, expect, seed } from '../fixtures/test.js';
 import { goTab, openApp, acceptNextConfirm } from '../fixtures/helpers.js';
+import { cleanupCreated } from '../fixtures/cleanup.mjs';
 
 const DECK = 'E2E Deck';
 
@@ -12,12 +13,8 @@ async function openDecks(page) {
   await expect(page.getByRole('button', { name: 'Add Deck' })).toBeVisible();
 }
 
-// Clean up only decks this test created (ids absent before it started).
-let baseline = new Set();
-test.beforeEach(async ({ api }) => { baseline = new Set((await api.get('/api/decks')).map((d) => d.id)); });
-test.afterEach(async ({ api }) => {
-  for (const d of await api.get('/api/decks')) if (!baseline.has(d.id)) await api.del(`/api/decks/${d.id}`);
-});
+// Delete only decks this test created (see fixtures/cleanup.mjs).
+cleanupCreated(test, { path: '/api/decks' });
 
 test('deck lifecycle: create, add a card, remove it, delete the deck', async ({ page, api }) => {
   expect(await decksNamed(api, DECK)).toEqual([]);
