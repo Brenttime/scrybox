@@ -2,8 +2,8 @@
 
 use super::{
     area, argmax, argmin, box_points, contours, correction, imgproc, mask_mat, mat_bytes, mat_from,
-    min_area_rect, morph, norm2, py_round_int, sub, warp, Gray, Mat, Point, RRect, Rgb, Size,
-    Vector, WarpBorder,
+    cv, min_area_rect, morph, norm2, py_round_int, sub, warp, CvResult, Gray, Mat, Point, RRect,
+    Rgb, Size, Vector, WarpBorder,
 };
 
 /// `box_sharpness(gray, (0, 0, w, h))` on a whole card plane.
@@ -25,28 +25,29 @@ pub fn box_sharpness(g: &Gray) -> f64 {
     super::super::num::mean_f32(&lap)
 }
 
-fn dark_rect_candidates(g: &Gray, w: usize, h: usize) -> Vec<(f64, RRect)> {
-    let dark_mask = mask_mat(g, |v| v < 120, 255);
+fn dark_rect_candidates(g: &Gray, w: usize, h: usize) -> CvResult<Vec<(f64, RRect)>> {
+    let dark_mask = mask_mat(g, |v| v < 120, 255)?;
     let kernel_size = 5.max(13.min(py_round_int(w.min(h) as f64 / 120.0))) as i32;
-    // INFALLIBLE: OpenCV only errors here on OOM or a malformed Mat; inputs are internally built Mats of consistent shape/type.
-    let kernel = imgproc::get_structuring_element(
-        imgproc::MORPH_RECT,
-        Size::new(kernel_size, kernel_size),
-        Point::new(-1, -1),
-    )
-    .expect("structuring_element");
-    let closed_mask = morph(&dark_mask, imgproc::MORPH_CLOSE, &kernel, 2);
-    let mut ranked: Vec<(f64, Vector<Point>)> = contours(&closed_mask, imgproc::RETR_EXTERNAL)
+    let kernel = cv(
+        imgproc::get_structuring_element(
+            imgproc::MORPH_RECT,
+            Size::new(kernel_size, kernel_size),
+            Point::new(-1, -1),
+        ),
+        "get_structuring_element",
+    )?;
+    let closed_mask = morph(&dark_mask, imgproc::MORPH_CLOSE, &kernel, 2)?;
+    let mut ranked: Vec<(f64, Vector<Point>)> = contours(&closed_mask, imgproc::RETR_EXTERNAL)?
         .iter()
-        .map(|contour| (area(&contour), contour))
-        .collect();
+        .map(|contour| Ok((area(&contour)?, contour)))
+        .collect::<CvResult<_>>()?;
     ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut out = vec![];
     for (contour_area, contour) in ranked {
         if contour_area < 0.20 * (w * h) as f64 {
             break;
         }
-        let rotated = min_area_rect(&contour);
+        let rotated = min_area_rect(&contour)?;
         let (rw, rh) = (f64::from(rotated.w), f64::from(rotated.h));
         if rw.min(rh) <= 0.0 {
             continue;
@@ -58,13 +59,17 @@ fn dark_rect_candidates(g: &Gray, w: usize, h: usize) -> Vec<(f64, RRect)> {
         }
         out.push((contour_area, rotated));
     }
-    out
+    Ok(out)
 }
 
 /// `estimate_card_skew(gray, (0, 0, w, h))` on a whole card plane.
 /// Edge-line skew in degrees of the dominant vertical strokes (0 when the
 /// frame lacks a strong rectangle or the fit is degenerate).
-pub fn estimate_card_skew(g: &Gray) -> f64 {
+///
+/// # Errors
+///
+/// An `OpenCV` failure in the dark-rectangle fallback.
+pub fn estimate_card_skew(g: &Gray) -> CvResult<f64> {
     let (w, h) = (g.w, g.h);
     let zh = (8usize.max((0.20 * h as f64) as usize)).min(h);
     let stride = 2.max(w / 180);
@@ -79,7 +84,7 @@ pub fn estimate_card_skew(g: &Gray) -> f64 {
         col += stride;
     }
     if xs.len() < 20 {
-        return 0.0;
+        return Ok(0.0);
     }
     let yd: Vec<f64> = ys.iter().map(|&v| f64::from(v)).collect();
     let (low, high) = (
@@ -90,7 +95,7 @@ pub fn estimate_card_skew(g: &Gray) -> f64 {
         .filter(|&i| f64::from(ys[i]) >= low && f64::from(ys[i]) <= high)
         .collect();
     if keep.len() < 12 {
-        return 0.0;
+        return Ok(0.0);
     }
     let slope = polyfit1(
         &keep.iter().map(|&i| xs[i]).collect::<Vec<_>>(),
@@ -98,14 +103,14 @@ pub fn estimate_card_skew(g: &Gray) -> f64 {
     );
     let angle = slope.atan().to_degrees();
     if angle.abs() >= 3.0 {
-        for (_a, r) in dark_rect_candidates(g, w, h) {
+        for (_a, r) in dark_rect_candidates(g, w, h)? {
             let corr = correction(r.w, r.h, r.angle);
             if corr.abs() <= 15.0 {
-                return corr;
+                return Ok(corr);
             }
         }
     }
-    angle.clamp(-4.0, 4.0)
+    Ok(angle.clamp(-4.0, 4.0))
 }
 
 /// `float(np.polyfit(x_f32, y_f32, 1)[0])`: scaled Vandermonde in float32,
@@ -137,30 +142,37 @@ fn polyfit1(x: &[f32], y: &[f32]) -> f64 {
 
 /// `rectify_rotated_card(crop, skew)` → (image, rectified).
 /// Deskew when `|skew| >= 4`: white pad, rotate on the centre, crop.
-/// Returns `(None, false)` when not rotated and on any rect/warp failure
-/// (the caller continues with the unrotated crop, as Python does).
-pub fn rectify_rotated_card(img: &Rgb, skew: f64) -> (Option<Rgb>, bool) {
+/// Returns `Ok((None, false))` when not rotated, when no card rectangle is
+/// found, or when the final warp fails (the caller continues with the
+/// unrotated crop, as Python does).
+///
+/// # Errors
+///
+/// An `OpenCV` failure while locating the card rectangle (grey conversion,
+/// masks, contours); the scan fails instead of the worker panicking.
+pub fn rectify_rotated_card(img: &Rgb, skew: f64) -> CvResult<(Option<Rgb>, bool)> {
     if skew.abs() < 4.0 {
-        return (None, false);
+        return Ok((None, false));
     }
     // cv2.cvtColor(RGB2GRAY) — OpenCV's own weights, not Pillow's
     let mut gm = Mat::default();
-    // INFALLIBLE: OpenCV only errors here on OOM or a malformed Mat; inputs are internally built Mats of consistent shape/type.
-    imgproc::cvt_color_def(
-        &mat_from(&img.px, img.h, img.w, 3),
-        &mut gm,
-        imgproc::COLOR_RGB2GRAY,
-    )
-    .expect("cvt_color");
+    cv(
+        imgproc::cvt_color_def(
+            &mat_from(&img.px, img.h, img.w, 3)?,
+            &mut gm,
+            imgproc::COLOR_RGB2GRAY,
+        ),
+        "cvt_color(RGB2GRAY)",
+    )?;
     let g = Gray {
         w: img.w,
         h: img.h,
-        px: mat_bytes(&gm),
+        px: mat_bytes(&gm)?,
     };
-    let Some((_a, r)) = dark_rect_candidates(&g, img.w, img.h).into_iter().next() else {
-        return (None, false);
+    let Some((_a, r)) = dark_rect_candidates(&g, img.w, img.h)?.into_iter().next() else {
+        return Ok((None, false));
     };
-    let p = box_points(&r);
+    let p = box_points(&r)?;
     let sums: [f32; 4] = std::array::from_fn(|i| p[i][0] + p[i][1]);
     let diffs: [f32; 4] = std::array::from_fn(|i| p[i][1] - p[i][0]);
     let [tl, tr, br, bl] = [
@@ -177,10 +189,12 @@ pub fn rectify_rotated_card(img: &Rgb, skew: f64) -> (Option<Rgb>, bool) {
         std::mem::swap(&mut ow, &mut oh);
     }
     if ow < 100 || oh < 140 {
-        return (None, false);
+        return Ok((None, false));
     }
-    match warp(img, &o, ow, oh, WarpBorder::Constant([255, 255, 255])) {
-        Ok(r) => (Some(r), true),
-        Err(_) => (None, false),
-    }
+    Ok(
+        match warp(img, &o, ow, oh, WarpBorder::Constant([255, 255, 255])) {
+            Ok(r) => (Some(r), true),
+            Err(_) => (None, false),
+        },
+    )
 }

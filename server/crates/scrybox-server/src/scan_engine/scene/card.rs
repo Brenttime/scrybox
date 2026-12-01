@@ -320,16 +320,16 @@ struct SceneCardGeometry {
     rectified: bool,
 }
 
-fn scene_card_geometry(image: &Rgb, t0: Instant) -> SceneCardGeometry {
+fn scene_card_geometry(image: &Rgb, t0: Instant) -> Result<SceneCardGeometry, String> {
     let bx = [0, 0, image.w as i64, image.h as i64];
     let t_ready = t0.elapsed();
     let t_detect = t0.elapsed();
     let gray = Gray::pil_of(image);
     let sharpness = detect::box_sharpness(&gray);
-    let skew = detect::estimate_card_skew(&gray);
+    let skew = detect::estimate_card_skew(&gray)?;
     let t_crop = t0.elapsed();
-    let (rect_img, rectified) = detect::rectify_rotated_card(image, skew);
-    SceneCardGeometry {
+    let (rect_img, rectified) = detect::rectify_rotated_card(image, skew)?;
+    Ok(SceneCardGeometry {
         bx,
         t_ready,
         t_detect,
@@ -338,7 +338,7 @@ fn scene_card_geometry(image: &Rgb, t0: Instant) -> SceneCardGeometry {
         t_crop,
         rect_img,
         rectified,
-    }
+    })
 }
 
 /// `matched_via` of the payload: the footer's `resolved_by`, defaulting to
@@ -383,7 +383,7 @@ fn scan_image_scene(ctx: &Ctx<'_>, card: SceneCardScan<'_>) -> Result<Map<String
         checked,
     } = card;
     let t0 = Instant::now();
-    let geo = scene_card_geometry(image, t0);
+    let geo = scene_card_geometry(image, t0)?;
     let (bx, skew, rectified) = (geo.bx, geo.skew, geo.rectified);
     let ocr_crop = geo.rect_img.as_ref().unwrap_or(image);
     let t_ocr_start = t0.elapsed();
