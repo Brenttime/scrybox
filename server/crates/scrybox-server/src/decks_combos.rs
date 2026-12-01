@@ -2,7 +2,7 @@
 //! `backend/src/routes/decks.js`: `GET /:id/combos` (Commander Spellbook
 //! find-my-combos proxy) and `GET /:id/synergy` (EDHREC commander-page
 //! synergy map). Mounted as the `decks_combos` route group;
-//! everything else on /api/decks stays owned by decks_reads / decks_writes
+//! everything else on /api/decks stays owned by `decks_reads` / `decks_writes`
 //! or proxied to Node untouched.
 //!
 //! Every status, body and message was written against the actual Node source

@@ -747,6 +747,8 @@ async fn database_owns_collection_even_when_legacy_routes_are_empty_or_read_only
         .unwrap();
     let res = r.clone().oneshot(req).await.unwrap();
     assert!(res.headers().get("x-node").is_none());
+    // fake_node answers 200; native rejects the missing card_id.
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

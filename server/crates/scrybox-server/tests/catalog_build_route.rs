@@ -424,10 +424,17 @@ async fn database_owns_catalog_routes_even_when_legacy_route_set_is_empty() {
         "/api/admin/models",
     ] {
         let res = r.clone().oneshot(get_uri(uri, SESS)).await.unwrap();
-        assert!(res.headers().get("x-node").is_none(), "{uri} should be handled natively");
+        assert!(
+            res.headers().get("x-node").is_none(),
+            "{uri} should be handled natively"
+        );
     }
     let res = r
-        .oneshot(post_json("/api/admin/catalogs/build", SESS, r#"{"game":"pokemon"}"#))
+        .oneshot(post_json(
+            "/api/admin/catalogs/build",
+            SESS,
+            r#"{"game":"pokemon"}"#,
+        ))
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::CONFLICT);

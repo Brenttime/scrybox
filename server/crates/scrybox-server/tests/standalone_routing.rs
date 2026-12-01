@@ -73,7 +73,7 @@ async fn setup(role: &str) -> (std::net::SocketAddr, String) {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: String::new(),
         static_dir: with_spa.then(|| spa_dir.clone()),
-        rust_routes: Default::default(),
+        rust_routes: std::collections::BTreeSet::new(),
         db_path: Some(db),
         sidecar_url: None,
     };

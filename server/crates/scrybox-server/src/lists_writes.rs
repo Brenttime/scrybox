@@ -4,7 +4,7 @@
 //! Mounted as the `lists_writes` route group; the card-body writes
 //! (POST /:id/cards, bulk, bulk-remove, printing, cheapest-printings,
 //! remove-from-collection) stay proxied to Node — the /api/lists/{id}
-//! dispatcher answers GET natively (lists_reads), PUT/DELETE here, and
+//! dispatcher answers GET natively (`lists_reads`), PUT/DELETE here, and
 //! forwards every other method, so shapes are never 405'd.
 //!
 //! Every status, body and message was written against the actual Node source

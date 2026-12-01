@@ -6,7 +6,7 @@
 //! pin the contract locally: database-backed ownership on all four shapes,
 //! compatibility proxy fallback without a database, the auth gate with
 //! parse-before-auth order, the never-405 dispatcher, the collection fold
-//! (sort_order ordering, totals, minimum-value maths), the card-matches
+//! (`sort_order` ordering, totals, minimum-value maths), the card-matches
 //! object (short-q {}, LIKE-escape, numeric-key ascending order), the detail
 //! 404-422-200 paths (`owned_qty`, current vs minimum totals, `parseCardRow`
 //! arrays), and the cardlist text twin (plain/detailed/missing=1, ETag/304).
@@ -189,7 +189,10 @@ async fn database_owns_all_four_reads_even_when_legacy_route_set_is_empty() {
     ] {
         let (s, h, _) = request(&r, "GET", path, &AUTH, None).await;
         assert_eq!(s, StatusCode::OK, "{path}");
-        assert!(h.get("x-node").is_none(), "{path} should be handled natively");
+        assert!(
+            h.get("x-node").is_none(),
+            "{path} should be handled natively"
+        );
     }
 }
 
@@ -238,34 +241,46 @@ async fn bad_json_body_500s_before_auth() {
 async fn legacy_read_only_route_set_does_not_exclude_native_writes() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(
+    let router = router_for(
         seeded_db(dir.path(), "w.db"),
         &["lists_reads"],
         &format!("http://{upstream}"),
     );
-    let j = [AUTH[0], ("content-type", "application/json")];
-    let (s, h, _) =
-        request(&r, "PUT", "/api/lists/201", &j, Some("{\"name\":\"x\"}")).await;
+    let json_headers = [AUTH[0], ("content-type", "application/json")];
+    let (s, h, _) = request(
+        &router,
+        "PUT",
+        "/api/lists/201",
+        &json_headers,
+        Some("{\"name\":\"x\"}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert!(h.get("x-node").is_none());
     let (s, h, _) = request(
-        &r,
+        &router,
         "POST",
         "/api/lists/201/cards",
-        &j,
+        &json_headers,
         Some("{\"card_id\":\"z-est\"}"),
     )
     .await;
     assert!(h.get("x-node").is_none());
     assert_eq!(s, StatusCode::OK);
-    let (s, h, _) = request(&r, "DELETE", "/api/lists/201", &AUTH, None).await;
+    let (s, h, _) = request(&router, "DELETE", "/api/lists/201", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(h.get("x-node").is_none());
     // With no database there is no native route and compatibility proxying
     // remains available for an unsupported method.
     let proxy = router_without_db(&format!("http://{upstream}"));
-    let (s, h, b) =
-        request(&proxy, "PUT", "/api/lists/order", &j, Some("{\"ids\":[201]}")).await;
+    let (s, h, b) = request(
+        &proxy,
+        "PUT",
+        "/api/lists/order",
+        &json_headers,
+        Some("{\"ids\":[201]}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h.get("x-node").unwrap(), "1");
     assert_eq!(json_body(&b)["pq"], json!("/api/lists/order"));
