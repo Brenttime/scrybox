@@ -170,17 +170,22 @@ pub fn warnings(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Search and return the page's names. The match set is the contract
+/// The match set of a search response. The match set is the contract
 /// here, not the transport: a 200 list, or Scryfall's 404 `not_found`
 /// error (its answer for zero matches), both read as names. Any other
 /// status or error fails.
-pub async fn ok_names(q: &str) -> Vec<String> {
-    let (st, v) = search(q).await;
+pub fn match_names(q: &str, st: u16, v: &Value) -> Vec<String> {
     match st {
-        200 => names(&v),
+        200 => names(v),
         404 if v["object"] == "error" && v["code"] == "not_found" => Vec::new(),
         _ => panic!("{q:?} -> {st} {v}"),
     }
+}
+
+/// Search and return its match set (see [`match_names`]).
+pub async fn ok_names(q: &str) -> Vec<String> {
+    let (st, v) = search(q).await;
+    match_names(q, st, &v)
 }
 
 /// GET `{prefix}{id}`, each `/`-separated segment percent-encoded.

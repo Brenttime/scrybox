@@ -20,7 +20,9 @@
 mod support;
 
 use serde_json::{json, Value};
-use support::{card_at, collection, names, ok_names, search, search_params, suggest, warnings};
+use support::{
+    card_at, collection, match_names, names, ok_names, search, search_params, suggest, warnings,
+};
 
 const BOLT: &str = "Lightning Bolt";
 const ELVES: &str = "Llanowar Elves";
@@ -89,11 +91,17 @@ fn sets_of(v: &Value) -> Vec<String> {
         .collect()
 }
 
-fn assert_all_ignored(q: &str, st: u16, v: &Value) {
-    assert_eq!(st, 400, "{q}: {v}");
-    assert_eq!(v["object"], "error", "{q}");
-    assert_eq!(v["code"], "bad_request", "{q}");
-    assert_eq!(v["details"], "All of your terms were ignored.", "{q}");
+/// Scryfall's all-terms-ignored envelope; `Err` names what differs.
+fn all_ignored(q: &str, st: u16, v: &Value) -> Result<(), String> {
+    let ok = st == 400
+        && v["object"] == "error"
+        && v["code"] == "bad_request"
+        && v["details"] == "All of your terms were ignored.";
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{q}: {st} {v}"))
+    }
 }
 
 // ---------------------------------------------------------------- parity
@@ -531,7 +539,7 @@ async fn invalid_terms_are_dropped_and_all_dropped_is_400() {
         "r:legendaryish",
     ] {
         let (st, v) = search(q).await;
-        assert_all_ignored(q, st, &v);
+        all_ignored(q, st, &v).unwrap();
     }
     for q in [
         "is:legendary t:planeswalker",
@@ -557,8 +565,8 @@ async fn sole_unsupported_values_are_400() {
         "tag:burn",
     ] {
         let (st, v) = search(q).await;
-        if st != 400 || v["details"] != "All of your terms were ignored." {
-            bad.push(format!("{q}: {st} {v}"));
+        if let Err(e) = all_ignored(q, st, &v) {
+            bad.push(e);
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
@@ -661,10 +669,17 @@ mod portal_extensions {
         check_table(&[("n:bolt", &[BOLT]), ("n:/^s/", &[SERRA, SOL])]).await;
     }
 
-    /// Follow a `next_page` link exactly as a client would.
+    /// Follow a `next_page` link exactly as a client would: it must point
+    /// at the requesting host, and its own path + query are sent unchanged.
     async fn follow(link: &str) -> (u16, Value) {
-        let path = &link[link.find("/cards/search").unwrap()..];
-        support::http("GET", path, None).await
+        let uri: axum::http::Uri = link.parse().unwrap();
+        assert_eq!(
+            uri.authority().map(|a| a.as_str()),
+            Some("lsf.test"),
+            "{link}"
+        );
+        let pq = uri.path_and_query().unwrap().as_str();
+        support::http("GET", pq, None).await
     }
 
     /// README "API contract": `limit`, `page` (1-based) or `offset`, and a
@@ -700,21 +715,23 @@ mod portal_extensions {
     /// known slug whose only card is outside the pool answers 0 silently.
     #[tokio::test]
     async fn otag_misses_warn() {
-        let (st, v) = search("otag:ghost-oracle").await;
-        assert_eq!((st, v["total_cards"].as_u64()), (200, Some(0)));
+        // match sets via match_names (200 list or Scryfall 404 not_found);
+        // the warning is the local contract, read from either body
+        let q = "otag:ghost-oracle";
+        let (st, v) = search(q).await;
+        assert!(match_names(q, st, &v).is_empty(), "{v}");
         assert!(warnings(&v).is_empty(), "{v}");
         for q in ["otag:nope", "otag:squirrel"] {
             let (st, v) = search(q).await;
-            assert_eq!(st, 200, "{q}");
-            assert_eq!(v["total_cards"], 0, "{q}");
+            assert!(match_names(q, st, &v).is_empty(), "{q}: {v}");
             let w = warnings(&v).join("|");
             assert!(w.contains("otag"), "{q}: {w}");
         }
     }
 
     /// Offline limit: no Tagger illustration data ships (the README's
-    /// supported keys have no atag/art), so art tags answer 0 with a
-    /// warning instead of silently, and never act as an artist alias.
+    /// supported keys have no atag/art), so art tags match nothing and
+    /// warn instead of silently, and never act as an artist alias.
     /// Upstream answers `art:squirrel` with real cards.
     #[tokio::test]
     async fn art_tags_unsupported_offline() {
@@ -725,8 +742,7 @@ mod portal_extensions {
             "atag:poole",
         ] {
             let (st, v) = search(q).await;
-            assert_eq!(st, 200, "{q}");
-            assert_eq!(v["total_cards"], 0, "{q}");
+            assert!(match_names(q, st, &v).is_empty(), "{q}: {v}");
             assert!(!warnings(&v).is_empty(), "{q}: {v}");
         }
     }
