@@ -208,6 +208,6 @@ test('findCardByOcr: targeted I/l + c/e confusion rescue (issue #177)', async ()
   for (const read of ['recali', 'recoll', 'eastie']) assert.equal(findCardByOcr(frag, read).name, null, read);
   assert.equal(findCardByOcr(mk(['recall'], ['recalibrate']), 'recali').name, null);
   // The score is the rescued title's own ratio, not the losing fuzzy candidate's.
-  assert.ok(findCardByOcr(ix, 'ley Reception').score >= ratio('ley reception', 'icy reception'));
+  assert.equal(findCardByOcr(ix, 'ley Reception').score, ratio('ley reception', 'icy reception'));
   assert.equal(foldConfusions('ley reception'), 'icy rcccption');
 });

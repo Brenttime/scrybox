@@ -270,7 +270,7 @@ impl Oracle {
         match best {
             Some(i) if accepted => (self.norm_map.get(&self.norm_list[i]).cloned(), best_r),
             _ => match self.confusion_match(&q) {
-                Some((title, score)) => (Some(title.to_string()), best_r.max(score)),
+                Some((title, score)) => (Some(title.to_string()), score),
                 None => (None, best_r),
             },
         }
@@ -556,6 +556,6 @@ mod tests {
             "ley reception".chars().collect(),
             "icy reception".chars().collect(),
         );
-        assert!(s >= ratio(&qc, &tc) * 0.01 - 1e-12);
+        assert!((s - ratio(&qc, &tc) * 0.01).abs() < 1e-12);
     }
 }

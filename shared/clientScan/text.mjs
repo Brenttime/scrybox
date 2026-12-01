@@ -246,7 +246,7 @@ export function findCardByOcrUncached(ix, text, threshold = NAME_MATCH_MIN) {
   const accepted = bestR >= threshold || (q.length >= 12 && bestR >= 0.86 && bestMargin >= 0.12);
   if (best >= 0 && accepted) return { name: ix.canonOf(best), score: bestR };
   const confused = confusionMatch(ix, q);
-  if (confused) return { name: confused.title, score: Math.max(bestR, confused.score) };
+  if (confused) return { name: confused.title, score: confused.score };
   return { name: null, score: bestR };
 }
 
