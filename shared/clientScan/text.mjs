@@ -410,8 +410,9 @@ export function setCodeSpans(ix, raw) {
     for (let p = compact.indexOf(code); p >= 0; p = compact.indexOf(code, p + 1)) {
       const s = at[p], e = at[p + code.length - 1] + 1;
       // Keep word and number boundaries: a code never starts inside a word
-      // ('rna 250' is not 'a25') or ends inside a number ('a25' in '250').
-      if (/[a-z]/.test(code[0]) && /[a-z]/.test(text[s - 1] || '')) continue;
+      // of 2+ letters ('rna 250' is not 'a25'; a lone rarity letter may be
+      // glued on: 'cm21', 'rmh2') or ends inside a number ('a25' in '250').
+      if (/[a-z]/.test(code[0]) && /[a-z]{2}$/.test(text.slice(0, s))) continue;
       if (/\d/.test(code[code.length - 1]) && /\d/.test(text[e] || '')) continue;
       spans.push([s, e]);
     }

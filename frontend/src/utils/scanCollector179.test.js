@@ -301,6 +301,18 @@ test('#179 review R9-S1: a digit-bearing code is never read across a word or num
   assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(r.scryfallId, 'r250', JSON.stringify(r));
 });
 
+test('#179 review R10-B1: a lone rarity letter glued to a code still marks it ("044 cm21 en", "0044rmh2 en")', async () => {
+  const mh2 = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['mh2', 'sta'], printings: [['x2', 'mh2', '2'], ['max', 'mh2', '300'], ['s44', 'sta', '44']], byTitle: { shock: [0, 2] }, uniqueAlias: {} });
+  const m21 = () => shockIx([['shock-m21', 'm21', '21'], ['max', 'm21', '300'], ['s44', 'sta', '44']], [0, 2]);
+  for (const [index, glued, clean] of [[m21(), '044 c m21 en', 'm21 en'], [m21(), '044 cm21 en', 'm21 en'], [m21(), '044/274 cm21 en', 'm21 en'], [mh2, '0044rmh2 en', 'mh2 en']]) {
+    let strip = 0;
+    const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : strip++ % 2 ? clean : glued), { index });
+    const r = (await reader.read(sharpFrame(), small)).results[0];
+    assert.equal(r.ok, false, `${glued}: ${JSON.stringify(r)}`);
+    assert.equal(r.code_digits, true, `${glued}: ${JSON.stringify(r)}`);
+  }
+});
+
 test('#179 review R5-S1: set-code spans and number tokens share lowercase coordinates ("İİİ m21")', () => {
   const x = shockIx([['21', 'm21', '21'], ['max', 'm21', '300']], [0]);
   assert.equal(footerGroup(x, 'shock', ['İİİ m21', 'İİİ m21']), null);
