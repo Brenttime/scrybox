@@ -3,7 +3,8 @@ use std::sync::Arc;
 use axum::http::{header, HeaderMap, HeaderValue};
 use serde_json::{Map, Value};
 
-use crate::collq;
+use crate::collq::LocalLegKind::{Rows, Tags};
+use crate::collq::{self, LocalLegKind};
 use crate::util::js_parse_int;
 
 use super::lang::{lang_codes, to_name};
@@ -266,34 +267,28 @@ pub(super) fn plan_collection_q_branch(
     } else {
         first("snapshot")
     };
-    if upstream {
-        if let Some(lq) = collq::local_plan(
-            user_id,
-            qraw,
-            has_window,
-            page,
-            limit,
-            include_total,
-            expected_snapshot.clone(),
-            false,
-        ) {
-            return Plan::CollectionLocalRows(Arc::new(lq));
-        }
-    }
-    let Some(walk) = plan_collection_q(user_id, pairs, qraw, first, expected_snapshot.clone())
-    else {
-        return Plan::Proxy;
-    };
-    if let Some(tags) = collq::local_plan(
-        user_id,
-        qraw,
+    let window = collq::QueryWindow {
         has_window,
         page,
         limit,
         include_total,
         expected_snapshot,
-        true,
-    ) {
+    };
+    if upstream {
+        if let Some(lq) = collq::local_plan(user_id, qraw, window.clone(), Rows) {
+            return Plan::CollectionLocalRows(Arc::new(lq));
+        }
+    }
+    let Some(walk) = plan_collection_q(
+        user_id,
+        pairs,
+        qraw,
+        first,
+        window.expected_snapshot.clone(),
+    ) else {
+        return Plan::Proxy;
+    };
+    if let Some(tags) = collq::local_plan(user_id, qraw, window, Tags) {
         return Plan::CollectionLocalTags {
             tags: Arc::new(tags),
             walk: Arc::new(walk),
@@ -674,40 +669,21 @@ pub fn plan_post(user_id: i64, raw_query: Option<&str>, body: Option<&Map<String
     })
 }
 
-/// Paging/snapshot window shared by the walk and local legs of
-/// [`plan_standalone`] (the route's page/limit/count/snapshot parsing).
-pub(super) struct StandaloneWindow {
-    has_window: bool,
-    page: i64,
-    limit: i64,
-    include_total: bool,
-    expected_snapshot: Option<String>,
-}
-
-/// Which `collq::LocalQ` leaf set a standalone leg answers: the plain rows
-/// leg or the Oracle Tags leg (SB011 — enum over bool).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LocalLeg {
-    Rows,
-    Tags,
-}
-
-impl StandaloneWindow {
-    /// The `answerLocally` shape over the parsed AST (`outage_fallback`
-    /// stays false on this leg — the parser already judged the query).
-    fn local_q(&self, user_id: i64, ast: &crate::scryq::Node, leg: LocalLeg) -> collq::LocalQ {
-        collq::LocalQ {
-            user_id,
-            tag_leg: leg == LocalLeg::Tags,
-            has_window: self.has_window,
-            page: self.page,
-            limit: self.limit,
-            include_total: self.include_total,
-            expected_snapshot: self.expected_snapshot.clone(),
-            ast: ast.clone(),
-            outage_fallback: false,
-        }
-    }
+/// The `answerLocally` shape over the parsed AST for a [`plan_standalone`]
+/// leg (origin stays `Planned` — the parser already judged the query).
+fn local_q(
+    user_id: i64,
+    window: &collq::QueryWindow,
+    ast: &crate::scryq::Node,
+    leg: LocalLegKind,
+) -> Arc<collq::LocalQ> {
+    Arc::new(collq::LocalQ {
+        user_id,
+        leg,
+        window: window.clone(),
+        ast: ast.clone(),
+        origin: collq::LocalOrigin::Planned,
+    })
 }
 
 /// Node-free planner: identical to [`plan`] except that a collection-scope
@@ -747,7 +723,7 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMo
         Err(_) if engine == ScryfallMode::Upstream => return Plan::InvalidQuery,
         Err(_) => None,
     };
-    let window = StandaloneWindow {
+    let window = collq::QueryWindow {
         has_window: pairs.iter().any(|(kk, _)| kk == "page" || kk == "limit"),
         page: parse_page(first),
         limit: parse_limit(first, 2000),
@@ -760,11 +736,7 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMo
     };
     if let Some(a) = &parsed {
         if a.local && engine == ScryfallMode::Upstream {
-            return Plan::CollectionLocalRows(Arc::new(window.local_q(
-                user_id,
-                &a.ast,
-                LocalLeg::Rows,
-            )));
+            return Plan::CollectionLocalRows(local_q(user_id, &window, &a.ast, Rows));
         }
     }
     let walk_base = parsed
@@ -777,11 +749,7 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMo
         walk_base,
         lang_code,
         scry_code,
-        has_window: window.has_window,
-        page: window.page,
-        limit: window.limit,
-        include_total: window.include_total,
-        expected_snapshot: window.expected_snapshot.clone(),
+        window: window.clone(),
         by_printing: parsed.as_ref().is_some_and(|a| a.printing),
         fallback_ast: parsed
             .as_ref()
@@ -793,7 +761,7 @@ pub fn plan_standalone(user_id: i64, raw_query: Option<&str>, engine: ScryfallMo
         .filter(|a| crate::scryq::supports_local_collection_query(a))
     {
         return Plan::CollectionLocalTags {
-            tags: Arc::new(window.local_q(user_id, &a.ast, LocalLeg::Tags)),
+            tags: local_q(user_id, &window, &a.ast, Tags),
             walk: Arc::new(walk),
         };
     }
@@ -829,11 +797,13 @@ pub(super) fn plan_collection_q(
         walk_base,
         lang_code,
         scry_code,
-        has_window,
-        page,
-        limit,
-        include_total,
-        expected_snapshot,
+        window: collq::QueryWindow {
+            has_window,
+            page,
+            limit,
+            include_total,
+            expected_snapshot,
+        },
         by_printing: false,
         fallback_ast: None,
     })
