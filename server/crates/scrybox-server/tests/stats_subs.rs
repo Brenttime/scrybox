@@ -646,23 +646,33 @@ async fn empty_rust_routes_still_serves_subs_natively() {
             String::from_utf8(body).unwrap(),
             String::from_utf8(body_on).unwrap(),
         );
-        if path == "/api/stats/history" {
-            // Day-bucketed off the wall clock: compare the shape, not bytes
-            // (a midnight crossing between the two calls is legitimate).
-            let (v, v_on): (Value, Value) = (
-                serde_json::from_str(&body).unwrap(),
-                serde_json::from_str(&body_on).unwrap(),
-            );
-            let keys = |v: &Value| v.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>());
-            assert_eq!(keys(&v), keys(&v_on), "{path}");
-        } else if body.contains("\"asOf\":\"") {
-            // asOf is stamped per request (Node's cached() onHit): compare
-            // the rest byte-for-byte and check both stamps' shape.
-            let ((rest, asof), (rest_on, asof_on)) = (split_asof(&body), split_asof(&body_on));
-            assert!(is_iso_ms(&asof) && is_iso_ms(&asof_on), "{path}");
-            assert_eq!(rest, rest_on, "{path}");
-        } else {
-            assert_eq!(body, body_on, "{path}");
+        match path {
+            "/api/stats/history" => {
+                // Day-bucketed off the wall clock: pin the default 30-bucket
+                // contract on both routers instead of bytes (a midnight
+                // crossing between the two calls is legitimate).
+                for b in [&body, &body_on] {
+                    let v: Value = serde_json::from_str(b).unwrap();
+                    let arr = v
+                        .as_array()
+                        .unwrap_or_else(|| panic!("{path}: body not an array: {v}"));
+                    assert_eq!(arr.len(), 30, "{path} default bucket count");
+                    assert!(
+                        arr.iter()
+                            .all(|e| e["date"].as_str().is_some_and(|d| !d.is_empty())
+                                && e["value"].is_number()),
+                        "{path}: date/value shape wrong: {arr:?}"
+                    );
+                }
+            }
+            "/api/stats/networth" => {
+                // asOf is stamped per request (Node's cached() onHit): compare
+                // the rest byte-for-byte and check both stamps' shape.
+                let ((rest, asof), (rest_on, asof_on)) = (split_asof(&body), split_asof(&body_on));
+                assert!(is_iso_ms(&asof) && is_iso_ms(&asof_on), "{path}");
+                assert_eq!(rest, rest_on, "{path}");
+            }
+            _ => assert_eq!(body, body_on, "{path}"),
         }
     }
 }
