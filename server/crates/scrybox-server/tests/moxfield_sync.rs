@@ -2239,7 +2239,7 @@ async fn sync_contents_route_no_enabled_decks_skips_upstream() {
     assert_eq!(
         rows_len(
             &conn,
-            "SELECT 1 FROM moxfield_decks WHERE public_id='off1'",
+            "SELECT 1 FROM moxfield_decks WHERE public_id='off1' AND enabled=0",
             &[]
         ),
         1,
@@ -2318,8 +2318,14 @@ async fn sync_contents_route_upstream_failure_is_502() {
 
     let resp = post_sync_contents(&router, "88004", Some("tok-session")).await;
     assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
-    let body = body_of(resp).await;
-    assert!(body["error"].is_string(), "{body}");
+    assert_eq!(
+        body_of(resp).await,
+        json!({"error": "Moxfield request failed with HTTP 503"})
+    );
+    assert!(
+        !mock.hits_for("GET /v2/decks/search-sfw").is_empty(),
+        "the failure came from the Moxfield leg, not a proxy fallthrough"
+    );
     let conn = conn_of(&fx);
     assert_eq!(
         rows_len(&conn, "SELECT 1 FROM moxfield_decks WHERE public_id='d1'", &[]),

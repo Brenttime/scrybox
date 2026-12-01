@@ -623,6 +623,7 @@ async fn deck_card_matches_groups_by_deck_and_isolates_users() {
             "INSERT INTO deck_cards (deck_id,card_id,quantity,is_commander) VALUES (105,'a-vial',1,0);",
         )
         .unwrap();
+    let r_db = db.clone();
     let upstream = spawn_fake_node().await;
     let r = router_for(db, &["decks_reads"], &format!("http://{upstream}"));
     let (s, h, b) = request(&r, "GET", "/api/decks/card-matches?q=vial", &AUTH, None).await;
@@ -637,6 +638,22 @@ async fn deck_card_matches_groups_by_deck_and_isolates_users() {
     let (s, _, b) = request(&r, "GET", "/api/decks/card-matches?q=ETALI", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json_body(&b), json!({ "101": ["Etali, Primal Storm"] }));
+    // Several matching names in one deck: each name once (DISTINCT across
+    // printings of the same name), ordered by name.
+    open(&r_db)
+        .execute_batch(
+            "INSERT INTO card_cache (id,name,types,set_id,set_name,number) VALUES
+               ('vt-1','Vial Smasher','[]','dmu','Dominaria','7'),
+               ('vt-2','Vial Smasher','[]','who','Doctor Who','8');
+             INSERT INTO deck_cards (deck_id,card_id,quantity,is_commander) VALUES
+               (101,'vt-1',1,0),(101,'vt-2',1,0);",
+        )
+        .unwrap();
+    let (_, _, b) = request(&r, "GET", "/api/decks/card-matches?q=vial", &AUTH, None).await;
+    assert_eq!(
+        String::from_utf8(b).unwrap(),
+        r#"{"101":["Aether Vial","Vial Smasher"],"102":["Aether Vial"]}"#
+    );
     // The query is trimmed before matching.
     let (_, _, b) = request(&r, "GET", "/api/decks/card-matches?q=%20plains%20", &AUTH, None).await;
     assert_eq!(json_body(&b), json!({ "102": ["Plains"], "103": ["Plains"] }));
