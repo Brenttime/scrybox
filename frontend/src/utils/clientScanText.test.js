@@ -199,6 +199,15 @@ test('findCardByOcr: targeted I/l + c/e confusion rescue (issue #177)', async ()
   assert.equal(findCardByOcr(mk(['icy rcccption'], [], { 3: 'grief' }), 'ley Reception').name, null);
   // An alias of the SAME title stays unambiguous.
   assert.equal(findCardByOcr(mk(['icy reccption'], [], { 3: 'icy reception' }), 'ley Reception').name, 'icy reception');
-  assert.equal(confusionTitle(mk(['lie ice']), 'iic'), null);
+  // Length floor: 'clicc' folds to Elice's key, only CONFUSION_MIN_CHARS rejects it.
+  assert.equal(foldConfusions('clicc'), foldConfusions('elice'));
+  assert.equal(confusionTitle(mk(['elice']), 'clicc'), null);
+  assert.equal(findCardByOcr(mk(['elice']), 'clicc').name, null);
+  // Clean crops of a longer title never fold into another title (Astra R1).
+  const frag = mk(['recall', 'recalibrate', 'recoil', 'recollect', 'castle', 'bashful beastie']);
+  for (const read of ['recali', 'recoll', 'eastie']) assert.equal(findCardByOcr(frag, read).name, null, read);
+  assert.equal(findCardByOcr(mk(['recall'], ['recalibrate']), 'recali').name, null);
+  // The score is the rescued title's own ratio, not the losing fuzzy candidate's.
+  assert.ok(findCardByOcr(ix, 'ley Reception').score >= ratio('ley reception', 'icy reception'));
   assert.equal(foldConfusions('ley reception'), 'icy rcccption');
 });

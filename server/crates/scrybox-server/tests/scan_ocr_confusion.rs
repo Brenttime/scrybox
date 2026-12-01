@@ -33,10 +33,17 @@ fn ley_reception_is_icy_reception_on_real_titles() {
         let (name, score) = o.find_card_by_ocr(read, NAME_MATCH_MIN);
         assert_eq!(name.as_deref(), Some("Icy Reception"), "{read} ({score})");
     }
-    // Reads that fold to nothing real still abstain (no global lowering).
-    for read in ["Lley Reception", "ley Rcception x", "Dcccption Icy"] {
-        let (name, _) = o.find_card_by_ocr(read, NAME_MATCH_MIN);
-        assert_ne!(name.as_deref(), Some("Deception"), "{read}");
+    // Reads that fold to nothing real, and clean crops of longer titles,
+    // still abstain (no global lowering; Astra R1 fragments).
+    for read in [
+        "Lley Reception",
+        "ley Rcception x",
+        "recali",
+        "recoll",
+        "eastie",
+    ] {
+        let (name, score) = o.find_card_by_ocr(read, NAME_MATCH_MIN);
+        assert_eq!(name, None, "{read} ({score})");
     }
     assert_eq!(
         o.find_card_by_ocr("Deception", NAME_MATCH_MIN).0.as_deref(),
