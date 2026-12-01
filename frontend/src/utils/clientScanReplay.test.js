@@ -217,6 +217,25 @@ test('CLI drives the reader API per mode (reset, requireStill, frame ids, probe 
   assert.deepEqual(guess.map(([, , s]) => s.guessSets), [[], ['aaa'], ['bbb', 'aaa'], ['bbb', 'aaa'], ['ddd', 'bbb', 'aaa']]);
 });
 
+test('decodeFrame with sharp: a missing file keeps its fs error, a sharp error stays skippable', async () => {
+  // Stub sharp that only sees buffers: if decodeFrame handed it a path, a
+  // missing file would surface as sharp's code-less "Input file is missing".
+  const calls = [];
+  const fakeSharp = (input) => {
+    calls.push(input);
+    if (!Buffer.isBuffer(input)) throw new Error('Input file is missing');
+    throw new Error('VipsJpeg: Premature end of input file');
+  };
+  const tmp = tmpDir();
+  try {
+    await assert.rejects(decodeFrame(path.join(tmp, 'gone.jpg'), 8, fakeSharp), e => e.code === 'ENOENT' && !!e.syscall);
+    assert.equal(calls.length, 0, 'fs read must fail before sharp is called');
+    const damaged = path.join(tmp, 'damaged.jpg'); fs.writeFileSync(damaged, Buffer.from([0xff, 0xd8, 0xff]));
+    await assert.rejects(decodeFrame(damaged, 8, fakeSharp), e => /Premature end/.test(e.message) && !e.syscall && !e.code);
+    assert.ok(Buffer.isBuffer(calls[0]), 'sharp receives the file bytes');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
+
 test('CLI setup errors exit 2 instead of passing', () => {
   const tmp = tmpDir();
   try {
