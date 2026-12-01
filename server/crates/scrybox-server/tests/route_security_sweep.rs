@@ -1273,6 +1273,20 @@ async fn public_routes_answer_anonymously_with_security_headers() {
         });
         f.headers(&format!("{method} {path}"), "anonymous", &rep);
     }
+    // The login row's 401 is the handler's credential check, not the global
+    // missing-token rejection.
+    let rep = send_raw(
+        &app,
+        "POST",
+        "/api/auth/login",
+        Some(r#"{"username":"x","password":"y"}"#),
+        None,
+        &[],
+    )
+    .await;
+    f.check(rep.body.contains("Invalid username or password"), || {
+        format!("login: want the credential error, got {}", rep.body)
+    });
     let rep = send_raw(
         &app,
         "GET",
