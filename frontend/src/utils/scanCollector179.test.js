@@ -345,6 +345,31 @@ test('#179 review R12-B1: the answer\'s own set code may not account for every c
   }
 });
 
+test('#179 review R13: digits of a code the evidence names prove nothing, in any set or stage; separate fields still do', async () => {
+  // Terror of the Peaks' live pool shape: M21 #164/#369, PSPL #1, OTJ #149.
+  const mk = (pool) => loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['cm2', 'm21', 'pspl', 'otj', 'frf'], printings: [['m164', 'm21', '164'], ['m369', 'm21', '369'], ['p1', 'pspl', '1'], ['o149', 'otj', '149'], ['m1', 'm21', '1'], ['m279', 'm21', '279'], ['f1', 'frf', '1']], byTitle: { shock: pool }, uniqueAlias: {} });
+  const terror = [0, 1, 2, 3], ugin = [4, 5, 6];
+  const alt = (glued, clean) => { let strip = 0; return (c, n) => (n === 2 || n === 3 ? 'shock' : strip++ % 2 ? clean : glued); };
+  // B1: the split m21 leaves '1', which setlessly named PSPL #1.
+  for (const glued of ['044 cm2 1 en', '044 cm2.1 en']) {
+    const r = (await fake(alt(glued, 'm21 en'), { index: mk(terror) }).reader.read(sharpFrame(), small)).results[0];
+    assert.notEqual(r.ok && r.scryfallId, 'p1', `${glued}: ${JSON.stringify(r)}`);
+  }
+  // B2: the retro numerator is m21's last digit.
+  for (const line of ['044 cm2 1/274', '044 cm2.1/274']) {
+    const { reader } = fake(batches((n, k) => (n === 2 || n === 3 ? 'shock' : n === 4 && k === 2 ? line : 'zz')), { index: mk(ugin) });
+    const r = (await reader.read(sharpFrame(), small)).results[0];
+    assert.notEqual(r.ok && r.scryfallId, 'm1', `${line}: ${JSON.stringify(r)}`);
+  }
+  // S1 controls (main's answers): an OCR-padded field and a setless vote.
+  const r1 = (await fake(alt('r 0l64', 'm21 en'), { index: mk(terror) }).reader.read(sharpFrame(), small)).results[0];
+  assert.equal(r1.ok && r1.scryfallId, 'm164', JSON.stringify(r1));
+  const { reader } = fake(alt('1647280', 'zz'), { index: mk(terror) });
+  let r2;
+  for (let i = 0; i < 2; i++) r2 = (await reader.read(sharpFrame(), small)).results[0];
+  assert.equal(r2.ok && r2.scryfallId, 'm164', JSON.stringify(r2));
+});
+
 test('#179 review R5-S1: set-code spans and number tokens share lowercase coordinates ("İİİ m21")', () => {
   const x = shockIx([['21', 'm21', '21'], ['max', 'm21', '300']], [0]);
   assert.equal(footerGroup(x, 'shock', ['İİİ m21', 'İİİ m21']), null);

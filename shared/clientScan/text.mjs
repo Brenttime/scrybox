@@ -442,31 +442,27 @@ export function setCodeSpans(ix, raw) {
 }
 const overlaps = (spans, s, e) => spans.some(([a, b]) => s < b && e > a);
 
-// Proof-only (#179 review R12): does some read show printing pi's collector
-// number OUTSIDE every occurrence of pi's own (digit-bearing) set code, with
-// separators removed? When the answer's own code accounts for every copy of
-// the number ('044 cm2 1 en' + 'm21 en' for M21 #1), the number is not
-// independent evidence. Codes without digits always pass.
-export function numberOutsideOwnCode(ix, pi, raws) {
-  const k = physOf(ix)[pi];
-  if (!k || !/\d/.test(k.set)) return true;
-  for (const raw of raws) {
-    const text = String(raw).toLowerCase();
-    const at = [];
-    for (let i = 0; i < text.length; i++) if (/[a-z0-9]/.test(text[i])) at.push(i);
-    const compact = at.map(i => text[i]).join('');
-    const spans = [];
-    for (let p = compact.indexOf(k.set); p >= 0; p = compact.indexOf(k.set, p + 1)) spans.push([at[p], at[p + k.set.length - 1] + 1]);
-    // Number tokens as footerNumbers reads them: a 1-4 digit run (optional
-    // letter suffix) or the last 4 digits of a longer run.
-    for (const m of text.matchAll(/(?<!\d)(\d+)([a-z]?)/dg)) {
-      const [s0, e0] = m.indices[1], a = Math.max(s0, e0 - 4);
-      if (overlaps(spans, a, e0)) continue;
-      const d = text.slice(a, e0);
-      if ([d, d + m[2]].some(t => normalizeCollector(t) === k.num)) return true;
+// Proof-only (#179 review R13): `raw` with every occurrence of each code in
+// `codes` blanked (separators ignored, no boundary heuristics), positions
+// kept. The answer filter re-runs the parser that proved a printing on these
+// reads: digits that the evidence's own set codes account for ('044 cm2 1 en'
+// next to 'm21 en') are then no proof, while a separate field ('0l64',
+// '0021/274') is untouched.
+export function blankCodes(raw, codes) {
+  const text = String(raw).toLowerCase();
+  const a = text.split('');
+  const at = [];
+  for (let i = 0; i < text.length; i++) if (/[a-z0-9]/.test(text[i])) at.push(i);
+  const compact = at.map(i => text[i]).join('');
+  for (const code of codes) {
+    for (let p = compact.indexOf(code); p >= 0; p = compact.indexOf(code, p + 1)) {
+      for (let q = p; q < p + code.length; q++) a[at[q]] = ' ';
+      // A total after a blanked code ('m21/217') is no number read either.
+      const tail = /^\s*\/\s*\d{1,4}/.exec(text.slice(at[p + code.length - 1] + 1));
+      if (tail) for (let q = at[p + code.length - 1] + 1; q <= at[p + code.length - 1] + tail[0].length; q++) a[q] = ' ';
     }
   }
-  return false;
+  return a.join('');
 }
 
 export function footerNumbers(raws, ix = null) {

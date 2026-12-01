@@ -19,7 +19,7 @@ import {
 } from './imaging.mjs';
 import {
   ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, uniqueOcrPrinting, titleCompatible, clippedAmbiguous,
-  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, numberOutsideOwnCode, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
+  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, blankCodes, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
 } from './text.mjs';
 import { readListStamp, STAMP_RECT, stampClearAbsent } from './stamp.mjs';
 import { guessPrinting, CONTEXT_PRIMARY } from './guess.mjs';
@@ -302,15 +302,27 @@ export function codeDigitFilter(ix, res) {
   const pf = res?.[PROOF];
   if (!pf || res.guess || !(res.ok || res.choices)) return res;
   const t = res.title;
+  // Digit-bearing codes the evidence itself names (footerCodes of the proof
+  // reads) plus the answer's own set: their digits are never the proof
+  // (review R12/R13). Blanking them is a no-op on main-style reads.
+  const ph = ix.phys || [];
+  const proofRaws = pf.kind === 'vote' ? pf.frames.flat() : pf.kind === 'footer' ? pf.raws : (pf.texts || []).map(x => x.text);
+  const codes = [...new Set([...footerCodes(ix, proofRaws), ...(pf.group || []).flatMap(pi => [ph[pi]?.set, ix.printings[pi]?.[1]])])].filter(c => c && /\d/.test(c) && /[a-z]/.test(c));
+  const bl = (raw) => (codes.length ? blankCodes(raw, codes) : raw);
   let g = null;
-  if (pf.kind === 'footer') g = resolveFooterGroup(ix, t, footerCodes(ix, pf.raws), footerNumbersPadded(pf.raws, ix), strongNumbers(pf.raws, ix));
-  else if (pf.kind === 'vote') g = voteFooterGroup(ix, t, pf.frames, true);
-  else if (pf.kind === 'retro') g = pf.totals.size ? resolveFooterGroup(ix, t, [], [...pf.totals.keys()], pf.totals) : null;
-  // The answer's own set code must not account for every copy of its number
-  // (review R12: '044 cm2 1 en' + 'm21 en' is not M21 #1).
-  const own = pf.kind === 'footer' ? pf.raws : pf.kind === 'vote' ? pf.frames.flat() : null;
-  const independent = !own || (g || []).some(pi => numberOutsideOwnCode(ix, pi, own));
-  if (sameGroup(g, pf.group) && independent && (res[OWN_CLEAN] ?? true)) return res;
+  if (pf.kind === 'footer') {
+    const raws = pf.raws.map(bl);
+    g = resolveFooterGroup(ix, t, footerCodes(ix, pf.raws), footerNumbersPadded(raws, ix), strongNumbers(raws, ix));
+  } else if (pf.kind === 'vote') g = voteFooterGroup(ix, t, pf.frames.map(f => f.map(bl)), true);
+  else if (pf.kind === 'retro') {
+    const totals = new Map();
+    for (const { text, n, total } of pf.texts || []) {
+      const b = bl(text), m = retroLineNumber(b);
+      if (m && normalizeCollector(m) === n && retroProvable(ix, b)) totals.set(n, Math.max(totals.get(n) || 0, total));
+    }
+    g = totals.size ? resolveFooterGroup(ix, t, [], [...totals.keys()], totals) : null;
+  }
+  if (sameGroup(g, pf.group) && (res[OWN_CLEAN] ?? true)) return res;
   return { number: 1, ok: false, retry: true, error: 'exact printing not resolved', code_digits: true, title: t, title_score: res.title_score,
     footer_ocr: res.footer_ocr, title_raw: res.title_raw, footer_stage: res.footer_stage, blocked_via: res.via };
 }
@@ -1214,7 +1226,7 @@ export function createReader(env) {
       retroDone = true;
       const reads = await recognize(env, strips(RETRO_ROWS.map(y => [0.35, 0.95, y, y + 0.025]), 'retro'));
       if (truncated) return null;
-      const totals = new Map(), provTotals = new Map();
+      const totals = new Map(), provTotals = new Map(), provTexts = [];
       const retroRaw = [];
       reads.forEach((r, ri) => {
         if (!r.text || r.conf < RETRO_CONF) return;
@@ -1223,7 +1235,7 @@ export function createReader(env) {
         if (n) { totals.set(n, Math.max(totals.get(n) || 0, retroLineTotal(r.text))); if (!held.includes(n)) held.push(n); }
         // The numbers whose own token is not a set code's digits (#179 B1),
         // for the answer filter (codeDigitFilter); the cascade is unchanged.
-        if (n && retroProvable(ix, r.text)) provTotals.set(n, Math.max(provTotals.get(n) || 0, retroLineTotal(r.text)));
+        if (n && retroProvable(ix, r.text)) { provTotals.set(n, Math.max(provTotals.get(n) || 0, retroLineTotal(r.text))); provTexts.push({ text: r.text, n, total: retroLineTotal(r.text) }); }
         if (ri < RETRO_LEGACY_ROWS) raws.push(r.text); else retroRaw.push(r.text);
       });
       if (retroRaw.length) timings.retro_raw = retroRaw;
@@ -1236,7 +1248,7 @@ export function createReader(env) {
         // and every validated retro number (also one its total filtered
         // out) vetoes any other footer.
         if (g != null && strongConflict(ix, name, g[0], raws, veto())) { timings.rescue_conflict = 1; g = null; }
-        if (g != null) return settle(g, 'title+collector (retro frame)', raws, si, false, { kind: 'retro', totals: provTotals, group: g });
+        if (g != null) return settle(g, 'title+collector (retro frame)', raws, si, false, { kind: 'retro', totals: provTotals, texts: provTexts, group: g });
       }
       return null;
     };
