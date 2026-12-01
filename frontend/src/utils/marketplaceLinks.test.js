@@ -21,7 +21,9 @@ test('cardmarketUrl: only product URLs (idProduct=)', () => {
 });
 
 test('searchUrl: encoded name search, none for names without Latin letters', () => {
-  assert.equal(searchUrl({ name: 'Fire // Ice' }), 'https://www.tcgplayer.com/search/magic/product?q=Fire%20%2F%2F%20Ice');
+  const u = new URL(searchUrl({ name: 'Fire // Ice' }));
+  assert.equal(u.origin + u.pathname, 'https://www.tcgplayer.com/search/magic/product');
+  assert.equal(u.searchParams.get('q'), 'Fire // Ice');
   assert.equal(searchUrl({ name: '稲妻' }), null);
   assert.equal(searchUrl(undefined), null);
 });
@@ -36,6 +38,6 @@ test('priceSource names Cardmarket only for a real EUR price', () => {
 
 test('noLinkReason only when neither marketplace link exists', () => {
   assert.equal(noLinkReason({ tcgplayer_product_id: 1 }), null);
-  assert.equal(noLinkReason({ cardmarket_url: 'x?idProduct=1' }), null);
+  assert.equal(noLinkReason({ cardmarket_url: 'https://www.cardmarket.com/en/Magic/Products/Search?idProduct=5' }), null);
   assert.match(noLinkReason({ name: 'x' }), /No marketplace product/);
 });

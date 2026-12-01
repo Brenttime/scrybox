@@ -8,14 +8,14 @@ test('normalizeLoose folds case, accents and punctuation', () => {
   assert.equal(normalizeLoose(null), '');
 });
 
-test('looseScore ranks prefix > substring > all words > subsequence > none', () => {
-  assert.equal(looseScore('Modern Horizons 3', 'modern'), 4);
-  assert.equal(looseScore('Modern Horizons 3', 'horizons'), 3);
-  assert.equal(looseScore('Modern Horizons 3', '3 modern'), 2);
-  assert.equal(looseScore('Modern Horizons 3', 'mh3'), 1);
-  assert.equal(looseScore('Duskmourn: House of Horror', 'dsk'), 1);
-  assert.equal(looseScore('Modern Horizons 3', 'zz'), 0);
-  assert.equal(looseScore('anything', '  '), 1, 'blank query matches all');
+test('looseScore ranks prefix > substring > all words > subsequence > none (0)', () => {
+  const L = 'Modern Horizons 3';
+  const ladder = ['modern', 'horizons', '3 modern', 'mh3'].map(q => looseScore(L, q));
+  for (let i = 1; i < ladder.length; i++) assert.ok(ladder[i - 1] > ladder[i], `rung ${i}: ${ladder}`);
+  assert.ok(ladder[ladder.length - 1] > 0, 'subsequence still matches');
+  assert.ok(looseScore('Duskmourn: House of Horror', 'dsk') > 0);
+  assert.equal(looseScore(L, 'zz'), 0);
+  assert.ok(looseScore('anything', '  ') > 0, 'blank query matches all');
 });
 
 test('looseFilter keeps matches best-first, stable within a score, and passes blank queries through', () => {

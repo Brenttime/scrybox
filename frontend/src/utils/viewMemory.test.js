@@ -43,8 +43,12 @@ test('tab memory is per username and survives a rewritten user blob', () => {
 test('corrupt user JSON falls into the anon bucket instead of throwing', () => {
   const s = installStorage();
   s.setItem('bindarr_user', '{oops');
-  rememberView('lists');
-  assert.equal(s.map.get('scrybox_view_anon'), '{"tab":"lists"}');
+  assert.doesNotThrow(() => rememberView('collection'));
+  assert.equal(getRememberedTab(), 'collection');
+  s.map.delete('bindarr_user');
+  assert.equal(getRememberedTab(), 'collection', 'same anonymous bucket');
+  login(s, 'brent');
+  assert.equal(getRememberedTab(), 'dashboard', 'not leaked into a real account');
 });
 
 test('an open deck is restored across refresh, and opening one updates the saved entry immediately', () => {
@@ -85,9 +89,12 @@ test('clearRememberedView drops only the named (or current) account', () => {
   rememberView('collection');
   clearRememberedView();
   assert.equal(getRememberedTab(), 'dashboard');
-  assert.equal(s.map.get('scrybox_view_other'), 'rules');
+  login(s, 'other');
+  assert.equal(getRememberedTab(), 'rules', 'other account untouched');
+  login(s, 'brent');
   clearRememberedView('other');
-  assert.equal(s.map.has('scrybox_view_other'), false);
+  login(s, 'other');
+  assert.equal(getRememberedTab(), 'dashboard', 'named account cleared');
 });
 
 test('blocked storage never throws', () => {

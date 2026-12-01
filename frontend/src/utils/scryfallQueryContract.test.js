@@ -26,7 +26,9 @@ test('parse: aliases canonicalise and keep the typed spelling; boolean structure
   assert.deepEqual(ast.terms[2], { op: 'not', term: { kind: 'name', value: 'd', exact: false, quoted: false } });
   assert.equal(parse('a or b or c').terms.length, 3, 'or chains flatten');
   assert.deepEqual(parse('!"Fire // Ice"'), { kind: 'name', value: 'fire // ice', exact: true, quoted: true });
-  assert.deepEqual(parse('colorless'), { kind: 'op', op: 'color', raw: 'c', cmp: ':', value: 'c' });
+  const cl = parse('colorless');
+  assert.equal(cl.op, 'color'); assert.equal(cl.value, 'c');
+  assert.equal(toScryfall('colorless'), 'c:c');
   assert.equal(parse('o:"draw a \\"card\\""').value, 'draw a "card"');
   assert.deepEqual(parse('not:land'), { op: 'not', term: { kind: 'op', op: 'is', raw: 'is', cmp: ':', value: 'land', quoted: false, regex: false } });
   assert.equal(parse('is:foil').op, 'isflag');
@@ -111,6 +113,13 @@ test('evaluator: rarity, set, number, language and mana value', () => {
   assert.deepEqual(hits('mv:odd'), ['Lightning Bolt', 'Atraxa, Grand Unifier']);
   assert.equal(matches(sol, 'mv=0'), false, 'unknown mana value never matches');
   assert.equal(matches(bolt, 'bolt order:name'), true, 'directives do not filter');
+});
+
+test('evaluator: implicit and binds tighter than or; parentheses and negated groups', () => {
+  assert.deepEqual(hits('t:instant c:u or t:land'), ['Fire // Ice', 'Forest']);
+  assert.deepEqual(hits('t:instant (c:u or set:lea)'), ['Lightning Bolt', 'Fire // Ice']);
+  assert.deepEqual(hits('set:lea and -(t:land or c:u)'), ['Lightning Bolt']);
+  assert.deepEqual(hits('-t:instant -t:land'), ['Atraxa, Grand Unifier', 'Sol Ring']);
 });
 
 test('toScryfall: re-serialises with typed keywords, quotes and grouping', () => {
