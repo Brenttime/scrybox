@@ -1,7 +1,9 @@
 //! #173 regression tests: `OpenCV` and buffer failures in the detector
 //! propagate as `Err` instead of panicking the scan worker.
 
-use super::{estimate_card_skew, mat_from, ones, rectify_rotated_card, Gray, Rgb};
+use super::{
+    estimate_card_skew, mat_from, ones, rectify_rotated_card, scene_candidates, Gray, Rgb,
+};
 
 /// #173: a pixel buffer inconsistent with its dimensions used to hit
 /// `mat_from`'s `.expect("mat")` and panic the scan worker; it must now
@@ -24,6 +26,26 @@ fn mat_from_rejects_length_mismatch() {
     assert!(mat_from(&[0u8; 5], 2, 2, 1).is_err());
     assert!(mat_from(&[0u8; 12], 2, 2, 3).is_ok());
     assert!(mat_from(&[], usize::MAX, 2, 1).is_err());
+    // zero rows: the row width itself must not overflow or wrap.
+    assert!(mat_from(&[], 0, usize::MAX, 2).is_err());
+    // row width that does not fit OpenCV's i32 dimensions.
+    assert!(mat_from(&[], 0, 1 << 31, 1).is_err());
+}
+
+/// The detector entry point validates the frame once instead of panicking
+/// in a per-pixel pass.
+#[test]
+fn malformed_frame_fails_scene_candidates() {
+    let bad = Rgb {
+        w: 200,
+        h: 300,
+        px: vec![0; 10],
+    };
+    let g = Gray::pil_of(&bad);
+    let r = std::panic::catch_unwind(|| scene_candidates(&bad, &g));
+    let err = r.expect("scene_candidates must not panic").err();
+    let err = err.expect("malformed frame must be an Err");
+    assert!(err.contains("does not match 300x200x3"), "{err}");
 }
 
 /// A real `OpenCV` error (negative size) is mapped, tagged with the op,

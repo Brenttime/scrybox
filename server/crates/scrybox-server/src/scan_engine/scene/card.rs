@@ -324,6 +324,7 @@ fn scene_card_geometry(image: &Rgb, t0: Instant) -> Result<SceneCardGeometry, St
     let bx = [0, 0, image.w as i64, image.h as i64];
     let t_ready = t0.elapsed();
     let t_detect = t0.elapsed();
+    detect::check_rgb(image)?;
     let gray = Gray::pil_of(image);
     let sharpness = detect::box_sharpness(&gray);
     let skew = detect::estimate_card_skew(&gray)?;

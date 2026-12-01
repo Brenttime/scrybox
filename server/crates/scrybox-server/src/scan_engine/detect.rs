@@ -100,8 +100,8 @@ impl Gray {
 
 /// Result of a detector step that calls into `OpenCV`: the error is the
 /// `OpenCV` message prefixed with the failing operation, so a bad frame fails
-/// its own scan (the scan routes already map `Err(String)` to a 4xx/5xx
-/// response) instead of panicking the worker.
+/// its own scan (the scan routes already report `Err(String)` as an
+/// `ok: false` payload) instead of panicking the worker.
 pub type CvResult<T> = Result<T, String>;
 
 /// Tag an `OpenCV` failure with the operation that raised it. The success
@@ -118,17 +118,26 @@ fn cv<T>(r: opencv::Result<T>, op: &'static str) -> CvResult<T> {
 /// A `pixels` length other than `rows * cols * ch`, a dimension that does
 /// not fit `i32`, or an `OpenCV` allocation/reshape failure.
 pub fn mat_from(pixels: &[u8], rows: usize, cols: usize, ch: usize) -> CvResult<Mat> {
-    let expected = rows.checked_mul(cols).and_then(|n| n.checked_mul(ch));
-    if expected != Some(pixels.len()) {
-        return Err(format!(
+    let mismatch = || {
+        format!(
             "pixel buffer of {} bytes does not match {rows}x{cols}x{ch}",
             pixels.len()
-        ));
+        )
+    };
+    let row_bytes = cols.checked_mul(ch).ok_or_else(mismatch)?;
+    if rows.checked_mul(row_bytes) != Some(pixels.len()) {
+        return Err(mismatch());
     }
     let dim = |v: usize| i32::try_from(v).map_err(|_| format!("Mat dimension {v} exceeds i32"));
-    let (r, c, k) = (dim(rows)?, dim(cols * ch)?, dim(ch)?);
-    let m = cv(Mat::new_rows_cols_with_data(r, c, pixels), "Mat::new_rows_cols_with_data")?;
-    cv(cv(m.reshape(k, r), "Mat::reshape")?.try_clone(), "Mat::try_clone")
+    let (r, c, k) = (dim(rows)?, dim(row_bytes)?, dim(ch)?);
+    let m = cv(
+        Mat::new_rows_cols_with_data(r, c, pixels),
+        "Mat::new_rows_cols_with_data",
+    )?;
+    cv(
+        cv(m.reshape(k, r), "Mat::reshape")?.try_clone(),
+        "Mat::try_clone",
+    )
 }
 
 fn mat_bytes(m: &Mat) -> CvResult<Vec<u8>> {
@@ -486,12 +495,7 @@ fn correction(rw: f32, rh: f32, angle: f32) -> f64 {
     }
 }
 
-fn rotated_scene_candidates(
-    seg: &Gray,
-    step: usize,
-    fw: usize,
-    fh: usize,
-) -> CvResult<Vec<Cand>> {
+fn rotated_scene_candidates(seg: &Gray, step: usize, fw: usize, fh: usize) -> CvResult<Vec<Cand>> {
     let frame_area = (seg.w * seg.h) as f64;
     let mask = morph(
         &mask_mat(seg, |v| v > HOLE_BRIGHT, 255)?,
@@ -1054,15 +1058,18 @@ fn components(mask: &Mat) -> CvResult<Vec<[i32; 5]>> {
         cvc::CV_32S,
     );
     let n = cv(n, "connected_components_with_stats")?;
-    (1..n)
-        .map(|i| {
-            let mut row = [0i32; 5];
-            for (k, v) in (0i32..).zip(row.iter_mut()) {
-                *v = *cv(stats.at_2d::<i32>(i, k), "connected_components stats Mat::at_2d")?;
-            }
-            Ok(row)
-        })
-        .collect()
+    let mut rows = Vec::with_capacity(usize::try_from(n - 1).unwrap_or(0));
+    for i in 1..n {
+        let mut row = [0i32; 5];
+        for (k, v) in (0i32..).zip(row.iter_mut()) {
+            *v = *cv(
+                stats.at_2d::<i32>(i, k),
+                "connected_components stats Mat::at_2d",
+            )?;
+        }
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 /// Raw candidate box before ranking: `(x0, y0, w, h, source, anchor)` in
@@ -1279,13 +1286,53 @@ fn select_distinct(opts: Vec<Cand>) -> Vec<Cand> {
     sel
 }
 
+/// Reject an RGB plane whose buffer does not hold `w * h * 3` bytes, once
+/// at entry, so the per-pixel passes can index it without per-pixel checks.
+///
+/// # Errors
+///
+/// The size mismatch.
+pub fn check_rgb(img: &Rgb) -> CvResult<()> {
+    let want = img.w.checked_mul(img.h).and_then(|n| n.checked_mul(3));
+    if want == Some(img.px.len()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "RGB buffer of {} bytes does not match {}x{}x3",
+            img.px.len(),
+            img.h,
+            img.w
+        ))
+    }
+}
+
+/// [`check_rgb`] for a grey plane (`w * h` bytes).
+fn check_gray(g: &Gray) -> CvResult<()> {
+    if g.w.checked_mul(g.h) == Some(g.px.len()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "grey buffer of {} bytes does not match {}x{}",
+            g.px.len(),
+            g.h,
+            g.w
+        ))
+    }
+}
+
 /// The candidate list `detect_uploaded_scene` assesses.
 ///
 /// # Errors
 ///
-/// The first `OpenCV` failure of any candidate pass (the frame's scan fails;
-/// the worker does not panic).
+/// A frame buffer inconsistent with its dimensions (or `gray` not matching
+/// `img`), or the first `OpenCV` failure of any candidate pass: the frame's
+/// scan fails; the worker does not panic.
 pub fn scene_candidates(img: &Rgb, gray: &Gray) -> CvResult<Vec<Cand>> {
+    check_rgb(img)?;
+    check_gray(gray)?;
+    if (gray.w, gray.h) != (img.w, img.h) {
+        return Err("grey plane does not match the RGB frame".into());
+    }
     let mut all = detect_card_bbox_all(gray)?;
     all.extend(closed_face_scene_candidates(img, gray)?);
     all.extend(border_scene_candidates(img, gray)?);
@@ -1294,10 +1341,12 @@ pub fn scene_candidates(img: &Rgb, gray: &Gray) -> CvResult<Vec<Cand>> {
     Ok(merge(all, img.w as i64, img.h as i64))
 }
 
-mod skew;
-mod warp;
 #[cfg(test)]
 mod error_tests;
+#[cfg(test)]
+mod merge_tests;
+mod skew;
+mod warp;
 
 pub use skew::{box_sharpness, estimate_card_skew, rectify_rotated_card};
 pub use warp::{warp, warp_card_quad, warp_cubic_cv5, WarpBorder};
@@ -1358,7 +1407,6 @@ mod tests {
             assert!(warped.h > warped.w);
         }
     }
-
 }
 
 #[cfg(test)]
@@ -1428,72 +1476,5 @@ mod cv5_parity_tests {
             assert_eq!((m.w, m.h), (f(&r["wh"][0]), f(&r["wh"][1])), "{r}");
             assert!((m.angle - f(&r["angle"])).abs() < 1e-4, "{r}: {}", m.angle);
         }
-    }
-}
-
-#[cfg(test)]
-mod merge_edge_tests {
-    use super::*;
-
-    fn q(b: [i64; 4]) -> [[f64; 2]; 4] {
-        let [x, y, bw, bh] = b.map(|v| v as f64);
-        [[x, y], [x + bw, y], [x + bw, y + bh], [x, y + bh]]
-    }
-
-    /// Edge status is per candidate: an outline grown into the frame edge
-    /// must not swallow a smaller in-frame card outline of the same card.
-    #[test]
-    fn edge_touching_outline_keeps_inner_card_candidate() {
-        let big = [10, 60, 760, 1000]; // touches the left 1% band
-        let inner = [120, 160, 470, 660]; // card-shaped, well inside
-        let c = vec![
-            cand(
-                big,
-                Some(q(big)),
-                4.40,
-                CandOrigin {
-                    source: "edge",
-                    anchor: "outer-boundary",
-                },
-                None,
-            ),
-            cand(
-                inner,
-                Some(q(inner)),
-                4.30,
-                CandOrigin::ENCLOSING_BORDER,
-                None,
-            ),
-        ];
-        let out = merge(c, 1920, 1080);
-        assert!(
-            out.iter().any(|c| c.bx == inner),
-            "{:?}",
-            out.iter().map(|c| c.bx).collect::<Vec<_>>()
-        );
-        // a non-card-shaped inner box (art window) is still a duplicate
-        let art = [120, 160, 470, 300];
-        let c = vec![
-            cand(
-                big,
-                Some(q(big)),
-                4.40,
-                CandOrigin {
-                    source: "edge",
-                    anchor: "outer-boundary",
-                },
-                None,
-            ),
-            cand(art, Some(q(art)), 4.30, CandOrigin::ENCLOSING_BORDER, None),
-        ];
-        assert!(!merge(c, 1920, 1080).iter().any(|c| c.bx == art));
-    }
-
-    #[test]
-    fn edge_band_corner_test() {
-        let inside: Quad = [[30.0, 30.0], [500.0, 30.0], [500.0, 700.0], [30.0, 700.0]];
-        assert!(!quad_in_edge_band(&inside, 1920, 1080));
-        let touching: Quad = [[5.0, 30.0], [500.0, 30.0], [500.0, 700.0], [5.0, 700.0]];
-        assert!(quad_in_edge_band(&touching, 1920, 1080));
     }
 }

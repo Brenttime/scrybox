@@ -1,9 +1,9 @@
 //! Whole-card sharpness, skew estimation and rotated-card rectification.
 
 use super::{
-    area, argmax, argmin, box_points, contours, correction, imgproc, mask_mat, mat_bytes, mat_from,
-    cv, min_area_rect, morph, norm2, py_round_int, sub, warp, CvResult, Gray, Mat, Point, RRect,
-    Rgb, Size, Vector, WarpBorder,
+    area, argmax, argmin, box_points, check_rgb, contours, correction, cv, imgproc, mask_mat,
+    mat_bytes, mat_from, min_area_rect, morph, norm2, py_round_int, sub, warp, CvResult, Gray, Mat,
+    Point, RRect, Rgb, Size, Vector, WarpBorder,
 };
 
 /// `box_sharpness(gray, (0, 0, w, h))` on a whole card plane.
@@ -37,10 +37,11 @@ fn dark_rect_candidates(g: &Gray, w: usize, h: usize) -> CvResult<Vec<(f64, RRec
         "get_structuring_element",
     )?;
     let closed_mask = morph(&dark_mask, imgproc::MORPH_CLOSE, &kernel, 2)?;
-    let mut ranked: Vec<(f64, Vector<Point>)> = contours(&closed_mask, imgproc::RETR_EXTERNAL)?
-        .iter()
-        .map(|contour| Ok((area(&contour)?, contour)))
-        .collect::<CvResult<_>>()?;
+    let found = contours(&closed_mask, imgproc::RETR_EXTERNAL)?;
+    let mut ranked: Vec<(f64, Vector<Point>)> = Vec::with_capacity(found.len());
+    for contour in found.iter() {
+        ranked.push((area(&contour)?, contour));
+    }
     ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     let mut out = vec![];
     for (contour_area, contour) in ranked {
@@ -148,12 +149,14 @@ fn polyfit1(x: &[f32], y: &[f32]) -> f64 {
 ///
 /// # Errors
 ///
-/// An `OpenCV` failure while locating the card rectangle (grey conversion,
+/// An RGB buffer inconsistent with its dimensions, or an `OpenCV` failure
+/// while locating the card rectangle (grey conversion,
 /// masks, contours); the scan fails instead of the worker panicking.
 pub fn rectify_rotated_card(img: &Rgb, skew: f64) -> CvResult<(Option<Rgb>, bool)> {
     if skew.abs() < 4.0 {
         return Ok((None, false));
     }
+    check_rgb(img)?;
     // cv2.cvtColor(RGB2GRAY) — OpenCV's own weights, not Pillow's
     let mut gm = Mat::default();
     cv(
