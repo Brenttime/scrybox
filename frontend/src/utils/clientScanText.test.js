@@ -204,8 +204,8 @@ test('findCardByOcr: targeted I/l + c/e confusion rescue (issue #177)', async ()
   assert.equal(confusionTitle(mk(['elice']), 'clicc'), null);
   assert.equal(findCardByOcr(mk(['elice']), 'clicc').name, null);
   // Clean crops of a longer title never fold into another title (Astra R1).
-  const frag = mk(['recall', 'recalibrate', 'recoil', 'recollect', 'castle', 'bashful beastie']);
-  for (const read of ['recali', 'recoll', 'eastie']) assert.equal(findCardByOcr(frag, read).name, null, read);
+  const frag = mk(['recall', 'recalibrate', 'recoil', 'recollect', 'castle', 'bashful beastie', 'rebound', 'arcbound bruiser']);
+  for (const read of ['recali', 'recoll', 'eastie', 'rcbound']) assert.equal(findCardByOcr(frag, read).name, null, read);
   assert.equal(findCardByOcr(mk(['recall'], ['recalibrate']), 'recali').name, null);
   // The score is the rescued title's own ratio, not the losing fuzzy candidate's.
   assert.equal(findCardByOcr(ix, 'ley Reception').score, ratio('ley reception', 'icy reception'));

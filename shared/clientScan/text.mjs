@@ -256,10 +256,11 @@ export function findCardByOcrUncached(ix, text, threshold = NAME_MATCH_MIN) {
 // global threshold would pick Deception, so instead a read that no fuzzy rule
 // accepts is retried with ONLY those glyph pairs folded (i/l -> i, c/e -> c).
 // It names a title only when the folded read equals the folded form of
-// exactly one title (canonical or printed alias) and no excluded name, and is
-// not the folded prefix or suffix of ANY other title (a cropped 'recali' of
-// Recalibrate must not become Recall). Any doubt abstains. It never runs when
-// the ordinary match accepts, so it can only turn an abstention into an
+// exactly one title (canonical or printed alias) and no excluded name, and
+// does not occur anywhere inside the folded form of ANY other title or
+// excluded name (crops: 'recali' of Recalibrate must not become Recall,
+// 'rcbound' of Arcbound Bruiser must not become Rebound). Any doubt
+// abstains. It never runs when the ordinary match accepts, so it can only turn an abstention into an
 // exact-modulo-confusion title. Mirrors Oracle::confusion_title (Rust).
 export const CONFUSION_MIN_CHARS = 6;
 export function foldConfusions(q) {
@@ -291,11 +292,11 @@ export function confusionMatch(ix, q) {
   if (!hit) return null;
   for (let i = 0; i < folded.length; i++) {
     const f = folded[i];
-    if (f.length > key.length && (f.startsWith(key) || f.endsWith(key)) && ix.canonOf(i) !== hit.title) return null;
+    if (f.length > key.length && f.includes(key) && (ix.canonOf(i) !== hit.title || ix.excluded.has(ix.names[i]))) return null;
   }
   for (const n of ix.excluded) {
     const f = foldConfusions(n);
-    if (f.length > key.length && (f.startsWith(key) || f.endsWith(key))) return null;
+    if (f.length > key.length && f.includes(key)) return null;
   }
   let score = 0;
   for (const n of hit.names) score = Math.max(score, ratio(q, n));

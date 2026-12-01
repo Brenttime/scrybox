@@ -173,10 +173,11 @@ impl Oracle {
     /// Issue #177: `(title, score)` for the one title whose
     /// [`fold_confusions`] form equals the read's, or `None` when the read is
     /// short, matches no title, the folded form is shared (ambiguous /
-    /// excluded), or the folded read is a prefix or suffix of any OTHER
-    /// title or excluded name (a cropped `recali` of Recalibrate must not
-    /// become Recall). Only consulted after the ordinary fuzzy match
-    /// abstained, so it never changes an accepted title. Mirrors
+    /// excluded), or the folded read occurs anywhere inside the folded form
+    /// of any OTHER title or excluded name (crops: `recali` of Recalibrate
+    /// is not Recall, `rcbound` of Arcbound Bruiser is not Rebound). Only
+    /// consulted after the ordinary fuzzy match abstained, so it never
+    /// changes an accepted title. Mirrors
     /// `confusionMatch` in `shared/clientScan/text.mjs`.
     fn confusion_match(&self, q: &str) -> Option<(&str, f64)> {
         if q.chars().count() < CONFUSION_MIN_CHARS {
@@ -191,19 +192,21 @@ impl Oracle {
         if !unique {
             return None;
         }
-        let fragment_of =
-            |f: &str| f.len() > key.len() && (f.starts_with(&key) || f.ends_with(&key));
-        if self.excluded.iter().any(|e| {
-            let f = fold_confusions(e);
-            f == key || fragment_of(&f)
-        }) {
-            return None;
-        }
-        let other_owner = self
-            .norm_list
-            .iter()
-            .any(|n| fragment_of(&fold_confusions(n)) && self.norm_map.get(n) != Some(title));
-        if other_owner {
+        // A crop of a longer spelling owned by another title (or excluded)
+        // is ambiguous: 'rcbound' of Arcbound Bruiser is not Rebound.
+        let inside = |f: &str| f.len() > key.len() && f.contains(key.as_str());
+        let other_owner = self.fold_map.iter().any(|(f, owners)| {
+            inside(f)
+                && owners
+                    .iter()
+                    .any(|(n, t)| t != title || self.excluded.contains(n))
+        });
+        if other_owner
+            || self.excluded.iter().any(|e| {
+                let f = fold_confusions(e);
+                f == key || inside(&f)
+            })
+        {
             return None;
         }
         let qc: Vec<char> = q.chars().collect();
@@ -214,8 +217,9 @@ impl Oracle {
         Some((title.as_str(), score))
     }
 
-    /// The title [`Self::confusion_match`] would name, if any.
-    pub fn confusion_title(&self, q: &str) -> Option<&str> {
+    /// The title [`Self::confusion_match`] would name, if any (tests).
+    #[cfg(test)]
+    fn confusion_title(&self, q: &str) -> Option<&str> {
         self.confusion_match(q).map(|(t, _)| t)
     }
 
@@ -534,13 +538,15 @@ mod tests {
                 "Recollect",
                 "Castle",
                 "Bashful Beastie",
+                "Rebound",
+                "Arcbound Bruiser",
             ]
             .iter()
             .map(ToString::to_string)
             .collect(),
             HashSet::new(),
         );
-        for read in ["recali", "recoll", "eastie"] {
+        for read in ["recali", "recoll", "eastie", "rcbound"] {
             assert_eq!(o.find_card_by_ocr(read, NAME_MATCH_MIN).0, None, "{read}");
         }
         // An excluded longer name vetoes the same way.

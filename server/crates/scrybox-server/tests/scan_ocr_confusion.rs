@@ -41,6 +41,7 @@ fn ley_reception_is_icy_reception_on_real_titles() {
         "recali",
         "recoll",
         "eastie",
+        "rcbound",
     ] {
         let (name, score) = o.find_card_by_ocr(read, NAME_MATCH_MIN);
         assert_eq!(name, None, "{read} ({score})");
