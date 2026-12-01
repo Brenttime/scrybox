@@ -8,13 +8,19 @@ const B = 'E2E List B';
 const listNames = async (api) => (await api.get('/api/lists')).map((l) => l.name);
 const listByName = async (api, name) => (await api.get('/api/lists')).find((l) => l.name === name);
 const tile = (page, name) => page.locator('.hold-reorder').filter({ has: page.locator('.list-tile', { hasText: name }) });
-const shownNames = (page) => page.locator('.list-tile-title').evaluateAll((els) => els.map((e) => e.firstElementChild.firstElementChild.textContent));
+// Rendered tile order, as the known list names each tile shows (longest match
+// first so one name containing another cannot be misread).
+const shownNames = async (page, known) => {
+  const byLength = [...known].sort((a, b) => b.length - a.length);
+  const texts = await page.locator('.list-tile').allInnerTexts();
+  return texts.map((t) => byLength.find((n) => t.includes(n)) ?? `<unknown: ${t.slice(0, 40)}>`);
+};
 
 async function openLists(page, expectNames) {
   await openApp(page);
   await goTab(page, 'Lists');
   await expect(page.getByRole('button', { name: 'New List' })).toBeVisible();
-  if (expectNames) await expect.poll(() => shownNames(page)).toEqual(expectNames);
+  if (expectNames) await expect.poll(() => shownNames(page, expectNames)).toEqual(expectNames);
 }
 
 async function createList(page, name) {
