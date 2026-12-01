@@ -1,7 +1,16 @@
 //! Shared harness for the local-scryfall behaviour tests: builds ONE
 //! memory-resident index from the small committed fixture under
 //! `tests/fixtures/syntax/` (14 printings / 12 oracles + an oracle-tag
-//! hierarchy) and drives the real axum handlers in-process. No network.
+//! hierarchy) and serves it through the real `local_scryfall::router` on a
+//! loopback port, so every call goes through route matching, method
+//! registration and query/body decoding. No network beyond 127.0.0.1.
+//!
+//! SYNTHETIC FIXTURE: card names are real so queries read naturally, but
+//! collector numbers, release dates, artists, prices and legalities are
+//! invented to make each operator separable (e.g. Revised Grizzly Bears is
+//! really #201, real Counterspell is Modern-legal, real Boros Charm is not
+//! Pauper-legal). Expectations follow from THIS table plus Scryfall's
+//! documented semantics, never from real-world card data.
 //!
 //! Fixture cheat-sheet (expected results in the tests are derived from this
 //! table, never from snapshotting engine output):
@@ -40,20 +49,16 @@
 //! (mutual children) tagging Grizzly Bears; ghost-oracle tags only an oracle
 //! absent from the pool; an `illustration`-type row `squirrel` must be
 //! skipped by the oracle-tag loader.
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use axum::extract::{Path, Query, RawQuery, State};
-use axum::http::{HeaderMap, HeaderValue};
-use axum::response::Response;
-use axum::Json;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use serde_json::Value;
+use tokio::net::{TcpListener, TcpStream};
 
-use local_scryfall::api::{self, SharedState};
+use local_scryfall::api::SharedState;
 use local_scryfall::index::Index;
 
 fn fixture_dir() -> PathBuf {
@@ -102,28 +107,87 @@ fn enc(s: &str) -> String {
     o
 }
 
-pub async fn body_json(res: Response) -> (u16, Value) {
-    let status = res.status().as_u16();
-    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap())
+/// One HTTP/1.1 request against the real router on a fresh loopback
+/// listener; returns (status, JSON body). Uses only tokio's `net` feature
+/// (readiness + try_read/try_write), so no extra dev-dependencies.
+async fn http(method: &str, target: &str, body: Option<&Value>) -> (u16, Value) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = local_scryfall::router(state(), "/nonexistent-lsf-static");
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let body = body.map(Value::to_string).unwrap_or_default();
+    let req = format!(
+        "{method} {target} HTTP/1.1\r\nHost: lsf.test\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let stream = TcpStream::connect(addr).await.unwrap();
+    let mut out = req.as_bytes();
+    while !out.is_empty() {
+        stream.writable().await.unwrap();
+        match stream.try_write(out) {
+            Ok(n) => out = &out[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => panic!("write: {e}"),
+        }
+    }
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 16384];
+    loop {
+        stream.readable().await.unwrap();
+        match stream.try_read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => panic!("read: {e}"),
+        }
+    }
+    server.abort();
+
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8_lossy(&raw[..split]).to_lowercase();
+    let mut payload = raw[split + 4..].to_vec();
+    if head.contains("transfer-encoding: chunked") {
+        payload = dechunk(&payload);
+    }
+    let status: u16 = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    let json = serde_json::from_slice(&payload)
+        .unwrap_or_else(|e| panic!("{method} {target}: non-JSON body ({e}): {head}"));
+    (status, json)
+}
+
+fn dechunk(mut b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    loop {
+        let eol = b.windows(2).position(|w| w == b"\r\n").unwrap();
+        let size_txt = String::from_utf8_lossy(&b[..eol]);
+        let size = usize::from_str_radix(size_txt.split(';').next().unwrap().trim(), 16).unwrap();
+        b = &b[eol + 2..];
+        if size == 0 {
+            return out;
+        }
+        out.extend_from_slice(&b[..size]);
+        b = &b[size + 2..];
+    }
+}
+
+fn query_string(params: &[(&str, &str)]) -> String {
+    params
+        .iter()
+        .map(|(k, v)| format!("{k}={}", enc(v)))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 /// GET /cards/search with ordered params (q first when present).
 pub async fn search_params(params: &[(&str, &str)]) -> (u16, Value) {
-    let raw = params
-        .iter()
-        .map(|(k, v)| format!("{k}={}", enc(v)))
-        .collect::<Vec<_>>()
-        .join("&");
-    let map: HashMap<String, String> = params
-        .iter()
-        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-        .collect();
-    let mut headers = HeaderMap::new();
-    headers.insert("host", HeaderValue::from_static("lsf.test"));
-    body_json(api::search(State(state()), headers, RawQuery(Some(raw)), Query(map)).await).await
+    http(
+        "GET",
+        &format!("/cards/search?{}", query_string(params)),
+        None,
+    )
+    .await
 }
 
 pub async fn search(q: &str) -> (u16, Value) {
@@ -154,18 +218,21 @@ pub async fn ok_names(q: &str) -> Vec<String> {
     names(&v)
 }
 
-pub async fn card(id: &str) -> (u16, Value) {
-    body_json(api::card(State(state()), Path(id.to_string())).await).await
+/// GET `{prefix}{id}`, each `/`-separated segment percent-encoded.
+pub async fn card_at(prefix: &str, id: &str) -> (u16, Value) {
+    let path = id.split('/').map(enc).collect::<Vec<_>>().join("/");
+    http("GET", &format!("{prefix}{path}"), None).await
 }
 
 pub async fn collection(body: Value) -> (u16, Value) {
-    body_json(api::collection(State(state()), Json(body)).await).await
+    http("POST", "/cards/collection", Some(&body)).await
 }
 
 pub async fn suggest(params: &[(&str, &str)]) -> (u16, Value) {
-    let map: HashMap<String, String> = params
-        .iter()
-        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
-        .collect();
-    body_json(api::suggest(State(state()), Query(map)).await).await
+    http(
+        "GET",
+        &format!("/api/suggest?{}", query_string(params)),
+        None,
+    )
+    .await
 }
