@@ -128,7 +128,8 @@ pub fn mat_from(pixels: &[u8], rows: usize, cols: usize, ch: usize) -> CvResult<
     if rows.checked_mul(row_bytes) != Some(pixels.len()) {
         return Err(mismatch());
     }
-    let dim = |v: usize| i32::try_from(v).map_err(|_| format!("Mat dimension {v} exceeds i32"));
+    let dim =
+        |v: usize| i32::try_from(v).map_err(|e| format!("Mat dimension {v} exceeds i32: {e}"));
     let (r, c, k) = (dim(rows)?, dim(row_bytes)?, dim(ch)?);
     let m = cv(
         Mat::new_rows_cols_with_data(r, c, pixels),

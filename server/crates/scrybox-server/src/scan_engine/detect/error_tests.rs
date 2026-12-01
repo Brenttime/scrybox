@@ -17,7 +17,9 @@ fn malformed_frame_fails_scan_instead_of_panicking() {
     };
     let r = std::panic::catch_unwind(|| rectify_rotated_card(&bad, 10.0));
     let r = r.expect("rectify_rotated_card must not panic on a malformed frame");
-    let err = r.err().expect("malformed frame must be an Err");
+    let Err(err) = r else {
+        panic!("malformed frame must be an Err");
+    };
     assert!(err.contains("does not match 300x200x3"), "{err}");
 }
 
@@ -43,8 +45,9 @@ fn malformed_frame_fails_scene_candidates() {
     };
     let g = Gray::pil_of(&bad);
     let r = std::panic::catch_unwind(|| scene_candidates(&bad, &g));
-    let err = r.expect("scene_candidates must not panic").err();
-    let err = err.expect("malformed frame must be an Err");
+    let Err(err) = r.expect("scene_candidates must not panic") else {
+        panic!("malformed frame must be an Err");
+    };
     assert!(err.contains("does not match 300x200x3"), "{err}");
 }
 
@@ -52,9 +55,9 @@ fn malformed_frame_fails_scene_candidates() {
 /// and propagated rather than unwrapped.
 #[test]
 fn opencv_error_is_propagated_with_op_name() {
-    let err = ones(-1)
-        .err()
-        .expect("negative kernel size must be an OpenCV error");
+    let Err(err) = ones(-1) else {
+        panic!("negative kernel size must be an OpenCV error");
+    };
     assert!(
         err.starts_with("OpenCV Mat::new_rows_cols_with_default failed:"),
         "{err}"
@@ -86,7 +89,8 @@ fn malformed_gray_fails_skew() {
         px: vec![0; 10],
     };
     let r = std::panic::catch_unwind(|| estimate_card_skew(&bad));
-    let err = r.expect("estimate_card_skew must not panic").err();
-    let err = err.expect("malformed plane must be an Err");
+    let Err(err) = r.expect("estimate_card_skew must not panic") else {
+        panic!("malformed plane must be an Err");
+    };
     assert!(err.contains("does not match 300x200"), "{err}");
 }
