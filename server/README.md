@@ -26,9 +26,15 @@ Build and test **inside Docker** — the host build needs clang/libclang, static
 mozjpeg, which `Dockerfile.rust` provides:
 
 ```sh
-docker build -f Dockerfile.rust --target rust-build -t rbuild .
-# then run `cargo test --release --locked --workspace` in a container FROM rbuild
+scripts/rust-test.sh --cardscan-data <dir>
 ```
+
+This builds the `rust-test` target of `Dockerfile.rust` and runs
+`cargo test --release --locked --workspace --no-fail-fast`. `<dir>` is a cardscan data
+directory (the production `SCRYBOX_CARDSCAN_DATA`); the script sends only
+`oracle_titles.json`, `oracle_index.meta.json`, `printing_index.json` and
+`printing_index.meta.json`, and prints their sha256. The scanner identity tests need the full
+indexes, so the run fails without them. Do not set `SCRYBOX_ALLOW_EVAL_SKIP` for a full run.
 
 `cargo run -p scrybox-server` works on a host that has those native deps. Do not run
 `cargo fmt --all`: the tree is not rustfmt-clean. Code standards: see `AGENTS.md`.
