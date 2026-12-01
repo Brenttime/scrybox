@@ -19,7 +19,7 @@ import {
 } from './imaging.mjs';
 import {
   ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, uniqueOcrPrinting, titleCompatible, clippedAmbiguous,
-  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
+  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, numberOutsideOwnCode, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
 } from './text.mjs';
 import { readListStamp, STAMP_RECT, stampClearAbsent } from './stamp.mjs';
 import { guessPrinting, CONTEXT_PRIMARY } from './guess.mjs';
@@ -306,7 +306,11 @@ export function codeDigitFilter(ix, res) {
   if (pf.kind === 'footer') g = resolveFooterGroup(ix, t, footerCodes(ix, pf.raws), footerNumbersPadded(pf.raws, ix), strongNumbers(pf.raws, ix));
   else if (pf.kind === 'vote') g = voteFooterGroup(ix, t, pf.frames, true);
   else if (pf.kind === 'retro') g = pf.totals.size ? resolveFooterGroup(ix, t, [], [...pf.totals.keys()], pf.totals) : null;
-  if (sameGroup(g, pf.group) && (res[OWN_CLEAN] ?? true)) return res;
+  // The answer's own set code must not account for every copy of its number
+  // (review R12: '044 cm2 1 en' + 'm21 en' is not M21 #1).
+  const own = pf.kind === 'footer' ? pf.raws : pf.kind === 'vote' ? pf.frames.flat() : null;
+  const independent = !own || (g || []).some(pi => numberOutsideOwnCode(ix, pi, own));
+  if (sameGroup(g, pf.group) && independent && (res[OWN_CLEAN] ?? true)) return res;
   return { number: 1, ok: false, retry: true, error: 'exact printing not resolved', code_digits: true, title: t, title_score: res.title_score,
     footer_ocr: res.footer_ocr, title_raw: res.title_raw, footer_stage: res.footer_stage, blocked_via: res.via };
 }

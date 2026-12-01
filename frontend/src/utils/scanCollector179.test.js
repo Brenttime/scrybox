@@ -325,6 +325,26 @@ test('#179 review R11: code spans respect real set-code tokens and number fields
   }
 });
 
+test('#179 review R12-B1: the answer\'s own set code may not account for every copy of its number ("044 cm2 1 en")', async () => {
+  // Ugin, the Spirit Dragon's live pool shape: M21 #1/#279/#285, FRF #1.
+  const printings = [['m1', 'm21', '1'], ['m279', 'm21', '279'], ['m285', 'm21', '285'], ['f1', 'frf', '1'], ['c1', 'cm1', '1'], ['c2', 'cm1', '2'], ['m21n', 'm21', '21']];
+  const mk = (pool) => loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['cm1', 'cm2', 'm21', 'frf'], printings, byTitle: { shock: pool }, uniqueAlias: {} });
+  const run = async (glued, clean, pool = [0, 1, 2, 3]) => {
+    let strip = 0;
+    const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : strip++ % 2 ? clean : glued), { index: mk(pool) });
+    return (await reader.read(sharpFrame(), small)).results[0];
+  };
+  for (const glued of ['044cm2 1 en', '044 cm2 1 en', '044 cm2.1 en']) {
+    const r = await run(glued, 'm21 en');
+    assert.equal(r.ok, false, `${glued}: ${JSON.stringify(r)}`);
+  }
+  // Positive controls: the number is printed outside the code.
+  for (const [glued, clean, id, pool] of [['cm1 1/280 c', 'cm1 en', 'c1', [4, 5, 3]], ['0021/274 r m21 en', 'm21 en', 'm21n', [6, 1, 2, 3]], ['0001/280 m m21 en', 'm21 en', 'm1', [0, 1, 2, 3]]]) {
+    const r = await run(glued, clean, pool);
+    assert.equal(r.ok && r.scryfallId, id, `${glued}: ${JSON.stringify(r)}`);
+  }
+});
+
 test('#179 review R5-S1: set-code spans and number tokens share lowercase coordinates ("İİİ m21")', () => {
   const x = shockIx([['21', 'm21', '21'], ['max', 'm21', '300']], [0]);
   assert.equal(footerGroup(x, 'shock', ['İİİ m21', 'İİİ m21']), null);

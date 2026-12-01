@@ -442,6 +442,33 @@ export function setCodeSpans(ix, raw) {
 }
 const overlaps = (spans, s, e) => spans.some(([a, b]) => s < b && e > a);
 
+// Proof-only (#179 review R12): does some read show printing pi's collector
+// number OUTSIDE every occurrence of pi's own (digit-bearing) set code, with
+// separators removed? When the answer's own code accounts for every copy of
+// the number ('044 cm2 1 en' + 'm21 en' for M21 #1), the number is not
+// independent evidence. Codes without digits always pass.
+export function numberOutsideOwnCode(ix, pi, raws) {
+  const k = physOf(ix)[pi];
+  if (!k || !/\d/.test(k.set)) return true;
+  for (const raw of raws) {
+    const text = String(raw).toLowerCase();
+    const at = [];
+    for (let i = 0; i < text.length; i++) if (/[a-z0-9]/.test(text[i])) at.push(i);
+    const compact = at.map(i => text[i]).join('');
+    const spans = [];
+    for (let p = compact.indexOf(k.set); p >= 0; p = compact.indexOf(k.set, p + 1)) spans.push([at[p], at[p + k.set.length - 1] + 1]);
+    // Number tokens as footerNumbers reads them: a 1-4 digit run (optional
+    // letter suffix) or the last 4 digits of a longer run.
+    for (const m of text.matchAll(/(?<!\d)(\d+)([a-z]?)/dg)) {
+      const [s0, e0] = m.indices[1], a = Math.max(s0, e0 - 4);
+      if (overlaps(spans, a, e0)) continue;
+      const d = text.slice(a, e0);
+      if ([d, d + m[2]].some(t => normalizeCollector(t) === k.num)) return true;
+    }
+  }
+  return false;
+}
+
 export function footerNumbers(raws, ix = null) {
   const numbers = [];
   const add = (n) => { if (n && !numbers.includes(n)) numbers.push(n); };
