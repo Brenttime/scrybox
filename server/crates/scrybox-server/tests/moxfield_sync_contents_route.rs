@@ -258,7 +258,10 @@ async fn sync_contents_route_auth_ownership_and_proxy() {
     );
     assert!(!content_check_stamped(&fx, 88001), "no check stamped");
     assert_eq!(
-        count(&fx, "SELECT COUNT(*) FROM moxfield_decks WHERE public_id='own1'"),
+        count(
+            &fx,
+            "SELECT COUNT(*) FROM moxfield_decks WHERE public_id='own1'"
+        ),
         1
     );
 
@@ -331,12 +334,18 @@ async fn sync_contents_route_retires_vanished_deck_and_stamps_check() {
         "an unchanged stamp is never pulled in full"
     );
     assert_eq!(
-        count(&fx, "SELECT COUNT(*) FROM moxfield_decks WHERE public_id='gone'"),
+        count(
+            &fx,
+            "SELECT COUNT(*) FROM moxfield_decks WHERE public_id='gone'"
+        ),
         0,
         "vanished deck retired"
     );
     assert_eq!(
-        count(&fx, "SELECT COUNT(*) FROM moxfield_decks WHERE public_id='keep'"),
+        count(
+            &fx,
+            "SELECT COUNT(*) FROM moxfield_decks WHERE public_id='keep'"
+        ),
         1
     );
     assert!(content_check_stamped(&fx, 88003), "check stamped");
@@ -369,7 +378,10 @@ async fn sync_contents_route_upstream_failure_is_502() {
         "the failure came from the Moxfield leg, not a proxy fallthrough"
     );
     assert_eq!(
-        count(&fx, "SELECT COUNT(*) FROM moxfield_decks WHERE public_id='d1'"),
+        count(
+            &fx,
+            "SELECT COUNT(*) FROM moxfield_decks WHERE public_id='d1'"
+        ),
         1,
         "a failed summary fetch never retires tracked decks"
     );

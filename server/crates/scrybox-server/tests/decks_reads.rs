@@ -659,9 +659,19 @@ async fn deck_card_matches_groups_by_deck_and_isolates_users() {
         r#"{"9":["Aether Vial"],"101":["Aether Vial","Vial Smasher"],"102":["Aether Vial"]}"#
     );
     // The query is trimmed before matching.
-    let (s, _, b) = request(&r, "GET", "/api/decks/card-matches?q=%20plains%20", &AUTH, None).await;
+    let (s, _, b) = request(
+        &r,
+        "GET",
+        "/api/decks/card-matches?q=%20plains%20",
+        &AUTH,
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(json_body(&b), json!({ "102": ["Plains"], "103": ["Plains"] }));
+    assert_eq!(
+        json_body(&b),
+        json!({ "102": ["Plains"], "103": ["Plains"] })
+    );
 }
 
 #[tokio::test]
