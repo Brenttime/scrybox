@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn lock_until_busy_then_free() {
-        let m = Mutex::new(0u8);
+        let m = Mutex::new(());
         let held = m.lock().unwrap();
         let r = lock_until(&m, Duration::from_millis(20), &CancelFlag::never());
         assert_eq!(r.err(), Some(LockWait::Busy));
@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn lock_until_stops_waiting_when_cancelled() {
-        let m = Mutex::new(0u8);
+        let m = Mutex::new(());
         let _held = m.lock().unwrap();
         let f = CancelFlag::new();
         let f2 = f.clone();

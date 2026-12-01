@@ -59,7 +59,7 @@ fn commit_history(
     // back, so a stale guard is safe to use after a recording panic.
     let mut history = ctx.history.guard();
     for (at, rec) in staged {
-        let Some((entry, is_new)) = history.record_at(&rec.accepted(), rec.ts.clone()) else {
+        let Some((entry, is_new)) = history.record_at(&rec.accepted(), &rec.ts) else {
             return Err("history accepts exact physical printings only".into());
         };
         if let Some(Value::Object(r)) = results.get_mut(at) {

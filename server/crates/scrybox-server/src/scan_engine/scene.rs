@@ -1022,7 +1022,7 @@ impl History {
 
     /// `ScanHistory.record(...)` (in memory; Scrybox never reads it back).
     pub fn record(&mut self, card: &AcceptedCard<'_>) -> Option<(Map<String, Value>, bool)> {
-        self.record_at(card, Self::now_ts())
+        self.record_at(card, &Self::now_ts())
     }
 
     /// The `first_seen`/`last_seen` stamp format `record` uses.
@@ -1036,7 +1036,7 @@ impl History {
     pub fn record_at(
         &mut self,
         card: &AcceptedCard<'_>,
-        ts: String,
+        ts: &str,
     ) -> Option<(Map<String, Value>, bool)> {
         let AcceptedCard {
             name,

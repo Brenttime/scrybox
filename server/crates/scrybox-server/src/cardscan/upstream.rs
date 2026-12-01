@@ -405,37 +405,40 @@ mod cancel_tests {
     }
 
     impl FakeScan {
-        fn run(self, cancel: &CancelFlag) -> &'static str {
-            // The outcome is sent only after the lock guard is dropped, so a
-            // receiver may assert an immediate `try_lock`.
-            let outcome = {
-                let Ok(_guard) = lock_until(&self.lock, Duration::from_secs(3), cancel) else {
-                    let _ = self.tx.send(Outcome::Cancelled(0));
-                    return "skipped";
-                };
-                self.started.store(true, Ordering::SeqCst);
-                let rec = || -> Result<(), String> {
-                    cancel.checkpoint()?;
-                    std::thread::sleep(Duration::from_millis(20));
-                    self.ocr_calls.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                };
-                let mut outcome = None;
-                for _ in 0..self.calls {
-                    if rec().is_err() {
-                        outcome = Some(Outcome::Cancelled(self.ocr_calls.load(Ordering::SeqCst)));
-                        break;
-                    }
-                }
-                outcome.unwrap_or(Outcome::Completed(self.ocr_calls.load(Ordering::SeqCst)))
+        /// One fake OCR call through the engine's `checkpoint()?` shape.
+        fn ocr_call(&self, cancel: &CancelFlag) -> Result<(), String> {
+            cancel.checkpoint()?;
+            std::thread::sleep(Duration::from_millis(20));
+            self.ocr_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        /// Hold the scan lock for up to `calls` OCR calls.
+        fn work(&self, cancel: &CancelFlag) -> Outcome {
+            let Ok(_guard) = lock_until(&self.lock, Duration::from_secs(3), cancel) else {
+                return Outcome::Cancelled(0);
             };
-            let done = matches!(outcome, Outcome::Completed(_));
-            let _ = self.tx.send(outcome);
-            if done {
+            self.started.store(true, Ordering::SeqCst);
+            let finished = (0..self.calls).all(|_| self.ocr_call(cancel).is_ok());
+            let n = self.ocr_calls.load(Ordering::SeqCst);
+            if finished {
+                Outcome::Completed(n)
+            } else {
+                Outcome::Cancelled(n)
+            }
+        }
+
+        /// The outcome is sent only after `work` dropped the lock guard, so
+        /// a receiver may assert an immediate `try_lock`.
+        fn run(self, cancel: &CancelFlag) -> &'static str {
+            let outcome = self.work(cancel);
+            let label = if matches!(outcome, Outcome::Completed(_)) {
                 "done"
             } else {
                 "cancelled"
-            }
+            };
+            self.tx.send(outcome).ok();
+            label
         }
     }
 
@@ -558,9 +561,18 @@ mod cancel_tests {
         assert!(t0.elapsed() < Duration::from_millis(500));
     }
 
+    /// Which HTTP/1 server shape serves the test route.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Listener {
+        /// `axum::serve` (main.rs).
+        Axum,
+        /// hyper `http1::Builder::serve_connection` (tls.rs).
+        Hyper,
+    }
+
     /// Serve one route whose handler runs a `FakeScan` through
     /// `run_cancellable`, the way `/api/cardscan/frame` reaches the engine.
-    async fn serve(rig: &Rig, calls: usize, hyper_direct: bool) -> std::net::SocketAddr {
+    async fn serve(rig: &Rig, calls: usize, listener: Listener) -> std::net::SocketAddr {
         let scan = Arc::new(Mutex::new(Some(rig.scan(calls))));
         let app = axum::Router::new().route(
             "/scan",
@@ -578,7 +590,7 @@ mod cancel_tests {
         );
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        if hyper_direct {
+        if listener == Listener::Hyper {
             // The TLS listener's shape (tls.rs): hyper http1 per connection.
             tokio::spawn(async move {
                 let (io, _) = l.accept().await.unwrap();
@@ -598,9 +610,9 @@ mod cancel_tests {
 
     const REQ: &[u8] = b"POST /scan HTTP/1.1\r\nhost: x\r\ncontent-length: 0\r\n\r\n";
 
-    async fn disconnect_mid_ocr(hyper_direct: bool) {
+    async fn disconnect_mid_ocr(listener: Listener) {
         let rig = Rig::new();
-        let addr = serve(&rig, LONG, hyper_direct).await;
+        let addr = serve(&rig, LONG, listener).await;
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
         s.write_all(REQ).await.unwrap();
         rig.wait_ocr_calls(2).await; // mid-OCR: two calls done, more queued
@@ -618,9 +630,9 @@ mod cancel_tests {
         rig.assert_lock_free();
     }
 
-    async fn connected_client_gets_full_result(hyper_direct: bool) {
+    async fn connected_client_gets_full_result(listener: Listener) {
         let rig = Rig::new();
-        let addr = serve(&rig, 10, hyper_direct).await;
+        let addr = serve(&rig, 10, listener).await;
         let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
         s.write_all(REQ).await.unwrap();
         let mut buf = Vec::new();
@@ -649,21 +661,21 @@ mod cancel_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn axum_serve_client_disconnect_mid_ocr_cancels() {
-        disconnect_mid_ocr(false).await;
+        disconnect_mid_ocr(Listener::Axum).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hyper_http1_client_disconnect_mid_ocr_cancels() {
-        disconnect_mid_ocr(true).await;
+        disconnect_mid_ocr(Listener::Hyper).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn axum_serve_connected_client_is_not_cancelled() {
-        connected_client_gets_full_result(false).await;
+        connected_client_gets_full_result(Listener::Axum).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hyper_http1_connected_client_is_not_cancelled() {
-        connected_client_gets_full_result(true).await;
+        connected_client_gets_full_result(Listener::Hyper).await;
     }
 }
