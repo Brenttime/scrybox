@@ -3,20 +3,20 @@
 # rust-test). The scanner identity tests need the real cardscan indexes, so
 # the data directory is required; a run without it fails, it never skips.
 #
-#   scripts/rust-test.sh --cardscan-data <dir> [extra docker buildx args...]
+#   scripts/rust-test.sh --cardscan-data <dir>
 #
 # <dir> is a cardscan data directory (SCRYBOX_CARDSCAN_DATA in production).
 # Only the four index files the tests read are sent to the builder.
 set -euo pipefail
 
-usage() { echo "usage: $0 --cardscan-data <dir> [docker buildx build args...]" >&2; exit 2; }
+usage() { echo "usage: $0 --cardscan-data <dir>" >&2; exit 2; }
 
 data=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --cardscan-data) [ $# -ge 2 ] || usage; data="$2"; shift 2 ;;
     -h|--help) usage ;;
-    *) break ;;
+    *) echo "rust-test: unknown argument: $1" >&2; usage ;;
   esac
 done
 [ -n "$data" ] || usage
@@ -38,5 +38,5 @@ docker buildx build --progress=plain \
   -f "$root/Dockerfile.rust" --target rust-test \
   --build-context cardscan-data="$stage" \
   --no-cache-filter rust-test \
-  "$@" "$root"
+  "$root"
 echo "rust-test: PASS (cargo test exited 0)"
