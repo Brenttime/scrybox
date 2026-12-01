@@ -52,6 +52,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 // onnxruntime-node + a working sharp), then frontend/node_modules.
 
 const VALUE_OPTS = new Set(['--modules', '--json', '--baseline', '--cornelius', '--ort', '--threads', '--limit', '--every', '--match', '--flags', '--reader-module', '--compare']);
+const BOOL_OPTS = new Set(['--two-phase', '--stream', '--auto', '--guess', '--no-sharp']);
 const args = process.argv.slice(2);
 const die = (msg) => { console.error(msg); process.exit(2); };
 // A value option must have a value: a trailing `--baseline` must not turn the
@@ -60,9 +61,17 @@ const opt = (k, d) => {
   const i = args.indexOf(k);
   if (i < 0) return d;
   const v = args[i + 1];
-  if (v === undefined || (v.startsWith('--') && !/^--?\d/.test(v))) die(`${k} needs a value`);
+  if (v === undefined || v === '' || (v.startsWith('--') && !/^--?\d/.test(v))) die(`${k} needs a value`);
   return v;
 };
+// Strict parsing: an unknown or `--opt=value` spelling must not be ignored
+// (a silently dropped --baseline would turn the gate off).
+for (const [i, a] of args.entries()) {
+  if (!a.startsWith('--') || VALUE_OPTS.has(args[i - 1])) continue;
+  if (!VALUE_OPTS.has(a) && !BOOL_OPTS.has(a)) die(`unknown option ${a} (use "--opt value", not "--opt=value")`);
+  if (args.indexOf(a) !== i) die(`${a} given twice`);
+  if (VALUE_OPTS.has(a)) opt(a);
+}
 const flag = (k) => args.includes(k);
 const positional = args.filter((a, i) => !a.startsWith('--') && !VALUE_OPTS.has(args[i - 1]));
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -78,6 +87,7 @@ function readRun(f) {
   return run;
 }
 
+if (opt('--json') && opt('--baseline') && path.resolve(opt('--json')) === path.resolve(opt('--baseline'))) die('--json must not overwrite the --baseline file');
 if (flag('--compare')) {
   const [base, cand] = [opt('--compare'), positional[0]];
   if (!base || !cand) die('usage: client-scan-replay.mjs --compare <baseline.json> <candidate.json>');
@@ -158,7 +168,6 @@ for (const { key, file } of listFrames()) {
   // an error (scoring it as unlabelled would turn a wrong into clientOnly).
   if (fs.existsSync(jsonPath)) {
     try { srv = serverAnswer(readJson(jsonPath)); } catch (e) { die(`bad server json ${jsonPath}: ${e.message}`); }
-    if (!srv) die(`bad server json ${jsonPath}: not an object`);
   }
   let frame, small, decoder;
   try { ({ frame, small, decoder } = await decodeFrame(file, CORN_SIZE, sharp)); }

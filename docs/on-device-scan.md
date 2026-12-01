@@ -137,7 +137,7 @@ worker FLAGS into `createReader` (`retroFirst` defaults on at `--threads` >= 4,
 as in the worker); `STAGES='[...]'` overrides footer stages for
 ablations; `--ort node|web`, `--threads N`.
 
-`npm test` (frontend) runs the harness end to end on a committed 4-frame
+`npm test` (frontend) runs the harness end to end on a committed 5-frame
 fixture (`scripts/client-scan-replay/fixture`) with a stub reader, so the
 frame loop, scoring and baseline gate are covered without models. The real
 pipeline still needs a manual run on a saved corpus as above.

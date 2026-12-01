@@ -51,7 +51,8 @@ test('verdict: agree, wrong, guessDiff, titleConflict, clientOnly, serverOnly, b
 test('serverAnswer keeps proved ids and every read title', () => {
   const s = serverAnswer({ candidates: [{}, {}], results: [{ ok: true, card: { id: 'i', name: 'N', set: 's', num: '1' } }, { ok: false, title: 'T' }] });
   assert.deepEqual(s, { cards: 2, ids: ['i'], label: 'N[s 1]', titles: ['N', 'T'] });
-  assert.equal(serverAnswer(null), null);
+  assert.deepEqual(serverAnswer({ results: [] }), { cards: 0, ids: [], label: '', titles: [] });
+  for (const bad of [null, [], { results: {} }, { results: [null] }, { candidates: 3 }]) assert.throws(() => serverAnswer(bad), /server json/);
 });
 
 test('diffRuns: lost / changed / new wrong / gained / fixed and frame-set mismatch', () => {
@@ -87,6 +88,11 @@ test('diffRuns: empty, duplicate keys and skipped-frame changes never pass', () 
   assert.equal(diffRuns({ rows: [] }, { rows: [] }).pass, false);
   assert.throws(() => diffRuns({ rows: [row('a'), row('a')] }, { rows: [row('a')] }), /duplicate frame key a/);
   assert.throws(() => validateRun({ name: 'x' }), /no rows array/);
+  // A bare frame list is not a run: scoring fields must be present.
+  assert.throws(() => validateRun({ rows: [{ frame: 'a.png' }] }), /ok is not a boolean/);
+  assert.throws(() => validateRun({ rows: [{ frame: 'a', ok: true, id: '', server: null }] }), /without a printing id/);
+  assert.throws(() => validateRun({ rows: [{ frame: 'a', ok: false, id: null }] }), /server is neither/);
+  assert.throws(() => validateRun({ rows: [{ frame: 'a', ok: false, id: null, server: { ids: 'x', titles: [] } }] }), /server is neither/);
   assert.throws(() => validateRun({ rows: [row('a')], skipped: [{ frame: 'a' }] }), /duplicate/);
   // Replayed in the baseline, skipped (undecodable) now: fails.
   const d = diffRuns({ rows: [row('a'), row('b')] }, { rows: [row('a')], skipped: [{ frame: 'b', error: 'x' }] });
@@ -225,6 +231,22 @@ test('CLI setup errors exit 2 instead of passing', () => {
     // A trailing gate option without a value.
     const t = run(frames, '--no-sharp', '--baseline');
     assert.equal(t.code, 2, t.out); assert.match(t.out, /--baseline needs a value/);
+    // Spellings that would silently drop the gate.
+    for (const extra of [[`--baseline=${baseline}`], ['--baseline', ''], ['--baseline-file', baseline], ['--two-phase', '--two-phase']]) {
+      const r = run(frames, '--no-sharp', '--limit', '1', ...extra);
+      assert.equal(r.code, 2, `${extra.join(' ')}: ${r.out}`);
+    }
+    // --json must not overwrite the baseline it is gated against.
+    const same = path.join(tmp, 'base.json'); fs.copyFileSync(baseline, same);
+    const ow = run(frames, '--no-sharp', '--baseline', same, '--json', same);
+    assert.equal(ow.code, 2, ow.out); assert.match(ow.out, /must not overwrite/);
+    assert.equal(fs.readFileSync(same, 'utf8'), fs.readFileSync(baseline, 'utf8'));
+    // A sidecar json of the wrong shape is an error, not an unlabelled frame.
+    for (const body of ['[]', '{"results":{}}']) {
+      fs.writeFileSync(path.join(mal, 'a.json'), body);
+      const r = run(mal, '--no-sharp');
+      assert.equal(r.code, 2, `${body}: ${r.out}`); assert.match(r.out, /bad server json/);
+    }
     // Two frame dirs with the same basename would collide on frame keys.
     const d1 = path.join(tmp, 'p', 'frames'), d2 = path.join(tmp, 'q', 'frames');
     fs.mkdirSync(d1, { recursive: true }); fs.mkdirSync(d2, { recursive: true });

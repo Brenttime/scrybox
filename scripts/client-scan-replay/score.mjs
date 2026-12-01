@@ -14,9 +14,13 @@ export const FRAME_EXT = /\.(jpe?g|png)$/i;
 
 export const normTitle = (t) => String(t ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
+/** Parse a sidecar debug json; throws on a shape it cannot score. */
 export function serverAnswer(j) {
-  if (!j || typeof j !== 'object') return null;
-  const results = Array.isArray(j.results) ? j.results : [];
+  if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('server json is not an object');
+  if (j.results !== undefined && !Array.isArray(j.results)) throw new Error('server json results is not an array');
+  if (j.candidates !== undefined && !Array.isArray(j.candidates)) throw new Error('server json candidates is not an array');
+  const results = j.results || [];
+  if (results.some(r => !r || typeof r !== 'object')) throw new Error('server json result is not an object');
   const ok = results.filter(r => r && r.ok && r.card);
   return {
     cards: Array.isArray(j.candidates) ? j.candidates.length : 0,
@@ -83,6 +87,13 @@ export function validateRun(run) {
   if (!run || typeof run !== 'object' || !Array.isArray(run.rows)) throw new Error('not a replay run (no rows array)');
   const keys = [...run.rows.map(r => r?.frame), ...(run.skipped || []).map(r => r?.frame)];
   if (keys.some(k => typeof k !== 'string' || !k)) throw new Error('row without a frame key');
+  // The fields scoring reads must be there: a bare frame list is not a run.
+  const strs = (a) => Array.isArray(a) && a.every(x => typeof x === 'string');
+  for (const r of run.rows) {
+    if (typeof r.ok !== 'boolean') throw new Error(`row ${r.frame}: ok is not a boolean`);
+    if (r.ok && (typeof r.id !== 'string' || !r.id)) throw new Error(`row ${r.frame}: ok without a printing id`);
+    if (r.server !== null && !(r.server && typeof r.server === 'object' && strs(r.server.ids) && strs(r.server.titles))) throw new Error(`row ${r.frame}: server is neither null nor an answer`);
+  }
   const dup = keys.find((k, i) => keys.indexOf(k) !== i);
   if (dup) throw new Error(`duplicate frame key ${dup}`);
 }
