@@ -1,6 +1,6 @@
 //! Native port of the deck READ routes from `backend/src/routes/decks.js`:
 //! `GET /` (deck list), `GET /:id` (deck detail) and `GET /:id/locations`
-//! (checkout coverage). Mounted under the `decks_reads` name in `RUST_ROUTES`;
+//! (checkout coverage). Mounted as the `decks_reads` route group;
 //! everything else on /api/decks (POSTs, checkout/return, combos, synergy,
 //! register-collection) stays proxied to Node untouched. PUT/DELETE on the
 //! shared shapes delegate to `decks_writes` when that group is owned
@@ -188,7 +188,7 @@ pub async fn handle_locations(
 }
 
 /// Dispatcher for the /api/decks/{id} shape shared by the two decks groups.
-/// Method + kill-switch decides; anything this pair does not own proxies.
+/// Method and route ownership decide; anything this pair does not own proxies.
 pub async fn route_entry(
     Path(id): Path<String>,
     State(st): State<AppState>,
@@ -217,7 +217,7 @@ pub(crate) fn head_as_get(st: &AppState, mut req: Request) -> Request {
     req
 }
 
-/// Shared prologue: kill switch, body-parse-before-auth, auth gate.
+/// Shared prologue: route ownership, body-parse-before-auth, auth gate.
 pub(crate) async fn guard_get<F, Fut>(st: AppState, req: Request, group: &str, f: F) -> Response
 where
     F: FnOnce(Arc<DbPool>, HeaderMap, AuthUser) -> Fut,

@@ -1,6 +1,6 @@
 //! Native port of `backend/src/routes/auth.js` (+ middleware/auth.js
 //! authLimiter / authenticateToken, utils/authHelpers.js, utils/oidc.js).
-//! Mounted under the `auth` name in `RUST_ROUTES`; unmatched `methods/paths`
+//! Mounted as the `auth` route group; unmatched methods/paths
 //! under /api/auth proxy to Node so its 404 pages stay canonical.
 //!
 //! Every route was written against the actual routes/auth.js source and

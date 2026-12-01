@@ -1,7 +1,7 @@
 //! Rust port of the Moxfield sync (Lane B unit 3a): `backend/src/moxfieldSync.js`
 //! (engine), `backend/src/moxfieldScheduler.js` (20-second tick + boot
 //! catch-up) and `backend/src/routes/moxfield.js` (the seven /api/moxfield
-//! endpoints). Gated by `RUST_ROUTES=moxfield`.
+//! endpoints).
 //!
 //! One row per tracked Moxfield author, one row per mirrored deck
 //! (`moxfield_decks`), and a `decks` row carrying `moxfield_public_id` once a

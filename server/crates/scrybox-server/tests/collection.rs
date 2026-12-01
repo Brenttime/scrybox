@@ -720,19 +720,20 @@ async fn route_etag_is_not_shadowed_by_body_etag() {
     assert_eq!(h[header::CACHE_CONTROL], "private, no-cache");
 }
 
-// --- kill switch ---------------------------------------------------------------
+// --- database-backed route ownership -------------------------------------------
 
 #[tokio::test]
-async fn unowned_routes_and_non_get_still_proxy_to_node() {
+async fn database_owns_collection_even_when_legacy_routes_are_empty_or_read_only() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = fake_node().await;
-    // Route disabled -> everything on the path proxies.
+    // The legacy route set no longer disables native routes when a DB exists.
     let r = router_for(seeded_db(dir.path()), &[], &upstream);
-    let (s, _, b) = get(&r, "/api/collection", &auth()).await;
+    let (s, h, b) = get(&r, "/api/collection", &auth()).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(&b, b"NODE");
+    assert!(h.get("x-node").is_none());
+    assert!(serde_json::from_slice::<Value>(&b).unwrap().is_array());
 
-    // Route enabled but method POST -> still Node's.
+    // A read-only legacy route set likewise does not exclude native writes.
     let r = router_for(
         seeded_db_named(dir.path(), "bindarr-post.db"),
         &["collection"],
@@ -745,11 +746,26 @@ async fn unowned_routes_and_non_get_still_proxy_to_node() {
         .body(Body::empty())
         .unwrap();
     let res = r.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let b = axum::body::to_bytes(res.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(&b[..], b"NODE");
+    assert!(res.headers().get("x-node").is_none());
+    // fake_node answers 200; native rejects the missing card_id.
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn missing_database_keeps_collection_proxy_fallback() {
+    let upstream = fake_node().await;
+    let cfg = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        node_upstream: upstream,
+        static_dir: None,
+        rust_routes: BTreeSet::new(),
+        db_path: None,
+        sidecar_url: None,
+    };
+    let r = app(AppState::new(cfg));
+    let (s, _, b) = get(&r, "/api/collection", &auth()).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(&b, b"NODE");
 }
 
 // ---------------------------------------------------------------------------

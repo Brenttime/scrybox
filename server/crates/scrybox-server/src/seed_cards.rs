@@ -1,5 +1,5 @@
 //! Port of POST /api/admin/seed-cards — `backend/src/routes/admin.js:19`
-//! (lane A iter-49, `RUST_ROUTES=seed_cards`; the last lane-A route).
+//! (Lane A iter-49; the last Lane-A route).
 //!
 //! Middleware order mirrored from server.js + admin.js:17 (probe-pinned the
 //! same way as the `admin_users` port, iter-40): the global `normalJson`

@@ -1,6 +1,5 @@
 //! Lane B unit 6c: utils/modelAssets.js twin — the scan engine's
-//! downloadable pieces (models + published catalog) behind
-//! `RUST_ROUTES=catalog_build`:
+//! downloadable pieces (models + published catalog):
 //!
 //!   GET  /api/admin/models          status (assets, progress, last)
 //!   POST /api/admin/models/download start (409 'already running'/unknown what)
@@ -501,9 +500,7 @@ fn require_admin(user: &crate::auth::AuthUser) -> Option<Response> {
 
 /// GET /api/admin/models + POST /api/admin/models/download.
 pub async fn handle_models(State(st): State<AppState>, mut req: Request) -> Response {
-    if !(st.db.is_some()
-        && (st.cfg.rust_routes.contains("*") || st.cfg.rust_routes.contains("catalog_build")))
-    {
+    if !st.owns("catalog_build") {
         return crate::proxy(State(st), req).await;
     }
     let path = req.uri().path().to_string();

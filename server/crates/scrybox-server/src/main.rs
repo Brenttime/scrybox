@@ -323,7 +323,7 @@ async fn run() {
     let argv: Vec<String> = std::env::args().collect();
     exit_if_one_shot_requested(&argv).await;
     let cfg = load_config_or_exit();
-    tracing::info!(bind = %cfg.bind, upstream = %cfg.node_upstream, static_dir = ?cfg.static_dir, rust_routes = ?cfg.rust_routes, "scrybox-server P0 starting");
+    tracing::info!(bind = %cfg.bind, upstream = %cfg.node_upstream, static_dir = ?cfg.static_dir, "scrybox-server P0 starting");
     run_rust_migrations(&cfg);
     split_stacked_entries_at_boot(&cfg);
     start_in_process_engines();

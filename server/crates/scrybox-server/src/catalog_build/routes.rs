@@ -189,9 +189,7 @@ fn stop_response() -> Response {
 
 /// GET /api/admin/catalogs + /progress + POST /build + POST /stop.
 pub async fn handle_catalogs(State(st): State<AppState>, mut req: Request) -> Response {
-    if !(st.db.is_some()
-        && (st.cfg.rust_routes.contains("*") || st.cfg.rust_routes.contains("catalog_build")))
-    {
+    if !st.owns("catalog_build") {
         return crate::proxy(State(st), req).await;
     }
     let path = req.uri().path().to_string();

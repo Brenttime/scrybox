@@ -1,6 +1,5 @@
 //! Rust port of the backup job (Lane B unit 3b): `backend/src/backup.js` +
-//! the three admin backup endpoints in `backend/src/routes/admin.js`. Gated
-//! by `RUST_ROUTES=manabox_backup`.
+//! the three admin backup endpoints in `backend/src/routes/admin.js`.
 //!
 //! VACUUM INTO writes a consistent snapshot of the live DB (incl. WAL) to a
 //! new file with no locking issues, even while the server is serving

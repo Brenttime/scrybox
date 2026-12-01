@@ -2,11 +2,10 @@
 //!
 //! `/api/health` is answered natively (backed by a cached Node health ping,
 //! health.rs). Routes
-//! listed in `RUST_ROUTES` are served by their ported Rust handlers; every
-//! other request is reverse-proxied to the Node backend unchanged, so
-//! behaviour (headers, status codes, bodies) stays exactly what Node
-//! produces. Static frontend serving from Rust is opt-in
-//! (`SCRYBOX_STATIC_DIR`); misses fall through to Node.
+//! with an available database are served by their ported Rust handlers;
+//! other requests use the configured upstream or local fallback. Static
+//! frontend serving from Rust is opt-in (`SCRYBOX_STATIC_DIR`); misses use
+//! the same upstream-or-local fallback.
 
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -114,19 +113,19 @@ use route_mounts::{
 pub struct Config {
     /// Address the Rust server binds (front door).
     pub bind: SocketAddr,
-    /// Base URL of the Node backend, e.g. `http://127.0.0.1:3002` (no trailing slash).
+    /// Optional Node backend URL (no trailing slash); unset defaults to standalone mode.
     pub node_upstream: String,
     /// Optional built frontend (`frontend/dist`). None = Node serves static too.
     pub static_dir: Option<PathBuf>,
-    /// Routes Rust owns (per-route kill switch, plan section 3). Empty in P0.
+    /// Legacy configuration field retained for existing `Config` construction sites.
+    /// Route ownership is based on database availability, not this field.
     pub rust_routes: BTreeSet<String>,
-    /// The SQLite copy shared with Node (`SCRYBOX_DB_PATH`). Ported routes
-    /// read through it; without it they stay disabled and everything proxies.
+    /// The SQLite database (`SCRYBOX_DB_PATH`) used by native route groups.
     pub db_path: Option<PathBuf>,
     /// scryfall-local sidecar base URL (`SCRYBOX_SIDECAR_URL`, e.g.
     /// `http://172.29.0.2:8420`). The `search_sidecar` leg pages it directly
     /// (same base the Node container uses via `LOCAL_SCRYFALL_URL`); unset
-    /// disables that leg — those requests keep proxying to Node.
+    /// disables that leg — those requests use the configured upstream or local fallback.
     pub sidecar_url: Option<String>,
 }
 
@@ -137,17 +136,10 @@ impl Config {
             .parse()
             .map_err(|e| format!("SCRYBOX_BIND: {e}"))?;
         let node_upstream = std::env::var("SCRYBOX_NODE_UPSTREAM")
-            .unwrap_or_else(|_| "http://127.0.0.1:3002".into())
+            .unwrap_or_default()
             .trim_end_matches('/')
             .to_string();
-        // Lane B unit 7: an EXPLICITLY EMPTY upstream declares a Node-free
-        // deployment (the scrybox-rust image). Unported routes then answer
-        // 502 (there is nothing to proxy to), and /api/health is answered
-        // locally with Node's own handler shape instead of probing a peer
-        // that does not exist. Unset still means the classic test-lane
-        // default :3002.
-        let standalone = std::env::var("SCRYBOX_NODE_UPSTREAM").is_ok_and(|v| v.trim().is_empty());
-        if !standalone && !node_upstream.starts_with("http://") {
+        if !node_upstream.is_empty() && !node_upstream.starts_with("http://") {
             return Err("SCRYBOX_NODE_UPSTREAM must be an http:// URL".into());
         }
         let static_dir = std::env::var_os("SCRYBOX_STATIC_DIR")
@@ -157,17 +149,11 @@ impl Config {
             // Rust-unregistered API path would die 405 (allow: GET,HEAD)
             // instead of reaching the proxy.
             .filter(|p| !p.as_os_str().is_empty());
-        let rust_routes = std::env::var("RUST_ROUTES")
-            .unwrap_or_default()
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
         Ok(Self {
             bind,
             node_upstream,
             static_dir,
-            rust_routes,
+            rust_routes: BTreeSet::new(),
             db_path: std::env::var_os("SCRYBOX_DB_PATH").map(PathBuf::from),
             sidecar_url: lsf::resolve_sidecar_url(
                 std::env::var("SCRYBOX_SIDECAR_URL")
@@ -404,10 +390,9 @@ impl AppState {
         }
     }
 
-    /// Kill-switch decision for a route name (`collection`, `stats`, ...).
-    pub fn owns(&self, route: &str) -> bool {
+    /// Native route availability depends on the database handle.
+    pub fn owns(&self, _route: &str) -> bool {
         self.db.is_some()
-            && (self.cfg.rust_routes.contains("*") || self.cfg.rust_routes.contains(route))
     }
 
     /// Memory queue item 6 (MEMORY.md #9): record that the process has seen
@@ -808,7 +793,7 @@ fn base_router_with_housekeeping(state: &AppState) -> Router<AppState> {
     health::spawn_prober(state);
     // Heap hygiene (memory queue item 2, MEMORY.md #4): in-code glibc
     // tuning (mmap threshold, arena cap) plus malloc_trim on an idle timer,
-    // independent of route-group ownership so the kill switches can't
+    // independent of route-group ownership so route availability can't
     // disable it. Idempotent with the collection/search paths.
     collection::spawn_idle_trim_timer(state);
     Router::new().rroute("/api/health", get(health::handle))
@@ -910,8 +895,8 @@ fn apply_native_layers(router: Router<AppState>, state: AppState) -> Router<AppS
     router.layer(middleware::from_fn(secheaders::guard))
 }
 
-/// Build the router. Ported routes are mounted explicitly; everything else
-/// falls back to Node (optionally after a static-file lookup).
+/// Build the router. Native routes are mounted when a database is available;
+/// unmatched requests use the optional upstream or local fallback.
 pub fn app(state: AppState) -> Router {
     let router = base_router_with_housekeeping(&state);
     let router = mount_core_routes(router, &state);

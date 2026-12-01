@@ -292,7 +292,6 @@ COPY --from=ocr /out/ /opt/ocr/
 
 ENV PORT=3001 \
     SCRYBOX_BIND=0.0.0.0:3001 \
-    SCRYBOX_NODE_UPSTREAM= \
     SCRYBOX_DB_PATH=/app/database/bindarr.db \
     SCRYBOX_STATIC_DIR=/app/frontend/dist \
     SCRYBOX_SHARED_DIR=/app/shared \
@@ -302,7 +301,6 @@ ENV PORT=3001 \
     SCRYBOX_OCR_MODEL_DIR=/opt/ocr \
     SCRYBOX_CARDSCAN_DATA=/app/database/cardscan-data \
     HTTPS_PORT=3443 \
-    RUST_ROUTES=* \
     RUST_MIGRATIONS=true \
     RUST_JOBS=scryfall \
     SCRYBOX_LSF_DATA_DIR=/app/database/scryfall-data \
@@ -326,7 +324,7 @@ ENV PORT=3001 \
 #   production Node container's env, but LOCAL_SCRYFALL_URL and
 #   SCRYBOX_SIDECAR_URL stay UNSET: unset = in-process engine; setting either
 #   re-enables the HTTP path to an external engine (fallback only).
-#   SCRYBOX_NODE_UPSTREAM stays empty: the Node-free image has no Node.
+#   SCRYBOX_NODE_UPSTREAM is unset: the server defaults to standalone mode.
 # NOTE: no USER directive on purpose — the container starts as root so
 # entrypoint-rust.sh can adopt a foreign-owned /app/database volume, then
 # gosu drops to uid 1000 (matching the Node image's `node` user) for the

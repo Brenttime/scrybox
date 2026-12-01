@@ -1,7 +1,7 @@
 //! Lane B unit 6c: native catalog build controls + `modelAssets` admin routes
-//! (`RUST_ROUTES=catalog_build`). Auth ladder, list/progress shapes, build
+//! (database-backed route ownership). Auth ladder, list/progress shapes, build
 //! lifecycle smoke (start → done → last), stop-when-idle, unknown-game 409,
-//! body-parser forwards, models status/download, kill-switch proxying.
+//! body-parser forwards, models status/download, database-backed route ownership.
 #![expect(
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
@@ -413,7 +413,7 @@ async fn models_status_shape_and_download_409() {
 }
 
 #[tokio::test]
-async fn kill_switch_off_proxies_everything() {
+async fn database_owns_catalog_routes_even_when_legacy_route_set_is_empty() {
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
@@ -424,15 +424,19 @@ async fn kill_switch_off_proxies_everything() {
         "/api/admin/models",
     ] {
         let res = r.clone().oneshot(get_uri(uri, SESS)).await.unwrap();
-        assert_eq!(
-            res.headers().get("x-node").unwrap(),
-            "1",
-            "{uri} should proxy"
+        assert!(
+            res.headers().get("x-node").is_none(),
+            "{uri} should be handled natively"
         );
     }
     let res = r
-        .oneshot(post_json("/api/admin/catalogs/build", SESS, "{}"))
+        .oneshot(post_json(
+            "/api/admin/catalogs/build",
+            SESS,
+            r#"{"game":"pokemon"}"#,
+        ))
         .await
         .unwrap();
-    assert_eq!(x_node_header(&res), "1");
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(res.headers().get("x-node").is_none());
 }

@@ -4,7 +4,7 @@
 //! `backend/src/routes/lists.js` — add card, bulk add, bulk remove, remove
 //! from collection, move to cheapest printings, change printing, remove card.
 //! Together with iter-31's reads and iter-32's meta writes this completes the
-//! lists group under the single `lists_writes` kill switch.
+//! lists group under the single `lists_writes` route-ownership check.
 //!
 //! Scryfall hydration policy (same as the collection/decks/list-create
 //! twins): `cardApi.getCardById` is lane B's territory, so the moment a

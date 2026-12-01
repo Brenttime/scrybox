@@ -82,7 +82,7 @@ pub async fn handle(State(st): State<AppState>, req: Request) -> Response<Body> 
     // The static-trio prefixes join that list while the `static_assets`
     // group is OFF: Node's own express.static(fallthrough:false) answers
     // those (a miss is a 500, not index.html), so they must reach it —
-    // kill-switch rule. With the group ON those routes match first and
+    // route-registration rule. With the group mounted those routes match first and
     // never reach this wildcard.
     let trio_off = !st.owns("static_assets")
         && (path.starts_with("/scan-assets")

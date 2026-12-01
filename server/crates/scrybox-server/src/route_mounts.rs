@@ -1,5 +1,5 @@
 //! Route-group mounting for [`crate::app`]: each `mount_*` adds one
-//! group of native routes behind its kill switch.
+//! group of native routes when a database is available.
 
 use super::{
     admin_users, any, auth_routes, backup, card_art, cards_meta, cards_tags, cardscan,
@@ -12,7 +12,7 @@ use super::{
 
 /// Collection/search/stats groups: the hot read+write core.
 pub(super) fn mount_core_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
-    // Ported API routes behind the per-route kill switch. Non-GET methods on
+    // Ported API routes are enabled with the database. Non-GET methods on
     // an owned path still proxy to Node (the handler dispatches internally).
     let router = if state.owns("collection") {
         // Background pre-warm (iter 14, owner hint): pre-builds post-bump
@@ -64,9 +64,9 @@ pub(super) fn mount_core_routes(router: Router<AppState>, state: &AppState) -> R
     let router = if state.owns("collection_adds") {
         // With the `collection` group mounted, its `any()` fallback answers
         // every non-POST method and the merged POST entry wins for POST.
-        // Alone, this group must NOT swallow GET with a 405 — a kill-switch
-        // combination has to look like the port doesn't exist, so the
-        // MethodRouter falls through to the Node proxy for other methods.
+        // Alone, this group must NOT swallow GET with a 405 — when the
+        // collection group is absent, the MethodRouter falls through to the
+        // Node proxy for other methods.
         let adds = if state.owns("collection") {
             post(collection_writes::handle_add)
         } else {
@@ -220,8 +220,7 @@ pub(super) fn mount_catalog_routes(router: Router<AppState>, state: &AppState) -
         router
     };
     // Lane B unit 6c: catalog_build = the admin build-control group +
-    // modelAssets (RUST_ROUTES=catalog_build). The catch-all proxies these
-    // paths while the group is off, so Node keeps its own engine there.
+    // modelAssets. Without a database, the fallback handles these paths.
     let router = if state.owns("catalog_build") {
         router
             .rroute("/api/admin/catalogs", any(catalog_build::handle_catalogs))
@@ -439,12 +438,12 @@ pub(super) fn mount_moxfield_manabox_routes(
     state: &AppState,
 ) -> Router<AppState> {
     // Lane B unit 3a: Moxfield sync — status, author CRUD, forced syncs,
-    // per-deck enable switch, all under RUST_ROUTES=moxfield. The 20-second
-    // scheduler + boot catch-up ride the same gate (Node's twin is disabled
+    // per-deck enable switch. The 20-second scheduler + boot catch-up ride
+    // the same database-availability gate (Node's twin is disabled
     // with SCRYBOX_DISABLE_MOXFIELD_SCHEDULER, server.js).
     let router = if state.owns("moxfield") {
-        // Scheduler twin of Node's server.js kill switch. Lane-B iter-49
-        // cutover: the live tick is Rust-owned — restart-rust-b.sh defaults
+        // Scheduler lifecycle mirrors Node's server.js switch. Lane-B
+        // iter-49 cutover: the live tick is Rust-owned — restart-rust-b.sh defaults
         // SCRYBOX_DISABLE_MOXFIELD_SCHEDULER=0 and the Node container boots
         // with the /app/moxfield.disabled flag file (docker-cp overlay on
         // server.js) so exactly one side ticks. Set the env to 1 (e.g.
@@ -483,8 +482,8 @@ pub(super) fn mount_moxfield_manabox_routes(
     } else {
         router
     };
-    // Lane B unit 3b: ManaBox sync + backup job, both under
-    // RUST_ROUTES=manabox_backup. iter-49 cutover: the live 24h timer is
+    // Lane B unit 3b: ManaBox sync + backup job, both enabled with the
+    // database. iter-49 cutover: the live 24h timer is
     // Rust-owned — restart-rust-b.sh defaults SCRYBOX_DISABLE_AUTO_BACKUP=0
     // and the Node container boots with /app/auto-backup.disabled
     // (docker-cp overlay on server.js). Set the env to 1 to quiesce this
@@ -555,8 +554,8 @@ pub(super) fn mount_lists_routes(router: Router<AppState>, state: &AppState) -> 
     };
     // Lane A iter-33: card-list CARD-BODY writes (add card, bulk add/remove,
     // remove-from-collection, cheapest-printings, change printing, remove
-    // card) ride the same `lists_writes` kill switch. Handlers self-check the
-    // group and the method, forwarding anything else to Node (never 405).
+    // card) use the `lists_writes` route group. Handlers self-check the group
+    // and method, forwarding anything else to Node (never 405).
     if state.owns("lists_writes") {
         router
             .rroute(
@@ -594,9 +593,8 @@ pub(super) fn mount_lists_routes(router: Router<AppState>, state: &AppState) -> 
 
 /// Static assets, the local portal, and the SPA wildcard.
 pub(super) fn mount_static_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
-    // Lane B unit 5b: the static trio (see static_assets.rs). Kill-switch
-    // group `static_assets`: off => everything proxies to Node's own
-    // handlers. The portal leg additionally mirrors Node's registration
+    // Lane B unit 5b: the static trio (see static_assets.rs), enabled when a
+    // database is available. The portal leg additionally mirrors Node's registration
     // gate: the routes only exist when LOCAL_WEB_PORTAL_ENABLED === 'true'.
     let router = if state.owns("static_assets") {
         router
@@ -646,7 +644,7 @@ pub(super) fn mount_static_routes(router: Router<AppState>, state: &AppState) ->
 pub(super) fn mount_scan_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
     // Lane B unit 6a: cardscan sidecar-proxy group (see cardscan.rs). All
     // eleven router.js routes; unowned methods/paths fall through to the
-    // router-level proxy, so a kill-switched group is invisible. Merged as a
+    // router-level proxy, so an unavailable group is invisible. Merged as a
     // sub-router so the compression() twin wraps ONLY this group's replies
     // (axum .layer covers every route registered on that Router at the
     // time — a direct .layer here would also buffer other lanes' bodies).
@@ -665,8 +663,8 @@ pub(super) fn mount_scan_routes(router: Router<AppState>, state: &AppState) -> R
     } else {
         router
     };
-    // Lane B unit 6b: cvScan.js twin + POST /api/scan-match, behind
-    // RUST_ROUTES=scan_match. Same compression() twin treatment as the
+    // Lane B unit 6b: cvScan.js twin + POST /api/scan-match, enabled with the
+    // database. Same compression() twin treatment as the
     // cardscan group (Node's global compression() gzips this JSON too).
     if state.owns("scan_match") {
         let sm = Router::new()

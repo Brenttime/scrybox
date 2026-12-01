@@ -3,9 +3,9 @@
 //! GET /api/lists/:id/cardlist).
 //!
 //! Live byte-vs-Node equality is bench/parity.mjs (lr_* cases). These tests
-//! pin the contract locally: kill-switch proxying on all four shapes, the
-//! auth gate with parse-before-auth order, the never-405 dispatcher (PUT/
-//! DELETE on the /:id shape go to the proxy, not 405), the collection fold
+//! pin the contract locally: database-backed ownership on all four shapes,
+//! compatibility proxy fallback without a database, the auth gate with
+//! parse-before-auth order, the never-405 dispatcher, the collection fold
 //! (`sort_order` ordering, totals, minimum-value maths), the card-matches
 //! object (short-q {}, LIKE-escape, numeric-key ascending order), the detail
 //! 404-422-200 paths (`owned_qty`, current vs minimum totals, `parseCardRow`
@@ -128,6 +128,18 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
     app(AppState::new(cfg))
 }
 
+fn router_without_db(upstream: &str) -> Router {
+    let cfg = Config {
+        bind: "127.0.0.1:0".parse().unwrap(),
+        node_upstream: upstream.to_string(),
+        static_dir: None,
+        rust_routes: BTreeSet::new(),
+        db_path: None,
+        sidecar_url: None,
+    };
+    app(AppState::new(cfg))
+}
+
 async fn request(
     r: &Router,
     method: &str,
@@ -157,11 +169,11 @@ fn json_body(b: &[u8]) -> Value {
 const AUTH: [(&str, &str); 1] = [("authorization", "Bearer sess-1")];
 
 // ---------------------------------------------------------------------------
-// kill switch + auth gate + never-405 dispatcher
+// database ownership + auth gate + never-405 dispatcher
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_proxies_all_four_reads() {
+async fn database_owns_all_four_reads_even_when_legacy_route_set_is_empty() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(
@@ -177,7 +189,10 @@ async fn kill_switch_proxies_all_four_reads() {
     ] {
         let (s, h, _) = request(&r, "GET", path, &AUTH, None).await;
         assert_eq!(s, StatusCode::OK, "{path}");
-        assert_eq!(h.get("x-node").unwrap(), "1", "{path}");
+        assert!(
+            h.get("x-node").is_none(),
+            "{path} should be handled natively"
+        );
     }
 }
 
@@ -223,9 +238,7 @@ async fn bad_json_body_500s_before_auth() {
 }
 
 #[tokio::test]
-async fn writes_on_owned_shapes_never_405() {
-    // PUT/DELETE land on the /api/lists/{id} dispatcher — they must proxy to
-    // Node, never 405 from Rust (kill-switch semantics for the write group).
+async fn legacy_read_only_route_set_does_not_exclude_native_writes() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let router = router_for(
@@ -233,45 +246,44 @@ async fn writes_on_owned_shapes_never_405() {
         &["lists_reads"],
         &format!("http://{upstream}"),
     );
-    let json_hdr = [("content-type", "application/json")];
-    let (status, hdrs, body) = request(
+    let json_headers = [AUTH[0], ("content-type", "application/json")];
+    let (s, h, _) = request(
         &router,
         "PUT",
         "/api/lists/201",
-        &json_hdr,
+        &json_headers,
         Some("{\"name\":\"x\"}"),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(hdrs.get("x-node").unwrap(), "1");
-    assert_eq!(json_body(&body)["method"], json!("PUT"));
-    assert_eq!(json_body(&body)["pq"], json!("/api/lists/201"));
-    let (status, hdrs, _) = request(&router, "DELETE", "/api/lists/201", &[], None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(hdrs.get("x-node").unwrap(), "1");
-    // Bulk-ish shapes are not mounted at all -> proxy fallback.
-    let (status, hdrs, _) = request(
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.get("x-node").is_none());
+    let (s, h, _) = request(
         &router,
         "POST",
         "/api/lists/201/cards",
-        &json_hdr,
-        Some("{}"),
+        &json_headers,
+        Some("{\"card_id\":\"z-est\"}"),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(hdrs.get("x-node").unwrap(), "1");
-    // /api/lists/order must not collide with /:id — PUT proxies.
-    let (status, hdrs, body) = request(
-        &router,
+    assert!(h.get("x-node").is_none());
+    assert_eq!(s, StatusCode::OK);
+    let (s, h, _) = request(&router, "DELETE", "/api/lists/201", &AUTH, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.get("x-node").is_none());
+    // With no database there is no native route and compatibility proxying
+    // remains available for an unsupported method.
+    let proxy = router_without_db(&format!("http://{upstream}"));
+    let (s, h, b) = request(
+        &proxy,
         "PUT",
         "/api/lists/order",
-        &json_hdr,
+        &json_headers,
         Some("{\"ids\":[201]}"),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(hdrs.get("x-node").unwrap(), "1");
-    assert_eq!(json_body(&body)["pq"], json!("/api/lists/order"));
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(h.get("x-node").unwrap(), "1");
+    assert_eq!(json_body(&b)["pq"], json!("/api/lists/order"));
 }
 
 // ---------------------------------------------------------------------------

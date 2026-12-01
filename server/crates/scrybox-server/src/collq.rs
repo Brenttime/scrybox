@@ -290,7 +290,7 @@ pub enum NamesOutcome {
     /// Match list available; bool = "this request performed the walk"
     /// (Node's `resolved` status belongs to exactly those requests).
     Ready(Arc<QEntry>, bool),
-    /// Node owns this leg (no sidecar configured / kill switch off /
+    /// Node owns this leg (no sidecar configured / route unavailable /
     /// transport failure): every caller proxies.
     Proxy,
     /// The engine answered 400/422 for this exact query: Node's contract is
