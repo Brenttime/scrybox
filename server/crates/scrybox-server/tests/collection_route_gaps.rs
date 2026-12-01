@@ -16,6 +16,9 @@
 //!   POST add through the routes are visible on the next GET
 //!   /api/collection (the cached body + ETag must not be served stale).
 //! - GET/POST/DELETE /api/search-history: cross-user isolation.
+//!
+//! The warm collq (`/api/search?scope=collection&q=`) cross-user replay
+//! test lives with its harness in tests/search/collq_cross_user.rs.
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -55,6 +58,12 @@ fn seeded_db(dir: &std::path::Path) -> PathBuf {
     )
     .unwrap();
     conn.execute_batch(SCHEMA_FIXTURE).unwrap();
+    // The fixture's triggers only UPDATE this row; GET /api/collection keys
+    // its cache on it, so it must exist (tests/collection.rs does the same).
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO collection_read_revision (id, revision) VALUES (1, 0);",
+    )
+    .unwrap();
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS search_history (
@@ -205,22 +214,28 @@ async fn bulk_actions_with_mixed_ids_touch_only_own_entries() {
     let untouched = other_row(&db);
     assert_eq!(untouched, (1, 0, "Near Mint".into(), "Normal".into()));
 
-    for (body, expected) in [
+    // (body, expected response, expected "is_trade/condition/printing" of
+    // the caller's row 102 right after that action).
+    for (body, expected, own_after) in [
         (
             r#"{"entry_ids":[102,201],"action":"trade"}"#,
             json!({ "message": "Updated 1 card(s)", "affected": 1 }),
+            "1/Near Mint/Normal",
         ),
         (
             r#"{"entry_ids":[201,102],"action":"untrade"}"#,
             json!({ "message": "Updated 1 card(s)", "affected": 1 }),
+            "0/Near Mint/Normal",
         ),
         (
             r#"{"entry_ids":[102,201],"action":"condition","value":"Damaged"}"#,
             json!({ "message": "Set condition on 1 card(s)", "affected": 1 }),
+            "0/Damaged/Normal",
         ),
         (
             r#"{"entry_ids":[102,201],"action":"printing","value":"Holofoil"}"#,
             json!({ "message": "Set printing on 1 card(s)", "affected": 1 }),
+            "0/Damaged/Holofoil",
         ),
     ] {
         let (s, _h, v) = call_json(
@@ -234,15 +249,15 @@ async fn bulk_actions_with_mixed_ids_touch_only_own_entries() {
         assert_eq!(s, StatusCode::OK, "{body}");
         assert_eq!(v, expected, "{body}");
         assert_eq!(other_row(&db), untouched, "user 2's row changed by {body}");
+        assert_eq!(
+            text(
+                &db,
+                "SELECT is_trade || '/' || condition || '/' || printing FROM collection WHERE id = 102"
+            ),
+            own_after,
+            "caller's row after {body}"
+        );
     }
-    // The user-1 row really took every edit.
-    assert_eq!(
-        text(
-            &db,
-            "SELECT condition || '/' || printing FROM collection WHERE id = 102"
-        ),
-        "Damaged/Holofoil"
-    );
 
     // Only another user's id: nothing to touch.
     let (s, _h, v) = call_json(
@@ -345,7 +360,7 @@ async fn cardlist_is_per_user_and_skips_zero_quantity_rows() {
 #[tokio::test]
 async fn cardlist_if_none_match_replays_304_and_stale_tag_gets_200() {
     let (_d, db) = db();
-    let r = router(db.clone(), &["collection_writes"]);
+    let r = router(db, &["collection_writes"]);
     let (s, h, full) = call(
         &r,
         Method::GET,
@@ -386,10 +401,16 @@ async fn cardlist_if_none_match_replays_304_and_stale_tag_gets_200() {
     assert_eq!(s, StatusCode::OK);
     assert_ne!(h[header::ETAG].to_str().unwrap(), tag);
 
-    // After a change to the list the old tag is stale: full 200.
-    open(&db)
-        .execute_batch("UPDATE collection SET quantity = 3 WHERE id = 102;")
-        .unwrap();
+    // After a write through the public route the old tag is stale: full 200.
+    let (s, _h, _v) = call_json(
+        &r,
+        Method::DELETE,
+        "/api/collection/102",
+        Some("tok-session"),
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
     let (s, h, b) = send(
         &r,
         Method::GET,
@@ -401,7 +422,10 @@ async fn cardlist_if_none_match_replays_304_and_stale_tag_gets_200() {
     assert_eq!(s, StatusCode::OK);
     assert_ne!(h[header::ETAG].to_str().unwrap(), tag);
     assert_ne!(b, full);
-    assert!(String::from_utf8(b).unwrap().contains("3 Counterspell"));
+    assert_eq!(
+        String::from_utf8(b).unwrap(),
+        "4 Lightning Bolt\n1 Ancestral Recall\n1 Plains"
+    );
 }
 
 #[tokio::test]
@@ -431,8 +455,7 @@ async fn cardlist_is_readable_with_an_api_key() {
 async fn bulk_add_accepts_exactly_250_ids() {
     let (_d, db) = db();
     let r = router(db.clone(), &["collection_writes", "collection_adds"]);
-    let ids = vec!["\"c2\""; 250];
-    let body = format!(r#"{{"card_ids":[{}]}}"#, ids.join(","));
+    let body = json!({ "card_ids": vec!["c2"; 250] }).to_string();
     let (s, _h, v) = call_json(
         &r,
         Method::POST,
@@ -476,10 +499,11 @@ async fn read_collection(r: &Router) -> (String, Vec<i64>, Vec<Value>) {
     (etag, ids, rows)
 }
 
-/// A conditional GET with a pre-write tag must NOT 304 after a write.
-async fn assert_old_tag_is_stale(r: &Router, tag: &str) {
+/// Conditional GET with the pre-write tag: must NOT 304 after a write, and
+/// its OWN body/ETag (not a later re-read) is what the caller asserts on.
+async fn read_after_write(r: &Router, tag: &str) -> (String, Vec<i64>, Vec<Value>) {
     let auth = bearer("tok-session");
-    let (s, _h, _b) = send(
+    let (s, h, b) = send(
         r,
         Method::GET,
         "/api/collection?limit=100",
@@ -492,6 +516,14 @@ async fn assert_old_tag_is_stale(r: &Router, tag: &str) {
         StatusCode::OK,
         "stale ETag {tag} replayed a 304 after a write"
     );
+    let etag = h[header::ETAG].to_str().unwrap().to_string();
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    let rows = v.as_array().unwrap().clone();
+    let ids = rows
+        .iter()
+        .map(|r| r["entry_id"].as_i64().unwrap())
+        .collect();
+    (etag, ids, rows)
 }
 
 #[tokio::test]
@@ -525,8 +557,7 @@ async fn route_writes_are_visible_on_the_next_collection_read() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_old_tag_is_stale(&r, &tag0).await;
-    let (tag1, _, rows) = read_collection(&r).await;
+    let (tag1, _, rows) = read_after_write(&r, &tag0).await;
     assert_ne!(tag1, tag0);
     let row = rows.iter().find(|r| r["entry_id"] == 102).unwrap();
     assert_eq!(row["is_trade"], 1);
@@ -542,8 +573,7 @@ async fn route_writes_are_visible_on_the_next_collection_read() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_old_tag_is_stale(&r, &tag1).await;
-    let (tag2, ids2, _) = read_collection(&r).await;
+    let (tag2, ids2, _) = read_after_write(&r, &tag1).await;
     assert_ne!(tag2, tag1);
     assert_eq!(ids2, vec![101, 102, 104]);
 
@@ -557,8 +587,7 @@ async fn route_writes_are_visible_on_the_next_collection_read() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_old_tag_is_stale(&r, &tag2).await;
-    let (tag3, _, rows) = read_collection(&r).await;
+    let (tag3, _, rows) = read_after_write(&r, &tag2).await;
     assert_ne!(tag3, tag2);
     let row = rows.iter().find(|r| r["entry_id"] == 104).unwrap();
     assert_eq!(row["condition"], "Damaged");
@@ -573,16 +602,15 @@ async fn route_writes_are_visible_on_the_next_collection_read() {
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_old_tag_is_stale(&r, &tag3).await;
-    let (tag4, ids4, _) = read_collection(&r).await;
+    let new_id = v["id"].as_i64().unwrap();
+    let (tag4, mut ids4, rows4) = read_after_write(&r, &tag3).await;
     assert_ne!(tag4, tag3);
-    assert_eq!(ids4.len(), 4);
-    let new_ids: Vec<i64> = ids4
-        .iter()
-        .copied()
-        .filter(|id| ![101, 102, 104].contains(id))
-        .collect();
-    assert_eq!(new_ids.len(), 1, "exactly one new row: {ids4:?}");
+    ids4.sort_unstable();
+    let mut want = vec![101, 102, 104, new_id];
+    want.sort_unstable();
+    assert_eq!(ids4, want);
+    let added = rows4.iter().find(|r| r["entry_id"] == new_id).unwrap();
+    assert_eq!(added["card_id"], "c3");
 
     // Another user's write does not change user 1's body.
     let (s, _h, _v) = call_json(
@@ -594,8 +622,9 @@ async fn route_writes_are_visible_on_the_next_collection_read() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    let (_tag5, ids5, _) = read_collection(&r).await;
-    assert_eq!(ids5, ids4);
+    // The revision is global, so the ETag may move; user 1's rows must not.
+    let (_tag5, _ids5, rows5) = read_collection(&r).await;
+    assert_eq!(rows5, rows4, "user 2's write changed user 1's rows");
 }
 
 // ---------------------------------------------------------------------------
