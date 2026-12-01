@@ -16,7 +16,7 @@
 // 8 = single finish);
 // older indexes without the extra columns still guess, only without the
 // newest-first tie-break and with fewer first-look guesses.
-import { normalizeCollector, strongNumbers, maskSetCodes } from './text.mjs';
+import { normalizeCollector, strongNumbers } from './text.mjs';
 
 const YEAR = /^(19|20)\d\d$/;
 // Brent: the sets of the previous 3 added cards are the context.
@@ -34,7 +34,7 @@ export function guessNumbers(raws, ix = null) {
   for (const [n, total] of strongNumbers(raws, ix)) {
     if (!YEAR.test(n)) out.set(normalizeCollector(n), total || 0);
   }
-  for (const raw of ix ? raws.map(r => maskSetCodes(ix, r)) : raws) {
+  for (const raw of raws) {
     // Not after a '/': a padded set total ('050/0249') is never a number.
     for (const run of String(raw).replace(/\s*\/\s*/g, '/').match(/(?<![\d/])0\d{3}(?![\d/])/g) || []) {
       const n = normalizeCollector(run);

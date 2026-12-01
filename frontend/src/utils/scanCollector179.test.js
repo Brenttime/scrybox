@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadIndex, footerNumbers, footerNumbersPadded, strongNumbers, footerCodes, resolveFooter, maskSetCodes, voteFooter } from '../../../shared/clientScan/text.mjs';
+import { loadIndex, footerNumbers, footerNumbersPadded, paddedNumbers, strongNumbers, footerCodes, resolveFooter, setCodeSpans, trailingSetCode } from '../../../shared/clientScan/text.mjs';
 import { guessNumbers } from '../../../shared/clientScan/guess.mjs';
-import { createReader, CORN_SIZE, sceneFingerprint, sameScene } from '../../../shared/clientScan/pipeline.mjs';
+import { createReader, CORN_SIZE, sceneFingerprint, sameScene, footerGroup } from '../../../shared/clientScan/pipeline.mjs';
 
 // Issue #179: collector-number edge cases B1 / B3 / B4 and the outline cost
 // on empty frames.
 
 const ix = () => loadIndex({
   names: ['shock', 'grief', 'fury'], canon: {}, excluded: [], sets: ['m21', '2x2', 'sta', 'mh2'],
-  printings: [['shock-m21', 'm21', '21'], ['shock-sta', 'sta', '44'], ['shock-2x2', '2x2', '2'], ['grief', 'mh2', '87'], ['fury', 'mh2', '126']],
-  byTitle: { shock: [0, 1, 2], grief: [3], fury: [4] }, uniqueAlias: {},
+  printings: [['shock-m21', 'm21', '21'], ['shock-sta', 'sta', '44'], ['shock-2x2', '2x2', '2'], ['grief', 'mh2', '87'], ['fury', 'mh2', '126'], ['shock-m21-274', 'm21', '274']],
+  byTitle: { shock: [0, 1, 2, 5], grief: [3], fury: [4] }, uniqueAlias: {},
 });
 
 // --- B1: set-code digits are not collector numbers -------------------------
@@ -30,18 +30,40 @@ test('#179 B1: digits inside a set code are never collector numbers', () => {
   assert.deepEqual(footerNumbers(['044/281 C', 'M21·EN'], x), ['44']);
   // Not a set code: left alone (a rarity letter glued to a padded number).
   assert.deepEqual(footerNumbers(['R0264'], x), footerNumbers(['R0264']));
-  assert.equal(maskSetCodes(x, 'R0264'), 'R0264');
-  assert.equal(maskSetCodes(x, 'M21·EN'), '   ·EN');
+  assert.deepEqual(setCodeSpans(x, 'R0264'), []);
+  // Separators do not hide the code: footerCodes reads m21 from 'M 21 EN',
+  // so that '21' is the code (review R1-B2); a clipped 'M21E' too.
+  assert.deepEqual(footerNumbers(['M 21 EN'], x), []);
+  assert.deepEqual(footerNumbers(['M21E'], x), []);
+  // Tokens keep their boundaries (review R1-B1): the total of 'M21/274' is
+  // never a number, and a code never glues a rarity to digits after it.
+  assert.deepEqual(footerNumbers(['M21/274'], x), []);
+  assert.deepEqual(strongNumbers(['M21/274', 'M21/274'], x).size, 0);
+  assert.deepEqual(paddedNumbers(['C M21 OOSI'], x), paddedNumbers(['C M21 OOSI']));
+  assert.deepEqual(paddedNumbers(['C M21 OOSI'], x), []);
+  // Retro lines: a trailing set code is no trailing number.
+  assert.equal(trailingSetCode(x, '2020 wizards m21'), true);
+  assert.equal(trailingSetCode(x, 'Wizards of the Coast 274'), false);
 });
 
-test('#179 B1: a footer that only read the set code proves no printing', () => {
+test('#179 B1: set-code digits never prove, change or complete a footer group; they may still veto', () => {
   const x = ix();
   const raws = ['M21·EN', 'M21·EN'];
   // Old parse: code m21 + "number" 21 = M21 #21 for Shock, a wrong exact proof
   // whenever the card in hand is another printing.
   assert.equal(resolveFooter(x, 'shock', footerCodes(x, raws), footerNumbersPadded(raws), strongNumbers(raws)), 0, 'premise');
-  assert.equal(resolveFooter(x, 'shock', footerCodes(x, raws), footerNumbersPadded(raws, x), strongNumbers(raws, x)), null);
-  assert.equal(voteFooter(x, 'shock', [['2X2 EN 002'], ['2X2·EN']]), null, 'a code token never votes for its own digits');
+  assert.equal(footerGroup(x, 'shock', raws), null);
+  assert.equal(footerGroup(x, 'shock', ['M 21 EN']), null);
+  assert.equal(footerGroup(x, 'shock', ['M21/274']), null, 'the total after a code is not #274');
+  // A real number still proves, as before ...
+  assert.deepEqual(footerGroup(x, 'shock', ['STA·EN', '044/281 C']), [1]);
+  // ... but where the code's own digits name another printing of the title
+  // (Shock M21 #21), they still veto exactly as the old parse did: the old
+  // reads were ambiguous here, so they stay unresolved (never a new proof).
+  assert.equal(footerGroup(x, 'shock', ['M21·EN', '274/274 R']), null);
+  // The old parse made this ambiguous (M21 #21 vs STA #44): it stays so.
+  assert.equal(resolveFooter(x, 'shock', footerCodes(x, ['m21 en', 'sta 044']), footerNumbersPadded(['m21 en', 'sta 044']), strongNumbers(['m21 en', 'sta 044'])), null, 'premise');
+  assert.equal(footerGroup(x, 'shock', ['m21 en', 'sta 044']), null);
 });
 
 // --- pipeline fakes ----------------------------------------------------------
@@ -78,6 +100,13 @@ test('#179 B1: pipeline: a footer reading only "M21 EN" never proves M21 #21', a
   assert.equal(res.title, 'shock');
 });
 
+test('#179 B1: pipeline: a copyright line ending in a set code proves no retro number', async () => {
+  // 4-strip batches are the wide and retro stages; everything else unreadable.
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : n === 4 ? '2020 wizards m21' : 'zz'));
+  const res = (await reader.read(sharpFrame(), small)).results[0];
+  assert.equal(res.ok, false, JSON.stringify(res));
+});
+
 // --- B3: the art-signature cache never emits an identity without OCR ---------
 test('#179 B3: a carried identity is re-emitted only after this frame\'s title names it', async () => {
   let title = 'grief';
@@ -108,6 +137,24 @@ test('#179 B3: an unreadable title on the confirm call drops the carried identit
   assert.equal(r.ok, false);
 });
 
+test('#179 review R1-B3: an alias-proven printing is carried only while its alias is read', async () => {
+  const index = loadIndex({
+    names: ['bolt', 'bolt alias'], canon: { 1: 'bolt' }, excluded: [], sets: ['lea', '2x2'],
+    printings: [['bolt-lea', 'lea', '161'], ['bolt-2x2', '2x2', '117']],
+    byTitle: { bolt: [0, 1] }, uniqueAlias: { bolt: [['bolt alias', 0]] },
+  });
+  let title = 'bolt alias', footer = 'zz';
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? title : footer), { index });
+  const a = (await reader.read(sharpFrame(), small)).results[0];
+  assert.equal(a.scryfallId, 'bolt-lea'); assert.equal(a.via, 'unique printed title');
+  assert.equal((await reader.read(sharpFrame(), small)).results[0].cached, true, 'premise: carried');
+  // The ordinary-title printing laid at the same spot (same art signature).
+  title = 'bolt'; footer = '2x2 117/274';
+  const b = (await reader.read(sharpFrame(), small)).results[0];
+  assert.notEqual(b.cached, true);
+  assert.equal(b.scryfallId, 'bolt-2x2', JSON.stringify(b));
+});
+
 // --- B4: the in-frame footprint check applies to every quad ------------------
 test('#179 B4: a card inside the 1% band whose padded strips leave the frame never reads clamped pixels', async () => {
   // Bottom edge 5.6 px above a 280 px frame (> the 2.8 px band, so not a
@@ -136,6 +183,17 @@ test('#179: an unchanged empty scene skips the paper outline, a bounded number o
   const before = runs();
   await reader.probe(withCard, 4, 1920, 1080);
   assert.equal(runs(), before + 1);
+  // A card whose block means match the empty scene (mean-preserving texture)
+  // is not seen by the fingerprint: it is still looked for within
+  // OUTLINE_MAX_SKIPS + 1 probes, never later (review R1 should-fix).
+  reader.reset();
+  const flat = new Uint8ClampedArray(CORN_SIZE * CORN_SIZE * 4).fill(128);
+  const textured = Uint8ClampedArray.from(flat);
+  for (let y = 96; y < 288; y++) for (let x = 120; x < 264; x++) { const o = (y * CORN_SIZE + x) * 4, v = (x + y) % 2 ? 228 : 28; textured[o] = textured[o + 1] = textured[o + 2] = v; }
+  await reader.probe(flat, 4, 1920, 1080);
+  const r1 = runs();
+  let probes = 0;
+  while (runs() === r1) { await reader.probe(textured, 4, 1920, 1080); probes++; assert.ok(probes <= 4); }
   // reset() forgets the empty scene.
   reader.reset();
   const r0 = runs();

@@ -94,9 +94,9 @@ test('guess: a fallback over several regular printings is not sure (first look k
 });
 
 // Pipeline with a fake recognizer (same harness as scanCascade.test.js).
-function reader(textFor, extra = {}) {
+function reader(textFor, { corners = () => [0.2, 0.1, 0.8, 0.1, 0.8, 0.9, 0.2, 0.9], ...extra } = {}) {
   const ort = { Tensor: class { constructor(t, d, s) { this.data = d; this.dims = s; } } };
-  const cornelius = { run: async () => ({ corners: { data: [0.2, 0.1, 0.8, 0.1, 0.8, 0.9, 0.2, 0.9] }, sharpness: { data: [0.9] } }) };
+  const cornelius = { run: async () => ({ corners: { data: corners() }, sharpness: { data: [0.9] } }) };
   const chars = ['', ...'abcdefghijklmnopqrstuvwxyz0123456789/ ©'];
   let calls = 0;
   const rec = {
@@ -164,8 +164,41 @@ test('pipeline: after a first-look guess the next frame runs every stage once, s
   assert.equal(v.guess, 'context', 'nothing deeper: the guess stands');
   const before = qc();
   const c3 = (await q.read(sharpFrame(), small, opts(3))).results[0];
-  assert.equal(c3.cached, true); assert.equal(qc(), before + 1, 'verified once, then carried after one title-confirm call');
+  assert.equal(c3.cached, true);
+  assert.equal(qc(), before + 2, 'verified once, then carried after a title + first-footer confirm (#179 B3)');
   assert.ok(calls() >= 5);
+});
+
+test('#179 B3: a carried guess ends when this frame\'s footer proves another printing', async () => {
+  let footer = 'zz';
+  const { r } = reader((c, n) => (n === 2 ? 'twisted image' : footer));
+  const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
+  assert.equal((await r.read(sharpFrame(), small, opts(1))).results[0].scryfallId, 'ti-som');
+  const v = (await r.read(sharpFrame(), small, opts(2))).results[0];
+  assert.equal(v.guess, 'context');
+  assert.equal((await r.read(sharpFrame(), small, opts(3))).results[0].cached, true, 'premise: carried');
+  footer = 'a25 075/249';
+  const c = (await r.read(sharpFrame(), small, opts(4))).results[0];
+  assert.notEqual(c.cached, true, 'the current footer is never hidden behind the guess');
+  assert.equal(c.scryfallId, 'ti-a25', JSON.stringify(c));
+  assert.equal(c.guess, undefined);
+});
+
+test('#179 review R1-B4: a verify pass whose footer stage was skipped off-frame verifies nothing', async () => {
+  // Bottom edge .986 of a 280 px frame: padded footer strips fit; at .987 the
+  // first footer stage leaves the frame (no re-projection covers it) and is
+  // skipped whole. That partial read must not mark the guess verified.
+  let bottom = 0.986;
+  const { r } = reader((c, n) => (n === 2 || n === 3 ? 'twisted image' : 'zz'),
+    { corners: () => [0.2, 0.1, 0.8, 0.1, 0.8, bottom, 0.2, bottom] });
+  const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
+  const g = (await r.read(sharpFrame(), small, opts(1))).results[0];
+  assert.equal(g.guess, 'context', JSON.stringify(g));
+  bottom = 0.987;
+  const p = await r.read(sharpFrame(), small, opts(2));
+  assert.equal(p.timings.guess_verify, 1);
+  const third = (await r.read(sharpFrame(), small, opts(3))).results[0];
+  assert.notEqual(third.cached, true, 'never carried as verified after a partial verify');
 });
 
 test('pipeline: a footer-proven printing is never overridden by context', async () => {
