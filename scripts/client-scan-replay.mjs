@@ -1,0 +1,203 @@
+// Offline client-scan replay: run saved camera frames through the on-device
+// card reader under Node and score it (issue #187; replaces the Node-backend
+// era backend/scripts/client-scan-replay.mjs removed in PR #170).
+//
+// It runs shared/clientScan/pipeline.mjs, the exact module the scan worker
+// (frontend/src/utils/clientScanWorker.js) imports, with onnxruntime-node (or
+// onnxruntime-web's wasm build) standing in for the browser runtime, and
+// scores each frame against the cardscan sidecar's saved answer
+// (CARDSCAN_DEBUG_DIR writes <stamp>.jpg + <stamp>.json). Frames without a
+// .json (e.g. server/crates/scrybox-server/tests/fixtures/scan_engine) are
+// replayed too and only take part in the baseline diff.
+//
+//   node scripts/client-scan-replay.mjs <assets dir> <frames dir>... [options]
+//   node scripts/client-scan-replay.mjs --compare <baseline.json> <candidate.json>
+//
+// Options:
+//   --json out.json        write { summary, rows } (use as a later --baseline)
+//   --baseline base.json   per-frame diff; exit 1 on any lost / changed / new
+//                          wrong frame (or a frame set that differs)
+//   --cornelius <file>     corner model (default <assets>/cornelius.onnx, then
+//                          $CV_MODEL_DIR/cornelius.onnx)
+//   --ort node|web         runtime (default: node if installed, else web)
+//   --threads N            intra-op threads (default 1)
+//   --limit N --every N --match <regex>   pick frames (sorted by name)
+//   --flags '{"retroFirst":true}'          extra createReader env, as the
+//                          worker's FLAGS (fastSettle, titleGate, retroFirst...)
+//   --two-phase            probe() then read(quad), as the browser worker does
+//   --stream               keep cross-frame evidence (identity cache cleared)
+//   --auto                 requireStill + distinct frame ids (Auto mode)
+//   --guess                printing guess on, last 3 client adds as context
+//   --modules <dir>        extra node_modules to resolve onnxruntime-node /
+//                          sharp from (frontend/node_modules is always tried)
+//   --no-sharp             force the built-in PNG decoder (PNG frames only)
+//   --reader-module <file> test hook: module exporting createReplayReader()
+//                          used instead of loading ORT/assets
+//
+// Without --baseline the exit code is 1 on any wrong / title-conflict row.
+// <assets dir> holds manifest.json + the files it names (cardscan
+// tools/build_client_index.py; live copy in bindarr:/app/database/models/client-scan).
+import fs from 'node:fs';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { createRequire } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createReader, CORN_SIZE } from '../shared/clientScan/pipeline.mjs';
+import { buildCharset, loadIndex } from '../shared/clientScan/text.mjs';
+import { decodeFrame } from './client-scan-replay/image.mjs';
+import { FRAME_EXT, serverAnswer, verdict, summarize, diffRuns, formatDiff } from './client-scan-replay/score.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+// Dependencies: --modules <dir> first (e.g. a node_modules holding
+// onnxruntime-node + a working sharp), then frontend/node_modules.
+
+const VALUE_OPTS = new Set(['--modules', '--json', '--baseline', '--cornelius', '--ort', '--threads', '--limit', '--every', '--match', '--flags', '--reader-module', '--compare']);
+const args = process.argv.slice(2);
+const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
+const flag = (k) => args.includes(k);
+const positional = args.filter((a, i) => !a.startsWith('--') && !VALUE_OPTS.has(args[i - 1]));
+const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+const die = (msg) => { console.error(msg); process.exit(2); };
+
+if (flag('--compare')) {
+  const [base, cand] = [opt('--compare'), positional[0]];
+  if (!base || !cand) die('usage: client-scan-replay.mjs --compare <baseline.json> <candidate.json>');
+  const d = diffRuns(readJson(base), readJson(cand));
+  console.log(formatDiff(d));
+  process.exit(d.pass ? 0 : 1);
+}
+
+const readerModule = opt('--reader-module');
+const [assets, ...frameDirs] = readerModule ? [null, ...positional] : positional;
+if ((!readerModule && !assets) || !frameDirs.length) die('usage: client-scan-replay.mjs <assets dir> <frames dir>... [--json out] [--baseline base.json] (see header)');
+const limit = Number(opt('--limit', 0)) || Infinity;
+const every = Math.max(1, Number(opt('--every', 1)) || 1);
+const match = opt('--match') ? new RegExp(opt('--match')) : null;
+const flags = opt('--flags') ? JSON.parse(opt('--flags')) : {};
+const baseline = opt('--baseline') ? readJson(opt('--baseline')) : null;
+const requirers = [opt('--modules') && createRequire(path.join(path.resolve(opt('--modules')), 'x.js')), createRequire(path.join(here, '..', 'frontend', 'package.json'))].filter(Boolean);
+function optionalRequire(name) {
+  for (const req of requirers) { try { return req(name); } catch { /* not installed / native build missing */ } }
+  return null;
+}
+// sharp decodes any format with Lanczos resizing; without it only PNG frames
+// replay (built-in decoder + the pipeline's resizeLanczos3).
+const sharp = flag('--no-sharp') ? null : optionalRequire('sharp');
+
+async function loadReader() {
+  if (readerModule) {
+    const mod = await import(pathToFileURL(path.resolve(readerModule)).href);
+    return { reader: await mod.createReplayReader({ flags }), info: { readerModule: path.basename(readerModule) } };
+  }
+  const want = opt('--ort');
+  let ort, kind;
+  for (const k of want ? [want] : ['node', 'web']) {
+    ort = optionalRequire(`onnxruntime-${k}`);
+    if (ort) { kind = k; break; }
+  }
+  if (!ort) die(`cannot load onnxruntime-${want || 'node or onnxruntime-web'} (try --modules <node_modules dir>)`);
+  const threads = Number(opt('--threads', 1)) || 1;
+  if (kind === 'web') ort.env.wasm.numThreads = threads;
+  const sessOpts = kind === 'node'
+    ? { executionProviders: ['cpu'], intraOpNumThreads: threads, interOpNumThreads: 1, graphOptimizationLevel: 'all' }
+    : { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
+  const manifest = readJson(path.join(assets, 'manifest.json'));
+  const cornPath = [opt('--cornelius'), path.join(assets, 'cornelius.onnx'), process.env.CV_MODEL_DIR && path.join(process.env.CV_MODEL_DIR, 'cornelius.onnx')]
+    .find(p => p && fs.existsSync(p));
+  if (!cornPath) die('cornelius.onnx not found: pass --cornelius, put it in <assets>, or set CV_MODEL_DIR');
+  const t0 = Date.now();
+  const index = loadIndex(JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(assets, manifest.index))).toString('utf8')));
+  const chars = buildCharset(fs.readFileSync(path.join(assets, manifest.dict), 'utf8'));
+  const session = (f) => ort.InferenceSession.create(kind === 'node' ? f : fs.readFileSync(f), sessOpts);
+  const [rec, cornelius] = await Promise.all([session(path.join(assets, manifest.rec)), session(cornPath)]);
+  console.log(`loaded onnxruntime-${kind} in ${Date.now() - t0} ms; ${index.names.length} names, ${index.printings.length} printings`);
+  const reader = createReader({ ort, cornelius, rec, chars, index, ...flags, footerStages: process.env.STAGES ? JSON.parse(process.env.STAGES) : flags.footerStages });
+  return { reader, info: { ort: kind, threads, index: manifest.index, rec: manifest.rec, cornelius: path.basename(cornPath) } };
+}
+
+function listFrames() {
+  const all = [];
+  for (const dir of frameDirs) {
+    const tag = frameDirs.length > 1 ? `${path.basename(path.resolve(dir))}/` : '';
+    for (const f of fs.readdirSync(dir).filter(f => FRAME_EXT.test(f)).sort()) all.push({ key: tag + f, file: path.join(dir, f) });
+  }
+  return all.filter(f => !match || match.test(f.key)).filter((_, i) => i % every === 0).slice(0, limit);
+}
+
+const { reader, info } = await loadReader();
+const rows = [];
+const recent = [];   // --guess: sets of the last adds, newest first
+let lastAdded = null, frameNo = 0;
+const skipped = [], decoders = new Set();
+for (const { key, file } of listFrames()) {
+  const jsonPath = file.replace(FRAME_EXT, '.json');
+  let srv = null;
+  if (fs.existsSync(jsonPath)) { try { srv = serverAnswer(readJson(jsonPath)); } catch (e) { console.error(`\nbad server json ${jsonPath}: ${e.message}`); } }
+  let frame, small, decoder;
+  try { ({ frame, small, decoder } = await decodeFrame(file, CORN_SIZE, sharp)); }
+  catch (e) { console.error(`\nskip ${key}: ${e.message}`); skipped.push({ frame: key, error: e.message }); continue; }   // truncated debug jpg
+  // Every frame is a cold read by default: the saved stream has gaps, and the
+  // identity cache would turn later frames into free hits. --stream keeps
+  // cross-frame evidence (consecutive frames of one card) but still clears the
+  // identity cache so every frame is a real read.
+  if (flag('--stream')) reader.resetCache(); else reader.reset();
+  frameNo++;
+  decoders.add(decoder);
+  const readOpts = {
+    smallChannels: 3,
+    ...(flag('--auto') ? { requireStill: true, frameId: frameNo } : {}),
+    ...(flag('--guess') ? { guess: { sets: recent.slice(0, 3) } } : {}),
+  };
+  const before = reader.stats.recCalls;
+  const t0 = performance.now();
+  let out;
+  if (flag('--two-phase')) {
+    const quad = await reader.probe(new Uint8ClampedArray(small), 3, frame.width, frame.height);
+    out = quad ? await reader.read(frame, null, { ...readOpts, quad })
+      : { candidates: [], results: [], timings: {} };
+  } else {
+    out = await reader.read(frame, small, readOpts);
+  }
+  const ms = performance.now() - t0;
+  const r = out.results[0];
+  const cand = out.candidates[0];
+  // Context advances on simulated ADDS only (a new title; the tray de-dupes a
+  // card that stays in view), as FastScanner's recentSets sees it. A later
+  // proof of the same card corrects that add's set (the tray row).
+  if (r?.ok && r.set && r.title !== lastAdded) { recent.unshift(r.set); lastAdded = r.title; }
+  else if (r?.ok && r.set && !r.guess && r.title === lastAdded) recent[0] = r.set;
+  const row = {
+    frame: key, ms: Math.round(ms), recCalls: reader.stats.recCalls - before,
+    status: cand ? cand.status : 'no card', sharp: cand?.sharpness, stage: r?.footer_stage, err: r?.error, ok: !!r?.ok, id: r?.scryfallId || null,
+    title: r?.title || null, title_raw: r?.title_raw, box: cand?.box, footer: r?.footer_ocr, guess: r?.guess,
+    got: r?.ok ? `${r.title}[${r.set} ${r.num}] via ${r.via}` : (r ? `${r.error}${r.title ? ` (${r.title})` : ''}` : ''),
+    server: srv, timings: out.timings,
+  };
+  row.verdict = verdict(row);
+  rows.push(row);
+  process.stdout.write(row.verdict === 'wrong' || row.verdict === 'titleConflict' ? 'W' : row.ok ? '+' : '.');
+}
+process.stdout.write('\n');
+
+const summary = summarize(rows);
+info.decoder = [...decoders].join('+');
+console.log(JSON.stringify({ ...summary, run: info }, null, 1));
+for (const r of rows.filter(x => x.verdict === 'wrong' || x.verdict === 'titleConflict' || x.verdict === 'guessDiff')) {
+  console.log(r.verdict === 'guessDiff' ? 'GUESS' : 'WRONG', r.frame, r.got, 'server:', r.server?.label || r.server?.titles.join('; '));
+}
+for (const r of rows.filter(x => x.verdict === 'serverOnly').slice(0, 25)) console.log('miss', r.frame, r.status, r.got, 'server:', r.server.label);
+const byCard = {};
+for (const r of rows.filter(x => x.ok)) { const k = r.got.replace(/ via .*/, ''); byCard[k] = (byCard[k] || 0) + 1; }
+console.log('client printings:', JSON.stringify(byCard));
+if (skipped.length) console.log(`skipped ${skipped.length} undecodable frame(s)`);
+const result = { summary, run: info, args: process.argv.slice(2), skipped, rows };
+if (opt('--json')) fs.writeFileSync(opt('--json'), JSON.stringify(result, null, 1));
+
+let failed = summary.wrong + summary.titleConflict > 0;
+if (baseline) {
+  const d = diffRuns(baseline, result);
+  console.log(formatDiff(d));
+  // vs a baseline only regressions fail: pre-existing wrong rows are known.
+  failed = !d.pass;
+}
+process.exitCode = failed ? 1 : 0;

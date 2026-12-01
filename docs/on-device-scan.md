@@ -3,8 +3,8 @@
 > **Current state:** "the sidecar" below means the server-side cardscan
 > engine. It began as a Python service and now runs in-process in the Rust
 > server (`server/crates/scrybox-server/src/{cardscan.rs,scan_engine/,scan_ocr/}`).
-> The Node replay harness `client-scan-replay.mjs` was removed with `backend/`
-> (PR #170); there is no in-repo replacement yet.
+> The Node replay harness was removed with `backend/` (PR #170) and restored
+> as `scripts/client-scan-replay.mjs` (#187); see "Validating".
 
 Scan Cards can read a card on the phone itself. The phone proves the
 printing, the backend only turns the Scryfall id into a card row (prices, art),
@@ -69,14 +69,68 @@ Re-run it after the sidecar's printing index is refreshed for new sets.
 
 ## Validating
 
-The Node replay harness (`client-scan-replay.mjs`) runs the same pipeline module under
-onnxruntime-node against saved phone frames (sidecar `CARDSCAN_DEBUG_DIR`
-output). It scores each frame against the sidecar's saved answer and exits
-non-zero on any wrong printing:
+`scripts/client-scan-replay.mjs` replays saved frames through
+`shared/clientScan/pipeline.mjs` (the exact module the scan worker imports)
+under Node, with onnxruntime-node or onnxruntime-web's wasm build standing in
+for the browser runtime. It needs no backend and no running server.
+
+Inputs:
+
+- `<assets>`: a client-scan asset dir (`manifest.json` + the index, recognizer
+  and dictionary it names), e.g. `docker cp
+  bindarr:/app/database/models/client-scan/. /tmp/client-assets`. Put
+  `cornelius.onnx` in it (or pass `--cornelius <file>` / set `CV_MODEL_DIR`).
+- `<frames>`: one or more dirs of `.jpg`/`.png` frames. A `<stem>.json` next
+  to a frame (the sidecar's `CARDSCAN_DEBUG_DIR` output, e.g.
+  `~/projects/bindarr-host/cardscan/debug`) is the server answer it is scored
+  against. Frames without one (e.g.
+  `server/crates/scrybox-server/tests/fixtures/scan_engine`, `--match zeta_`)
+  only take part in the baseline diff. Truncated debug JPEGs are skipped and
+  listed.
+- Dependencies resolve from `--modules <node_modules>` first, then
+  `frontend/node_modules`. The frontend tree has onnxruntime-web, but its
+  sharp (a transitive dependency) may lack its native build; then only PNG
+  frames decode (built-in decoder). For JPEG corpora point `--modules` at a
+  tree with `onnxruntime-node` + `sharp` (`npm i onnxruntime-node sharp` in a
+  scratch dir).
 
 ```sh
-node client-scan-replay.mjs <CLIENT_SCAN_DIR> ~/projects/scrybox-host/cardscan/debug
+# baseline on the base commit's worktree, candidate on the branch
+node scripts/client-scan-replay.mjs /tmp/client-assets ~/projects/bindarr-host/cardscan/debug \
+  --modules /tmp/replay-deps/node_modules --json /tmp/base.json
+node scripts/client-scan-replay.mjs /tmp/client-assets ~/projects/bindarr-host/cardscan/debug \
+  --modules /tmp/replay-deps/node_modules --json /tmp/cand.json --baseline /tmp/base.json
+# or re-score two saved runs
+node scripts/client-scan-replay.mjs --compare /tmp/base.json /tmp/cand.json
 ```
+
+Scoring per frame: `agree` (client printing = server's), `wrong` (a different
+printing), `guessDiff` (a guessed printing of the server's title; not wrong),
+`titleConflict` (the server proved nothing but read another title),
+`clientOnly`, `serverOnly`, `bothMiss`. "Wrong" only covers frames the server
+answered; it is not independent ground truth.
+
+Exit codes: without `--baseline`, 1 on any `wrong`/`titleConflict` row. With
+`--baseline`, only regressions fail: **lost** (baseline proved a printing, the
+candidate did not), **changed** (both proved, different printing) and **new
+wrong** (wrong now, not in the baseline), plus any frame present in only one
+run (same corpus and `--every/--limit/--match` needed). Gains and fixed wrong
+rows are listed but pass. This is the scanner-rules gate "0 lost / 0 changed /
+0 new wrong". 2 = usage or load error.
+
+Options: `--every N`, `--limit N`, `--match <regex>` pick frames (sorted by
+name); `--two-phase` runs `probe()` then `read(quad)` as the browser worker
+does (default: `read()` with the 384 px copy); `--stream` keeps cross-frame
+evidence, `--auto` adds requireStill + distinct frame ids (Auto-only logic
+such as pooling and stamp confirmation), `--guess` turns on the printing guess
+with the last 3 client adds as context; `--flags '{"retroFirst":true}'` passes
+worker FLAGS into `createReader`; `STAGES='[...]'` overrides footer stages for
+ablations; `--ort node|web`, `--threads N`.
+
+`npm test` (frontend) runs the harness end to end on a committed 4-frame
+fixture (`scripts/client-scan-replay/fixture`) with a stub reader, so the
+frame loop, scoring and baseline gate are covered without models. The real
+pipeline still needs a manual run on a saved corpus as above.
 
 ## Limits
 

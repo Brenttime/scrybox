@@ -1,0 +1,156 @@
+{
+ "summary": {
+  "frames": 4,
+  "multiCardFrames": 0,
+  "clientMatched": 3,
+  "serverMatched": 2,
+  "guessed": 0,
+  "agree": 2,
+  "wrong": 0,
+  "titleConflict": 0,
+  "guessDiff": 0,
+  "clientOnly": 1,
+  "serverOnly": 0,
+  "bothMiss": 1,
+  "gated": {
+   "ready": 4
+  },
+  "ms": {
+   "matched": {
+    "n": 3,
+    "p50": 0,
+    "p90": 0,
+    "max": 0
+   },
+   "failedRead": {
+    "n": 1,
+    "p50": 0,
+    "p90": 0,
+    "max": 0
+   },
+   "gatedOrEmpty": {
+    "n": 0,
+    "p50": 0,
+    "max": 0
+   }
+  },
+  "recCallsPerMatch": 1
+ },
+ "run": {
+  "readerModule": "stub-reader.mjs",
+  "decoder": "png"
+ },
+ "args": [
+  "--reader-module",
+  "scripts/client-scan-replay/fixture/stub-reader.mjs",
+  "scripts/client-scan-replay/fixture/frames",
+  "--no-sharp",
+  "--json",
+  "scripts/client-scan-replay/fixture/baseline.json"
+ ],
+ "skipped": [],
+ "rows": [
+  {
+   "frame": "a.png",
+   "ms": 0,
+   "recCalls": 1,
+   "status": "ready",
+   "ok": true,
+   "id": "id-a",
+   "title": "Alpha Card",
+   "box": [
+    0,
+    0,
+    20,
+    28
+   ],
+   "got": "Alpha Card[aaa 1] via stub",
+   "server": {
+    "cards": 1,
+    "ids": [
+     "id-a"
+    ],
+    "label": "Alpha Card[aaa 1]",
+    "titles": [
+     "Alpha Card"
+    ]
+   },
+   "timings": {},
+   "verdict": "agree"
+  },
+  {
+   "frame": "b.png",
+   "ms": 0,
+   "recCalls": 1,
+   "status": "ready",
+   "ok": true,
+   "id": "id-b",
+   "title": "Beta Card",
+   "box": [
+    0,
+    0,
+    21,
+    28
+   ],
+   "got": "Beta Card[bbb 2] via stub",
+   "server": {
+    "cards": 1,
+    "ids": [
+     "id-b"
+    ],
+    "label": "Beta Card[bbb 2]",
+    "titles": [
+     "Beta Card"
+    ]
+   },
+   "timings": {},
+   "verdict": "agree"
+  },
+  {
+   "frame": "c.png",
+   "ms": 0,
+   "recCalls": 1,
+   "status": "ready",
+   "err": "no confident card title",
+   "ok": false,
+   "id": null,
+   "title": null,
+   "box": [
+    0,
+    0,
+    22,
+    28
+   ],
+   "got": "no confident card title",
+   "server": null,
+   "timings": {},
+   "verdict": "bothMiss"
+  },
+  {
+   "frame": "d.png",
+   "ms": 0,
+   "recCalls": 1,
+   "status": "ready",
+   "ok": true,
+   "id": "id-d",
+   "title": "Delta Card",
+   "box": [
+    0,
+    0,
+    23,
+    28
+   ],
+   "got": "Delta Card[ddd 4] via stub",
+   "server": {
+    "cards": 1,
+    "ids": [],
+    "label": "",
+    "titles": [
+     "Delta Card"
+    ]
+   },
+   "timings": {},
+   "verdict": "clientOnly"
+  }
+ ]
+}
