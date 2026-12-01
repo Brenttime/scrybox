@@ -184,6 +184,9 @@ fn read_batch(
     detected_i: Instant,
 ) -> Result<Map<String, Value>, String> {
     if todo.is_empty() {
+        // No OCR, so no `commit_history`: this is the no-OCR commit point
+        // (#178: a frame abandoned during detection publishes no cache).
+        ctx.cancel.check()?;
         let mut m = Map::new();
         m.insert("ok".into(), json!(true));
         m.insert("results".into(), json!([]));
@@ -202,7 +205,9 @@ pub fn scan_frame(
 ) -> Result<Map<String, Value>, String> {
     let started = Instant::now();
     if raw.is_empty() {
-        // detect_uploaded_scene's {"ok": False, ...} has no candidates
+        // detect_uploaded_scene's {"ok": False, ...} has no candidates.
+        // #178: an abandoned upload must not switch the session either.
+        ctx.cancel.check()?;
         cache.set_session(session);
         return Ok(empty_frame_payload());
     }

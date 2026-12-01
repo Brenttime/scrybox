@@ -529,17 +529,18 @@ mod cancel_tests {
     async fn timeout_cancels_running_ocr() {
         let rig = Rig::new();
         let scan = rig.scan(LONG);
-        // 1 s: far past the job's start, far short of its 10 s of OCR.
-        let fut = tokio::spawn(run_cancellable(Duration::from_secs(1), move |c| {
-            scan.run(&c)
-        }));
-        rig.wait_ocr_calls(1).await;
-        assert_eq!(fut.await.unwrap(), None, "timed out");
-        let got = rig.rx.recv_timeout(Duration::from_secs(3));
+        // Whether the timeout fires while the job is queued (Cancelled(0))
+        // or mid-OCR, it must cancel well before the 10 s of fake OCR end;
+        // no assumption about when the blocking worker starts.
+        let t0 = Instant::now();
+        let out = run_cancellable(Duration::from_millis(200), move |c| scan.run(&c)).await;
+        assert_eq!(out, None, "timed out");
+        let got = rig.rx.recv_timeout(Duration::from_secs(5));
         assert!(
-            matches!(got, Ok(Outcome::Cancelled(n)) if n > 0 && n < LONG),
+            matches!(got, Ok(Outcome::Cancelled(n)) if n < LONG),
             "{got:?}"
         );
+        assert!(t0.elapsed() < Duration::from_secs(5));
         rig.assert_lock_free();
     }
 

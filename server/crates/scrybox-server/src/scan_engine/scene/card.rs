@@ -11,6 +11,9 @@ use super::{
 /// (#178: an abandoned scan must not record history). Owned twin of
 /// `AcceptedCard`.
 struct StagedRecord {
+    /// `first_seen`/`last_seen` stamp, taken when the card was accepted
+    /// (where the old per-card write sampled it), not at the commit.
+    ts: String,
     name: String,
     image: Value,
     set_name: Value,
@@ -56,7 +59,7 @@ fn commit_history(
     // back, so a stale guard is safe to use after a recording panic.
     let mut history = ctx.history.guard();
     for (at, rec) in staged {
-        let Some((entry, is_new)) = history.record(&rec.accepted()) else {
+        let Some((entry, is_new)) = history.record_at(&rec.accepted(), rec.ts.clone()) else {
             return Err("history accepts exact physical printings only".into());
         };
         if let Some(Value::Object(r)) = results.get_mut(at) {
@@ -311,6 +314,7 @@ fn scene_matched_payload(
     let t_background = t0.elapsed();
     let g0 = |k: &str| card.get(k).cloned().unwrap_or(Value::Null);
     let staged = StagedRecord {
+        ts: History::now_ts(),
         name: visible.clone(),
         image: g0("image"),
         set_name: g0("set_name"),
@@ -358,7 +362,7 @@ fn scene_matched_payload(
                "ocr_ms": ms_between(marks.ocr, marks.ocr_start), "background_ms": ms_between(t_background, marks.crop), "record_ms": ms_between(t_record, t_background),
                "total_ms": ms_of(t_record)}),
     );
-    Ok(out)
+    Ok((out, staged))
 }
 
 /// Geometry and the first stage marks of `scan_image_scene` (box, sharpness,

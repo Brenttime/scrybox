@@ -1022,6 +1022,22 @@ impl History {
 
     /// `ScanHistory.record(...)` (in memory; Scrybox never reads it back).
     pub fn record(&mut self, card: &AcceptedCard<'_>) -> Option<(Map<String, Value>, bool)> {
+        self.record_at(card, Self::now_ts())
+    }
+
+    /// The `first_seen`/`last_seen` stamp format `record` uses.
+    #[must_use]
+    pub fn now_ts() -> String {
+        chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
+    }
+
+    /// [`History::record`] with a caller-sampled timestamp (the batch
+    /// commit stages writes but keeps each card's acceptance time).
+    pub fn record_at(
+        &mut self,
+        card: &AcceptedCard<'_>,
+        ts: String,
+    ) -> Option<(Map<String, Value>, bool)> {
         let AcceptedCard {
             name,
             image,
@@ -1035,7 +1051,6 @@ impl History {
         if !Self::accepts(card) {
             return None;
         }
-        let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         let slug = {
             let lowered = name.to_lowercase();
             let mut slug = String::new();

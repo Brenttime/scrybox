@@ -1,41 +1,71 @@
 //! #178: a scan whose requester disconnects mid-OCR must stop, write no
 //! history and no identity-cache entry, and leave later scans exactly as if
 //! it never arrived. Runs the real engine (OCR model + cardscan indexes),
-//! like `scan_engine_golden`; the disconnect is simulated with
-//! `CancelFlag::trip_after(k)`, which raises the flag while OCR batch `k`
-//! is running (its checkpoint already passed), the case where no later
-//! checkpoint exists.
+//! like `scan_engine_golden`. Each step drives `scene::scan_frame` with its
+//! OWN history and identity cache (no process-global state), and the
+//! disconnect is simulated with `CancelFlag::trip_after(k)`, which raises
+//! the flag while ORT batch `k` is running (its checkpoint already passed),
+//! or with a pre-raised flag for the no-OCR paths (disconnect during
+//! detection).
 #![expect(
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
 
-use scrybox_server::scan_engine::{self, cancel::CancelFlag};
-use serde_json::Value;
+use scrybox_server::scan_engine::cancel::{CancelFlag, CANCELLED};
+use scrybox_server::scan_engine::{self, scene, Engine};
+use scrybox_server::scan_ocr::pil::Rgb;
+use serde_json::{Map, Value};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
-fn frame() -> Vec<u8> {
-    // frame2.png: one card the golden test identifies (ok + exact id).
+fn frame2() -> Vec<u8> {
+    // One card the golden test identifies (ok + exact id).
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scan_engine/frame2.png");
     std::fs::read(p).unwrap()
 }
 
-fn scan(raw: &[u8], session: Option<&str>, cancel: &CancelFlag) -> (u16, Value) {
-    let mut hdr = vec![("content-type".to_string(), "image/jpeg".to_string())];
-    if let Some(s) = session {
-        hdr.push(("x-scan-session".to_string(), s.to_string()));
-    }
-    scan_engine::handle_cancellable("POST", "/api/scan-frame", &hdr, raw, cancel).unwrap()
+struct Rig {
+    eng: Arc<Engine>,
+    history: Mutex<scene::History>,
+    cache: scene::IdentityCache,
 }
 
-fn only_result(j: &Value) -> &Value {
-    let r = j["results"].as_array().unwrap();
-    assert_eq!(r.len(), 1, "{j}");
+impl Rig {
+    fn scan(
+        &mut self,
+        raw: &[u8],
+        session: Option<&str>,
+        cancel: &CancelFlag,
+    ) -> Result<Map<String, Value>, String> {
+        let eng = Arc::clone(&self.eng);
+        let gate = || cancel.checkpoint();
+        let rec = |s: &[Rgb]| eng.rec.recognize_checked(s, &gate);
+        let call = |s: &Rgb| eng.rec.recognize_call_checked(s, &gate);
+        let ctx = scene::Ctx {
+            oracle: &eng.oracle,
+            printings: &eng.printings,
+            rec: &rec,
+            rec_call: &call,
+            history: &self.history,
+            cancel,
+        };
+        scene::scan_frame(&ctx, &mut self.cache, raw, session.map(str::to_string))
+    }
+}
+
+fn only_result(m: &Map<String, Value>) -> &Value {
+    let r = m["results"].as_array().unwrap();
+    assert_eq!(r.len(), 1, "{m:?}");
     &r[0]
 }
 
 fn history_count(r: &Value) -> i64 {
     r["history"]["entry"]["count"].as_i64().unwrap()
+}
+
+fn cached_cards(m: &Map<String, Value>) -> i64 {
+    m["timings"]["cached_cards"].as_i64().unwrap()
 }
 
 /// The identity part of a result (what the client acts on).
@@ -49,52 +79,61 @@ fn identity(r: &Value) -> Value {
     ])
 }
 
-fn engine_ready() -> bool {
-    if scan_engine::engine().is_ok() {
-        return true;
+fn engine() -> Option<Arc<Engine>> {
+    if let Ok(e) = scan_engine::engine() {
+        return Some(e);
     }
     assert!(
         std::env::var("SCRYBOX_ALLOW_EVAL_SKIP").is_ok(),
         "scan engine assets missing; set SCRYBOX_ALLOW_EVAL_SKIP=1 to skip"
     );
     eprintln!("skip: scan engine assets not configured");
-    false
+    None
 }
 
-// One test fn: the engine's history and identity cache are process-global,
-// so the steps must run in this order.
 #[test]
 fn disconnect_mid_ocr_writes_nothing_and_changes_no_later_result() {
-    if !engine_ready() {
+    // Cache freshness must not depend on runner speed: entries stay fresh
+    // for the whole test. Single test fn in this binary, so no env race.
+    std::env::set_var("CARDSCAN_IDENTITY_GAP_S", "3600");
+    let Some(eng) = engine() else {
         return;
-    }
-    let raw = frame();
+    };
+    let raw = frame2();
+    let mut rig = Rig {
+        eng,
+        history: Mutex::new(scene::History::default()),
+        cache: scene::IdentityCache::default(),
+    };
 
-    // --- history (session-less reads never touch the identity cache)
+    // --- history: session-less reads never touch the identity cache.
     let probe = CancelFlag::new();
-    let (st, base) = scan(&raw, None, &probe);
-    assert_eq!(st, 200, "{base}");
+    let base = rig.scan(&raw, None, &probe).unwrap();
     let base_r = only_result(&base).clone();
-    assert_eq!(base_r["ok"], Value::Bool(true), "{base}");
-    let base_count = history_count(&base_r);
+    assert_eq!(base_r["ok"], Value::Bool(true), "{base:?}");
+    assert_eq!(history_count(&base_r), 1);
     let n = probe.checkpoints();
     assert!(n >= 1, "frame2 must run OCR");
     assert!(!probe.is_cancelled());
 
-    // Disconnect during each OCR batch, including the last one.
+    // Disconnect during each ORT batch, including the LAST one (no later
+    // checkpoint: only the commit point can stop the writes).
     for k in 1..=n {
         let f = CancelFlag::trip_after(k);
-        let (st, j) = scan(&raw, None, &f);
-        assert_eq!(st, 499, "trip_after({k}) of {n}: {j}");
+        let got = rig.scan(&raw, None, &f);
+        assert_eq!(
+            got.err().as_deref(),
+            Some(CANCELLED),
+            "trip_after({k}) of {n}"
+        );
         assert_eq!(
             f.checkpoints(),
             k,
-            "no OCR batch may start after the disconnect"
+            "an ORT batch started after the disconnect"
         );
     }
 
-    let (st, again) = scan(&raw, None, &CancelFlag::new());
-    assert_eq!(st, 200, "{again}");
+    let again = rig.scan(&raw, None, &CancelFlag::new()).unwrap();
     let again_r = only_result(&again);
     assert_eq!(
         identity(again_r),
@@ -103,32 +142,66 @@ fn disconnect_mid_ocr_writes_nothing_and_changes_no_later_result() {
     );
     assert_eq!(
         history_count(again_r),
-        base_count + 1,
+        2,
         "cancelled scans recorded history"
     );
 
-    // --- identity cache (sessioned reads)
-    let (st, first) = scan(&raw, Some("cancel-a"), &CancelFlag::new());
-    assert_eq!(st, 200, "{first}");
-    assert_eq!(first["timings"]["cached_cards"], 0, "{first}");
-    let (_, second) = scan(&raw, Some("cancel-a"), &CancelFlag::new());
-    let cached = second["timings"]["cached_cards"].as_i64().unwrap();
+    // --- identity cache (sessioned reads).
+    let first = rig
+        .scan(&raw, Some("cancel-a"), &CancelFlag::new())
+        .unwrap();
+    assert_eq!(cached_cards(&first), 0, "{first:?}");
+    let second = rig
+        .scan(&raw, Some("cancel-a"), &CancelFlag::new())
+        .unwrap();
     assert!(
-        cached >= 1,
-        "frame2 must be a cache hit on re-read: {second}"
+        cached_cards(&second) >= 1,
+        "frame2 must be a cache hit on re-read: {second:?}"
     );
 
-    // A different session would clear the cache and seed its own entry if
-    // the abandoned read were committed.
-    let (st, j) = scan(&raw, Some("cancel-b"), &CancelFlag::trip_after(n));
-    assert_eq!(st, 499, "{j}");
-
-    let (st, third) = scan(&raw, Some("cancel-a"), &CancelFlag::new());
-    assert_eq!(st, 200, "{third}");
+    // Abandoned frames from another session: committed, any of these would
+    // clear session A's entries (set_session) and seed their own.
+    let got = rig.scan(&raw, Some("cancel-b"), &CancelFlag::trip_after(n));
     assert_eq!(
-        third["timings"]["cached_cards"].as_i64().unwrap(),
-        cached,
-        "the abandoned frame changed the identity cache: {third}"
+        got.err().as_deref(),
+        Some(CANCELLED),
+        "OCR path, last batch"
+    );
+    let gone = CancelFlag::new();
+    gone.cancel();
+    let got = rig.scan(&raw, Some("cancel-b"), &gone);
+    assert_eq!(
+        got.err().as_deref(),
+        Some(CANCELLED),
+        "disconnect during detection"
+    );
+    let got = rig.scan(&[], Some("cancel-b"), &gone);
+    assert_eq!(
+        got.err().as_deref(),
+        Some(CANCELLED),
+        "empty upload, no OCR"
+    );
+    // Session A all-cache-hit frame (todo empty, no OCR) abandoned.
+    let got = rig.scan(&raw, Some("cancel-a"), &gone);
+    assert_eq!(
+        got.err().as_deref(),
+        Some(CANCELLED),
+        "cache-hit frame, no OCR"
+    );
+    assert_eq!(gone.checkpoints(), 0, "no OCR on the no-OCR paths");
+
+    let third = rig
+        .scan(&raw, Some("cancel-a"), &CancelFlag::new())
+        .unwrap();
+    assert_eq!(
+        cached_cards(&third),
+        cached_cards(&second),
+        "an abandoned frame changed the identity cache: {third:?}"
     );
     assert_eq!(identity(only_result(&third))[2], identity(&base_r)[2]);
+    assert_eq!(
+        history_count(again_r),
+        2,
+        "history untouched by cache-path frames"
+    );
 }
