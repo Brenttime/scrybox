@@ -155,8 +155,11 @@ async function loadReader() {
   const [rec, cornelius] = await Promise.all([session(path.join(assets, manifest.rec)), session(cornPath)]);
   console.log(`loaded onnxruntime-${kind} in ${Date.now() - t0} ms; ${index.names.length} names, ${index.printings.length} printings`);
   // Same reader config as clientScanWorker.js: retroFirst defaults on at >= 4 threads.
-  const reader = createReader({ ort, cornelius, rec, chars, index, ...flags, retroFirst: flags.retroFirst ?? threads >= 4, footerStages: process.env.STAGES ? JSON.parse(process.env.STAGES) : flags.footerStages });
-  return { reader, info: { ort: kind, threads, flags: { ...flags, retroFirst: flags.retroFirst ?? threads >= 4 }, index: manifest.index, rec: manifest.rec, cornelius: path.basename(cornPath) } };
+  // The effective config is recorded in the run JSON so an ablation can be
+  // reproduced from it (STAGES env overrides flags.footerStages).
+  const config = { ...flags, retroFirst: flags.retroFirst ?? threads >= 4, footerStages: process.env.STAGES ? JSON.parse(process.env.STAGES) : flags.footerStages };
+  const reader = createReader({ ort, cornelius, rec, chars, index, ...config });
+  return { reader, info: { ort: kind, threads, flags: config, index: manifest.index, rec: manifest.rec, cornelius: path.basename(cornPath) } };
 }
 
 function listFrames() {
