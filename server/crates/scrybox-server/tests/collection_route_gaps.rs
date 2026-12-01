@@ -613,7 +613,7 @@ async fn route_writes_are_visible_on_the_next_collection_read() {
     assert_eq!(added["card_id"], "c3");
 
     // Another user's write does not change user 1's body.
-    let (s, _h, _v) = call_json(
+    let (s, _h, v) = call_json(
         &r,
         Method::POST,
         "/api/collection/bulk",
@@ -622,6 +622,7 @@ async fn route_writes_are_visible_on_the_next_collection_read() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["affected"], 1, "user 2's own write must happen");
     // The revision is global, so the ETag may move; user 1's rows must not.
     let (_tag5, _ids5, rows5) = read_collection(&r).await;
     assert_eq!(rows5, rows4, "user 2's write changed user 1's rows");

@@ -51,32 +51,40 @@ async fn collq_warm_answer_never_replays_across_users() {
     let upstream = spawn_fake_node().await;
     let r = router_for_sidecar_mode(path, &["search"], &format!("http://{upstream}"));
 
-    // User 1 (entries 1,2,3: cc1 x2, cc6 x1, cc7 x1), twice so it is warm.
+    // User 1 (entries 1,2,3: cc1 x2, cc6 x1, cc7 x1).
     let u1 = [("authorization", "Bearer tok-session")];
-    let (s, _h, _b) = get(&r, URL, &u1).await;
-    assert_eq!(s, StatusCode::OK);
     let (s, h1, b1) = get(&r, URL, &u1).await;
     assert_eq!(s, StatusCode::OK);
     assert!(h1.get("x-node").is_none(), "user 1 must be served natively");
     assert_eq!(rows_of(&b1), vec![(1, 2), (2, 1), (3, 1)]);
-
-    // User 2 (entry 4: cc1 x5) on the same URL, replaying user 1's ETag
-    // when one is sent: must get its OWN rows, never a 304 or user 1's body.
-    let etag = h1
+    let tag = h1
         .get(header::ETAG)
-        .map(|v| v.to_str().unwrap().to_string());
-    let mut u2 = vec![("authorization", "Bearer tok-u2")];
-    if let Some(tag) = etag.as_deref() {
-        u2.push(("if-none-match", tag));
-    }
+        .expect("native search answers carry an ETag")
+        .to_str()
+        .unwrap()
+        .to_string();
+
+    // The validator works for its owner: warm replay answers 304.
+    let (s, _h, b) = get(&r, URL, &[u1[0], ("if-none-match", tag.as_str())]).await;
+    assert_eq!(s, StatusCode::NOT_MODIFIED, "owner replay must 304");
+    assert!(b.is_empty());
+
+    // User 2 (entry 4: cc1 x5) replaying user 1's tag on the same URL must
+    // get its OWN rows, never a 304 or user 1's body.
+    let u2 = [
+        ("authorization", "Bearer tok-u2"),
+        ("if-none-match", tag.as_str()),
+    ];
     let (s, h2, b2) = get(&r, URL, &u2).await;
     assert_eq!(s, StatusCode::OK, "user 1's ETag replayed for user 2");
     assert!(h2.get("x-node").is_none(), "user 2 must be served natively");
     assert_eq!(h2["x-total-count"], "1");
     assert_eq!(rows_of(&b2), vec![(4, 5)]);
-    if let (Some(t1), Some(t2)) = (etag.as_deref(), h2.get(header::ETAG)) {
-        assert_ne!(t2.to_str().unwrap(), t1, "different bodies, same ETag");
-    }
+    assert_ne!(
+        h2.get(header::ETAG).expect("ETag").to_str().unwrap(),
+        tag,
+        "different holdings, same ETag"
+    );
 
     // And user 1 is still served its own rows afterwards.
     let (s, _h, b) = get(&r, URL, &u1).await;
