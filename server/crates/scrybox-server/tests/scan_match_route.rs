@@ -166,19 +166,31 @@ fn peer(n: u8) -> String {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_off_proxies_everything() {
-    let h = harness(&[], "").await;
+async fn empty_rust_routes_still_serves_scan_match_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` answers
+    // exactly like `scan_match`, never via Node.
+    let off = harness(&[], "").await;
+    let on = harness(&["scan_match"], "").await;
+    let body = Some(r#"{"image":"x"}"#);
     let (st, hd, b) = call(
-        &h.router,
+        &off.router,
         "/api/scan-match?t=off",
         &peer(1),
         &JSON_CT,
-        Some(r#"{"image":"x"}"#),
+        body,
     )
     .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(hd["x-node"], "1");
-    assert_eq!(json_body(&b)["pq"], "/api/scan-match?t=off");
+    let (st_on, _, b_on) = call(
+        &on.router,
+        "/api/scan-match?t=off",
+        &peer(1),
+        &JSON_CT,
+        body,
+    )
+    .await;
+    assert!(hd.get("x-node").is_none(), "must stay native");
+    assert_eq!(st, st_on);
+    assert_eq!(b, b_on);
 }
 
 #[tokio::test]
@@ -471,13 +483,15 @@ async fn search_limiter_429_carries_ratelet_headers() {
 
 #[tokio::test]
 async fn compression_twin_layer_is_route_scoped() {
-    // The merged cardscan compression twin rides the scan_match sub-router:
-    // with the kill switch off the request forwards and the reply from the
-    // (identity) fake Node is NOT buffered/gzipped by our layer.
-    let h = harness(&[], "").await;
+    // The merged cardscan compression twin rides the scan_match sub-router
+    // only: a request the native groups do not own forwards to the upstream
+    // and its (identity) reply is NOT buffered/gzipped by our layer. (Before
+    // #196 this used the scan_match kill switch to force the forward; the
+    // group is now always mounted, so an unowned path proves the scoping.)
+    let h = harness(&["scan_match"], "").await;
     let (st, hd, _) = call(
         &h.router,
-        "/api/scan-match",
+        "/api/no-such-native-route",
         &peer(10),
         &[
             ("authorization", "Bearer sess-1"),

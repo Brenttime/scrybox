@@ -907,7 +907,7 @@ async fn cold_build_waits_for_the_build_budget() {
 }
 
 #[tokio::test]
-async fn proxied_write_bumps_user_generation() {
+async fn write_bumps_user_generation() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = seeded_stats_db(dir.path(), "gen.db");
     let upstream = spawn_fake_node().await;
@@ -918,29 +918,11 @@ async fn proxied_write_bumps_user_generation() {
     let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit");
 
-    // Authenticated non-GET /api write, proxied → invalidateOnWrite twin.
-    let (s, _, _) = request(&r, "POST", "/api/collection", &auth()).await;
-    assert_eq!(
-        s,
-        StatusCode::OK,
-        "write rides the proxy to the echo upstream"
-    );
-    // The bump is fire-and-forget; give the spawned task a moment.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-    let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
-    assert_eq!(
-        h["x-stats-cache"], "miss",
-        "proxied write must invalidate the user's cache"
-    );
-    // Bounded staleness (owner ruling, iter 12): the stale body may serve
-    // until the background rebuild lands, but it must land inside the bound.
-    get_stats_until(&r, "hit", 2000).await;
-
-    // Owner ruling (iter 21, collection_writes port): EVERY proxied write
-    // bumps, not just the POST case this test was born with. With the
-    // collection_writes group off, PUT/DELETE/bulk ride the proxy too — each
-    // must drop the cache key the same way.
+    // Owner ruling (iter 21, collection_writes port): EVERY write bumps the
+    // writer's stats generation. Before #196 this test turned the
+    // collection_writes group off so the writes rode the proxy; the group is
+    // now always mounted, so the same writes are NATIVE and must drop the
+    // cache key the same way (invalidateOnWrite twin on the native path).
     for (method, path, body) in [
         ("PUT", "/api/collection/3", Some("{\"notes\":\"proxied\"}")),
         (
@@ -950,17 +932,19 @@ async fn proxied_write_bumps_user_generation() {
         ),
         ("DELETE", "/api/collection/6", None),
     ] {
-        let (s, h, _) = request_body(&r, method, path, &auth_json(), body).await;
-        assert_eq!(s, StatusCode::OK, "proxied {method} {path} echoes");
-        assert!(
-            h.get("x-node").is_some(),
-            "{method} {path} must ride the proxy"
+        let (s, h, b) = request_body(&r, method, path, &auth_json(), body).await;
+        assert_eq!(
+            s,
+            StatusCode::OK,
+            "native {method} {path}: {}",
+            String::from_utf8_lossy(&b)
         );
+        assert!(h.get("x-node").is_none(), "{method} {path} is native");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let (_, h, _) = request(&r, "GET", "/api/stats", &auth()).await;
         assert_eq!(
             h["x-stats-cache"], "miss",
-            "proxied {method} {path} must bump"
+            "native {method} {path} must bump"
         );
         get_stats_until(&r, "hit", 2000).await;
     }
@@ -1018,7 +1002,9 @@ async fn gzip_served_when_accepted_and_decompressed_matches() {
 // --- proxy paths (anything Node answers natively that we do not) ------------
 
 #[tokio::test]
-async fn kill_switch_off_proxies_everything() {
+async fn rust_routes_without_stats_still_serves_natively() {
+    // #196 removed the per-group kill switch: a `rust_routes` list that does
+    // not name `stats` answers exactly like one that does, never via Node.
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(
@@ -1028,10 +1014,12 @@ async fn kill_switch_off_proxies_everything() {
     );
     let (s, h, body) = request(&r, "GET", "/api/stats", &auth()).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h["x-node"], "1", "kill switch off → Node");
-    let v: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(v["pq"], json!("/api/stats"));
-    assert!(h.get("x-stats-cache").is_none());
+    assert!(h.get("x-node").is_none(), "must stay native");
+    assert!(
+        h.get("x-stats-cache").is_some(),
+        "native stats cache answered"
+    );
+    assert_eq!(String::from_utf8(body).unwrap(), EXPECTED_USER1.trim_end());
 }
 
 #[tokio::test]
@@ -1084,6 +1072,9 @@ async fn trailing_slash_and_subroutes_and_query_paths() {
     let v: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(v["pq"], "/api/stats/");
 
+    // Sub-routes belong to sibling groups (stats_subs, cards_meta). Since
+    // #196 those mount with the database whatever `rust_routes` names, so
+    // they answer natively here instead of proxying.
     for p in [
         "/api/stats/history?period=30d",
         "/api/stats/networth",
@@ -1092,7 +1083,7 @@ async fn trailing_slash_and_subroutes_and_query_paths() {
     ] {
         let (s, h, _) = request(&r, "GET", p, &auth()).await;
         assert_eq!(s, StatusCode::OK, "{p}");
-        assert_eq!(h["x-node"], "1", "{p} must proxy (not in scope)");
+        assert!(h.get("x-node").is_none(), "{p} is native (sibling group)");
     }
 }
 

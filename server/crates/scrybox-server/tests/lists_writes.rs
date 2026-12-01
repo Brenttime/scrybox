@@ -669,10 +669,17 @@ async fn order_number_filter_and_index() {
 async fn kill_switch_and_shape_guards() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    // Group off: everything proxies untouched.
+    // #196 removed the per-group kill switch: an empty `rust_routes` serves
+    // every meta write natively, exactly like `lists_writes` (each router on
+    // its own identical DB), never via Node.
     let r = router_for(
         seeded_db(dir.path(), "ks.db"),
         &[],
+        &format!("http://{upstream}"),
+    );
+    let twin = router_for(
+        seeded_db(dir.path(), "ks-on.db"),
+        &["lists_writes"],
         &format!("http://{upstream}"),
     );
     for (m, p, b) in [
@@ -681,10 +688,15 @@ async fn kill_switch_and_shape_guards() {
         ("PUT", "/api/lists/order", Some("{\"ids\":[201]}")),
         ("DELETE", "/api/lists/201", None),
     ] {
-        let (_s, h, _) = request(&r, m, p, &JSON_CT, b).await;
-        assert_eq!(h.get("x-node").unwrap(), "1", "{m} {p}");
+        let (s, h, body) = request(&r, m, p, &JSON_CT, b).await;
+        let (s_on, _, body_on) = request(&twin, m, p, &JSON_CT, b).await;
+        assert!(h.get("x-node").is_none(), "{m} {p} must stay native");
+        assert_eq!(s, s_on, "{m} {p}");
+        assert_eq!(body, body_on, "{m} {p}");
     }
-    // Writes on, reads OFF: GETs must proxy (native GET only with lists_reads).
+    // Naming only lists_writes: since #196 lists_reads mounts anyway, so
+    // the GET shapes are native; the methods neither group owns still
+    // forward to the upstream (never 405/404 here).
     // LANE-A iter-33: the card-body write shapes below moved from proxy to
     // native with lists_body_writes (see tests/lists_body_writes.rs).
     let r = router_for(
@@ -692,11 +704,17 @@ async fn kill_switch_and_shape_guards() {
         &["lists_writes"],
         &format!("http://{upstream}"),
     );
+    for p in [
+        "/api/lists",
+        "/api/lists/201",
+        "/api/lists/card-matches?q=sol",
+    ] {
+        let (s, h, _) = request(&r, "GET", p, &AUTH, None).await;
+        assert!(h.get("x-node").is_none(), "GET {p} is native");
+        assert_eq!(s, StatusCode::OK, "GET {p}");
+    }
     for (m, p) in [
-        ("GET", "/api/lists"),
-        ("GET", "/api/lists/201"),
         ("GET", "/api/lists/order"),
-        ("GET", "/api/lists/card-matches?q=sol"),
         ("PATCH", "/api/lists/201"),
         ("POST", "/api/lists/201"),
         ("POST", "/api/lists/order"),

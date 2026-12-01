@@ -551,7 +551,7 @@ async fn price_history_write_bumps_aux_trigger_and_freshens_named_entries() {
 }
 
 #[tokio::test]
-async fn proxied_write_bumps_only_that_users_generation() {
+async fn write_bumps_only_that_users_generation() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = seeded_stats_db(dir.path(), "gen.db");
     let upstream = spawn_fake_node().await;
@@ -567,16 +567,19 @@ async fn proxied_write_bumps_only_that_users_generation() {
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth2()).await;
     assert_eq!(h["x-stats-cache"], "hit");
 
-    // Authenticated non-GET /api write, proxied → invalidateOnWrite twin.
-    let (s, h, _) = request(&r, "POST", "/api/collection", &auth()).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h["x-node"], "1", "write rides the proxy (group off)");
+    // Authenticated non-GET /api write → invalidateOnWrite twin. Before #196
+    // this POST rode the proxy with collection_writes off; that group now
+    // always mounts with the database, so use a valid NATIVE write instead
+    // (user 1 deletes its own entry 6) and require the same per-user bump.
+    let (s, h, b) = request(&r, "DELETE", "/api/collection/6", &auth()).await;
+    assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+    assert!(h.get("x-node").is_none(), "write is native");
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth()).await;
     assert_eq!(
         h["x-stats-cache"], "miss",
-        "proxied write must bump the writer's generation"
+        "a native write must bump the writer's generation"
     );
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth2()).await;
     assert_eq!(
@@ -603,29 +606,36 @@ async fn proxied_write_bumps_only_that_users_generation() {
 // --- routing boundaries -------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_off_proxies_everything() {
+async fn empty_rust_routes_still_serves_subs_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` answers
+    // exactly like `stats_subs`, never via Node.
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(
+    let off = router_for(
         seeded_stats_db(dir.path(), "off.db"),
         &[],
         &format!("http://{upstream}"),
     );
-
+    let on = router_for(
+        seeded_stats_db(dir.path(), "on.db"),
+        &["stats_subs"],
+        &format!("http://{upstream}"),
+    );
     for path in [
         "/api/stats/history",
         "/api/stats/networth",
         "/api/stats/top-mover",
     ] {
-        let (s, h, body) = request(&r, "GET", path, &auth()).await;
+        let (s, h, body) = request(&off, "GET", path, &auth()).await;
+        let (s_on, _, body_on) = request(&on, "GET", path, &auth()).await;
         assert_eq!(s, StatusCode::OK, "{path}");
-        assert_eq!(h["x-node"], "1", "{path} must reach Node untouched");
+        assert!(h.get("x-node").is_none(), "{path} must stay native");
         assert!(
-            h.get("x-stats-cache").is_none(),
-            "{path}: proxied response is Node's own header set"
+            h.get("x-stats-cache").is_some(),
+            "{path}: native cache header"
         );
-        let v: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(v["pq"], path, "{path} echoed to the fake Node");
+        assert_eq!(s, s_on, "{path}");
+        assert_eq!(body, body_on, "{path}");
     }
 }
 

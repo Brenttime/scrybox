@@ -310,15 +310,16 @@ async fn apifoo_prefix_proxies_like_nodes_startswith_gate() {
 }
 
 #[tokio::test]
-async fn trio_paths_proxy_when_static_assets_group_is_off() {
-    // With static_assets OFF the trio lives behind the SPA wildcard and
-    // hands off to Node (which owns those mounts).
-    let node = spawn_fake_node().await;
+async fn trio_paths_native_whatever_rust_routes_names() {
+    // Before #196 the trio fell behind the SPA wildcard and proxied to Node
+    // while `static_assets` was off. The group now always mounts with the
+    // database, so naming only `static_spa` still answers the trio natively
+    // (dead upstream: any leak would surface as a 502 with no native reply).
     let d = spa_tree();
     let r = router_for(
         &["static_spa"],
         Some(d.path().to_path_buf()),
-        format!("http://{node}"),
+        dead_upstream(),
     );
     for p in [
         "/scan-assets/manifest.json",
@@ -326,18 +327,31 @@ async fn trio_paths_proxy_when_static_assets_group_is_off() {
         "/scryfall-portal",
     ] {
         let res = get(r.clone(), p).await;
-        assert_eq!(res.headers()["x-node"], "1", "{p} must proxy");
+        assert!(
+            res.headers().get("x-node").is_none(),
+            "{p} must stay native"
+        );
+        assert_ne!(
+            res.status(),
+            StatusCode::BAD_GATEWAY,
+            "{p} must not reach the upstream"
+        );
     }
 }
 
 #[tokio::test]
-async fn kill_switch_group_off_proxies_the_spa_to_node() {
-    let node = spawn_fake_node().await;
+async fn empty_rust_routes_still_serves_the_spa_natively() {
+    // #196 removed the per-group kill switch: with an empty `rust_routes`
+    // the SPA wildcard is still native (dead upstream: a leak would 502).
     let d = spa_tree();
-    let r = router_for(&[], Some(d.path().to_path_buf()), format!("http://{node}"));
+    let r = router_for(&[], Some(d.path().to_path_buf()), dead_upstream());
     let res = get(r, "/collection").await;
-    assert_eq!(res.status(), StatusCode::IM_A_TEAPOT);
-    assert_eq!(res.headers()["x-node"], "1");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get("x-node").is_none());
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"<html>spa-index</html>");
 }
 
 #[tokio::test]
