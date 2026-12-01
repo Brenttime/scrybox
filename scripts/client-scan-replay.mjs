@@ -104,8 +104,15 @@ if (flag('--compare')) {
 const readerModule = opt('--reader-module');
 const [assets, ...frameDirs] = readerModule ? [null, ...positional] : positional;
 if ((!readerModule && !assets) || !frameDirs.length) die('usage: client-scan-replay.mjs <assets dir> <frames dir>... [--json out] [--baseline base.json] (see header)');
-const limit = Number(opt('--limit', 0)) || Infinity;
-const every = Math.max(1, Number(opt('--every', 1)) || 1);
+const intOpt = (k, d, min) => {
+  const v = opt(k);
+  if (v === undefined) return d;
+  if (!/^\d+$/.test(v) || Number(v) < min) die(`${k} needs an integer >= ${min}, got ${v}`);
+  return Number(v);
+};
+const limit = intOpt('--limit', 0, 0) || Infinity;   // 0 = unlimited, as before
+const every = intOpt('--every', 1, 1);
+const threadsOpt = intOpt('--threads', 1, 1);
 const match = opt('--match') ? new RegExp(opt('--match')) : null;
 const flags = opt('--flags') ? JSON.parse(opt('--flags')) : {};
 const baseline = opt('--baseline') ? readRun(opt('--baseline')) : null;
@@ -130,7 +137,7 @@ async function loadReader() {
     if (ort) { kind = k; break; }
   }
   if (!ort) die(`cannot load onnxruntime-${want || 'node or onnxruntime-web'} (try --modules <node_modules dir>)`);
-  const threads = Number(opt('--threads', 1)) || 1;
+  const threads = threadsOpt;
   if (kind === 'web') ort.env.wasm.numThreads = threads;
   const sessOpts = kind === 'node'
     ? { executionProviders: ['cpu'], intraOpNumThreads: threads, interOpNumThreads: 1, graphOptimizationLevel: 'all' }

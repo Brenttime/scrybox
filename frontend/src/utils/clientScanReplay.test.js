@@ -152,6 +152,7 @@ test('decodePng undoes all five row filters (gray, gray+alpha, RGB, RGBA)', () =
   assert.throws(() => decodePng(Buffer.from('nope')), /not a PNG/);
   const good = encodePng(2, 2, 3, new Uint8Array(12));
   assert.throws(() => decodePng(good.subarray(0, good.length - 12)), /no IEND/);
+  assert.throws(() => decodePng(good.subarray(0, good.length - 4)), /truncated PNG/);
 });
 
 test('decodeFrame without sharp: PNG -> RGBA frame + 384x384 RGB copy; JPEG refused', async () => {
@@ -238,8 +239,8 @@ test('CLI setup errors exit 2 instead of passing', () => {
     // A trailing gate option without a value.
     const t = run(frames, '--no-sharp', '--baseline');
     assert.equal(t.code, 2, t.out); assert.match(t.out, /--baseline needs a value/);
-    // Spellings that would silently drop the gate.
-    for (const extra of [[`--baseline=${baseline}`], ['--baseline', ''], ['--baseline-file', baseline], ['--two-phase', '--two-phase']]) {
+    // Spellings that would silently drop the gate or the frame selection.
+    for (const extra of [['--every', 'typo'], ['--every', '0'], ['--every', '-1'], ['--threads', '1.5'], [`--baseline=${baseline}`], ['--baseline', ''], ['--baseline-file', baseline], ['--two-phase', '--two-phase']]) {
       const r = run(frames, '--no-sharp', '--limit', '1', ...extra);
       assert.equal(r.code, 2, `${extra.join(' ')}: ${r.out}`);
     }

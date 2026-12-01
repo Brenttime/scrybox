@@ -24,7 +24,7 @@ export function decodePng(buf) {
   while (off + 8 <= buf.length) {
     const len = buf.readUInt32BE(off), kind = buf.toString('latin1', off + 4, off + 8);
     const body = buf.subarray(off + 8, off + 8 + len);
-    if (body.length !== len) throw new Error('truncated PNG');
+    if (off + 12 + len > buf.length) throw new Error('truncated PNG');   // body + CRC present (CRC not checked)
     if (kind === 'IHDR') { w = body.readUInt32BE(0); h = body.readUInt32BE(4); depth = body[8]; type = body[9]; interlace = body[12]; }
     else if (kind === 'IDAT') idat.push(body);
     else if (kind === 'IEND') { ended = true; break; }

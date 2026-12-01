@@ -85,7 +85,8 @@ Inputs:
   `~/projects/bindarr-host/cardscan/debug`) is the server answer it is scored
   against. Frames without one (e.g.
   `server/crates/scrybox-server/tests/fixtures/scan_engine`, `--match zeta_`)
-  only take part in the baseline diff. A sidecar json that exists but does
+  are still replayed, counted (`clientOnly`/`bothMiss`, timings) and
+  diffed against the baseline, but cannot be scored `wrong`. A sidecar json that exists but does
   not parse is an error (exit 2). Truncated debug JPEGs are skipped and
   listed; with more than one frames dir, frame keys are `<dir name>/<file>`
   and the dir names must differ.
