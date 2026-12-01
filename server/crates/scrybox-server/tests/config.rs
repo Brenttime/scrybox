@@ -26,7 +26,7 @@ fn defaults_to_standalone_without_route_kill_switch() {
 
     let cfg = Config::from_env().unwrap();
 
-    assert!(cfg.node_upstream.is_empty());
+    assert_eq!(cfg.node_upstream, "");
     assert!(cfg.rust_routes.is_empty());
     drop((node_upstream, rust_routes));
 }
