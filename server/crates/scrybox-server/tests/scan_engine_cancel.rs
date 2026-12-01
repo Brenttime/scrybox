@@ -102,10 +102,10 @@ fn history_phase(rig: &mut Rig, raw: &[u8]) -> (Value, usize) {
     let base = rig.scan(raw, None, &probe).unwrap();
     let base_r = only_result(&base).clone();
     assert_eq!(base_r["ok"], Value::Bool(true), "{base:?}");
-    assert_eq!(history_count(&base_r), 1);
+    assert_eq!(history_count(&base_r), 1, "first read records once");
     let n = probe.checkpoints();
     assert!(n >= 1, "frame2 must run OCR");
-    assert!(!probe.is_cancelled());
+    assert!(!probe.is_cancelled(), "a clean read is never cancelled");
 
     // Disconnect during each ORT batch, including the LAST one (no later
     // checkpoint: only the commit point can stop the writes).
@@ -168,7 +168,11 @@ fn cache_phase(rig: &mut Rig, raw: &[u8], n: usize, base_r: &Value) {
         cached_cards(&second),
         "an abandoned frame changed the identity cache: {third:?}"
     );
-    assert_eq!(identity(only_result(&third))[2], identity(base_r)[2]);
+    assert_eq!(
+        identity(only_result(&third))[2],
+        identity(base_r)[2],
+        "same card after the abandoned frames"
+    );
 
     // A fresh uncached read: exactly one write since session A's first
     // (uncached) read, i.e. none from the abandoned frames above.
