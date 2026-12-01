@@ -183,6 +183,7 @@ test('#179 review R3-B4: a verify pass stopped on code digits stays pending', as
   assert.equal(out[0].results[0].scryfallId, 'a'); assert.ok(out[0].results[0].guess);
   assert.equal(out[1].timings.guess_verify, 1); assert.equal(out[1].results[0].code_digits, true);
   assert.equal(out[2].timings.guess_verify, 1, 'verify runs again');
+  assert.ok(!out[2].timings.pooled_frames, 'the withheld verify read was not pooled (main never pools a verify read)');
   assert.equal(out[2].results[0].scryfallId, 'b', JSON.stringify(out[2].results[0]));
 });
 
@@ -206,6 +207,7 @@ test('#179 review R4-B1: a withheld picker keeps main\'s pooled state (no exact 
   frame = 2; batch = 0;
   const b = (await reader.read(sharpFrame(), small)).results[0];
   assert.notEqual(b.ok, true, `main answers the pooled picker here, never STA #44: ${JSON.stringify(b)}`);
+  assert.equal(b.code_digits, true, 'the pooled picker is withheld, not emitted');
 });
 
 test('#179 review R4-B2: a withheld answer still records the List-stamp veto (stampAbsentPick never picks the original)', async () => {
@@ -227,6 +229,36 @@ test('#179 review R4-B3: the filtered vote equals the plain vote when no set cod
     assert.deepEqual(voteFooterGroup(index, 'shock', frames, true), voteFooterGroup(index, 'shock', frames), t);
   }
   assert.deepEqual(voteFooterGroup(index, 'shock', [['080/303/1847'], ['080/303/1847']], true), [0], 'premise: the plain vote answers #184 here');
+});
+
+test('#179 review R5-B1: a clear-absent first frame waits as on main (no guess from a code-digit own proof)', async () => {
+  const absent = { verdict: 'absent', ncc: 0, contrast: 0, sharp: 1000, wide: { ncc: 0, contrast: 0 }, occl: { skin: 0, glare: 0 } };
+  const f = fake((c, n) => (n === 2 || n === 3 ? 'shock' : 'm21 en'), { index: listIx() });
+  const reader = createReader({ ...f.reader.__env, stampAbsentPick: true, listStamp: true, stampReader: () => absent });
+  const r = (await reader.read(sharpFrame(), small, { requireStill: true, frameId: 1, guess: { sets: ['m21'] } })).results[0];
+  assert.equal(r.stamp_wait, true, JSON.stringify(r));
+  assert.notEqual(r.ok, true);
+});
+
+test('#179 review R5-B2: a verify read whose picker was withheld is not pooled', async () => {
+  let frame = 0, batch = 0, last = -1;
+  const { reader } = fake((c, n) => { if (c !== last) { last = c; batch++; } return n === 2 || n === 3 ? 'shock' : frame === 2 ? 'm21 en' : frame === 3 && batch === 3 ? 'sta 044' : 'zz'; }, { index: listIx() });
+  const out = [];
+  for (frame = 1; frame <= 3; frame++) {
+    batch = 0;
+    out.push(await reader.read(sharpFrame(), small, { requireStill: true, frameId: frame, ...(frame === 1 ? { guess: { sets: ['sta'] } } : {}) }));
+  }
+  assert.equal(out[0].results[0].scryfallId, 'b'); assert.ok(out[0].results[0].guess, JSON.stringify(out[0].results[0]));
+  assert.equal(out[1].timings.guess_verify, 1); assert.equal(out[1].results[0].code_digits, true, JSON.stringify(out[1].results[0]));
+  assert.ok(!out[2].timings.pooled_frames, JSON.stringify(out[2].timings));
+  assert.equal(out[2].results[0].scryfallId, 'b', JSON.stringify(out[2].results[0]));
+});
+
+test('#179 review R5-S1: set-code spans and number tokens share lowercase coordinates ("İİİ m21")', () => {
+  const x = shockIx([['21', 'm21', '21'], ['max', 'm21', '300']], [0]);
+  assert.equal(footerGroup(x, 'shock', ['İİİ m21', 'İİİ m21']), null);
+  assert.deepEqual([...strongNumbers(['İİİ m21/274'], x).keys()], []);
+  assert.deepEqual(footerNumbers(['İİİ m21'], x), []);
 });
 
 // --- B3: the art-signature cache never emits an identity without OCR ---------

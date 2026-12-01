@@ -279,6 +279,7 @@ const FOOTER_STAGES = [[0.88, 0.90, 0.92, 0.94, 0.86, 0.84], 'tall', 'wide', 're
 // main's answer or nothing, never a different printing.
 const CASCADE_DONE = Symbol('cascadeDone');
 const PROOF = Symbol('footerProof');
+const OWN_CLEAN = Symbol('ownClean');
 const hidden = (r, k, v) => { if (r && typeof r === 'object') Object.defineProperty(r, k, { value: v, enumerable: false, configurable: true }); return r; };
 // readCard marks a result whose footer cascade ran to its end.
 const markDone = (r) => hidden(r, CASCADE_DONE, true);
@@ -305,7 +306,7 @@ export function codeDigitFilter(ix, res) {
   if (pf.kind === 'footer') g = resolveFooterGroup(ix, t, footerCodes(ix, pf.raws), footerNumbersPadded(pf.raws, ix), strongNumbers(pf.raws, ix));
   else if (pf.kind === 'vote') g = voteFooterGroup(ix, t, pf.frames, true);
   else if (pf.kind === 'retro') g = pf.totals.size ? resolveFooterGroup(ix, t, [], [...pf.totals.keys()], pf.totals) : null;
-  if (sameGroup(g, pf.group)) return res;
+  if (sameGroup(g, pf.group) && (res[OWN_CLEAN] ?? true)) return res;
   return { number: 1, ok: false, retry: true, error: 'exact printing not resolved', code_digits: true, title: t, title_score: res.title_score,
     footer_ocr: res.footer_ocr, title_raw: res.title_raw, footer_stage: res.footer_stage, blocked_via: res.via };
 }
@@ -315,8 +316,9 @@ export function codeDigitFilter(ix, res) {
 // 'm21/274', 'wizards m21/21' select a code's digits). Either way it still
 // vetoes. A different token with the same value is not independent proof.
 export function retroProvable(ix, text) {
-  const at = retroLineNumberAt(text);
-  return !!at && !inSetCode(ix, text, at.start, at.end);
+  const t = String(text).toLowerCase();   // set-code spans are in lowercase coordinates
+  const at = retroLineNumberAt(t);
+  return !!at && !inSetCode(ix, t, at.start, at.end);
 }
 
 // Pure: once rescue reads are in the evidence, a printing is proved only if
@@ -866,11 +868,13 @@ export function createReader(env) {
       if (emitted !== result && verifying) guessed = prevGuess;
       else guessed = result.guess ? { sig, coarse: coarseSig, result, verified: verifying || !result.guess_first || again } : null;
     }
-    // A verify read counts only when readCard reports the footer cascade
-    // COMPLETED (cascadeDone: every stage ran, or it ended in a picker); a
-    // title miss, a skipped (off-frame) stage, a stamp wait or a code-digit
-    // stop verifies nothing (#179 review R1-B4, R3-B4).
-    else if (verifying && cascadeDone(result) && emitted === result) guessed = { ...guessed, verified: true };
+    // A verify read with a title is consumed here exactly as on main (its
+    // reads are never pooled). It counts as verified only when readCard
+    // reports the cascade ran to its end (cascadeDone: every stage, a
+    // picker, or main's stamp wait) AND its answer was emitted: a skipped
+    // off-frame stage (#179 review R1-B4) or a withheld code-digit answer
+    // (R3-B4) keeps the guess pending.
+    else if (verifying && result.title) { if (cascadeDone(result) && emitted === result) guessed = { ...guessed, verified: true }; }
     else if (result.title && (result.footer_ocr?.length || result.deferred || result.held?.length)) {
       // Validated old-frame numbers are stored per frame, aligned with the
       // frames window, so they expire with their own frame (review R3-S1)
@@ -1121,10 +1125,12 @@ export function createReader(env) {
       const same = prior && prior.name === name;
       const conf = stampPres?.confirm;
       // Copyright-line (retro) proofs carry no set code and stay with the picker.
-      const ownProof = () => {
+      // Main's parse (the cascade is main's); `clean` = the same proof with
+      // set-code tokens left out, recorded for codeDigitFilter (#179 B1).
+      const ownProof = (clean = false) => {
         if (!own || orig.length !== 1) return false;
         const p = ix.printings[orig[0]];
-        const nums = new Set([...footerNumbers(footer, ix), ...strongNumbers(footer, ix).keys()].map(normalizeCollector));
+        const nums = new Set([...footerNumbers(footer, clean ? ix : null), ...strongNumbers(footer, clean ? ix : null).keys()].map(normalizeCollector));
         return footerCodes(ix, footer).includes(p[1]) && nums.has(ph[orig[0]].num);
       };
       if (env.stampAbsentPick === true && autoMode && curFrameId != null && !nearEdge && group.length === 2 && sheet.length === 1 && orig.length === 1 && !titleOwn
@@ -1132,18 +1138,21 @@ export function createReader(env) {
         && ownProof() && listStamp()?.clearAbsent && !stampPres?.veto) {
         if (conf && same && conf.frameId !== curFrameId) {
           timings.stamp_absent_frames = 2;
-          return done(orig[0], `${via} + no list stamp`, footer, stage);
+          // Both confirming frames must prove the original without set-code
+          // digits for the pick to be emitted.
+          return hidden(done(orig[0], `${via} + no list stamp`, footer, stage), OWN_CLEAN, !!conf.clean && ownProof(true));
         }
-        (stampPres ||= {}).confirm = { name, pick: orig[0], frameId: curFrameId, src: typeof curFrameId };
+        (stampPres ||= {}).confirm = { name, pick: orig[0], frameId: curFrameId, src: typeof curFrameId, clean: ownProof(true) };
         // First clear-absent frame: wait for a second distinct frame. Not
         // 'deferred' (that flag skips deep footer stages on the next frame,
         // review S1); stamp_wait only keeps the server out. The escape picker
         // (FastScanner SHEET_ESCAPE) offers this pair, not the whole title.
         timings.footer_ms = Math.round(now() - tA) - timings.title_ms;
         const pair = group.map(g => { const p = ix.printings[g]; return { scryfallId: p[0], set: p[1], num: p[2] }; });
-        return { number: 1, ok: false, retry: true, error: 'exact printing not resolved', stamp_wait: true, sheet_like: true, title_choices: pair,
+        // As on main, a verify pass that ends in this wait counts (markDone).
+        return markDone({ number: 1, ok: false, retry: true, error: 'exact printing not resolved', stamp_wait: true, sheet_like: true, title_choices: pair,
           title: name, title_score: score, footer_ocr: footer, title_raw: titleRaw, stamp_obs: stampObs, absent_pick: orig[0],
-          held: held.length ? held : undefined, rescued: rescued || undefined };
+          held: held.length ? held : undefined, rescued: rescued || undefined });
       }
       const gp = guessed(group, via, footer, stage);
       if (gp) return gp;

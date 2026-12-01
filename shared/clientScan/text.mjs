@@ -373,11 +373,14 @@ export function isSetCodeRun(ix, run) {
 }
 // The code footerCodes reads from one raw string, with its source span in
 // that string ([start, end) of the original characters), or null.
+// Spans and positions are in the coordinates of the LOWERCASED read
+// (String.toLowerCase can change the length, e.g. 'İ'); every caller matches
+// its number patterns on that same lowercased string.
 function footerCodeAt(ix, raw) {
-  const text = String(raw);
+  const text = String(raw).toLowerCase();
   const chars = [], at = [];
   for (let i = 0; i < text.length; i++) {
-    const ch = text[i].toLowerCase();
+    const ch = text[i];
     if (/[a-z0-9]/.test(ch)) { chars.push(ch); at.push(i); }
   }
   const compact = chars.join('');
@@ -392,7 +395,7 @@ function footerCodeAt(ix, raw) {
   return best == null ? null : { code: best, start: at[bestPos], end: at[bestPos + bestLen - 1] + 1 };
 }
 export function setCodeSpans(ix, raw) {
-  const text = String(raw);
+  const text = String(raw).toLowerCase();
   const spans = [];
   if (!ix || !digitSetCodes(ix)?.length) return spans;
   for (const m of text.matchAll(/[a-z0-9]+/gi)) if (isSetCodeRun(ix, m[0])) spans.push([m.index, m.index + m[0].length]);
@@ -406,9 +409,9 @@ export function footerNumbers(raws, ix = null) {
   const numbers = [];
   const add = (n) => { if (n && !numbers.includes(n)) numbers.push(n); };
   for (const raw of raws) {
-    const spans = setCodeSpans(ix, raw);
-    for (const m of raw.matchAll(/\d{5,}/g)) if (!overlaps(spans, m.index, m.index + m[0].length)) add(normalizeCollector(m[0].slice(-4)));
     const lower = raw.toLowerCase();
+    const spans = setCodeSpans(ix, raw);   // lowercase coordinates
+    for (const m of lower.matchAll(/\d{5,}/g)) if (!overlaps(spans, m.index, m.index + m[0].length)) add(normalizeCollector(m[0].slice(-4)));
     const all = [...lower.matchAll(/(?<!\d)(\d{1,4}[a-z]?)(?:\s*\/\s*\d{1,4})?/dg)];
     let tokens = all.filter(m => !overlaps(spans, m.indices[1][0], m.indices[1][1])).map(m => m[1]);
     if (!all.length) {
@@ -449,7 +452,7 @@ export function retroNumberAt(raw) {
   if (!m || /^(19|20)\d\d$/.test(m[1])) return null;
   return { n: m[1], start: off + m.indices[1][0], end: off + m.indices[1][1] };
 }
-// Does [start, end) of `raw` overlap a set-code span?
+// Does [start, end) of the LOWERCASED `raw` overlap a set-code span?
 export function inSetCode(ix, raw, start, end) {
   return overlaps(setCodeSpans(ix, raw), start, end);
 }
@@ -583,8 +586,8 @@ export function resolveFooter(ix, title, codes, numbers, setless = numbers) {
 // the frames narrow the candidates first.
 // `excludeCodes` (#179 B1): set-code spans of each read are blanked to a
 // token break first, so a code's digits never join a vote ('m21.7' would
-// otherwise read as 'm217' and vote for #217). Callers use it only together
-// with the plain vote (pipeline.mjs votePair), never alone.
+// otherwise read as 'm217' and vote for #217). Used only by pipeline.mjs
+// codeDigitFilter, to check an answer the plain vote gave.
 export function voteFooterGroup(ix, title, frames, excludeCodes = false) {
   let pool = ix.byTitle[title] || [];
   if (pool.length < 2 || frames.length < 2) return null;
@@ -604,9 +607,10 @@ export function voteFooterGroup(ix, title, frames, excludeCodes = false) {
   // numerator is gone), then tokenise as below.
   const blank = (raw) => {
     if (!excludeCodes) return raw;
-    const a = String(raw).split('');
+    const low = String(raw).toLowerCase();
+    const a = low.split('');
     for (const [s0, e0] of setCodeSpans(ix, raw)) for (let i = s0; i < e0; i++) a[i] = ' ';
-    for (const m of String(raw).matchAll(/(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}/dgi)) for (let i = m.indices[1][1]; i < m.index + m[0].length; i++) a[i] = ' ';
+    for (const m of low.matchAll(/(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}/dg)) for (let i = m.indices[1][1]; i < m.index + m[0].length; i++) a[i] = ' ';
     return a.join('');
   };
   // (In exclude mode the denominators are already blanked, once, on the
