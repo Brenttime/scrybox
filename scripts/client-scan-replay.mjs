@@ -189,7 +189,8 @@ for (const { key, file } of listFrames()) {
   let frame, small, decoder;
   try { ({ frame, small, decoder } = await decodeFrame(file, CORN_SIZE, sharp)); }
   catch (e) {
-    if (e.code === 'NO_DECODER') die(`${key}: ${e.message}`);   // setup error, not a bad frame
+    // Setup and filesystem errors (ENOENT, EACCES...) are not bad frames.
+    if (e.code === 'NO_DECODER' || e.syscall) die(`${key}: ${e.message}`);
     console.error(`\nskip ${key}: ${e.message}`); skipped.push({ frame: key, error: e.message }); continue;   // truncated debug jpg
   }
   // Every frame is a cold read by default: the saved stream has gaps, and the

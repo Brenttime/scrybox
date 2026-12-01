@@ -225,6 +225,13 @@ test('CLI setup errors exit 2 instead of passing', () => {
     fs.writeFileSync(path.join(jpgDir, 'x.jpg'), 'not really');
     const nod = run(jpgDir, '--no-sharp');
     assert.equal(nod.code, 2, nod.out); assert.match(nod.out, /need sharp/);
+    // A frame that cannot be read (dangling symlink -> ENOENT) is an I/O
+    // error, not a skipped frame, even when other frames replay.
+    const io = path.join(tmp, 'io'); fs.mkdirSync(io);
+    fs.copyFileSync(path.join(frames, 'a.png'), path.join(io, 'a.png'));
+    fs.symlinkSync(path.join(tmp, 'missing.png'), path.join(io, 'b.png'));
+    const ioRun = run(io, '--no-sharp');
+    assert.equal(ioRun.code, 2, ioRun.out); assert.match(ioRun.out, /ENOENT/);
     // Only undecodable PNGs: nothing replayed.
     const bad = path.join(tmp, 'bad'); fs.mkdirSync(bad);
     fs.writeFileSync(path.join(bad, 'x.png'), 'garbage');
