@@ -166,7 +166,7 @@ pub fn detect_uploaded_scene(
     let image = decode(raw)?;
     let prepared = started.elapsed();
     let gray = Gray::pil_of(&image);
-    let cands: Vec<Cand> = detect::scene_candidates(&image, &gray);
+    let cands: Vec<Cand> = detect::scene_candidates(&image, &gray)?;
     let detected = started.elapsed();
     let (iw, ih) = (image.w as i64, image.h as i64);
     let keep = keep_images.into();
