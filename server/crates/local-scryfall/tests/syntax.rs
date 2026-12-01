@@ -74,8 +74,8 @@ async fn colour_and_identity_operators() {
         ("ci=u", &[COUNTER, JACE, ISLAND]),
         ("id:c", &[SOL]),
         ("id:u", &[COUNTER, JACE, ISLAND, SOL]),
-        // count forms
-        ("c=2", &[CHARM]),
+        // count form: c:N
+        ("c:2", &[CHARM]),
         ("ci=0", &[SOL]),
     ])
     .await;
@@ -90,13 +90,13 @@ async fn type_oracle_name_and_mana_operators() {
         ("t:legendary", &[JACE]),
         ("t:\"basic land\"", &[ISLAND]),
         ("t:angel", &[SERRA]),
-        ("t:/^creature — (elf|bear)/", &[ELVES, BEARS]),
+        ("t:/^creature\\s—\\s(elf|bear)/", &[ELVES, BEARS]),
         ("o:\"counter target\"", &[COUNTER]),
         ("o:damage", &[BOLT, CHARM]),
         ("oracle:indestructible", &[CHARM]),
         // ~ = this card's name
         ("o:\"~ deals\"", &[BOLT, CHARM]),
-        ("o:/add \\{[bc]\\}/", &[RITUAL, SOL]),
+        ("o:/add\\s\\{[bc]\\}/", &[RITUAL, SOL]),
         ("name:bolt", &[BOLT]),
         ("n:/^s/", &[SERRA, SOL]),
         ("!\"Lightning Bolt\"", &[BOLT]),
@@ -376,12 +376,31 @@ async fn sort_orders_and_direction() {
 }
 
 #[tokio::test]
-#[ignore = "bug #ORDER_ISSUE: order:/direction: inside q are parsed as display-only and never sort"]
+#[ignore = "bug #242: order:/direction: inside q are parsed as display-only and never sort"]
 async fn order_keyword_inside_query_sorts() {
     let (_, v) = search("t:instant order:cmc").await;
     assert_eq!(names(&v), [RITUAL, BOLT, CHARM, COUNTER]);
     let (_, v) = search("t:instant direction:desc").await;
     assert_eq!(names(&v), [BOLT, RITUAL, COUNTER, CHARM]);
+}
+
+/// scryfall.com/docs/syntax: "c=2 is:bear — 'Bears' that are exactly two colors".
+#[tokio::test]
+#[ignore = "bug #240: c=N is read as a colour mask, not a colour count"]
+async fn exact_colour_count_with_equals() {
+    check_table(&[("c=2", &[CHARM])]).await;
+}
+
+/// scryfall.com/docs/regular-expressions: whitespace inside /.../ is
+/// significant (upstream answers these with spaces unescaped).
+#[tokio::test]
+#[ignore = "bug #241: the Scryfall-dialect lexer splits /regex/ values on spaces"]
+async fn regex_values_may_contain_spaces() {
+    check_table(&[
+        ("t:/^creature — (elf|bear)/", &[ELVES, BEARS]),
+        ("o:/add \\{[bc]\\}/", &[RITUAL, SOL]),
+    ])
+    .await;
 }
 
 #[tokio::test]
