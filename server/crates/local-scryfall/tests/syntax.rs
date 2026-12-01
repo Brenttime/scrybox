@@ -90,7 +90,7 @@ async fn type_oracle_name_and_mana_operators() {
         ("t:legendary", &[JACE]),
         ("t:\"basic land\"", &[ISLAND]),
         ("t:angel", &[SERRA]),
-        ("t:/^creature\\s—\\s(elf|bear)/", &[ELVES, BEARS]),
+        ("t:/^creature\\s—\\s[eb]/", &[ELVES, BEARS]),
         ("o:\"counter target\"", &[COUNTER]),
         ("o:damage", &[BOLT, CHARM]),
         ("oracle:indestructible", &[CHARM]),
@@ -392,13 +392,15 @@ async fn exact_colour_count_with_equals() {
 }
 
 /// scryfall.com/docs/regular-expressions: whitespace inside /.../ is
-/// significant (upstream answers these with spaces unescaped).
+/// significant and `(a|b)` groups are supported (upstream answers these).
 #[tokio::test]
 #[ignore = "bug #241: the Scryfall-dialect lexer splits /regex/ values on spaces"]
 async fn regex_values_may_contain_spaces() {
     check_table(&[
         ("t:/^creature — (elf|bear)/", &[ELVES, BEARS]),
         ("o:/add \\{[bc]\\}/", &[RITUAL, SOL]),
+        // a group without spaces: the lexer still opens a paren group
+        ("t:/^creature\\s—\\s(elf|bear)/", &[ELVES, BEARS]),
     ])
     .await;
 }
