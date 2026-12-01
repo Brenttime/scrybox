@@ -121,19 +121,54 @@ struct Route {
 }
 
 const fn user(m: &'static str, p: &'static str, b: Option<&'static str>) -> Route {
-    Route { method: m, path: p, body: b, access: Access::User, reach: Reach::Local, cross: CrossUser::OwnScope }
+    Route {
+        method: m,
+        path: p,
+        body: b,
+        access: Access::User,
+        reach: Reach::Local,
+        cross: CrossUser::OwnScope,
+    }
 }
 const fn scoped(m: &'static str, p: &'static str, b: Option<&'static str>, deny: u16) -> Route {
-    Route { method: m, path: p, body: b, access: Access::User, reach: Reach::Local, cross: CrossUser::Denied(deny) }
+    Route {
+        method: m,
+        path: p,
+        body: b,
+        access: Access::User,
+        reach: Reach::Local,
+        cross: CrossUser::Denied(deny),
+    }
 }
 const fn upstream(m: &'static str, p: &'static str, b: Option<&'static str>) -> Route {
-    Route { method: m, path: p, body: b, access: Access::User, reach: Reach::Upstream, cross: CrossUser::OwnScope }
+    Route {
+        method: m,
+        path: p,
+        body: b,
+        access: Access::User,
+        reach: Reach::Upstream,
+        cross: CrossUser::OwnScope,
+    }
 }
 const fn admin(m: &'static str, p: &'static str, b: Option<&'static str>) -> Route {
-    Route { method: m, path: p, body: b, access: Access::Admin, reach: Reach::Local, cross: CrossUser::OwnScope }
+    Route {
+        method: m,
+        path: p,
+        body: b,
+        access: Access::Admin,
+        reach: Reach::Local,
+        cross: CrossUser::OwnScope,
+    }
 }
 const fn admin_upstream(m: &'static str, p: &'static str, b: Option<&'static str>) -> Route {
-    Route { method: m, path: p, body: b, access: Access::Admin, reach: Reach::Upstream, cross: CrossUser::OwnScope }
+    Route {
+        method: m,
+        path: p,
+        body: b,
+        access: Access::Admin,
+        reach: Reach::Upstream,
+        cross: CrossUser::OwnScope,
+    }
 }
 
 /// Every protected native `/api` route (src/route_mounts.rs, src/lib.rs,
@@ -141,19 +176,51 @@ const fn admin_upstream(m: &'static str, p: &'static str, b: Option<&'static str
 const ROUTES: &[Route] = &[
     // auth (protected part; public auth routes are in PUBLIC_ROUTES)
     user("GET", "/api/auth/me", None),
-    Route { method: "POST", path: "/api/auth/logout", body: Some("{}"), access: Access::User, reach: Reach::EndsSession, cross: CrossUser::OwnScope },
+    Route {
+        method: "POST",
+        path: "/api/auth/logout",
+        body: Some("{}"),
+        access: Access::User,
+        reach: Reach::EndsSession,
+        cross: CrossUser::OwnScope,
+    },
     user("POST", "/api/auth/api-key", Some("{}")),
     user("DELETE", "/api/auth/api-key", None),
-    user("PUT", "/api/auth/settings", Some(r#"{"share_enabled":true}"#)),
+    user(
+        "PUT",
+        "/api/auth/settings",
+        Some(r#"{"share_enabled":true}"#),
+    ),
     // collection
     user("GET", "/api/collection", None),
-    user("POST", "/api/collection", Some(r#"{"card_id":"card-b","quantity":1}"#)),
+    user(
+        "POST",
+        "/api/collection",
+        Some(r#"{"card_id":"card-b","quantity":1}"#),
+    ),
     user("GET", "/api/collection/cardlist", None),
     user("PUT", "/api/collection/cardlist", Some(r#"{"cards":[]}"#)),
-    user("DELETE", "/api/collection/cardlist", Some(r#"{"cards":[]}"#)),
-    user("POST", "/api/collection/bulk", Some(r#"{"entry_ids":[30],"action":"delete"}"#)),
-    user("POST", "/api/collection/bulk-add", Some(r#"{"card_ids":["card-b"]}"#)),
-    scoped("PUT", "/api/collection/30", Some(r#"{"quantity":9,"notes":"pwned"}"#), 404),
+    user(
+        "DELETE",
+        "/api/collection/cardlist",
+        Some(r#"{"cards":[]}"#),
+    ),
+    user(
+        "POST",
+        "/api/collection/bulk",
+        Some(r#"{"entry_ids":[30],"action":"delete"}"#),
+    ),
+    user(
+        "POST",
+        "/api/collection/bulk-add",
+        Some(r#"{"card_ids":["card-b"]}"#),
+    ),
+    scoped(
+        "PUT",
+        "/api/collection/30",
+        Some(r#"{"quantity":9,"notes":"pwned"}"#),
+        404,
+    ),
     scoped("DELETE", "/api/collection/30", None, 404),
     // search / stats / history
     upstream("GET", "/api/search?q=alpha", None),
@@ -170,9 +237,21 @@ const ROUTES: &[Route] = &[
     upstream("GET", "/api/sets", None),
     upstream("GET", "/api/cards/card-a/oracle", None),
     upstream("GET", "/api/cards/card-a/oracle-tags", None),
-    user("POST", "/api/cards/role-tags", Some(r#"{"oracle_ids":["orc-a"]}"#)),
-    user("POST", "/api/cards/tag-stats", Some(r#"{"oracle_ids":["orc-a"]}"#)),
-    user("POST", "/api/cards/highlight", Some(r#"{"card_ids":["card-a"]}"#)),
+    user(
+        "POST",
+        "/api/cards/role-tags",
+        Some(r#"{"oracle_ids":["orc-a"]}"#),
+    ),
+    user(
+        "POST",
+        "/api/cards/tag-stats",
+        Some(r#"{"oracle_ids":["orc-a"]}"#),
+    ),
+    user(
+        "POST",
+        "/api/cards/highlight",
+        Some(r#"{"card_ids":["card-a"]}"#),
+    ),
     user("GET", "/api/cards/card-a/decks", None),
     upstream("GET", "/api/cards/card-a/price-history", None),
     user("GET", "/api/suggest?q=alpha", None),
@@ -195,7 +274,12 @@ const ROUTES: &[Route] = &[
     scoped("GET", "/api/decks/10/locations", None, 404),
     scoped("GET", "/api/decks/10/combos", None, 404),
     scoped("GET", "/api/decks/10/synergy", None, 404),
-    scoped("POST", "/api/decks/10/cards", Some(r#"{"card_id":"card-b","quantity":4}"#), 404),
+    scoped(
+        "POST",
+        "/api/decks/10/cards",
+        Some(r#"{"card_id":"card-b","quantity":4}"#),
+        404,
+    ),
     scoped("DELETE", "/api/decks/10/cards/card-a", None, 404),
     scoped("POST", "/api/decks/10/register-collection", Some("{}"), 404),
     scoped("PUT", "/api/decks/10/checkout", Some("{}"), 404),
@@ -209,12 +293,37 @@ const ROUTES: &[Route] = &[
     scoped("PUT", "/api/lists/20", Some(r#"{"name":"pwned"}"#), 404),
     scoped("DELETE", "/api/lists/20", None, 404),
     scoped("GET", "/api/lists/20/cardlist", None, 404),
-    scoped("POST", "/api/lists/20/cards", Some(r#"{"card_id":"card-b","quantity":3}"#), 404),
-    scoped("POST", "/api/lists/20/cards/bulk", Some(r#"{"cards":[{"card_id":"card-b","quantity":1}]}"#), 404),
-    scoped("POST", "/api/lists/20/cards/bulk-remove", Some(r#"{"cards":[{"card_id":"card-a"}]}"#), 404),
-    scoped("POST", "/api/lists/20/remove-from-collection", Some("{}"), 404),
+    scoped(
+        "POST",
+        "/api/lists/20/cards",
+        Some(r#"{"card_id":"card-b","quantity":3}"#),
+        404,
+    ),
+    scoped(
+        "POST",
+        "/api/lists/20/cards/bulk",
+        Some(r#"{"cards":[{"card_id":"card-b","quantity":1}]}"#),
+        404,
+    ),
+    scoped(
+        "POST",
+        "/api/lists/20/cards/bulk-remove",
+        Some(r#"{"cards":[{"card_id":"card-a"}]}"#),
+        404,
+    ),
+    scoped(
+        "POST",
+        "/api/lists/20/remove-from-collection",
+        Some("{}"),
+        404,
+    ),
     scoped("PUT", "/api/lists/20/cheapest-printings", Some("{}"), 404),
-    scoped("PUT", "/api/lists/20/cards/card-a/printing", Some(r#"{"card_id":"card-b"}"#), 404),
+    scoped(
+        "PUT",
+        "/api/lists/20/cards/card-a/printing",
+        Some(r#"{"card_id":"card-b"}"#),
+        404,
+    ),
     scoped("DELETE", "/api/lists/20/cards/card-a", None, 404),
     // import / export / limited / secret lair / precons
     user("GET", "/api/export", None),
@@ -234,12 +343,22 @@ const ROUTES: &[Route] = &[
     upstream("POST", "/api/marketplace/add", Some("{}")),
     // moxfield
     user("GET", "/api/moxfield", None),
-    upstream("POST", "/api/moxfield/authors", Some(r#"{"username":"someone"}"#)),
-    upstream("DELETE", "/api/moxfield/authors/50", None),
+    upstream(
+        "POST",
+        "/api/moxfield/authors",
+        Some(r#"{"username":"someone"}"#),
+    ),
+    scoped("DELETE", "/api/moxfield/authors/50", None, 404),
     upstream("POST", "/api/moxfield/authors/50/sync-decklist", Some("{}")),
     upstream("POST", "/api/moxfield/authors/50/sync-contents", Some("{}")),
     upstream("POST", "/api/moxfield/decks/pubA/sync", Some("{}")),
-    upstream("PUT", "/api/moxfield/decks/pubA", Some(r#"{"enabled":false}"#)),
+    // {"enabled":false} takes the local disable branch (no upstream call).
+    scoped(
+        "PUT",
+        "/api/moxfield/decks/pubA",
+        Some(r#"{"enabled":false}"#),
+        404,
+    ),
     // manabox sync
     user("POST", "/api/manabox-sync/preview", Some("{}")),
     user("POST", "/api/manabox-sync/apply", Some("{}")),
@@ -258,7 +377,11 @@ const ROUTES: &[Route] = &[
     upstream("POST", "/api/cardscan/telemetry", Some("{}")),
     // admin
     admin("GET", "/api/admin/users", None),
-    admin("POST", "/api/admin/users", Some(r#"{"username":"evil","password":"evilpass123"}"#)),
+    admin(
+        "POST",
+        "/api/admin/users",
+        Some(r#"{"username":"evil","password":"evilpass123"}"#),
+    ),
     admin("PUT", "/api/admin/users/2", Some(r#"{"role":"admin"}"#)),
     admin("DELETE", "/api/admin/users/2", None),
     admin("GET", "/api/admin/backups", None),
@@ -280,11 +403,28 @@ const ROUTES: &[Route] = &[
 const PUBLIC_ROUTES: &[(&str, &str, Option<&str>, u16)] = &[
     ("GET", "/api/health", None, 200),
     ("GET", "/api/auth/config", None, 200),
-    ("POST", "/api/auth/login", Some(r#"{"username":"x","password":"y"}"#), 401),
-    ("POST", "/api/auth/register", Some(r#"{"username":"newbie","password":"goodpass123"}"#), 403),
+    (
+        "POST",
+        "/api/auth/login",
+        Some(r#"{"username":"x","password":"y"}"#),
+        401,
+    ),
+    (
+        "POST",
+        "/api/auth/register",
+        Some(r#"{"username":"newbie","password":"goodpass123"}"#),
+        403,
+    ),
     // Users exist, so first-run bootstrap is closed.
-    ("POST", "/api/auth/bootstrap", Some(r#"{"username":"newbie","password":"goodpass123"}"#), 409),
+    (
+        "POST",
+        "/api/auth/bootstrap",
+        Some(r#"{"username":"newbie","password":"goodpass123"}"#),
+        409,
+    ),
     ("GET", "/api/auth/oidc/login", None, 404),
+    ("GET", "/api/auth/oidc/callback?code=x&state=y", None, 404),
+    ("GET", "/api/card-art/card-a.png", None, 200),
     ("GET", "/api/shared/tok-alice", None, 200),
     ("GET", "/api/shared/no-such-token", None, 404),
     ("GET", "/api/card-art/index", None, 200),
@@ -332,7 +472,12 @@ fn init_env() {
             std::env::set_var(k, v);
         }
     });
-    for k in ["CORS_ORIGIN", "PUBLIC_BASE_URL", "ALLOW_REGISTRATION", "OIDC_ISSUER"] {
+    for k in [
+        "CORS_ORIGIN",
+        "PUBLIC_BASE_URL",
+        "ALLOW_REGISTRATION",
+        "OIDC_ISSUER",
+    ] {
         assert!(
             std::env::var_os(k).is_none(),
             "{k} is set in the test environment; the sweep's CORS/public expectations assume it is unset"
@@ -362,8 +507,19 @@ fn seed_db() -> Fixture {
         format!("<!doctype html><html><head>{SPA_MARKER}</head><body></body></html>"),
     )
     .unwrap();
-    std::fs::write(dir.join("languages.json"), r#"[{"code":"en","name":"English","scryfall":"en"}]"#).unwrap();
+    std::fs::write(
+        dir.join("languages.json"),
+        r#"[{"code":"en","name":"English","scryfall":"en"}]"#,
+    )
+    .unwrap();
     std::fs::create_dir_all(dir.join("models")).unwrap();
+    // User card-art layer (<db dir>/card-art): the PNG read is public.
+    std::fs::create_dir_all(dir.join("card-art")).unwrap();
+    std::fs::write(
+        dir.join("card-art").join("card-a.png"),
+        b"\x89PNG sweep-art",
+    )
+    .unwrap();
     let db = dir.join("bindarr.db");
     std::fs::write(&db, []).unwrap();
     let conn = Connection::open(&db).unwrap();
@@ -424,10 +580,27 @@ fn router(fx: &Fixture) -> axum::Router {
 async fn seeded() -> (Fixture, axum::Router) {
     let fx = seed_db();
     let app = router(&fx);
-    let rep = send_raw(&app, "POST", "/api/search-history", Some(r#"{"q":"alicesecretquery"}"#), Some(A_TOKEN), &[]).await;
-    assert!(rep.status.is_success(), "seeding A's search history: {} {}", rep.status, rep.body);
+    let rep = send_raw(
+        &app,
+        "POST",
+        "/api/search-history",
+        Some(r#"{"q":"alicesecretquery"}"#),
+        Some(A_TOKEN),
+        &[],
+    )
+    .await;
+    assert!(
+        rep.status.is_success(),
+        "seeding A's search history: {} {}",
+        rep.status,
+        rep.body
+    );
     let rep = send_raw(&app, "GET", "/api/search-history", None, Some(A_TOKEN), &[]).await;
-    assert!(rep.body.contains("alicesecretquery"), "A's history seed is readable: {}", rep.body);
+    assert!(
+        rep.body.contains("alicesecretquery"),
+        "A's history seed is readable: {}",
+        rep.body
+    );
     (fx, app)
 }
 
@@ -475,7 +648,11 @@ fn a_rows(db: &Path) -> Vec<String> {
     let mut out = dump(&conn, "users", "SELECT * FROM users WHERE id = 2");
     for t in tables(&conn) {
         if has_col(&conn, &t, "user_id") {
-            out.extend(dump(&conn, &t, &format!("SELECT * FROM \"{t}\" WHERE user_id = 2 ORDER BY rowid")));
+            out.extend(dump(
+                &conn,
+                &t,
+                &format!("SELECT * FROM \"{t}\" WHERE user_id = 2 ORDER BY rowid"),
+            ));
         }
     }
     for (label, sql) in [
@@ -498,7 +675,11 @@ fn whole_db(db: &Path) -> Vec<String> {
         if t.contains("cache") || t.contains("revision") || t.contains("snapshot") {
             continue;
         }
-        out.extend(dump(&conn, &t, &format!("SELECT * FROM \"{t}\" ORDER BY rowid")));
+        out.extend(dump(
+            &conn,
+            &t,
+            &format!("SELECT * FROM \"{t}\" ORDER BY rowid"),
+        ));
     }
     out
 }
@@ -519,7 +700,12 @@ struct Reply {
     body: String,
 }
 
-async fn send(app: &axum::Router, route: &Route, token: Option<&str>, extra: &[(&str, &str)]) -> Reply {
+async fn send(
+    app: &axum::Router,
+    route: &Route,
+    token: Option<&str>,
+    extra: &[(&str, &str)],
+) -> Reply {
     send_raw(app, route.method, route.path, route.body, token, extra).await
 }
 
@@ -590,7 +776,10 @@ impl Findings {
             .map(|(k, _)| *k)
             .collect();
         self.check(missing.is_empty(), || {
-            format!("{what} as {who} ({}): missing/wrong security headers {missing:?}", rep.status)
+            format!(
+                "{what} as {who} ({}): missing/wrong security headers {missing:?}",
+                rep.status
+            )
         });
     }
     fn assert_empty(self, what: &str) {
@@ -611,7 +800,11 @@ impl Findings {
 fn route_table_is_well_formed() {
     let mut seen = std::collections::BTreeSet::new();
     for r in ROUTES {
-        assert!(seen.insert((r.method, r.path)), "duplicate row {}", label(r));
+        assert!(
+            seen.insert((r.method, r.path)),
+            "duplicate row {}",
+            label(r)
+        );
         assert!(r.path.starts_with("/api/"), "{}", label(r));
         assert_eq!(
             r.access == Access::Admin,
@@ -620,7 +813,11 @@ fn route_table_is_well_formed() {
             label(r)
         );
     }
-    assert!(ROUTES.len() >= 120, "route table shrank to {}", ROUTES.len());
+    assert!(
+        ROUTES.len() >= 120,
+        "route table shrank to {}",
+        ROUTES.len()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -636,14 +833,22 @@ async fn every_protected_route_rejects_missing_bogus_and_expired_credentials() {
         ] {
             let rep = send(&app, route, tok, &[]).await;
             f.check(rep.status == StatusCode::UNAUTHORIZED, || {
-                format!("{} as {who}: want 401, got {} {}", label(route), rep.status, rep.body)
+                format!(
+                    "{} as {who}: want 401, got {} {}",
+                    label(route),
+                    rep.status,
+                    rep.body
+                )
             });
             f.headers(&label(route), who, &rep);
         }
     }
     let now = whole_db(&fx.db);
     f.check(now == before, || {
-        format!("unauthenticated requests changed the DB: {}", diff(&before, &now))
+        format!(
+            "unauthenticated requests changed the DB: {}",
+            diff(&before, &now)
+        )
     });
     f.assert_empty("auth bypass sweep");
 }
@@ -654,9 +859,15 @@ async fn anonymous_head_on_protected_get_routes_is_401_without_body() {
     let mut f = Findings::default();
     for route in ROUTES.iter().filter(|r| r.method == "GET") {
         let rep = send_raw(&app, "HEAD", route.path, None, None, &[]).await;
-        f.check(rep.status == StatusCode::UNAUTHORIZED && rep.body.is_empty(), || {
-            format!("HEAD {} anonymous: want empty 401, got {} {:?}", route.path, rep.status, rep.body)
-        });
+        f.check(
+            rep.status == StatusCode::UNAUTHORIZED && rep.body.is_empty(),
+            || {
+                format!(
+                    "HEAD {} anonymous: want empty 401, got {} {:?}",
+                    route.path, rep.status, rep.body
+                )
+            },
+        );
         f.headers(&format!("HEAD {}", route.path), "anonymous", &rep);
     }
     f.assert_empty("anonymous HEAD sweep");
@@ -671,7 +882,14 @@ async fn api_keys_are_read_only_on_every_write_route() {
         let rep = send(&app, route, Some(A_API_KEY), &[]).await;
         f.check(
             rep.status == StatusCode::FORBIDDEN && rep.body.contains("API keys are read-only"),
-            || format!("{} via API key: want 403 read-only, got {} {}", label(route), rep.status, rep.body),
+            || {
+                format!(
+                    "{} via API key: want 403 read-only, got {} {}",
+                    label(route),
+                    rep.status,
+                    rep.body
+                )
+            },
         );
         f.headers(&label(route), "api key", &rep);
     }
@@ -695,9 +913,15 @@ async fn api_key_still_authenticates_get_routes() {
         ("/api/collection", "card-a"),
     ] {
         let rep = send_raw(&app, "GET", path, None, Some(A_API_KEY), &[]).await;
-        f.check(rep.status == StatusCode::OK && rep.body.contains(needle), || {
-            format!("GET {path} via API key: want 200 containing {needle:?}, got {} {}", rep.status, rep.body)
-        });
+        f.check(
+            rep.status == StatusCode::OK && rep.body.contains(needle),
+            || {
+                format!(
+                    "GET {path} via API key: want 200 containing {needle:?}, got {} {}",
+                    rep.status, rep.body
+                )
+            },
+        );
         f.headers(path, "api key", &rep);
     }
     f.assert_empty("api-key GET control");
@@ -712,14 +936,22 @@ async fn admin_routes_forbid_members() {
         for (who, tok) in [("member A", A_TOKEN), ("member B", B_TOKEN)] {
             let rep = send(&app, route, Some(tok), &[]).await;
             f.check(rep.status == StatusCode::FORBIDDEN, || {
-                format!("{} as {who}: want 403, got {} {}", label(route), rep.status, rep.body)
+                format!(
+                    "{} as {who}: want 403, got {} {}",
+                    label(route),
+                    rep.status,
+                    rep.body
+                )
             });
             f.headers(&label(route), who, &rep);
         }
     }
     let now = whole_db(&fx.db);
     f.check(now == before, || {
-        format!("members on admin routes changed the DB: {}", diff(&before, &now))
+        format!(
+            "members on admin routes changed the DB: {}",
+            diff(&before, &now)
+        )
     });
     f.assert_empty("admin gate sweep");
 }
@@ -736,16 +968,37 @@ async fn dispatch_control_every_local_row_reaches_its_handler() {
         let rep = send(&app, route, Some(ADMIN_TOKEN), &[]).await;
         let path_only = route.path.split('?').next().unwrap_or(route.path);
         f.check(
-            !rep.body.contains(&format!("Cannot {} {path_only}", route.method)),
-            || format!("{} fell through to the no-route fallback: {} {}", label(route), rep.status, rep.body),
+            !rep.body
+                .contains(&format!("Cannot {} {path_only}", route.method)),
+            || {
+                format!(
+                    "{} fell through to the no-route fallback: {} {}",
+                    label(route),
+                    rep.status,
+                    rep.body
+                )
+            },
         );
         f.headers(&label(route), "admin", &rep);
     }
     // Control for the control: an unrouted method does hit the fallback.
-    let rep = send_raw(&app, "PATCH", "/api/decks/10", Some("{}"), Some(ADMIN_TOKEN), &[]).await;
+    let rep = send_raw(
+        &app,
+        "PATCH",
+        "/api/decks/10",
+        Some("{}"),
+        Some(ADMIN_TOKEN),
+        &[],
+    )
+    .await;
     f.check(
         rep.status == StatusCode::NOT_FOUND && rep.body.contains("Cannot PATCH /api/decks/10"),
-        || format!("fallback probe: want 404 Cannot PATCH, got {} {}", rep.status, rep.body),
+        || {
+            format!(
+                "fallback probe: want 404 Cannot PATCH, got {} {}",
+                rep.status, rep.body
+            )
+        },
     );
     f.assert_empty("dispatch control");
 }
@@ -764,7 +1017,12 @@ async fn other_users_cannot_read_or_modify_owned_resources() {
         f.headers(&label(route), "member B", &rep);
         if let CrossUser::Denied(code) = route.cross {
             f.check(rep.status.as_u16() == code, || {
-                format!("{} as B: want {code}, got {} {}", label(route), rep.status, rep.body)
+                format!(
+                    "{} as B: want {code}, got {} {}",
+                    label(route),
+                    rep.status,
+                    rep.body
+                )
             });
         }
         for m in A_MARKERS {
@@ -774,7 +1032,11 @@ async fn other_users_cannot_read_or_modify_owned_resources() {
         }
         let now = a_rows(&fx.db);
         f.check(now == before, || {
-            format!("{} as B changed A's rows: {}", label(route), diff(&before, &now))
+            format!(
+                "{} as B changed A's rows: {}",
+                label(route),
+                diff(&before, &now)
+            )
         });
     }
     f.assert_empty("cross-user isolation sweep");
@@ -787,8 +1049,10 @@ async fn mixed_bulk_actions_touch_only_the_callers_rows() {
     let mut f = Findings::default();
     let conn = Connection::open(&fx.db).unwrap();
     let bob_trade = |c: &Connection| -> i64 {
-        c.query_row("SELECT is_trade FROM collection WHERE id = 31", [], |r| r.get(0))
-            .unwrap()
+        c.query_row("SELECT is_trade FROM collection WHERE id = 31", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
     };
     assert_eq!(bob_trade(&conn), 0);
     // B marks its own entry 31 AND A's entry 30 for trade: only 31 moves.
@@ -804,26 +1068,61 @@ async fn mixed_bulk_actions_touch_only_the_callers_rows() {
     f.check(rep.status.is_success(), || {
         format!("mixed trade: {} {}", rep.status, rep.body)
     });
+    f.headers("mixed trade", "member B", &rep);
     f.check(bob_trade(&conn) == 1, || {
         "mixed trade did not update B's own entry (vacuous)".to_string()
     });
     for (what, body) in [
-        ("add own entry to A's deck", r#"{"entry_ids":[31],"action":"add_to_deck","value":10}"#),
-        ("set A's entry condition", r#"{"entry_ids":[30],"action":"condition","value":"Damaged"}"#),
-        ("delete A's entry", r#"{"entry_ids":[30],"action":"delete"}"#),
+        (
+            "add own entry to A's deck",
+            r#"{"entry_ids":[31],"action":"add_to_deck","value":10}"#,
+        ),
+        (
+            "set A's entry condition",
+            r#"{"entry_ids":[30],"action":"condition","value":"Damaged"}"#,
+        ),
+        (
+            "delete A's entry",
+            r#"{"entry_ids":[30],"action":"delete"}"#,
+        ),
     ] {
-        let rep = send_raw(&app, "POST", "/api/collection/bulk", Some(body), Some(B_TOKEN), &[]).await;
+        let rep = send_raw(
+            &app,
+            "POST",
+            "/api/collection/bulk",
+            Some(body),
+            Some(B_TOKEN),
+            &[],
+        )
+        .await;
         f.headers(what, "member B", &rep);
         let now = a_rows(&fx.db);
         f.check(now == before, || {
-            format!("{what} ({}) changed A's rows: {}", rep.status, diff(&before, &now))
+            format!(
+                "{what} ({}) changed A's rows: {}",
+                rep.status,
+                diff(&before, &now)
+            )
         });
     }
     // List reorder naming A's list: A's sort_order must not move.
-    let rep = send_raw(&app, "PUT", "/api/lists/order", Some(r#"{"ids":[21,20]}"#), Some(B_TOKEN), &[]).await;
+    let rep = send_raw(
+        &app,
+        "PUT",
+        "/api/lists/order",
+        Some(r#"{"ids":[21,20]}"#),
+        Some(B_TOKEN),
+        &[],
+    )
+    .await;
+    f.headers("list reorder", "member B", &rep);
     let now = a_rows(&fx.db);
     f.check(now == before, || {
-        format!("list reorder ({}) changed A's rows: {}", rep.status, diff(&before, &now))
+        format!(
+            "list reorder ({}) changed A's rows: {}",
+            rep.status,
+            diff(&before, &now)
+        )
     });
     f.assert_empty("mixed bulk sweep");
 }
@@ -843,9 +1142,15 @@ async fn owner_can_read_own_resources_positive_control() {
         ("/api/search-history", "alicesecretquery"),
     ] {
         let rep = send_raw(&app, "GET", path, None, Some(A_TOKEN), &[]).await;
-        f.check(rep.status == StatusCode::OK && rep.body.contains(needle), || {
-            format!("{path} as owner: want 200 containing {needle:?}, got {} {}", rep.status, rep.body)
-        });
+        f.check(
+            rep.status == StatusCode::OK && rep.body.contains(needle),
+            || {
+                format!(
+                    "{path} as owner: want 200 containing {needle:?}, got {} {}",
+                    rep.status, rep.body
+                )
+            },
+        );
         f.headers(path, "owner", &rep);
     }
     f.assert_empty("owner positive control");
@@ -859,19 +1164,36 @@ async fn foreign_origin_writes_are_rejected_before_the_handler() {
     let before = whole_db(&fx.db);
     let mut f = Findings::default();
     for route in ROUTES.iter().filter(|r| r.method != "GET") {
-        let rep = send(&app, route, Some(A_TOKEN), &[("origin", "https://evil.example")]).await;
+        let rep = send(
+            &app,
+            route,
+            Some(A_TOKEN),
+            &[("origin", "https://evil.example")],
+        )
+        .await;
         f.check(
             rep.status == StatusCode::FORBIDDEN && rep.body.contains("Origin not allowed"),
-            || format!("{} from evil origin: want 403 Origin not allowed, got {} {}", label(route), rep.status, rep.body),
+            || {
+                format!(
+                    "{} from evil origin: want 403 Origin not allowed, got {} {}",
+                    label(route),
+                    rep.status,
+                    rep.body
+                )
+            },
         );
-        f.check(rep.headers.get("access-control-allow-origin").is_none(), || {
-            format!("{} from evil origin: ACAO echoed", label(route))
-        });
+        f.check(
+            rep.headers.get("access-control-allow-origin").is_none(),
+            || format!("{} from evil origin: ACAO echoed", label(route)),
+        );
         f.headers(&label(route), "evil origin", &rep);
     }
     let now = whole_db(&fx.db);
     f.check(now == before, || {
-        format!("foreign-origin writes changed the DB: {}", diff(&before, &now))
+        format!(
+            "foreign-origin writes changed the DB: {}",
+            diff(&before, &now)
+        )
     });
     f.assert_empty("foreign origin sweep");
 }
@@ -882,16 +1204,37 @@ async fn backup_download_is_confined_to_the_backup_dir() {
     std::fs::write(fx.dir.join("outside.bak"), b"top secret outside").unwrap();
     let mut f = Findings::default();
     // Positive control: a real backup downloads.
-    let rep = send_raw(&app, "POST", "/api/admin/backups", Some("{}"), Some(ADMIN_TOKEN), &[]).await;
+    let rep = send_raw(
+        &app,
+        "POST",
+        "/api/admin/backups",
+        Some("{}"),
+        Some(ADMIN_TOKEN),
+        &[],
+    )
+    .await;
     assert_eq!(rep.status, StatusCode::CREATED, "{}", rep.body);
     let file = serde_json::from_str::<serde_json::Value>(&rep.body).unwrap()["file"]
         .as_str()
         .unwrap()
         .to_string();
-    let rep = send_raw(&app, "GET", &format!("/api/admin/backups/{file}/download"), None, Some(ADMIN_TOKEN), &[]).await;
+    let rep = send_raw(
+        &app,
+        "GET",
+        &format!("/api/admin/backups/{file}/download"),
+        None,
+        Some(ADMIN_TOKEN),
+        &[],
+    )
+    .await;
     f.check(
         rep.status == StatusCode::OK && rep.body.starts_with("SQLite format 3"),
-        || format!("own backup download: want 200 sqlite bytes, got {}", rep.status),
+        || {
+            format!(
+                "own backup download: want 200 sqlite bytes, got {}",
+                rep.status
+            )
+        },
     );
     f.headers("backup download", "admin", &rep);
     for path in [
@@ -922,10 +1265,38 @@ async fn public_routes_answer_anonymously_with_security_headers() {
     for (method, path, body, want) in PUBLIC_ROUTES {
         let rep = send_raw(&app, method, path, *body, None, &[]).await;
         f.check(rep.status.as_u16() == *want, || {
-            format!("{method} {path} anonymous: want {want}, got {} {}", rep.status, rep.body)
+            format!(
+                "{method} {path} anonymous: want {want}, got {} {}",
+                rep.status, rep.body
+            )
         });
         f.headers(&format!("{method} {path}"), "anonymous", &rep);
     }
+    let rep = send_raw(
+        &app,
+        "GET",
+        "/api/auth/oidc/callback?code=x&state=y",
+        None,
+        None,
+        &[],
+    )
+    .await;
+    f.check(
+        rep.body.contains("OIDC authentication is not enabled."),
+        || {
+            format!(
+                "oidc callback: want the disabled-OIDC error, got {}",
+                rep.body
+            )
+        },
+    );
+    let rep = send_raw(&app, "GET", "/api/card-art/card-a.png", None, None, &[]).await;
+    f.check(rep.body.contains("sweep-art"), || {
+        format!(
+            "card-art png: want the seeded file, got {} {}",
+            rep.status, rep.body
+        )
+    });
     for path in ["/", "/some/spa/path"] {
         let rep = send_raw(&app, "GET", path, None, None, &[]).await;
         f.check(rep.body.contains(SPA_MARKER), || {
@@ -936,7 +1307,12 @@ async fn public_routes_answer_anonymously_with_security_headers() {
     let rep = send_raw(&app, "GET", "/api/shared/tok-bob", None, None, &[]).await;
     f.check(
         rep.status == StatusCode::NOT_FOUND || rep.status == StatusCode::FORBIDDEN,
-        || format!("GET /api/shared/tok-bob (sharing off): want 403/404, got {} {}", rep.status, rep.body),
+        || {
+            format!(
+                "GET /api/shared/tok-bob (sharing off): want 403/404, got {} {}",
+                rep.status, rep.body
+            )
+        },
     );
     // A definite native 404 for an authenticated unknown API path.
     let rep = send_raw(&app, "GET", "/api/no-such-route", None, Some(A_TOKEN), &[]).await;
@@ -945,4 +1321,55 @@ async fn public_routes_answer_anonymously_with_security_headers() {
     });
     f.headers("GET /api/no-such-route", "member A", &rep);
     f.assert_empty("public routes");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collection_cardlist_is_per_user() {
+    // The card list emits "<qty> <name>" lines with no ids or notes, so the
+    // global markers cannot catch a cross-user read: pin it per user.
+    let (_fx, app) = seeded().await;
+    let mut f = Findings::default();
+    let bob = send_raw(
+        &app,
+        "GET",
+        "/api/collection/cardlist",
+        None,
+        Some(B_TOKEN),
+        &[],
+    )
+    .await;
+    f.check(
+        bob.status == StatusCode::OK
+            && bob.body.contains("Beta Card")
+            && !bob.body.contains("Alpha Card"),
+        || {
+            format!(
+                "B's cardlist: want Beta Card only, got {} {}",
+                bob.status, bob.body
+            )
+        },
+    );
+    f.headers("cardlist", "member B", &bob);
+    let alice = send_raw(
+        &app,
+        "GET",
+        "/api/collection/cardlist",
+        None,
+        Some(A_TOKEN),
+        &[],
+    )
+    .await;
+    f.check(
+        alice.status == StatusCode::OK
+            && alice.body.contains("Alpha Card")
+            && !alice.body.contains("Beta Card"),
+        || {
+            format!(
+                "A's cardlist: want Alpha Card only, got {} {}",
+                alice.status, alice.body
+            )
+        },
+    );
+    f.headers("cardlist", "member A", &alice);
+    f.assert_empty("cardlist isolation");
 }
