@@ -287,7 +287,8 @@ test('#179 review R8-B1: split and digit-leading codes after a padded number ("0
     let strip = 0;
     const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : strip++ % 2 ? clean : glued), { index });
     const r = (await reader.read(sharpFrame(), small)).results[0];
-    assert.notEqual(r.ok, true, `${glued}: ${JSON.stringify(r)}`);
+    assert.equal(r.ok, false, `${glued}: ${JSON.stringify(r)}`);
+    assert.equal(r.code_digits, true, `${glued}: ${JSON.stringify(r)}`);
   }
 });
 
