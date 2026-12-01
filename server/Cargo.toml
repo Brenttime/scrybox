@@ -72,3 +72,89 @@ debug = 0
 # cargo's per-package OPT_LEVEL, so the pin is a per-package profile.
 [profile.dev.package.tikv-jemalloc-sys]
 opt-level = 2
+
+# Coding standards: docs/RUST-STANDARDS.md. Everything is "warn" and ratcheted by
+# scripts/rust_lint.py --clippy-json against lint-baseline.json, so legacy debt never
+# blocks a build but new code may not add to it. Thresholds live in clippy.toml.
+[workspace.lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+future_incompatible = { level = "warn", priority = -1 }
+nonstandard_style = { level = "warn", priority = -1 }
+let_underscore_drop = "warn"
+unused_qualifications = "warn"
+unused_lifetimes = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Google: naming / API shape
+disallowed_names = "warn"
+wrong_self_convention = "warn"
+same_name_method = "warn"
+renamed_function_params = "warn"
+should_implement_trait = "warn"
+new_without_default = "warn"
+len_without_is_empty = "warn"
+derivable_impls = "warn"
+# Google: inputs/outputs, borrows
+ptr_arg = "warn"
+borrowed_box = "warn"
+ref_option = "warn"
+needless_pass_by_value = "warn"
+needless_pass_by_ref_mut = "warn"
+redundant_clone = "warn"
+implicit_clone = "warn"
+fn_params_excessive_bools = "warn"
+struct_excessive_bools = "warn"
+# Clean functions (thresholds in clippy.toml)
+too_many_arguments = "warn"
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+excessive_nesting = "warn"
+redundant_else = "warn"
+needless_continue = "warn"
+# Google: imports
+wildcard_imports = "warn"
+enum_glob_use = "warn"
+# Errors and panics (Google "Reporting errors", house gate bar)
+unwrap_used = "warn"
+panic = "warn"
+unwrap_in_result = "warn"
+todo = "warn"
+unimplemented = "warn"
+map_err_ignore = "warn"
+let_underscore_must_use = "warn"
+missing_assert_message = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+unnecessary_unwrap = "warn"
+# Unsafe, concurrency, logging
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+await_holding_lock = "warn"
+mem_forget = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+# Encapsulation / design
+partial_pub_fields = "warn"
+large_enum_variant = "warn"
+unused_self = "warn"
+clone_on_ref_ptr = "warn"
+rc_mutex = "warn"
+mutex_integer = "warn"
+fallible_impl_from = "warn"
+string_add = "warn"
+match_same_arms = "warn"
+# Pedantic noise we deliberately relax for application code
+must_use_candidate = "allow"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+cast_possible_wrap = "allow"
+similar_names = "allow"

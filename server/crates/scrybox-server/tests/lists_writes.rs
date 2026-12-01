@@ -8,9 +8,13 @@
 //! create (defaults, icon clean, qty stacking, name coercion shapes);
 //! the Scryfall-hydration forward (uncached name -> whole request to Node,
 //! ZERO local rows); update (binding shapes, accent TypeError-500 twin,
-//! changes==0 -> 404); delete (cascade-twin removes list_cards);
+//! changes==0 -> 404); delete (cascade-twin removes `list_cards`);
 //! order (Number-filter survival table, post-filter index, 400 gates);
 //! kill-switch proxying and the never-405 dispatcher.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 
@@ -32,7 +36,10 @@ async fn spawn_fake_node() -> SocketAddr {
         let (parts, body) = req.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
         (
             StatusCode::OK,
             out,
@@ -44,7 +51,8 @@ async fn spawn_fake_node() -> SocketAddr {
         )
             .into_response()
     });
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
+    let health =
+        axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -55,7 +63,8 @@ async fn spawn_fake_node() -> SocketAddr {
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "CREATE TABLE card_lists (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -97,14 +106,23 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
     app(AppState::new(cfg))
 }
 
-async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+async fn request(
+    r: &Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut rb = Request::builder().method(method).uri(path);
     for &(k, v) in headers {
         rb = rb.header(k, v);
@@ -113,7 +131,10 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)],
     let resp = r.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -122,7 +143,10 @@ fn json_body(b: &[u8]) -> Value {
 }
 
 const AUTH: [(&str, &str); 1] = [("authorization", "Bearer sess-1")];
-const JSON_CT: [(&str, &str); 2] = [("authorization", "Bearer sess-1"), ("content-type", "application/json")];
+const JSON_CT: [(&str, &str); 2] = [
+    ("authorization", "Bearer sess-1"),
+    ("content-type", "application/json"),
+];
 const JSON_ONLY: [(&str, &str); 1] = [("content-type", "application/json")];
 
 fn open(db: &PathBuf) -> Connection {
@@ -141,7 +165,10 @@ fn parse_list_line_matches_node_oracle() {
         let input = case["in"].as_str().unwrap();
         let parsed = scrybox_server::lists_writes::parse_list_line(input);
         match &case["out"] {
-            Value::Null => assert!(parsed.is_none(), "expected null for {input:?}, got {parsed:?}"),
+            Value::Null => assert!(
+                parsed.is_none(),
+                "expected null for {input:?}, got {parsed:?}"
+            ),
             out => {
                 let p = parsed.unwrap_or_else(|| panic!("expected Some for {input:?}"));
                 assert_eq!(p.name, out["name"].as_str().unwrap(), "name for {input:?}");
@@ -152,9 +179,17 @@ fn parse_list_line_matches_node_oracle() {
                     other => panic!("bad qty binding {other:?} for {input:?}"),
                 };
                 assert_eq!(got, want, "qty for {input:?}");
-                assert_eq!(p.set_ref, out["setRef"].as_str().unwrap(), "setRef for {input:?}");
+                assert_eq!(
+                    p.set_ref,
+                    out["setRef"].as_str().unwrap(),
+                    "setRef for {input:?}"
+                );
                 assert_eq!(p.set, out["set"].as_str().unwrap(), "set for {input:?}");
-                assert_eq!(p.number, out["number"].as_str().unwrap(), "number for {input:?}");
+                assert_eq!(
+                    p.number,
+                    out["number"].as_str().unwrap(),
+                    "number for {input:?}"
+                );
             }
         }
     }
@@ -167,7 +202,10 @@ fn parse_list_text_matches_node_oracle() {
     for case in fixture["text"].as_array().unwrap() {
         if case["in"].is_null() {
             // parseListText(null): String(text || '') -> '' -> no lines.
-            assert!(scrybox_server::lists_writes::parse_list_text("").is_empty());
+            assert_eq!(
+                scrybox_server::lists_writes::parse_list_text("").as_slice(),
+                []
+            );
             assert_eq!(case["out"].as_array().unwrap().len(), 0);
             continue;
         }
@@ -184,7 +222,11 @@ fn parse_list_text_matches_node_oracle() {
                 _ => f64::NAN,
             };
             assert_eq!(g, w, "qty in {input:?}");
-            assert_eq!(p.set_ref, want["setRef"].as_str().unwrap(), "setRef in {input:?}");
+            assert_eq!(
+                p.set_ref,
+                want["setRef"].as_str().unwrap(),
+                "setRef in {input:?}"
+            );
         }
     }
 }
@@ -198,7 +240,18 @@ async fn create_basic_cached_defaults_and_stacking() {
     let dir = tempfile::tempdir().unwrap();
     let db = seeded_db(dir.path(), "create.db");
     let upstream = spawn_fake_node().await;
-    let r = router_for(db.clone(), &["lists_writes"], &format!("http://{upstream}"));
+    let router = router_for(db.clone(), &["lists_writes"], &format!("http://{upstream}"));
+    let conn = open(&db);
+    unmatched_line_reports_but_still_creates(&router, &conn, &upstream).await;
+    all_cached_create_answers_natively(&router, &conn).await;
+    icon_accent_and_name_coercions(&router, &conn).await;
+}
+
+async fn unmatched_line_reports_but_still_creates(
+    router: &Router,
+    conn: &Connection,
+    upstream: &SocketAddr,
+) {
     // 'not-a-real-card-xyz' is uncached. LANE-B unit 7c (603d9e1) replaced
     // the iter-32 whole-request forward with Node's own leg: the batched
     // `/cards/collection` hydration runs natively; a name the resolve cannot
@@ -211,20 +264,46 @@ async fn create_basic_cached_defaults_and_stacking() {
         "name": "  Buylist  ",
         "list_text": "2 Alpha Card\n3 Alpha Card\n1 Beta Card (lrp) 42\nnot-a-real-card-xyz"
     });
-    let (s, h, b) = request(&r, "POST", "/api/lists", &JSON_CT, Some(&body.to_string())).await;
+    let (status, hdrs, bytes) = request(
+        router,
+        "POST",
+        "/api/lists",
+        &JSON_CT,
+        Some(&body.to_string()),
+    )
+    .await;
     std::env::remove_var("SCRYFALL_BASE_URL");
-    assert_eq!(s, StatusCode::CREATED);
-    assert!(h.get("x-node").is_none(), "hydration-miss no longer forwards (unit 7c)");
-    let j = json_body(&b);
-    assert_eq!(j["matched"], 3, "the three cached lines matched");
-    assert_eq!(j["unmatched"], json!(["not-a-real-card-xyz"]));
-    assert_eq!(j["lines"], 4);
-    let conn = open(&db);
-    let n: i64 = conn
-        .query_row("SELECT COUNT(*) FROM card_lists WHERE name='Buylist'", [], |r| r.get(0))
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "unmatched-line create answers natively"
+    );
+    assert!(
+        hdrs.get("x-node").is_none(),
+        "hydration-miss no longer forwards (unit 7c)"
+    );
+    let created = json_body(&bytes);
+    assert_eq!(created["matched"], 3, "the three cached lines matched");
+    assert_eq!(
+        created["unmatched"],
+        json!(["not-a-real-card-xyz"]),
+        "the uncached line reports as unmatched"
+    );
+    assert_eq!(created["lines"], 4, "lines counts every non-blank row");
+    let rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM card_lists WHERE name='Buylist'",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(n, 1, "the row is created with the unmatched line reported");
+    assert_eq!(
+        rows, 1,
+        "the row is created with the unmatched line reported"
+    );
+}
 
+async fn all_cached_create_answers_natively(router: &Router, conn: &Connection) {
     // All-cached variant answers natively with the Node contract.
     let body = json!({
         "name": " Buylist ",
@@ -232,14 +311,32 @@ async fn create_basic_cached_defaults_and_stacking() {
         "icon": "Bad Icon!",
         "accent_color": "nope"
     });
-    let (s, _h, b) = request(&r, "POST", "/api/lists", &JSON_CT, Some(&body.to_string())).await;
-    assert_eq!(s, StatusCode::CREATED);
-    let j = json_body(&b);
-    assert_eq!(j["message"], "List created");
-    assert_eq!(j["matched"], 3, "matched counts LINES, not distinct cards (Node matched++)");
-    assert_eq!(j["lines"], 3);
-    assert_eq!(j["unmatched"], json!([]));
-    let id = j["id"].as_i64().expect("numeric id");
+    let (status, _hdrs, bytes) = request(
+        router,
+        "POST",
+        "/api/lists",
+        &JSON_CT,
+        Some(&body.to_string()),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "all-cached create answers natively"
+    );
+    let created = json_body(&bytes);
+    assert_eq!(created["message"], "List created", "Node's create message");
+    assert_eq!(
+        created["matched"], 3,
+        "matched counts LINES, not distinct cards (Node matched++)"
+    );
+    assert_eq!(created["lines"], 3, "lines counts every non-blank row");
+    assert_eq!(
+        created["unmatched"],
+        json!([]),
+        "no unmatched lines when everything is cached"
+    );
+    let id = created["id"].as_i64().expect("numeric id");
     let row: (String, String, String, Option<String>) = conn
         .query_row(
             "SELECT name, description, accent_color, icon FROM card_lists WHERE id=?1",
@@ -252,34 +349,72 @@ async fn create_basic_cached_defaults_and_stacking() {
     assert_eq!(row.2, "#10b981", "non-# accent falls back to default");
     assert_eq!(row.3, None, "cleanIcon rejects 'Bad Icon!'");
     let qty: i64 = conn
-        .query_row("SELECT quantity FROM list_cards WHERE list_id=?1 AND card_id='z-alpha'", [id], |r| r.get(0))
+        .query_row(
+            "SELECT quantity FROM list_cards WHERE list_id=?1 AND card_id='z-alpha'",
+            [id],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(qty, 5, "ON CONFLICT stacks 2+3 on the same card");
     let beta: i64 = conn
-        .query_row("SELECT quantity FROM list_cards WHERE list_id=?1 AND card_id='z-beta'", [id], |r| r.get(0))
+        .query_row(
+            "SELECT quantity FROM list_cards WHERE list_id=?1 AND card_id='z-beta'",
+            [id],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(beta, 1, "setRef tail strips '(lrp) 42' off the name");
+}
 
+async fn icon_accent_and_name_coercions(router: &Router, conn: &Connection) {
     // icon kept when it matches ^[a-z0-9-]{1,32}$; explicit accent kept.
     let body = json!({"name": "X", "icon": "good-icon-1", "accent_color": "#abcdef"});
-    let (s, _, b) = request(&r, "POST", "/api/lists", &JSON_CT, Some(&body.to_string())).await;
-    assert_eq!(s, StatusCode::CREATED);
-    let id = json_body(&b)["id"].as_i64().unwrap();
+    let (status, _, bytes) = request(
+        router,
+        "POST",
+        "/api/lists",
+        &JSON_CT,
+        Some(&body.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "clean create answers natively");
+    let id = json_body(&bytes)["id"].as_i64().unwrap();
     let (icon, accent): (Option<String>, String) = conn
-        .query_row("SELECT icon, accent_color FROM card_lists WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row(
+            "SELECT icon, accent_color FROM card_lists WHERE id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .unwrap();
-    assert_eq!(icon.as_deref(), Some("good-icon-1"));
-    assert_eq!(accent, "#abcdef");
+    assert_eq!(
+        icon.as_deref(),
+        Some("good-icon-1"),
+        "icon matches ^[a-z0-9-]{{1,32}}$"
+    );
+    assert_eq!(accent, "#abcdef", "explicit accent_color is kept as-is");
 
     // name coercions: 42 -> '42' and {} -> '[object Object]' are truthy
     // non-empty after String() — Node creates the row, not 400.
-    let (s, _, b) = request(&r, "POST", "/api/lists", &JSON_CT, Some("{\"name\":42}")).await;
-    assert_eq!(s, StatusCode::CREATED);
-    let id = json_body(&b)["id"].as_i64().unwrap();
+    let (status, _, bytes) = request(
+        router,
+        "POST",
+        "/api/lists",
+        &JSON_CT,
+        Some("{\"name\":42}"),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "numeric name is truthy — row created"
+    );
+    let id = json_body(&bytes)["id"].as_i64().unwrap();
     let name: String = conn
-        .query_row("SELECT name FROM card_lists WHERE id=?1", [id], |r| r.get(0))
+        .query_row("SELECT name FROM card_lists WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
         .unwrap();
-    assert_eq!(name, "42");
+    assert_eq!(name, "42", "String(42) coercion stored verbatim");
 }
 
 #[tokio::test]
@@ -288,7 +423,13 @@ async fn create_errors_auth_and_parse_order() {
     let db = seeded_db(dir.path(), "create-err.db");
     let upstream = spawn_fake_node().await;
     let r = router_for(db, &["lists_writes"], &format!("http://{upstream}"));
-    for bad in ["{}", "{\"name\":\"\"}", "{\"name\":\"   \"}", "{\"name\":false}", "{\"name\":null}"] {
+    for bad in [
+        "{}",
+        "{\"name\":\"\"}",
+        "{\"name\":\"   \"}",
+        "{\"name\":false}",
+        "{\"name\":null}",
+    ] {
         let (s, _h, b) = request(&r, "POST", "/api/lists", &JSON_CT, Some(bad)).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
         assert_eq!(json_body(&b)["error"], "List name is required");
@@ -316,7 +457,9 @@ async fn update_binds_like_node_and_gates() {
         "PUT",
         "/api/lists/201",
         &JSON_CT,
-        Some("{\"name\":\"Renamed \",\"description\":5,\"accent_color\":\"#0f0\",\"icon\":\"ab-1\"}"),
+        Some(
+            "{\"name\":\"Renamed \",\"description\":5,\"accent_color\":\"#0f0\",\"icon\":\"ab-1\"}",
+        ),
     )
     .await;
     assert_eq!(s, StatusCode::OK);
@@ -330,35 +473,90 @@ async fn update_binds_like_node_and_gates() {
         )
         .unwrap();
     assert_eq!(row.0, "Renamed");
-    assert_eq!(row.1, "5", "raw 5 binds through TEXT affinity like node-sqlite3");
+    assert_eq!(
+        row.1, "5",
+        "raw 5 binds through TEXT affinity like node-sqlite3"
+    );
     assert_eq!(row.2, "#0f0");
     assert_eq!(row.3.as_deref(), Some("ab-1"));
 
     // accent_color != null && startsWith('#'): present non-string throws
     // TypeError in Node -> 500 with the route message. null -> NULL column.
-    let (s, _, b) = request(&r, "PUT", "/api/lists/201", &JSON_CT, Some("{\"name\":\"R\",\"accent_color\":5}")).await;
+    let (s, _, b) = request(
+        &r,
+        "PUT",
+        "/api/lists/201",
+        &JSON_CT,
+        Some("{\"name\":\"R\",\"accent_color\":5}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(json_body(&b)["error"], "Failed to update list");
-    let (s, _, _) = request(&r, "PUT", "/api/lists/201", &JSON_CT, Some("{\"name\":\"R\",\"accent_color\":null}")).await;
+    let (s, _, _) = request(
+        &r,
+        "PUT",
+        "/api/lists/201",
+        &JSON_CT,
+        Some("{\"name\":\"R\",\"accent_color\":null}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     let accent: Option<String> = conn
-        .query_row("SELECT accent_color FROM card_lists WHERE id=201", [], |r| r.get(0))
+        .query_row(
+            "SELECT accent_color FROM card_lists WHERE id=201",
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(accent, None, "!= null guard -> NULL column");
+    update_description_and_gates(&r, &conn).await;
+}
+
+/// Second half of `update_binds_like_node_and_gates`: description binding and the 404/400/500/401 gates.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn update_description_and_gates(r: &Router, conn: &Connection) {
     // description null/undefined -> ''; falsy-but-not-null (0) binds raw.
-    let (s, _, _) = request(&r, "PUT", "/api/lists/201", &JSON_CT, Some("{\"name\":\"R\",\"description\":0}")).await;
+    let (s, _, _) = request(
+        r,
+        "PUT",
+        "/api/lists/201",
+        &JSON_CT,
+        Some("{\"name\":\"R\",\"description\":0}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
-    let desc: String = conn.query_row("SELECT description FROM card_lists WHERE id=201", [], |r| r.get(0)).unwrap();
+    let desc: String = conn
+        .query_row("SELECT description FROM card_lists WHERE id=201", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert_eq!(desc, "0");
 
-    let (s, _, b) = request(&r, "PUT", "/api/lists/204", &JSON_CT, Some("{\"name\":\"steal\"}")).await;
+    let (s, _, b) = request(
+        r,
+        "PUT",
+        "/api/lists/204",
+        &JSON_CT,
+        Some("{\"name\":\"steal\"}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::NOT_FOUND, "changes==0 -> 404");
     assert_eq!(json_body(&b)["error"], "List not found or unauthorized");
-    let (s, _, _) = request(&r, "PUT", "/api/lists/201", &JSON_CT, Some("{\"name\":\"\"}")).await;
+    let (s, _, _) = request(
+        r,
+        "PUT",
+        "/api/lists/201",
+        &JSON_CT,
+        Some("{\"name\":\"\"}"),
+    )
+    .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
-    let (s, _, _) = request(&r, "PUT", "/api/lists/201", &JSON_ONLY, Some("{oops")).await;
+    let (s, _, _) = request(r, "PUT", "/api/lists/201", &JSON_ONLY, Some("{oops")).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "parse outranks auth");
-    let (s, _, _) = request(&r, "PUT", "/api/lists/201", &[], Some("{}")).await;
+    let (s, _, _) = request(r, "PUT", "/api/lists/201", &[], Some("{}")).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
 
@@ -376,9 +574,19 @@ async fn delete_cascades_list_cards_twin() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json_body(&b), json!({"message": "List deleted"}));
     let conn = open(&db);
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM card_lists WHERE id=201", [], |r| r.get(0)).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM card_lists WHERE id=201", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert_eq!(n, 0);
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM list_cards WHERE list_id=201", [], |r| r.get(0)).unwrap();
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM list_cards WHERE list_id=201",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(n, 0, "Node's FK cascade must be mirrored explicitly");
     let (s, _, b) = request(&r, "DELETE", "/api/lists/204", &AUTH, None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
@@ -386,7 +594,11 @@ async fn delete_cascades_list_cards_twin() {
     let (s, _, _) = request(&r, "DELETE", "/api/lists/202", &[], None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     let (s, _, _) = request(&r, "DELETE", "/api/lists/202", &JSON_ONLY, Some("{oops")).await;
-    assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "express.json precedes auth even for DELETE");
+    assert_eq!(
+        s,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "express.json precedes auth even for DELETE"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -412,12 +624,29 @@ async fn order_number_filter_and_index() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(json_body(&b), json!({"ok": true}));
     let conn = open(&db);
-    let so202: i64 = conn.query_row("SELECT sort_order FROM card_lists WHERE id=202", [], |r| r.get(0)).unwrap();
-    let so201: i64 = conn.query_row("SELECT sort_order FROM card_lists WHERE id=201", [], |r| r.get(0)).unwrap();
+    let so202: i64 = conn
+        .query_row("SELECT sort_order FROM card_lists WHERE id=202", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let so201: i64 = conn
+        .query_row("SELECT sort_order FROM card_lists WHERE id=201", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
     assert_eq!(so202, 0, "202 kept at post-filter index 0");
-    assert_eq!(so201, 4, "201 at index 4: survivors 202, null->0, true->1, [7]->7, 201; 4.5 and obj dropped");
+    assert_eq!(
+        so201, 4,
+        "201 at index 4: survivors 202, null->0, true->1, [7]->7, 201; 4.5 and obj dropped"
+    );
 
-    for bad in ["{}", "{\"ids\":[]}", "{\"ids\":\"x\"}", "{\"ids\":{}}", "{\"ids\":[4.5]}"] {
+    for bad in [
+        "{}",
+        "{\"ids\":[]}",
+        "{\"ids\":\"x\"}",
+        "{\"ids\":{}}",
+        "{\"ids\":[4.5]}",
+    ] {
         let (s, _h, b) = request(&r, "PUT", "/api/lists/order", &JSON_CT, Some(bad)).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
         assert_eq!(json_body(&b)["error"], "ids must be 1-1000 list ids");
@@ -441,7 +670,11 @@ async fn kill_switch_and_shape_guards() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     // Group off: everything proxies untouched.
-    let r = router_for(seeded_db(dir.path(), "ks.db"), &[], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "ks.db"),
+        &[],
+        &format!("http://{upstream}"),
+    );
     for (m, p, b) in [
         ("POST", "/api/lists", Some("{\"name\":\"x\"}")),
         ("PUT", "/api/lists/201", Some("{\"name\":\"x\"}")),
@@ -454,7 +687,11 @@ async fn kill_switch_and_shape_guards() {
     // Writes on, reads OFF: GETs must proxy (native GET only with lists_reads).
     // LANE-A iter-33: the card-body write shapes below moved from proxy to
     // native with lists_body_writes (see tests/lists_body_writes.rs).
-    let r = router_for(seeded_db(dir.path(), "w-only.db"), &["lists_writes"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "w-only.db"),
+        &["lists_writes"],
+        &format!("http://{upstream}"),
+    );
     for (m, p) in [
         ("GET", "/api/lists"),
         ("GET", "/api/lists/201"),
@@ -465,7 +702,11 @@ async fn kill_switch_and_shape_guards() {
         ("POST", "/api/lists/order"),
     ] {
         let (_s, h, _) = request(&r, m, p, &JSON_CT, Some("{}")).await;
-        assert_eq!(h.get("x-node").unwrap(), "1", "{m} {p} must proxy, never 405/404 here");
+        assert_eq!(
+            h.get("x-node").unwrap(),
+            "1",
+            "{m} {p} must proxy, never 405/404 here"
+        );
     }
     // Card-body writes are native as soon as lists_writes is on.
     for (m, p) in [
@@ -474,7 +715,10 @@ async fn kill_switch_and_shape_guards() {
         ("DELETE", "/api/lists/201/cards/z-alpha"),
     ] {
         let (_s, h, _) = request(&r, m, p, &JSON_CT, Some("{}")).await;
-        assert!(h.get("x-node").is_none(), "{m} {p} must be native under lists_writes");
+        assert!(
+            h.get("x-node").is_none(),
+            "{m} {p} must be native under lists_writes"
+        );
     }
     // Both on: GET answers natively (no x-node), unowned sub-paths still proxy.
     let r = router_for(
@@ -484,7 +728,20 @@ async fn kill_switch_and_shape_guards() {
     );
     let (s, h, _) = request(&r, "GET", "/api/lists", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert!(h.get("x-node").is_none(), "GET collection must be native when both groups on");
-    let (_s, h, _) = request(&r, "PUT", "/api/lists/201/cheapest-printings", &JSON_CT, Some("{}")).await;
-    assert!(h.get("x-node").is_none(), "cheapest-printings is native under lists_writes");
+    assert!(
+        h.get("x-node").is_none(),
+        "GET collection must be native when both groups on"
+    );
+    let (_s, h, _) = request(
+        &r,
+        "PUT",
+        "/api/lists/201/cheapest-printings",
+        &JSON_CT,
+        Some("{}"),
+    )
+    .await;
+    assert!(
+        h.get("x-node").is_none(),
+        "cheapest-printings is native under lists_writes"
+    );
 }

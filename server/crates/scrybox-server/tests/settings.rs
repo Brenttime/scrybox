@@ -11,7 +11,12 @@
 //! parseInt-prefix clamping, the base-url scheme/trailing-slash rules and
 //! the non-string crash divergence (Node dies on .trim, Rust answers the
 //! route-catch 500), and the version route's check gate + 6 h update cache.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
+use std::sync::atomic::Ordering;
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 
 use axum::{
@@ -32,7 +37,10 @@ async fn spawn_fake_node() -> SocketAddr {
         let (parts, body) = req.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
         (
             StatusCode::OK,
             out,
@@ -44,7 +52,7 @@ async fn spawn_fake_node() -> SocketAddr {
         )
             .into_response()
     });
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
+    let health = routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -55,7 +63,6 @@ async fn spawn_fake_node() -> SocketAddr {
 /// Mock GitHub releases endpoint. `hits` counts SERVED /ok requests so a
 /// cache hit (still 1) vs a re-fetch is distinguishable.
 async fn spawn_mock_github(hits: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> SocketAddr {
-    use std::sync::atomic::Ordering;
     let ok = routing::get(move || {
         hits.fetch_add(1, Ordering::SeqCst);
         async move {
@@ -67,7 +74,8 @@ async fn spawn_mock_github(hits: std::sync::Arc<std::sync::atomic::AtomicUsize>)
         }
     });
     let old = routing::get(|| async { axum::Json(json!({ "tag_name": "V1.0.0-beta" })) });
-    let notag = routing::get(|| async { axum::Json(json!({ "html_url": "https://example.test/x" })) });
+    let notag =
+        routing::get(|| async { axum::Json(json!({ "html_url": "https://example.test/x" })) });
     let fail = routing::get(|| async { StatusCode::FORBIDDEN });
     let r = Router::new()
         .route("/ok", ok)
@@ -83,7 +91,8 @@ async fn spawn_mock_github(hits: std::sync::Arc<std::sync::atomic::AtomicUsize>)
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "CREATE TABLE app_settings (
             id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -129,14 +138,23 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
     app(AppState::new(cfg))
 }
 
-async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+async fn request(
+    r: &Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut rb = Request::builder().method(method).uri(path);
     for &(k, v) in headers {
         rb = rb.header(k, v);
@@ -145,7 +163,10 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)],
     let resp = r.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -159,8 +180,10 @@ fn key_order(b: &[u8]) -> Vec<String> {
 
 const ADMIN: [(&str, &str); 1] = [("authorization", "Bearer sess-admin")];
 const MEMBER: [(&str, &str); 1] = [("authorization", "Bearer sess-member")];
-const ADMIN_JSON: [(&str, &str); 2] =
-    [("authorization", "Bearer sess-admin"), ("content-type", "application/json")];
+const ADMIN_JSON: [(&str, &str); 2] = [
+    ("authorization", "Bearer sess-admin"),
+    ("content-type", "application/json"),
+];
 
 const EFFECTIVE_KEYS: [&str; 11] = [
     "public_base_url",
@@ -216,7 +239,9 @@ fn is_newer_matches_node() {
 #[test]
 fn check_gate_requires_single_scalar_one() {
     assert!(settings::check_param_is_one_pub(Some("check=1")));
-    assert!(settings::check_param_is_one_pub(Some("foo=a&check=1&bar=b")));
+    assert!(settings::check_param_is_one_pub(Some(
+        "foo=a&check=1&bar=b"
+    )));
     assert!(!settings::check_param_is_one_pub(Some("check=0")));
     assert!(!settings::check_param_is_one_pub(Some("check=true")));
     assert!(!settings::check_param_is_one_pub(Some("foo=bar")));
@@ -297,7 +322,7 @@ fn effective_settings_env_and_no_row_folds() {
     assert_eq!(m["scryfall_portal_enabled"], json!(false)); // 'TRUE' !== 'true'
     let mut env2 = env.clone();
     env2.local_web_portal_enabled = Some("true".into());
-    env2.public_base_url = Some("".into()); // set-empty: falsy -> ''
+    env2.public_base_url = Some(String::new()); // set-empty: falsy -> ''
     let m = settings::get_effective_settings_pub(&pool, &env2).unwrap();
     assert_eq!(m["public_base_url"], json!(""));
     assert_eq!(m["scryfall_portal_enabled"], json!(true));
@@ -332,8 +357,18 @@ async fn auth_gates() {
     let r = router_for(db, &["settings"], &format!("http://{node}"));
     let (st, _, b) = request(&r, "GET", "/api/settings", &[], None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
-    assert_eq!(json_body(&b), json!({"error": "Access denied. No token provided."}));
-    let (st, _, _) = request(&r, "GET", "/api/settings", &[("authorization", "Bearer nope")], None).await;
+    assert_eq!(
+        json_body(&b),
+        json!({"error": "Access denied. No token provided."})
+    );
+    let (st, _, _) = request(
+        &r,
+        "GET",
+        "/api/settings",
+        &[("authorization", "Bearer nope")],
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     // member GET is allowed (authenticateToken only).
     let (st, _, _) = request(&r, "GET", "/api/settings", &MEMBER, None).await;
@@ -343,7 +378,10 @@ async fn auth_gates() {
         &r,
         "PUT",
         "/api/settings",
-        &[("authorization", "Bearer sess-member"), ("content-type", "application/json")],
+        &[
+            ("authorization", "Bearer sess-member"),
+            ("content-type", "application/json"),
+        ],
         Some("{}"),
     )
     .await;
@@ -359,7 +397,10 @@ async fn auth_gates() {
         &r,
         "PUT",
         "/api/settings",
-        &[("authorization", "Bearer apikey59"), ("content-type", "application/json")],
+        &[
+            ("authorization", "Bearer apikey59"),
+            ("content-type", "application/json"),
+        ],
         Some("{}"),
     )
     .await;
@@ -386,49 +427,107 @@ async fn put_price_arms() {
     let node = spawn_fake_node().await;
     let r = router_for(db.clone(), &["settings"], &format!("http://{node}"));
 
-    let (st, _, b) = request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"price_refresh_days\":7}")).await;
+    let (st, _, b) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"price_refresh_days\":7}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(json_body(&b)["price_refresh_days"], json!(7));
     assert_eq!(db_col(&db, "price_refresh_days"), json!(7));
 
-    let (st, _, _) = request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"price_refresh_days\":\"7\"}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"price_refresh_days\":\"7\"}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "price_refresh_days"), json!(7));
 
     // 0 is VALID (means off).
-    let (st, _, _) = request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"price_refresh_days\":0}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"price_refresh_days\":0}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "price_refresh_days"), json!(0));
 
     // true -> Number(true)=1 -> writes 1.
-    let (st, _, _) = request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"price_refresh_days\":true}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"price_refresh_days\":true}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "price_refresh_days"), json!(1));
 
     // null RUNS the arm: Number(null)=0 -> writes 0.
-    let (st, _, _) = request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"price_refresh_days\":null}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"price_refresh_days\":null}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "price_refresh_days"), json!(0));
 
     // [1] -> Number([1]) === Number('1') === 1 (single-element array);
     // [] -> Number([]) === Number('') === 0. Both VALID.
-    let (st, _, _) = request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"price_refresh_days\":[1]}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"price_refresh_days\":[1]}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "price_refresh_days"), json!(1));
-    let (st, _, _) = request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"price_refresh_days\":[]}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"price_refresh_days\":[]}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "price_refresh_days"), json!(0));
 
+    put_price_rejects_invalid(&r).await;
+    assert_eq!(db_col(&db, "price_refresh_days"), json!(0)); // unchanged by 400s
+}
+
+/// `put_price_arms` invalid inputs: each answers 400 with the range message.
+#[expect(
+    clippy::missing_assert_message,
+    reason = "integration-test helper: the #[test]-scope assert allowlist does not reach helpers; the fn name identifies the twin arm"
+)]
+async fn put_price_rejects_invalid(r: &Router) {
     for bad in ["2.5", "31", "-1", "\"7.9abc\"", "\"abc\"", "{}", "[1,2]"] {
         let body = format!("{{\"price_refresh_days\":{bad}}}");
-        let (st, _, b) = request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some(&body)).await;
+        let (st, _, b) = request(r, "PUT", "/api/settings", &ADMIN_JSON, Some(&body)).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(
             json_body(&b),
             json!({"error": "Price refresh interval must be a whole number of days from 0 (off) to 30."})
         );
     }
-    assert_eq!(db_col(&db, "price_refresh_days"), json!(0)); // unchanged by 400s
 }
 
 #[tokio::test]
@@ -439,21 +538,45 @@ async fn put_scan_flags_and_early_400_order() {
     let r = router_for(db.clone(), &["settings"], &format!("http://{node}"));
 
     // truthy string "false" -> 1 (JS truthiness, not parsing).
-    let (st, _, _) =
-        request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"scan_exclude_art_cards\":\"false\"}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"scan_exclude_art_cards\":\"false\"}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "scan_exclude_art_cards"), json!(1));
-    let (st, _, _) =
-        request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"scan_exclude_art_cards\":0}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"scan_exclude_art_cards\":0}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "scan_exclude_art_cards"), json!(0));
     // null RUNS the falsy arm -> 0.
-    let (st, _, _) =
-        request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"scan_exclude_art_cards\":null}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"scan_exclude_art_cards\":null}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "scan_exclude_art_cards"), json!(0));
-    let (st, _, _) =
-        request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"setup_complete\":\"yes\"}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"setup_complete\":\"yes\"}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "setup_complete"), json!(1));
 
@@ -502,13 +625,25 @@ async fn put_moxfield_intervals() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "moxfield_decklist_interval_min"), json!(45));
     // clamp at 1440.
-    let (st, _, _) =
-        request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"moxfield_decklist_interval_min\":2000}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"moxfield_decklist_interval_min\":2000}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "moxfield_decklist_interval_min"), json!(1440));
     // 2.5 -> parseInt("2.5")=2 -> writes 2 (parseInt, not the Number gate).
-    let (st, _, _) =
-        request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"moxfield_decklist_interval_min\":2.5}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"moxfield_decklist_interval_min\":2.5}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "moxfield_decklist_interval_min"), json!(2));
 
@@ -549,24 +684,52 @@ async fn put_public_base_url() {
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(json_body(&b)["public_base_url"], json!("https://parity.test:9"));
-    assert_eq!(db_col(&db, "public_base_url"), json!("https://parity.test:9"));
+    assert_eq!(
+        json_body(&b)["public_base_url"],
+        json!("https://parity.test:9")
+    );
+    assert_eq!(
+        db_col(&db, "public_base_url"),
+        json!("https://parity.test:9")
+    );
 
     // case-insensitive scheme gate; value preserved verbatim.
-    let (st, _, _) =
-        request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"public_base_url\":\"HTTPS://X.TEST\"}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"public_base_url\":\"HTTPS://X.TEST\"}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "public_base_url"), json!("HTTPS://X.TEST"));
 
     // scheme required when non-empty.
-    let (st, _, b) =
-        request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"public_base_url\":\"ftp://x\"}")).await;
+    let (st, _, b) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"public_base_url\":\"ftp://x\"}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    assert_eq!(json_body(&b), json!({"error": "Public base URL must start with http:// or https://"}));
+    assert_eq!(
+        json_body(&b),
+        json!({"error": "Public base URL must start with http:// or https://"})
+    );
     assert_eq!(db_col(&db, "public_base_url"), json!("HTTPS://X.TEST")); // unchanged
 
     // empty-after-trim still WRITES ''.
-    let (st, _, _) = request(&r, "PUT", "/api/settings", &ADMIN_JSON, Some("{\"public_base_url\":\"   \"}")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &ADMIN_JSON,
+        Some("{\"public_base_url\":\"   \"}"),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(db_col(&db, "public_base_url"), json!(""));
 
@@ -597,18 +760,36 @@ async fn put_body_parser_order() {
     let node = spawn_fake_node().await;
     let r = router_for(db, &["settings"], &format!("http://{node}"));
     // malformed JSON parses BEFORE auth: 500 without any token.
-    let (st, _, b) =
-        request(&r, "PUT", "/api/settings", &[("content-type", "application/json")], Some("{oops")).await;
+    let (st, _, b) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &[("content-type", "application/json")],
+        Some("{oops"),
+    )
+    .await;
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(json_body(&b), json!({"error": "Internal server error"}));
     // primitive JSON is a strict-mode rejection -> same 500.
-    let (st, _, _) =
-        request(&r, "PUT", "/api/settings", &[("content-type", "application/json")], Some("42")).await;
+    let (st, _, _) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &[("content-type", "application/json")],
+        Some("42"),
+    )
+    .await;
     assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
     // >1 MiB answers the error handler's 413 shape (before auth).
     let big = format!("{{\"public_base_url\":\"{}\"}}", "x".repeat(1024 * 1024));
-    let (st, _, b) =
-        request(&r, "PUT", "/api/settings", &[("content-type", "application/json")], Some(&big)).await;
+    let (st, _, b) = request(
+        &r,
+        "PUT",
+        "/api/settings",
+        &[("content-type", "application/json")],
+        Some(&big),
+    )
+    .await;
     assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(
         json_body(&b),
@@ -619,7 +800,10 @@ async fn put_body_parser_order() {
         &r,
         "PUT",
         "/api/settings",
-        &[("authorization", "Bearer sess-admin"), ("content-type", "text/plain")],
+        &[
+            ("authorization", "Bearer sess-admin"),
+            ("content-type", "text/plain"),
+        ],
         Some("garbage"),
     )
     .await;
@@ -639,29 +823,46 @@ async fn version_check_gate_and_cache_legs() {
     // no check / check!=1: exactly {version, releases_url}.
     let r = router_for(db.clone(), &["settings"], &format!("http://{node}"));
     for q in ["", "?check=0", "?check=true", "?check=1&check=1"] {
-        let (st, _, b) = request(&r, "GET", &format!("/api/settings/version{q}"), &ADMIN, None).await;
+        let (st, _, b) = request(
+            &r,
+            "GET",
+            &format!("/api/settings/version{q}"),
+            &ADMIN,
+            None,
+        )
+        .await;
         assert_eq!(st, StatusCode::OK, "{q}");
         assert_eq!(key_order(&b), vec!["version", "releases_url"]);
         let v = json_body(&b);
         assert_eq!(v["version"], json!("1.8.5"));
-        assert_eq!(v["releases_url"], json!("https://github.com/Brenttime/scrybox/releases"));
+        assert_eq!(
+            v["releases_url"],
+            json!("https://github.com/Brenttime/scrybox/releases")
+        );
     }
 
     // check=1 legs run through check_for_update_pub against the mock (the
     // route itself reads process env; no live GitHub in tests).
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let gh = spawn_mock_github(hits.clone()).await;
-    use std::sync::atomic::Ordering;
+    let gh = spawn_mock_github(std::sync::Arc::clone(&hits)).await;
     let env = env_for(&format!("http://{gh}/ok"));
-    let data = settings::check_for_update_pub(&env).await.unwrap();
+    let payload = settings::check_for_update_pub(&env).await.unwrap();
     assert_eq!(
-        data.as_object().unwrap().keys().cloned().collect::<Vec<_>>(),
+        payload
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>(),
         vec!["latest", "update_available", "release_url", "published_at"]
     );
-    assert_eq!(data["latest"], json!("9.9.9"));
-    assert_eq!(data["update_available"], json!(true));
-    assert_eq!(data["release_url"], json!("https://example.test/releases/tag/v9.9.9"));
-    assert_eq!(data["published_at"], json!("2026-11-01T00:00:00Z"));
+    assert_eq!(payload["latest"], json!("9.9.9"));
+    assert_eq!(payload["update_available"], json!(true));
+    assert_eq!(
+        payload["release_url"],
+        json!("https://example.test/releases/tag/v9.9.9")
+    );
+    assert_eq!(payload["published_at"], json!("2026-11-01T00:00:00Z"));
     // Cached: the second call must not reach the mock again.
     let _again = settings::check_for_update_pub(&env).await.unwrap();
     assert_eq!(hits.load(Ordering::SeqCst), 1);
@@ -669,18 +870,21 @@ async fn version_check_gate_and_cache_legs() {
     // V-prefix + beta suffix: 'V1.0.0-beta' -> '1.0.0-beta' -> parts
     // [1,0,0] not newer than 1.8.5; missing html_url/published_at fall back.
     let env_old = env_for(&format!("http://{gh}/old"));
-    let data = settings::check_for_update_pub(&env_old).await.unwrap();
-    assert_eq!(data["latest"], json!("1.0.0-beta"));
-    assert_eq!(data["update_available"], json!(false));
-    assert_eq!(data["release_url"], json!("https://github.com/Brenttime/scrybox/releases"));
-    assert_eq!(data["published_at"], json!(null));
+    let payload = settings::check_for_update_pub(&env_old).await.unwrap();
+    assert_eq!(payload["latest"], json!("1.0.0-beta"));
+    assert_eq!(payload["update_available"], json!(false));
+    assert_eq!(
+        payload["release_url"],
+        json!("https://github.com/Brenttime/scrybox/releases")
+    );
+    assert_eq!(payload["published_at"], json!(null));
 
     // no tag_name: falsy -> latest '' -> update_available false.
     let env_notag = env_for(&format!("http://{gh}/notag"));
-    let data = settings::check_for_update_pub(&env_notag).await.unwrap();
-    assert_eq!(data["latest"], json!(""));
-    assert_eq!(data["update_available"], json!(false));
-    assert_eq!(data["published_at"], json!(null));
+    let payload = settings::check_for_update_pub(&env_notag).await.unwrap();
+    assert_eq!(payload["latest"], json!(""));
+    assert_eq!(payload["update_available"], json!(false));
+    assert_eq!(payload["published_at"], json!(null));
 
     // failed fetch: Err -> the route answers {...base, check_failed:true}
     // (200, not 502 — settings.js catches into check_failed).
@@ -706,7 +910,11 @@ async fn kill_switch_proxies_everything() {
     ] {
         let (st, hd, b) = request(&r, method, path, &ADMIN_JSON, body).await;
         assert_eq!(st, StatusCode::OK, "{method} {path}");
-        assert_eq!(hd.get("x-node").map(|_| true), Some(true), "{method} {path} must proxy");
+        assert_eq!(
+            hd.get("x-node").map(|_| true),
+            Some(true),
+            "{method} {path} must proxy"
+        );
         let v = json_body(&b);
         assert_eq!(v["method"], json!(method));
         assert!(v["pq"].as_str().unwrap().starts_with(path));
@@ -738,7 +946,11 @@ fn db_pool(db: &PathBuf) -> std::sync::Arc<scrybox_server::db::DbPool> {
 fn db_col(db: &PathBuf, col: &str) -> Value {
     let c = Connection::open(db).unwrap();
     let v: rusqlite::types::Value = c
-        .query_row(&format!("SELECT {col} FROM app_settings WHERE id = 1"), [], |r| r.get(0))
+        .query_row(
+            &format!("SELECT {col} FROM app_settings WHERE id = 1"),
+            [],
+            |r| r.get(0),
+        )
         .unwrap();
     match v {
         rusqlite::types::Value::Null => Value::Null,

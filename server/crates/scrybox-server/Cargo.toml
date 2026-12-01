@@ -85,3 +85,6 @@ optional = true
 [dependencies.tikv-jemalloc-sys]
 version = "0.7"
 optional = true
+
+[lints]
+workspace = true

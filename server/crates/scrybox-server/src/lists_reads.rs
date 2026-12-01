@@ -14,22 +14,22 @@
 //! plus live byte-pinning against the :3312 container (lr_* parity cases).
 //!
 //! Key JS semantics reproduced deliberately:
-//!   * `res.json`'s Express-default weak ETag + If-None-Match/304 with the
-//!     fresh@0.5.2 standalone-no-cache gate (shared twin in decks_reads).
-//!   * GET /card-matches' answer object is keyed by numeric list_id — a JS
+//!   * `res.json`'s Express-default weak `ETag` + `If-None-Match/304` with the
+//!     `fresh@0.5.2` standalone-no-cache gate (shared twin in `decks_reads`).
+//!   * `GET /card-matches`' answer object is keyed by numeric `list_id` — a JS
 //!     object orders integer-like keys ASCENDING NUMERICALLY regardless of
 //!     insertion order, so the Rust build sorts keys as i64 before serialise.
-//!   * short/absent `q` (<2 chars after trim) answers `{}` without touching
+//!   * `short/absent` `q` (<2 chars after trim) answers `{}` without touching
 //!     the DB; LIKE metacharacters in q are backslash-escaped (ESCAPE '\').
 //!   * detail: no parseInt gate (a non-numeric id simply finds no row -> 404);
 //!     the unresolved gate answers 422 with the LIST wording, not the deck's;
 //!     totals come from getListMinimumValues over [Number(id)] (raw param,
 //!     JS Number semantics, non-safe-integers filtered) plus
-//!     deckCurrentPrintValues over the PER-ROW (unfolded) list_cards rows.
+//!     deckCurrentPrintValues over the PER-ROW (unfolded) `list_cards` rows.
 //!   * cardlist: `res.type('text/plain').send(text)` — text/plain ETag/304
 //!     path; `?missing=1` gates the owned CTE (`WHERE ? = 1`) so quantities
 //!     become requested-minus-owned and covered lines drop out; detailed
-//!     style renders `qty Name (SET) num` from cc.set_id/cc.number.
+//!     style renders `qty Name (SET) num` from `cc.set_id/cc.number`.
 //!   * buildCardListText: `parseInt(quantity,10)` NaN -> qty 1, qty<=0 line
 //!     dropped (filter(Boolean)); name is norm(String(v).trim()) — a null
 //!     name still emits "3 " with trailing space (truthy line, kept).
@@ -37,10 +37,10 @@
 use std::collections::HashMap;
 
 use axum::body::Body;
+use axum::extract::Request;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::extract::Request;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
@@ -49,7 +49,7 @@ use crate::collection::{body_etag, etag_matches, gzip_bytes, json_num, wants_enc
 use crate::collection_writes::{js_parse_int_v, js_to_string, json_error, tr};
 use crate::decks_reads::{
     chunked, current_printing_price, deck_current_print_values, empty_deck_minimum_value,
-    fresh_allows_304, get_cheapest_prices, guard_get, json_read_response, js_number, one_row,
+    fresh_allows_304, get_cheapest_prices, guard_get, js_number, json_read_response, one_row,
     parse_card_row, round_cents, rows_map, sql_card_key,
 };
 use crate::AppState;
@@ -72,7 +72,10 @@ pub async fn handle_collection(State(st): State<AppState>, req: Request) -> Resp
         .await;
         match outcome {
             Ok(Ok(raw)) => json_read_response(&headers, raw, Vec::<(String, String)>::new()),
-            _ => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to retrieve lists"),
+            _ => json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Failed to retrieve lists",
+            ),
         }
     })
     .await
@@ -89,7 +92,12 @@ pub async fn handle_deck_card_matches(State(st): State<AppState>, req: Request) 
     card_matches(st, req, "decks_reads", DECK_MATCH_SQL).await
 }
 
-async fn card_matches(st: AppState, req: Request, group: &'static str, sql: &'static str) -> Response {
+async fn card_matches(
+    st: AppState,
+    req: Request,
+    group: &'static str,
+    sql: &'static str,
+) -> Response {
     let uri = req.uri().clone();
     guard_get(st, req, group, move |pool, headers, user| async move {
         // const q = String(req.query.q || '').trim(); if (q.length < 2) return res.json({});
@@ -125,16 +133,24 @@ async fn card_matches(st: AppState, req: Request, group: &'static str, sql: &'st
     .await
 }
 
-/// Dispatcher for /api/lists/{id}: GET is owned by lists_reads, PUT/DELETE by
-/// lists_writes (iter-32); every other method forwards, so shapes never 405.
-pub async fn route_entry(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+/// Dispatcher for `/api/lists/{id}`: GET is owned by `lists_reads`, PUT/DELETE by
+/// `lists_writes` (iter-32); every other method forwards, so shapes never 405.
+pub async fn route_entry(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     if req.method() == Method::GET && st.owns("lists_reads") {
         return handle_detail(Path(id), State(st), req).await;
     }
     if st.owns("lists_writes") {
         match *req.method() {
-            Method::PUT => return crate::lists_writes::handle_update(Path(id), State(st), req).await,
-            Method::DELETE => return crate::lists_writes::handle_delete(Path(id), State(st), req).await,
+            Method::PUT => {
+                return crate::lists_writes::handle_update(Path(id), State(st), req).await
+            }
+            Method::DELETE => {
+                return crate::lists_writes::handle_delete(Path(id), State(st), req).await
+            }
             _ => {}
         }
     }
@@ -142,7 +158,11 @@ pub async fn route_entry(Path(id): Path<String>, State(st): State<AppState>, req
 }
 
 /// GET /api/lists/:id (routes/lists.js:153).
-pub async fn handle_detail(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_detail(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     guard_get(st, req, "lists_reads", move |pool, headers, user| async move {
         let outcome = tokio::task::spawn_blocking(move || {
             let conn = pool.get().map_err(|e| {
@@ -168,19 +188,27 @@ pub async fn handle_detail(Path(id): Path<String>, State(st): State<AppState>, r
 }
 
 /// GET /api/lists/:id/cardlist (routes/lists.js:233).
-pub async fn handle_cardlist(Path(id): Path<String>, State(st): State<AppState>, req: Request) -> Response {
+pub async fn handle_cardlist(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
     let uri = req.uri().clone();
     guard_get(st, req, "lists_reads", move |pool, headers, user| async move {
         // Node: style = req.query.style === 'detailed' ? 'detailed' : 'plain';
         //       missingOnly = req.query.missing === '1'.
-        let style_detailed = qs_equals(uri.query(), "style", "detailed");
-        let missing_only = qs_equals(uri.query(), "missing", "1");
+        let style = if qs_equals(uri.query(), "style", "detailed") {
+            CardListStyle::Detailed
+        } else {
+            CardListStyle::Plain
+        };
+        let owned = if qs_equals(uri.query(), "missing", "1") { OwnedGate::On } else { OwnedGate::Off };
         let outcome = tokio::task::spawn_blocking(move || {
             let conn = pool.get().map_err(|e| {
                 tracing::error!(error = %e, "lists_reads: pool");
                 ListError::Db
             })?;
-            build_list_cardlist(&conn, &id, user.id, style_detailed, missing_only)
+            build_list_cardlist(&conn, &id, user.id, style, owned)
         })
         .await;
         match outcome {
@@ -218,9 +246,8 @@ pub(crate) enum QsVal {
 }
 
 pub(crate) fn qs_get(query: Option<&str>, key: &str) -> QsVal {
-    let q = match query {
-        Some(q) => q,
-        None => return QsVal::Missing,
+    let Some(q) = query else {
+        return QsVal::Missing;
     };
     let mut result: Option<QsVal> = None;
     for (k, v) in form_urlencoded::parse(q.as_bytes()) {
@@ -238,7 +265,7 @@ pub(crate) fn qs_get(query: Option<&str>, key: &str) -> QsVal {
                 let numeric = !idx.is_empty()
                     && idx.len() <= 2
                     && idx.chars().all(|c| c.is_ascii_digit())
-                    && idx.parse::<u32>().map(|n| n <= 20).unwrap_or(false);
+                    && idx.parse::<u32>().is_ok_and(|n| n <= 20);
                 if rest != "]" && !numeric {
                     if base == key {
                         result = Some(QsVal::Obj);
@@ -300,6 +327,14 @@ enum ListError {
     Db,
 }
 
+/// Uniform DB-layer failure (H-ERR-3): the original error is logged with its
+/// site, then collapsed to the single `ListError::Db` the routes already map
+/// to a 500 — status codes and bodies are unchanged.
+fn list_db_error(context: &str, error: impl std::fmt::Debug) -> ListError {
+    tracing::error!(error = ?error, "lists_reads: {context}");
+    ListError::Db
+}
+
 /// unresolvedListCardCount (routes/lists.js:14) — `Number(row && row.count) || 0`.
 fn unresolved_list_card_count(conn: &Connection, list_id: &str) -> Result<f64, ListError> {
     let row = one_row(
@@ -312,7 +347,7 @@ fn unresolved_list_card_count(conn: &Connection, list_id: &str) -> Result<f64, L
   ",
         &[SqlValue::Text(list_id.to_string())],
     )
-    .map_err(|_| ListError::Db)?;
+    .map_err(|e| list_db_error("unresolved card count", e))?;
     let n = row
         .as_ref()
         .and_then(|r| r.get("count"))
@@ -331,28 +366,43 @@ fn js_number_or(v: &Value) -> Option<f64> {
 }
 
 /// getListMinimumValues + computeMinimumValues (list flavour) — same fold as
-/// decks_reads::get_deck_minimum_values over the list_cards table. `ids` are
-/// already the JS `map(Number).filter(Number.isSafeInteger)` normalisation
+/// `decks_reads::get_deck_minimum_values` over the `list_cards` table. `ids`
+/// are already the JS `map(Number).filter(Number.isSafeInteger)` normalisation
 /// results.
 fn get_list_minimum_values(
     conn: &Connection,
     list_ids: &[i64],
 ) -> Result<HashMap<i64, Map<String, Value>>, rusqlite::Error> {
+    let normalized = normalize_list_ids(list_ids);
+    if normalized.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let requirements = list_requirements(conn, &normalized)?;
+    let card_keys = distinct_requirement_keys(&requirements);
+    let cheapest = get_cheapest_prices(conn, &card_keys)?;
+    Ok(fold_minimum_values(&requirements, &cheapest, &normalized))
+}
+
+/// `[...new Set(ids.filter(i => Math.abs(i) <= MAX_SAFE_INTEGER))]` (the
+/// computeMinimumValues entry filter).
+fn normalize_list_ids(list_ids: &[i64]) -> Vec<i64> {
     let mut normalized: Vec<i64> = Vec::new();
     for id in list_ids {
         if id.abs() <= 9_007_199_254_740_991 && !normalized.contains(id) {
             normalized.push(*id);
         }
     }
-    let mut values: HashMap<i64, (f64, f64, i64)> =
-        normalized.iter().map(|id| (*id, (0.0, 0.0, 0))).collect();
-    if normalized.is_empty() {
-        return Ok(HashMap::new());
-    }
-    // getListRequirements verbatim.
+    normalized
+}
+
+/// getListRequirements verbatim (chunked IN-list over `list_cards`).
+fn list_requirements(
+    conn: &Connection,
+    ids: &[i64],
+) -> Result<Vec<Map<String, Value>>, rusqlite::Error> {
     let mut requirements: Vec<Map<String, Value>> = Vec::new();
-    for ids in chunked(normalized.as_slice(), 500) {
-        let placeholders = vec!["?"; ids.len()].join(", ");
+    for chunk in chunked(ids, 500) {
+        let placeholders = vec!["?"; chunk.len()].join(", ");
         let sql = format!(
             "
       SELECT
@@ -367,24 +417,41 @@ fn get_list_minimum_values(
     ",
             sql_card_key("list_cc")
         );
-        let params: Vec<SqlValue> = ids.iter().map(|i| SqlValue::Integer(*i)).collect();
+        let params: Vec<SqlValue> = chunk.iter().map(|i| SqlValue::Integer(*i)).collect();
         requirements.extend(rows_map(conn, &sql, &params)?);
     }
+    Ok(requirements)
+}
 
-    // [...new Set(requirements.map(r => r.card_key).filter(k => k && !k.startsWith('missing:')))]
+/// `[...new Set(requirements.map(r => r.card_key).filter(k => k && !k.startsWith('missing:')))]`
+fn distinct_requirement_keys(requirements: &[Map<String, Value>]) -> Vec<String> {
     let mut card_keys: Vec<String> = Vec::new();
-    for r in &requirements {
+    for r in requirements {
         if let Some(Value::String(k)) = r.get("card_key") {
             if !k.is_empty() && !k.starts_with("missing:") && !card_keys.contains(k) {
                 card_keys.push(k.clone());
             }
         }
     }
-    let cheapest = get_cheapest_prices(conn, &card_keys)?;
+    card_keys
+}
 
-    for r in &requirements {
-        let Some(owner) = r.get("list_id").and_then(|v| v.as_i64()) else { continue };
-        let Some(value) = values.get_mut(&owner) else { continue };
+/// computeMinimumValues fold: priced lines accrue `quantity * cheapest`,
+/// unpriced lines accrue quantity + one unpriced-card-type (per row).
+fn fold_minimum_values(
+    requirements: &[Map<String, Value>],
+    cheapest: &HashMap<String, f64>,
+    normalized: &[i64],
+) -> HashMap<i64, Map<String, Value>> {
+    let mut values: HashMap<i64, (f64, f64, i64)> =
+        normalized.iter().map(|id| (*id, (0.0, 0.0, 0))).collect();
+    for r in requirements {
+        let Some(owner) = r.get("list_id").and_then(Value::as_i64) else {
+            continue;
+        };
+        let Some(value) = values.get_mut(&owner) else {
+            continue;
+        };
         let quantity = {
             let q = js_number(r.get("quantity"));
             if q.is_nan() {
@@ -396,7 +463,11 @@ fn get_list_minimum_values(
         if quantity <= 0.0 {
             continue;
         }
-        match r.get("card_key").and_then(|v| v.as_str()).and_then(|k| cheapest.get(k)) {
+        match r
+            .get("card_key")
+            .and_then(|v| v.as_str())
+            .and_then(|k| cheapest.get(k))
+        {
             None => {
                 value.1 += quantity;
                 value.2 += 1;
@@ -404,8 +475,7 @@ fn get_list_minimum_values(
             Some(price) => value.0 += quantity * price,
         }
     }
-
-    Ok(values
+    values
         .into_iter()
         .map(|(id, (minimum, unpriced_cards, unpriced_types))| {
             let mut m = empty_deck_minimum_value();
@@ -414,7 +484,7 @@ fn get_list_minimum_values(
             m.insert("unpriced_card_types".into(), Value::from(unpriced_types));
             (id, m)
         })
-        .collect())
+        .collect()
 }
 
 /// JS `Number(str)` then `[...new Set(map(Number).filter(Number.isSafeInteger))]`
@@ -451,23 +521,51 @@ const LIST_SQL: &str = "
        ORDER BY (l.sort_order IS NULL) DESC, l.sort_order ASC, l.created_at DESC
     ";
 
+/// Copy the four minimum-value fields from a fold result onto a response
+/// body (missing source/keys answer `null`, like the JS spread of a
+/// possibly-empty row).
+fn merge_fields<const N: usize>(
+    target: &mut Map<String, Value>,
+    source: Option<&Map<String, Value>>,
+    keys: [&str; N],
+) {
+    for k in keys {
+        target.insert(
+            k.into(),
+            source
+                .and_then(|s| s.get(k))
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+    }
+}
+
 fn build_list_collection(conn: &Connection, user_id: i64) -> Result<Vec<u8>, rusqlite::Error> {
     let rows = rows_map(conn, LIST_SQL, &[SqlValue::Integer(user_id)])?;
-    let ids: Vec<i64> = rows.iter().filter_map(|r| r.get("id").and_then(|v| v.as_i64())).collect();
+    let ids: Vec<i64> = rows
+        .iter()
+        .filter_map(|r| r.get("id").and_then(Value::as_i64))
+        .collect();
     let values = get_list_minimum_values(conn, &ids)?;
+    let empty_mins = empty_deck_minimum_value();
     let out: Vec<Value> = rows
         .iter()
         .map(|r| {
             let mut body = r.clone();
             let mins = r
                 .get("id")
-                .and_then(|v| v.as_i64())
-                .and_then(|i| values.get(&i))
-                .cloned()
-                .unwrap_or_else(empty_deck_minimum_value);
-            for k in ["minimum_value", "minimum_value_currency", "unpriced_cards", "unpriced_card_types"] {
-                body.insert(k.into(), mins.get(k).cloned().unwrap_or(Value::Null));
-            }
+                .and_then(Value::as_i64)
+                .and_then(|i| values.get(&i));
+            merge_fields(
+                &mut body,
+                Some(mins.unwrap_or(&empty_mins)),
+                [
+                    "minimum_value",
+                    "minimum_value_currency",
+                    "unpriced_cards",
+                    "unpriced_card_types",
+                ],
+            );
             Value::Object(body)
         })
         .collect();
@@ -494,7 +592,12 @@ const DECK_MATCH_SQL: &str = "
           WHERE d.user_id = ? AND cc.name LIKE ? ESCAPE '\\'
           ORDER BY cc.name";
 
-fn build_card_matches(conn: &Connection, sql: &str, user_id: i64, like: &str) -> Result<Vec<u8>, rusqlite::Error> {
+fn build_card_matches(
+    conn: &Connection,
+    sql: &str,
+    user_id: i64,
+    like: &str,
+) -> Result<Vec<u8>, rusqlite::Error> {
     let rows = rows_map(
         conn,
         sql,
@@ -504,8 +607,14 @@ fn build_card_matches(conn: &Connection, sql: &str, user_id: i64, like: &str) ->
     // JS object: integer-like keys enumerate ASCENDING NUMERICALLY.
     let mut buckets: Vec<(i64, Vec<String>)> = Vec::new();
     for r in &rows {
-        let Some(list_id) = r.get("list_id").and_then(|v| v.as_i64()) else { continue };
-        let name = r.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let Some(list_id) = r.get("list_id").and_then(Value::as_i64) else {
+            continue;
+        };
+        let name = r
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         match buckets.iter_mut().find(|(k, _)| *k == list_id) {
             Some((_, v)) => v.push(name),
             None => buckets.push((list_id, vec![name])),
@@ -514,7 +623,10 @@ fn build_card_matches(conn: &Connection, sql: &str, user_id: i64, like: &str) ->
     buckets.sort_by_key(|(k, _)| *k);
     let mut map = Map::new();
     for (k, names) in buckets {
-        map.insert(k.to_string(), Value::Array(names.into_iter().map(Value::String).collect()));
+        map.insert(
+            k.to_string(),
+            Value::Array(names.into_iter().map(Value::String).collect()),
+        );
     }
     Ok(serde_json::to_vec(&Value::Object(map)).unwrap_or_else(|_| b"{}".to_vec()))
 }
@@ -527,17 +639,42 @@ fn build_list_detail(conn: &Connection, list_id: &str, user_id: i64) -> Result<V
     let list = one_row(
         conn,
         "SELECT * FROM card_lists WHERE id = ? AND user_id = ?",
-        &[SqlValue::Text(list_id.to_string()), SqlValue::Integer(user_id)],
+        &[
+            SqlValue::Text(list_id.to_string()),
+            SqlValue::Integer(user_id),
+        ],
     )
-    .map_err(|_| ListError::Db)?
+    .map_err(|e| list_db_error("detail list row", e))?
     .ok_or(ListError::NotFound)?;
 
     if unresolved_list_card_count(conn, list_id)? > 0.0 {
         return Err(ListError::Unresolved);
     }
 
-    // requested/owned CTE fold (verbatim).
-    let cards_rows = rows_map(
+    let cards_rows = fetch_detail_cards(conn, list_id, user_id)?;
+    let mut body = list;
+    merge_minimum_values(&mut body, conn, list_id)?;
+    merge_current_print_values(&mut body, conn, list_id)?;
+    let cards: Vec<Value> = cards_rows
+        .iter()
+        .map(|r| {
+            parse_card_row(r)
+                .map(Value::Object)
+                .map_err(|e| list_db_error("detail card row", e))
+        })
+        .collect::<Result<_, _>>()?;
+    body.insert("cards".into(), Value::Array(cards));
+    Ok(serde_json::to_vec(&Value::Object(body)).unwrap_or_else(|_| b"{}".to_vec()))
+}
+
+/// requested/owned CTE fold (verbatim): representative card per identity
+/// with requested and owned quantities.
+fn fetch_detail_cards(
+    conn: &Connection,
+    list_id: &str,
+    user_id: i64,
+) -> Result<Vec<Map<String, Value>>, ListError> {
+    rows_map(
         conn,
         &format!(
             "
@@ -576,18 +713,50 @@ fn build_list_detail(conn: &Connection, list_id: &str, user_id: i64) -> Result<V
             key = sql_card_key("list_cc"),
             own_key = sql_card_key("owned_cc"),
         ),
-        &[SqlValue::Text(list_id.to_string()), SqlValue::Integer(user_id)],
+        &[
+            SqlValue::Text(list_id.to_string()),
+            SqlValue::Integer(user_id),
+        ],
     )
-    .map_err(|_| ListError::Db)?;
+    .map_err(|e| list_db_error("detail cards CTE", e))
+}
 
-    // const values = await getListMinimumValues(db, [Number(id)]);
+/// `const values = await getListMinimumValues(db, [Number(id)])` folded onto
+/// the body (raw param, JS Number semantics, non-safe integers filtered).
+fn merge_minimum_values(
+    body: &mut Map<String, Value>,
+    conn: &Connection,
+    list_id: &str,
+) -> Result<(), ListError> {
     let values = match number_param(list_id) {
-        Some(n) => get_list_minimum_values(conn, &[n]).map_err(|_| ListError::Db)?,
+        Some(n) => get_list_minimum_values(conn, &[n])
+            .map_err(|e| list_db_error("detail minimum values", e))?,
         None => HashMap::new(),
     };
+    let mins = number_param(list_id)
+        .and_then(|i| values.get(&i))
+        .cloned()
+        .unwrap_or_else(empty_deck_minimum_value);
+    merge_fields(
+        body,
+        Some(&mins),
+        [
+            "minimum_value",
+            "minimum_value_currency",
+            "unpriced_cards",
+            "unpriced_card_types",
+        ],
+    );
+    Ok(())
+}
 
-    // currentRows: PER list_cards row (unfolded), priced through
-    // currentPrintingPrice, folded by deckCurrentPrintValues.
+/// currentRows: PER `list_cards` row (unfolded), priced through
+/// currentPrintingPrice, folded by deckCurrentPrintValues.
+fn merge_current_print_values(
+    body: &mut Map<String, Value>,
+    conn: &Connection,
+    list_id: &str,
+) -> Result<(), ListError> {
     let current_rows = rows_map(
         conn,
         "
@@ -599,66 +768,106 @@ fn build_list_detail(conn: &Connection, list_id: &str, user_id: i64) -> Result<V
     ",
         &[SqlValue::Text(list_id.to_string())],
     )
-    .map_err(|_| ListError::Db)?;
+    .map_err(|e| list_db_error("detail current-price rows", e))?;
     let current_inputs: Vec<Map<String, Value>> = current_rows
         .iter()
         .map(|row| {
             let mut m = Map::new();
-            m.insert("quantity".into(), row.get("quantity").cloned().unwrap_or(Value::Null));
+            m.insert(
+                "quantity".into(),
+                row.get("quantity").cloned().unwrap_or(Value::Null),
+            );
             m.insert(
                 "current_price".into(),
-                current_printing_price(row).map(json_num).unwrap_or(Value::Null),
+                current_printing_price(row).map_or(Value::Null, json_num),
             );
-            m.insert("price_estimated".into(), row.get("price_estimated").cloned().unwrap_or(Value::Null));
+            m.insert(
+                "price_estimated".into(),
+                row.get("price_estimated").cloned().unwrap_or(Value::Null),
+            );
             m
         })
         .collect();
     let current_values = deck_current_print_values(&current_inputs);
-
-    let mut body = list;
-    let mins = number_param(list_id)
-        .and_then(|i| values.get(&i))
-        .cloned()
-        .unwrap_or_else(empty_deck_minimum_value);
-    for k in ["minimum_value", "minimum_value_currency", "unpriced_cards", "unpriced_card_types"] {
-        body.insert(k.into(), mins.get(k).cloned().unwrap_or(Value::Null));
-    }
-    for k in ["current_printing_value", "current_unpriced_cards", "current_estimated_cards"] {
-        body.insert(k.into(), current_values.get(k).cloned().unwrap_or(Value::Null));
-    }
-    let cards: Vec<Value> = cards_rows
-        .iter()
-        .map(|r| parse_card_row(r).map(Value::Object).map_err(|_| ListError::Db))
-        .collect::<Result<_, _>>()?;
-    body.insert("cards".into(), Value::Array(cards));
-    Ok(serde_json::to_vec(&Value::Object(body)).unwrap_or_else(|_| b"{}".to_vec()))
+    merge_fields(
+        body,
+        Some(&current_values),
+        [
+            "current_printing_value",
+            "current_unpriced_cards",
+            "current_estimated_cards",
+        ],
+    );
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // GET /api/lists/:id/cardlist — text export (routes/lists.js:233)
 // ---------------------------------------------------------------------------
 
+/// `?style=` — the shared/cardListText.js renderer to use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CardListStyle {
+    Plain,
+    Detailed,
+}
+
+/// `?missing=1` — whether the owned CTE gates quantities to
+/// requested-minus-owned (covered lines drop out).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnedGate {
+    Off,
+    On,
+}
+
+impl OwnedGate {
+    /// The `WHERE ? = 1` bind of the owned CTE gate.
+    fn sql_flag(self) -> SqlValue {
+        SqlValue::Integer(i64::from(u8::from(self == OwnedGate::On)))
+    }
+}
+
 fn build_list_cardlist(
     conn: &Connection,
     list_id: &str,
     user_id: i64,
-    style_detailed: bool,
-    missing_only: bool,
+    style: CardListStyle,
+    owned: OwnedGate,
 ) -> Result<String, ListError> {
-    let list = one_row(
-        conn,
-        "SELECT id FROM card_lists WHERE id = ? AND user_id = ?",
-        &[SqlValue::Text(list_id.to_string()), SqlValue::Integer(user_id)],
-    )
-    .map_err(|_| ListError::Db)?
-    .ok_or(ListError::NotFound)?;
-    let _ = list;
-
+    require_list_owner(conn, list_id, user_id)?;
     if unresolved_list_card_count(conn, list_id)? > 0.0 {
         return Err(ListError::Unresolved);
     }
+    let rows = fetch_cardlist_rows(conn, list_id, user_id, owned)?;
+    Ok(build_card_list_text(&rows, style))
+}
 
-    let rows = rows_map(
+/// Existence + ownership probe only (routes/lists.js:233) — the row itself
+/// is never rendered here.
+fn require_list_owner(conn: &Connection, list_id: &str, user_id: i64) -> Result<(), ListError> {
+    let found = one_row(
+        conn,
+        "SELECT id FROM card_lists WHERE id = ? AND user_id = ?",
+        &[
+            SqlValue::Text(list_id.to_string()),
+            SqlValue::Integer(user_id),
+        ],
+    )
+    .map_err(|e| list_db_error("cardlist list check", e))?;
+    if found.is_none() {
+        return Err(ListError::NotFound);
+    }
+    Ok(())
+}
+
+/// The requested-minus-owned fold feeding the text export.
+fn fetch_cardlist_rows(
+    conn: &Connection,
+    list_id: &str,
+    user_id: i64,
+    owned: OwnedGate,
+) -> Result<Vec<Map<String, Value>>, ListError> {
+    rows_map(
         conn,
         &format!(
             "
@@ -695,45 +904,53 @@ fn build_list_cardlist(
         ),
         &[
             SqlValue::Text(list_id.to_string()),
-            SqlValue::Integer(if missing_only { 1 } else { 0 }),
+            owned.sql_flag(),
             SqlValue::Integer(user_id),
         ],
     )
-    .map_err(|_| ListError::Db)?;
-
-    // shared/cardListText.js buildCardListText(rows, style).
-    let mut lines: Vec<String> = Vec::with_capacity(rows.len());
-    for row in &rows {
-        let qty = js_parse_int_v(row.get("quantity")).unwrap_or(1);
-        if qty <= 0 {
-            continue;
-        }
-        let name = norm(row.get("name"));
-        let line = if style_detailed {
-            // norm(card.set_id || card.set_code).toUpperCase() — the rows only
-            // carry set_id (no set_code column exists on this select).
-            let set = match row.get("set_id") {
-                Some(v) if tr(Some(v)) => norm(Some(v)).to_uppercase(),
-                _ => String::new(),
-            };
-            let num = norm(row.get("number"));
-            let mut l = name;
-            if !set.is_empty() {
-                l.push_str(&format!(" ({set})"));
-            }
-            if !num.is_empty() {
-                l.push_str(&format!(" {num}"));
-            }
-            format!("{qty} {l}")
-        } else {
-            format!("{qty} {name}")
-        };
-        lines.push(line);
-    }
-    Ok(lines.join("\n"))
+    .map_err(|e| list_db_error("cardlist rows CTE", e))
 }
 
-/// shared/cardListText.js `norm`: String(v == null ? '' : v).trim().
+/// shared/cardListText.js buildCardListText(rows, style).
+fn build_card_list_text(rows: &[Map<String, Value>], style: CardListStyle) -> String {
+    rows.iter()
+        .filter_map(|row| card_list_line(row, style))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// One buildCardListText line: `parseInt(quantity,10)` NaN -> qty 1, qty<=0
+/// line dropped; plain `qty Name`, detailed `qty Name (SET) num`.
+fn card_list_line(row: &Map<String, Value>, style: CardListStyle) -> Option<String> {
+    let qty = js_parse_int_v(row.get("quantity")).unwrap_or(1);
+    if qty <= 0 {
+        return None;
+    }
+    let name = norm(row.get("name"));
+    if style == CardListStyle::Plain {
+        return Some(format!("{qty} {name}"));
+    }
+    // norm(card.set_id || card.set_code).toUpperCase() — the rows only
+    // carry set_id (no set_code column exists on this select).
+    let set = match row.get("set_id") {
+        Some(v) if tr(Some(v)) => norm(Some(v)).to_uppercase(),
+        _ => String::new(),
+    };
+    let num = norm(row.get("number"));
+    let mut l = name;
+    if !set.is_empty() {
+        l.push_str(" (");
+        l.push_str(&set);
+        l.push(')');
+    }
+    if !num.is_empty() {
+        l.push(' ');
+        l.push_str(&num);
+    }
+    Some(format!("{qty} {l}"))
+}
+
+/// `shared/cardListText.js` `norm`: `String(v == null ? '' : v).trim()`.
 fn norm(v: Option<&Value>) -> String {
     match v {
         None | Some(Value::Null) => String::new(),
@@ -749,20 +966,32 @@ fn norm(v: Option<&Value>) -> String {
 fn text_read_response(headers: &HeaderMap, bytes: &[u8]) -> Response {
     let tag = body_etag(bytes);
     if fresh_allows_304(headers) {
-        if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        if let Some(inm) = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+        {
             if etag_matches(Some(inm), &tag) {
                 return (
                     StatusCode::NOT_MODIFIED,
                     // INFALLIBLE: body/stat ETags are quoted hex/base64 (visible ASCII), always valid header values
-                    [(header::ETAG, HeaderValue::from_str(&tag).expect("etag header"))],
+                    [(
+                        header::ETAG,
+                        HeaderValue::from_str(&tag).expect("etag header"),
+                    )],
                 )
                     .into_response();
             }
         }
     }
-    let ae = headers.get(header::ACCEPT_ENCODING).and_then(|v| v.to_str().ok());
+    let ae = headers
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|v| v.to_str().ok());
     let use_gzip = wants_encoding(ae, "gzip", bytes.len());
-    let body = if use_gzip { Body::from(gzip_bytes(bytes)) } else { Body::from(bytes.to_vec()) };
+    let body = if use_gzip {
+        Body::from(gzip_bytes(bytes))
+    } else {
+        Body::from(bytes.to_vec())
+    };
     let mut resp = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
@@ -799,7 +1028,11 @@ mod tests {
         assert_eq!(qs_string(Some("missing=&q=ab"), "q"), "ab");
         // Repeated key -> ARRAY: === 'detailed'/'1' false, String() joins.
         assert!(!qs_equals(Some("style=a&style=b"), "style", "detailed"));
-        assert!(!qs_equals(Some("style=detailed&style=x"), "style", "detailed"));
+        assert!(!qs_equals(
+            Some("style=detailed&style=x"),
+            "style",
+            "detailed"
+        ));
         assert!(!qs_equals(Some("missing=1&missing=0"), "missing", "1"));
         assert_eq!(qs_string(Some("q=a&q=b"), "q"), "a,b");
         // Bracket forms.
@@ -836,7 +1069,11 @@ mod tests {
         assert_eq!(number_param("1e2"), Some(100));
         assert_eq!(number_param("abc"), None);
         assert_eq!(number_param("12.5"), None);
-        assert_eq!(number_param(""), Some(0), "JS Number('') === 0 (safe integer)");
+        assert_eq!(
+            number_param(""),
+            Some(0),
+            "JS Number('') === 0 (safe integer)"
+        );
     }
 
     #[test]
@@ -851,31 +1088,15 @@ mod tests {
         .iter()
         .map(|v| v.as_object().unwrap().clone())
         .collect();
-        let mut plain: Vec<String> = Vec::new();
-        let mut detailed: Vec<String> = Vec::new();
-        for row in &rows {
-            let qty = js_parse_int_v(row.get("quantity")).unwrap_or(1);
-            if qty <= 0 {
-                continue;
-            }
-            let name = norm(row.get("name"));
-            plain.push(format!("{qty} {name}"));
-            let set = match row.get("set_id") {
-                Some(v) if tr(Some(v)) => norm(Some(v)).to_uppercase(),
-                _ => String::new(),
-            };
-            let num = norm(row.get("number"));
-            let mut l = name;
-            if !set.is_empty() {
-                l.push_str(&format!(" ({set})"));
-            }
-            if !num.is_empty() {
-                l.push_str(&format!(" {num}"));
-            }
-            detailed.push(format!("{qty} {l}"));
-        }
+        // The route's own renderer, so the test pins the shipped code path.
         // parseInt('2x')=2; null name -> "1 " trailing space (truthy line kept).
-        assert_eq!(plain.join("\n"), "4 Lightning Bolt\n1 \n2 Weird");
-        assert_eq!(detailed.join("\n"), "4 Lightning Bolt (JUD) 124\n1 \n2 Weird");
+        assert_eq!(
+            build_card_list_text(&rows, CardListStyle::Plain),
+            "4 Lightning Bolt\n1 \n2 Weird"
+        );
+        assert_eq!(
+            build_card_list_text(&rows, CardListStyle::Detailed),
+            "4 Lightning Bolt (JUD) 124\n1 \n2 Weird"
+        );
     }
 }

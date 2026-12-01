@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Copy, Check, Share2, Pencil } from 'lucide-react';
+import { Copy, Check, Share2, Pencil, Layers } from 'lucide-react';
 import { useT } from '../utils/i18n';
 import { copyCardImage, shareCardImage, canShareFiles } from '../utils/cardImageShare';
 
@@ -9,7 +9,9 @@ import { copyCardImage, shareCardImage, canShareFiles } from '../utils/cardImage
 // to the card's provider image.
 // `onEdit` adds a pencil pill beside Share (card details only), so editing a
 // copy is one tap from the top of the sheet instead of a button below the fold.
-export default function CardImageActions({ card, getSrc, compact = false, onEdit = null, share = true }) {
+// `onPrintings` adds a Printings pill here rather than over the card art, where
+// it hid the power/toughness box (#200).
+export default function CardImageActions({ card, getSrc, compact = false, onEdit = null, onPrintings = null, share = true }) {
   const { t } = useT();
   const [status, setStatus] = useState(null); // 'copied' | 'shared' | 'saved' | 'error'
   const [busy, setBusy] = useState(false);
@@ -49,6 +51,12 @@ export default function CardImageActions({ card, getSrc, compact = false, onEdit
         <button type="button" className="zoom-action" onClick={run(shareCardImage)} disabled={busy}>
           <Share2 size={18} />
           <span>{t('zoom.share')}</span>
+        </button>
+      )}
+      {onPrintings && (
+        <button type="button" className="zoom-action" onClick={(e) => { e.stopPropagation(); onPrintings(); }} title={t('scan.changePrinting')}>
+          <Layers size={18} />
+          <span>{t('printings.short')}</span>
         </button>
       )}
       {onEdit && (

@@ -6,11 +6,16 @@
 //! parse-before-auth order, the deck-list cache header + revision
 //! invalidation, the Express body-ETag/304 path (incl. the no-cache gate),
 //! the minimum-value/ownership/commander maths on the list, the detail
-//! shape (owned-printing swap incl. deck_list_card_id key order,
+//! shape (owned-printing swap incl. `deck_list_card_id` key order,
 //! current/cheapest prices, maybeboard), the 404/422 error paths, and the
 //! coverage rows (locked exclusion, basic-land flag, missing-desc sort).
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
-use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
+use std::{collections::BTreeSet, io::Read, net::SocketAddr, path::PathBuf};
 
 use axum::{
     body::Body,
@@ -30,7 +35,10 @@ async fn spawn_fake_node() -> SocketAddr {
         let (parts, body) = req.into_parts();
         let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
         (
             StatusCode::OK,
             out,
@@ -42,7 +50,8 @@ async fn spawn_fake_node() -> SocketAddr {
         )
             .into_response()
     });
-    let health = axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
+    let health =
+        axum::routing::get(|| async { (StatusCode::OK, axum::Json(json!({"status":"ok"}))) });
     let r = Router::new().route("/api/health", health).fallback(echo);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
@@ -53,7 +62,8 @@ async fn spawn_fake_node() -> SocketAddr {
 fn seeded_db(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     let conn = Connection::open(&path).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "CREATE TABLE deck_maybe_cards (
             deck_id INTEGER NOT NULL,
@@ -104,14 +114,23 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
     app(AppState::new(cfg))
 }
 
-async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+async fn request(
+    r: &Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
     let mut rb = Request::builder().method(method).uri(path);
     for &(k, v) in headers {
         rb = rb.header(k, v);
@@ -120,7 +139,10 @@ async fn request(r: &Router, method: &str, path: &str, headers: &[(&str, &str)],
     let resp = r.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -142,7 +164,11 @@ fn open(db: &PathBuf) -> Connection {
 async fn kill_switch_proxies_all_three_reads() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "ks.db"), &[], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "ks.db"),
+        &[],
+        &format!("http://{upstream}"),
+    );
     for path in ["/api/decks", "/api/decks/101", "/api/decks/101/locations"] {
         let (s, h, _) = request(&r, "GET", path, &AUTH, None).await;
         assert_eq!(s, StatusCode::OK, "{path}");
@@ -154,10 +180,17 @@ async fn kill_switch_proxies_all_three_reads() {
 async fn unauthenticated_reads_get_node_401() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "auth.db"), &["decks_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "auth.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
     let (s, _, b) = request(&r, "GET", "/api/decks", &[], None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
-    assert_eq!(json_body(&b), json!({ "error": "Access denied. No token provided." }));
+    assert_eq!(
+        json_body(&b),
+        json!({ "error": "Access denied. No token provided." })
+    );
     let (s, _, _) = request(&r, "GET", "/api/decks/101", &[], None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
@@ -168,7 +201,11 @@ async fn bad_json_body_500s_before_auth() {
     // with an unparseable body and no token answers 500, not 401 (iter-28 pin).
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "badbody.db"), &["decks_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "badbody.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
     let h = [("content-type", "application/json")];
     let (s, _, b) = request(&r, "GET", "/api/decks", &h, Some("{nope")).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
@@ -179,18 +216,27 @@ async fn bad_json_body_500s_before_auth() {
 // GET /api/decks
 // ---------------------------------------------------------------------------
 
-fn deck_by_id<'a>(list: &'a [Value], id: i64) -> &'a Value {
-    list.iter().find(|d| d["id"] == json!(id)).unwrap_or_else(|| panic!("deck {id} missing"))
+fn deck_by_id(list: &[Value], id: i64) -> &Value {
+    list.iter()
+        .find(|d| d["id"] == json!(id))
+        .unwrap_or_else(|| panic!("deck {id} missing"))
 }
 
 #[tokio::test]
 async fn list_shape_values_and_order() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "list.db"), &["decks_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "list.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
     let (s, h, b) = request(&r, "GET", "/api/decks", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get(header::CONTENT_TYPE).unwrap(), "application/json; charset=utf-8");
+    assert_eq!(
+        h.get(header::CONTENT_TYPE).unwrap(),
+        "application/json; charset=utf-8"
+    );
     assert_eq!(h.get("x-deck-list-cache").unwrap(), "miss");
     assert!(h.get(header::ETAG).is_some());
     let list = json_body(&b);
@@ -250,7 +296,11 @@ async fn list_cache_hit_and_revision_invalidation() {
     // Any deck_cards write bumps deck_list_revision via the schema triggers;
     // the next request must miss and reflect the new deck.
     let conn = open(&db);
-    conn.execute("INSERT INTO deck_cards (deck_id,card_id,quantity) VALUES (102,'eur-card',1)", []).unwrap();
+    conn.execute(
+        "INSERT INTO deck_cards (deck_id,card_id,quantity) VALUES (102,'eur-card',1)",
+        [],
+    )
+    .unwrap();
     drop(conn);
     let (s, h, b3) = request(&r, "GET", "/api/decks", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
@@ -268,15 +318,22 @@ async fn list_cache_hit_and_revision_invalidation() {
 async fn list_etag_304_and_no_cache_gate() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "etag.db"), &["decks_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "etag.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
     let (_, h, _) = request(&r, "GET", "/api/decks", &AUTH, None).await;
     let tag = h.get(header::ETAG).unwrap().to_str().unwrap().to_string();
     assert!(tag.starts_with("W/"), "express default etag is weak: {tag}");
 
-    let with_tag = [("authorization", "Bearer sess-1"), ("if-none-match", tag.as_str())];
+    let with_tag = [
+        ("authorization", "Bearer sess-1"),
+        ("if-none-match", tag.as_str()),
+    ];
     let (s, h, b) = request(&r, "GET", "/api/decks", &with_tag, None).await;
     assert_eq!(s, StatusCode::NOT_MODIFIED);
-    assert!(b.is_empty());
+    assert_eq!(b, Vec::<u8>::new());
     assert_eq!(h.get(header::ETAG).unwrap(), tag.as_str());
     assert!(h.get(header::CONTENT_TYPE).is_none());
     assert_eq!(h.get("x-deck-list-cache").unwrap(), "hit");
@@ -289,29 +346,38 @@ async fn list_etag_304_and_no_cache_gate() {
     ];
     let (s, _, b) = request(&r, "GET", "/api/decks", &nc, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert!(!b.is_empty());
+    assert_ne!(b, Vec::<u8>::new());
 }
 
 #[tokio::test]
 async fn list_gzip_when_accepted() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "gz.db"), &["decks_reads"], &format!("http://{upstream}"));
-    let gz = [("authorization", "Bearer sess-1"), ("accept-encoding", "gzip")];
-    let (s, h, b) = request(&r, "GET", "/api/decks", &gz, None).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get(header::CONTENT_ENCODING).unwrap(), "gzip");
+    let r = router_for(
+        seeded_db(dir.path(), "gz.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
+    let gz = [
+        ("authorization", "Bearer sess-1"),
+        ("accept-encoding", "gzip"),
+    ];
+    let (status, headers, body) = request(&r, "GET", "/api/decks", &gz, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get(header::CONTENT_ENCODING).unwrap(), "gzip");
     // unit-5a security-header stack: the COEP middleware adds Vary User-Agent
     // and cors adds Origin ahead of compression's Accept-Encoding — oracle
     // is the Node instance (curl -D shows "User-Agent, Origin,
     // Accept-Encoding"). Header order/value parity is owned by
     // secheaders.rs tests; here we pin the compression leg only.
-    assert_eq!(h.get(header::VARY).unwrap(), "User-Agent, Origin, Accept-Encoding");
+    assert_eq!(
+        headers.get(header::VARY).unwrap(),
+        "User-Agent, Origin, Accept-Encoding"
+    );
     // body must be real gzip: decode and compare to the identity response.
-    let mut d = flate2::read::GzDecoder::new(&b[..]);
-    use std::io::Read;
+    let mut decoder = flate2::read::GzDecoder::new(&body[..]);
     let mut plain = Vec::new();
-    d.read_to_end(&mut plain).unwrap();
+    decoder.read_to_end(&mut plain).unwrap();
     let (_, _, raw) = request(&r, "GET", "/api/decks", &AUTH, None).await;
     assert_eq!(plain, raw);
 }
@@ -324,20 +390,24 @@ async fn list_gzip_when_accepted() {
 async fn detail_shape_prices_and_printing_swap() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "detail.db"), &["decks_reads"], &format!("http://{upstream}"));
-    let (s, h, b) = request(&r, "GET", "/api/decks/101", &AUTH, None).await;
-    assert_eq!(s, StatusCode::OK);
-    assert!(h.get(header::ETAG).is_some());
-    let d = json_body(&b);
-    assert_eq!(d["name"], json!("Commander Deck"));
-    assert_eq!(d["minimum_value"], json!(0.7));
+    let r = router_for(
+        seeded_db(dir.path(), "detail.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
+    let (status, headers, body) = request(&r, "GET", "/api/decks/101", &AUTH, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.get(header::ETAG).is_some());
+    let doc = json_body(&body);
+    assert_eq!(doc["name"], json!("Commander Deck"));
+    assert_eq!(doc["minimum_value"], json!(0.7));
     // pinned: current-printing values are priced on the DISPLAY printings —
     // vial swapped to owned a-vial-2 -> etali 1x1.0 + vial 4x0.05 = 1.2.
-    assert_eq!(d["current_printing_value"], json!(1.2));
-    assert_eq!(d["current_unpriced_cards"], json!(0));
-    assert_eq!(d["current_estimated_cards"], json!(0));
+    assert_eq!(doc["current_printing_value"], json!(1.2));
+    assert_eq!(doc["current_unpriced_cards"], json!(0));
+    assert_eq!(doc["current_estimated_cards"], json!(0));
 
-    let cards = d["cards"].as_array().unwrap();
+    let cards = doc["cards"].as_array().unwrap();
     assert_eq!(cards.len(), 2);
     // ORDER BY cc.name (SQL): Aether Vial first.
     assert_eq!(cards[0]["name"], json!("Aether Vial"));
@@ -368,9 +438,12 @@ async fn detail_shape_prices_and_printing_swap() {
     // = colour words, subtypes = type words split).
     assert_eq!(cards[1]["types"], json!(["Red", "Green"]));
     assert_eq!(cards[1]["color_identity"], json!(["R", "G"]));
-    assert_eq!(cards[1]["subtypes"], json!(["Legendary", "Creature", "Dragon"]));
+    assert_eq!(
+        cards[1]["subtypes"],
+        json!(["Legendary", "Creature", "Dragon"])
+    );
 
-    let maybe = d["maybeboard"].as_array().unwrap();
+    let maybe = doc["maybeboard"].as_array().unwrap();
     assert_eq!(maybe.len(), 1);
     assert_eq!(maybe[0]["id"], json!("z-etali-b"));
     assert_eq!(maybe[0]["current_price"], json!(0.5));
@@ -380,7 +453,11 @@ async fn detail_shape_prices_and_printing_swap() {
 async fn detail_404_foreign_and_422_unresolved() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "detail404.db"), &["decks_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "detail404.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
     let (s, _, b) = request(&r, "GET", "/api/decks/105", &AUTH, None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert_eq!(json_body(&b), json!({ "error": "Deck not found" }));
@@ -431,7 +508,11 @@ async fn detail_never_405s_shared_shape_to_writes() {
 async fn locations_coverage_math_and_sort() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "loc.db"), &["decks_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "loc.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
     let (s, _, b) = request(&r, "GET", "/api/decks/102/locations", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     let rows = json_body(&b);
@@ -460,13 +541,20 @@ async fn locations_coverage_math_and_sort() {
 async fn locations_404_and_422() {
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(seeded_db(dir.path(), "loc404.db"), &["decks_reads"], &format!("http://{upstream}"));
+    let r = router_for(
+        seeded_db(dir.path(), "loc404.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
     let (s, _, b) = request(&r, "GET", "/api/decks/105/locations", &AUTH, None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert_eq!(json_body(&b), json!({ "error": "Deck not found" }));
     let (s, _, b) = request(&r, "GET", "/api/decks/104/locations", &AUTH, None).await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(json_body(&b), json!({ "error": "Deck contains cards with missing metadata" }));
+    assert_eq!(
+        json_body(&b),
+        json!({ "error": "Deck contains cards with missing metadata" })
+    );
 }
 
 #[tokio::test]
@@ -481,13 +569,22 @@ async fn locations_ignores_other_users_locked_decks() {
         [],
     )
     .unwrap();
-    conn.execute("INSERT INTO deck_cards (deck_id,card_id,quantity) VALUES (106,'plains-x',9)", []).unwrap();
+    conn.execute(
+        "INSERT INTO deck_cards (deck_id,card_id,quantity) VALUES (106,'plains-x',9)",
+        [],
+    )
+    .unwrap();
     drop(conn);
     let r = router_for(db, &["decks_reads"], &format!("http://{upstream}"));
     let (s, _, b) = request(&r, "GET", "/api/decks/102/locations", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     let rows = json_body(&b);
-    let plains = rows.as_array().unwrap().iter().find(|x| x["name"] == json!("Plains")).unwrap();
+    let plains = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == json!("Plains"))
+        .unwrap();
     // only our own deck 103's 3 copies stay locked out (pinned: same -1
     // available math -> missing 4).
     assert_eq!(plains["in_use"], json!(3));

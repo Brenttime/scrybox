@@ -1,4 +1,4 @@
-//! RapidOCR 3.9.2 recognition-only path (`TextRecognizer` + `CTCLabelDecode`)
+//! `RapidOCR` 3.9.2 recognition-only path (`TextRecognizer` + `CTCLabelDecode`)
 //! over the SAME PP-OCRv6_rec_small.onnx the sidecar ships, on the shared ort
 //! runtime. Detection/classification are never used by cardscan
 //! (`use_det=False, use_cls=False`), so only recognition is ported.
@@ -24,10 +24,65 @@ pub struct RecEngine {
 
 /// The shared recogniser. TOTORO mem: droppable (`unload`) so an idle
 /// scanner returns the ORT session; the next `engine()` reloads it from the
-/// same model file. A load error stays cached like the old OnceLock did.
+/// same model file. A load error stays cached like the old `OnceLock` did.
 static ENGINE: Mutex<Option<Result<Arc<RecEngine>, String>>> = Mutex::new(None);
 
-/// Model dir: SCRYBOX_OCR_MODEL_DIR, else `<CV_MODEL_DIR>/ocr`.
+/// Serialises cold-start loads so a burst of concurrent first scans builds
+/// exactly one ORT session (each carries up to 8 intra-op threads — the
+/// memory point of this module). Kept separate from `ENGINE` so the model
+/// load never runs inside the cache lock.
+static LOAD: Mutex<()> = Mutex::new(());
+
+pub fn engine() -> Result<Arc<RecEngine>, String> {
+    // Drop the guard BEFORE the match: a temporary in a match scrutinee
+    // lives until the whole match ends, so on edition 2021 a guard held in
+    // the scrutinee would still be locked when the `None` arm calls
+    // `load_cached()`, which re-locks `ENGINE` on the same thread — and
+    // `std::sync::Mutex` is not reentrant (cold-start deadlock).
+    let cached = lock_engine()?.clone();
+    match cached {
+        Some(cached) => cached,
+        None => load_cached(),
+    }
+}
+
+/// Cached `ENGINE` guard type (kept named: the raw type trips
+/// `type_complexity`).
+type EngineCache<'a> = std::sync::MutexGuard<'a, Option<Result<Arc<RecEngine>, String>>>;
+
+fn lock_engine() -> Result<EngineCache<'static>, String> {
+    ENGINE
+        .lock()
+        .map_err(|e| format!("rec engine lock poisoned: {e}"))
+}
+
+/// Cold path: hold `LOAD` (NOT `ENGINE`) across `load()` so exactly one
+/// thread builds a session; the winner publishes into `ENGINE`, everyone
+/// else takes the first cached answer ("first answer wins", errors included).
+fn load_cached() -> Result<Arc<RecEngine>, String> {
+    // The guard is the serialiser: held across the whole load on purpose.
+    // Every call inside this critical section returns `Result` (`load()`
+    // map_errs every ort call; `Arc::new`/`format!` don't panic), so
+    // poisoning can only mean a foreign bug — we surface it as an error
+    // instead of reaching inside the poison (SB017).
+    let _load_guard = LOAD
+        .lock()
+        .map_err(|e| format!("rec engine load lock poisoned: {e}"))?;
+    if let Some(cached) = lock_engine()?.clone() {
+        // Another thread finished its load while we waited for LOAD.
+        return cached;
+    }
+    let r = load().map(Arc::new);
+    let mut g = lock_engine()?;
+    if let Some(existing) = g.as_ref() {
+        // A concurrent unload+load published first — keep that answer.
+        return existing.clone();
+    }
+    *g = Some(r.clone());
+    r
+}
+
+/// Model dir: `SCRYBOX_OCR_MODEL_DIR`, else `<CV_MODEL_DIR>/ocr`.
 pub fn model_dir() -> Option<PathBuf> {
     if let Ok(d) = std::env::var("SCRYBOX_OCR_MODEL_DIR") {
         if !d.is_empty() {
@@ -50,7 +105,8 @@ pub fn py_splitlines(s: &str) -> Vec<String> {
                 }
                 out.push(std::mem::take(&mut cur));
             }
-            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}' => {
+            '\n' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}'
+            | '\u{2029}' => {
                 out.push(std::mem::take(&mut cur));
             }
             _ => cur.push(c),
@@ -63,31 +119,29 @@ pub fn py_splitlines(s: &str) -> Vec<String> {
 }
 
 /// The recogniser model's raw `character` metadata (the CTC dictionary
-/// build_client_index.py ships as `rec-dict.<hash>.txt`).
+/// `build_client_index.py` ships as `rec-dict.<hash>.txt`).
 pub fn model_character(path: &std::path::Path) -> Result<String, String> {
     let env = crate::cvscan::ort_env()?;
     let mut b = ort::session::Session::builder(env).map_err(|e| e.to_string())?;
     b = b.with_intra_threads(1).map_err(|e| e.to_string())?;
-    let s = b.commit_from_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let s = b
+        .commit_from_file(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let meta = s.metadata().map_err(|e| e.to_string())?;
-    let raw = meta.custom("character").ok_or("rec model has no character metadata")?;
-    Ok(raw.to_string())
-}
-
-pub fn engine() -> Result<Arc<RecEngine>, String> {
-    let mut g = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(r) = g.as_ref() {
-        return r.clone();
-    }
-    let r = load().map(Arc::new);
-    *g = Some(r.clone());
-    r
+    let raw = meta
+        .custom("character")
+        .ok_or("rec model has no character metadata")?;
+    Ok(raw)
 }
 
 /// Drop the cached recogniser (idle unload). In-flight users keep their
 /// `Arc`; a cached load error is kept (nothing to free, same answer).
 pub fn unload() -> bool {
-    let mut g = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    // A poisoned lock means a foreign panic under the lock; report "nothing
+    // unloaded" rather than reaching inside the poison (SB017).
+    let Ok(mut g) = ENGINE.lock() else {
+        return false;
+    };
     if matches!(g.as_ref(), Some(Ok(_))) {
         *g = None;
         true
@@ -102,25 +156,40 @@ fn load() -> Result<RecEngine, String> {
     let threads: usize = std::env::var("CARDSCAN_OCR_THREADS")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(1, 8));
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map_or(4, std::num::NonZeroUsize::get)
+                .clamp(1, 8)
+        });
     let eps = [ort::ep::CPU::default().with_arena_allocator(false).build()];
     let mut b = ort::session::Session::builder(env).map_err(|e| e.to_string())?;
     b = b.with_intra_threads(threads).map_err(|e| e.to_string())?;
     b = b.with_inter_threads(1).map_err(|e| e.to_string())?;
-    b = b.with_execution_providers(&eps).map_err(|e| e.to_string())?;
-    let s = b.commit_from_file(dir.join(REC_MODEL_FILE)).map_err(|e| e.to_string())?;
+    b = b
+        .with_execution_providers(&eps)
+        .map_err(|e| e.to_string())?;
+    let s = b
+        .commit_from_file(dir.join(REC_MODEL_FILE))
+        .map_err(|e| e.to_string())?;
     let meta = s.metadata().map_err(|e| e.to_string())?;
-    let raw = meta.custom("character").ok_or("rec model has no character metadata")?;
+    let raw = meta
+        .custom("character")
+        .ok_or("rec model has no character metadata")?;
     let mut chars = py_splitlines(&raw);
     chars.push(" ".into());
     chars.insert(0, "blank".into());
     let input = s.inputs()[0].name().to_string();
     let output = s.outputs()[0].name().to_string();
     drop(meta);
-    Ok(RecEngine { session: Mutex::new(s), chars, output, input })
+    Ok(RecEngine {
+        session: Mutex::new(s),
+        chars,
+        output,
+        input,
+    })
 }
 
-/// numpy pairwise_sum (float64) as used by `np.mean`.
+/// numpy `pairwise_sum` (float64) as used by `np.mean`.
 fn np_pairwise_sum(a: &[f64]) -> f64 {
     let n = a.len();
     if n < 8 {
@@ -175,7 +244,7 @@ fn resize_norm(img: &Rgb, max_wh_ratio: f64, out: &mut [f32]) {
             let p = (y * rw + x) * 3;
             for ch in 0..3 {
                 // astype(float32) / 255 - 0.5 / 0.5, all f32 numpy ops.
-                let mut v = r.px[p + ch] as f32 / 255.0f32;
+                let mut v = f32::from(r.px[p + ch]) / 255.0f32;
                 v -= 0.5;
                 v /= 0.5;
                 out[ch * plane + y * img_w + x] = v;
@@ -193,53 +262,87 @@ impl RecEngine {
     /// `TextRecognizer.__call__` on a list of images (channel order as given;
     /// the sidecar passes BGR for scene strips, RGB for `ocr_name` reads).
     pub fn recognize(&self, imgs: &[Rgb]) -> Result<Vec<(String, f64)>, String> {
-        let n = imgs.len();
-        let mut res = vec![(String::new(), 0.0f64); n];
-        if n == 0 {
+        let count = imgs.len();
+        let mut res = vec![(String::new(), 0.0f64); count];
+        if count == 0 {
             return Ok(res);
         }
-        let ratios: Vec<f64> = imgs.iter().map(|i| i.w as f64 / i.h as f64).collect();
-        let mut idx: Vec<usize> = (0..n).collect();
-        idx.sort_by(|&a, &b| ratios[a].partial_cmp(&ratios[b]).unwrap_or(std::cmp::Ordering::Equal));
+        let ratios: Vec<f64> = imgs.iter().map(|im| im.w as f64 / im.h as f64).collect();
+        let mut idx: Vec<usize> = (0..count).collect();
+        idx.sort_by(|&a, &b| {
+            ratios[a]
+                .partial_cmp(&ratios[b])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let mut beg = 0;
-        while beg < n {
-            let end = (beg + BATCH).min(n);
-            let mut max_wh = IMG_W as f64 / IMG_H as f64;
-            for &i in &idx[beg..end] {
-                let (h, w) = (imgs[i].h as f64, imgs[i].w as f64);
-                max_wh = max_wh.max(w * 1.0 / h);
-            }
-            let img_w = (IMG_H as f64 * max_wh) as usize;
-            let per = 3 * IMG_H * img_w;
-            let bn = end - beg;
-            let mut data = vec![0f32; bn * per];
-            for (k, &i) in idx[beg..end].iter().enumerate() {
-                resize_norm(&imgs[i], max_wh, &mut data[k * per..(k + 1) * per]);
-            }
-            let t = ort::value::Value::from_array((vec![bn, 3, IMG_H, img_w], data)).map_err(|e| e.to_string())?;
-            let (shape, probs) = {
-                let mut g = self.session.lock().map_err(|e| e.to_string())?;
-                let outs = g.run(ort::inputs! { self.input.as_str() => t }).map_err(|e| e.to_string())?;
-                let (s, v) = outs[self.output.as_str()].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
-                (s.iter().map(|&d| d as usize).collect::<Vec<_>>(), v.to_vec())
-            };
-            // Logits are [batch, T, classes]; any other shape (or zero
-            // classes) is a broken-model error, not an indexing panic.
-            let tn = *shape
-                .get(1)
-                .ok_or_else(|| format!("rec logits rank {}", shape.len()))?;
-            let cn = *shape
-                .get(2)
-                .ok_or_else(|| format!("rec logits rank {}", shape.len()))?;
-            if cn == 0 {
-                return Err("rec logits have zero classes".to_string());
-            }
-            for (k, &i) in idx[beg..end].iter().enumerate() {
-                res[i] = self.ctc_decode(&probs[k * tn * cn..(k + 1) * tn * cn], tn, cn);
+        while beg < count {
+            let end = (beg + BATCH).min(count);
+            let decoded = self.recognize_batch(imgs, &idx[beg..end])?;
+            for (slot, value) in decoded.into_iter().enumerate() {
+                res[idx[beg + slot]] = value;
             }
             beg = end;
         }
         Ok(res)
+    }
+
+    /// One padded, aspect-sorted batch through the ORT session, decoded via CTC.
+    /// `members` holds the original image indices in this batch, in bucket order.
+    fn recognize_batch(
+        &self,
+        imgs: &[Rgb],
+        members: &[usize],
+    ) -> Result<Vec<(String, f64)>, String> {
+        let mut max_wh = IMG_W as f64 / IMG_H as f64;
+        for &img_at in members {
+            let height = imgs[img_at].h as f64;
+            let width = imgs[img_at].w as f64;
+            max_wh = max_wh.max(width * 1.0 / height);
+        }
+        let img_w = (IMG_H as f64 * max_wh) as usize;
+        let per = 3 * IMG_H * img_w;
+        let bn = members.len();
+        let mut slab = vec![0f32; bn * per];
+        for (slot, &img_at) in members.iter().enumerate() {
+            resize_norm(
+                &imgs[img_at],
+                max_wh,
+                &mut slab[slot * per..(slot + 1) * per],
+            );
+        }
+        let tensor = ort::value::Value::from_array((vec![bn, 3, IMG_H, img_w], slab))
+            .map_err(|e| e.to_string())?;
+        let (shape, probs) = {
+            let mut session = self.session.lock().map_err(|e| e.to_string())?;
+            let outs = session
+                .run(ort::inputs! { self.input.as_str() => tensor })
+                .map_err(|e| e.to_string())?;
+            let (logit_shape, logit_values) = outs[self.output.as_str()]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| e.to_string())?;
+            (
+                logit_shape
+                    .iter()
+                    .map(|&dim| dim as usize)
+                    .collect::<Vec<_>>(),
+                logit_values.to_vec(),
+            )
+        };
+        // Logits are [batch, T, classes]; any other shape (or zero
+        // classes) is a broken-model error, not an indexing panic.
+        let tn = *shape
+            .get(1)
+            .ok_or_else(|| format!("rec logits rank {}", shape.len()))?;
+        let cn = *shape
+            .get(2)
+            .ok_or_else(|| format!("rec logits rank {}", shape.len()))?;
+        if cn == 0 {
+            return Err("rec logits have zero classes".to_string());
+        }
+        let decoded = (0..members.len())
+            .map(|slot| self.ctc_decode(&probs[slot * tn * cn..(slot + 1) * tn * cn], tn, cn))
+            .collect();
+        Ok(decoded)
     }
 
     fn ctc_decode(&self, p: &[f32], tn: usize, cn: usize) -> (String, f64) {
@@ -266,8 +369,8 @@ impl RecEngine {
             if ids[t] == 0 {
                 continue;
             }
-            text.push_str(self.chars.get(ids[t]).map(|s| s.as_str()).unwrap_or(""));
-            confs.push(py_round5(mx[t] as f64));
+            text.push_str(self.chars.get(ids[t]).map_or("", String::as_str));
+            confs.push(py_round5(f64::from(mx[t])));
         }
         if confs.is_empty() {
             confs.push(0.0);
@@ -310,10 +413,39 @@ mod tests {
 
     #[test]
     fn numpy_mean_and_rounding() {
-        let v: Vec<f64> = (0..11).map(|i| 0.9 + i as f64 * 0.001).collect();
+        let v: Vec<f64> = (0..11).map(|i| 0.9 + f64::from(i) * 0.001).collect();
         let m = np_pairwise_sum(&v) / v.len() as f64;
         assert!((m - 0.905).abs() < 1e-12);
-        assert_eq!(py_round5(0.123456789), 0.12346);
-        assert_eq!(np_round5(0.999995), 1.0);
+        assert_eq!(py_round5(0.123_456_789), 0.12346);
+        assert_eq!(np_round5(0.999_995), 1.0);
+    }
+
+    /// Regression (review round 2): `engine()` used to hold the `ENGINE`
+    /// `MutexGuard` as a match-scrutinee temporary, which lives until the
+    /// whole match ends, so the cold path (`None` cache -> `load_cached()`)
+    /// re-locked `ENGINE` on the same thread and hung the first scan after
+    /// boot and after every idle `unload()`. If this test *hangs* instead
+    /// of passing, the guard-lifetime bug is back.
+    #[test]
+    fn engine_cold_load_unload_reload_does_not_deadlock() {
+        // Force the cold cache: this first call must take the
+        // None -> load_cached() path that previously self-deadlocked.
+        *lock_engine().expect("engine cache lock") = None;
+        match engine() {
+            Ok(eng) => {
+                // Warm path answers from the cache without reloading.
+                assert!(Arc::ptr_eq(&eng, &engine().expect("warm re-read")));
+                // Idle unload, then scan again — the after-idle sequence.
+                assert!(unload(), "Some(Ok) cache must be droppable");
+                assert!(engine().is_ok(), "reload after unload must succeed");
+            }
+            Err(e) => {
+                // No model dir in this test env: the cold path still ran
+                // (that is what the deadlock guarded), the error is cached
+                // "first answer wins", and unload keeps cached errors.
+                assert!(!unload(), "cached load error must survive unload: {e}");
+                assert!(engine().is_err());
+            }
+        }
     }
 }

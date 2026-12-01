@@ -45,20 +45,23 @@ export function filterMasterSets(families, text) {
 }
 
 // Scryfall query for "anything that can lead a deck, printed in these sets".
-// `listDates`: release dates of the chosen families. The List (plst) cards a
-// product ships with (e.g. Mystery Booster Commander's reprint slot) are
-// filed under plst with that product's release date, not under its code.
-export function commanderQuery(codes, listDates = []) {
+// The List printings a product ships with are added by commanderPool.js.
+export function commanderQuery(codes) {
   const list = [...new Set((codes || []).map(c => String(c).toLowerCase()).filter(c => /^[a-z0-9]+$/.test(c)))];
-  const dates = [...new Set((listDates || []).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(String(d))))];
-  const terms = [...list.map(c => `e:${c}`), ...dates.map(d => `(e:plst date=${d})`)];
   if (!list.length) return '';
-  const sets = terms.length === 1 ? terms[0] : `(${terms.join(' or ')})`;
+  const sets = list.length === 1 ? `e:${list[0]}` : `(${list.map(c => `e:${c}`).join(' or ')})`;
   return `is:commander -is:funny ${sets} unique:prints`;
 }
 
 // One entry per card name. Prefer a printing from the chosen sets, then the
 // newest one, so the reveal shows the art the user rolled from.
+// Sortable rank: in-set printing first, then one with art, then newest.
+function printingRank(row, inSet) {
+  const ownSet = inSet.has(String(row.set_id || '').toLowerCase()) ? '1' : '0';
+  const hasArt = row.image_url ? '1' : '0';
+  return `${ownSet}${hasArt}${row.released_at || ''}`;
+}
+
 export function dedupeCommanders(rows, codes) {
   const inSet = new Set((codes || []).map(c => String(c).toLowerCase()));
   const best = new Map();
@@ -66,10 +69,7 @@ export function dedupeCommanders(rows, codes) {
     if (!r || !r.name) continue;
     const prev = best.get(r.name);
     if (!prev) { best.set(r.name, r); continue; }
-    const score = x => [inSet.has(String(x.set_id || '').toLowerCase()) ? 1 : 0, x.image_url ? 1 : 0, x.released_at || ''];
-    const [a1, a2, a3] = score(r);
-    const [b1, b2, b3] = score(prev);
-    if (a1 > b1 || (a1 === b1 && (a2 > b2 || (a2 === b2 && a3 > b3)))) best.set(r.name, r);
+    if (printingRank(r, inSet) > printingRank(prev, inSet)) best.set(r.name, r);
   }
   return [...best.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -83,12 +83,14 @@ export function pickWinner(pool, rand = Math.random) {
 // Final rotation (deg, clockwise) that lands slice `idx` under the top
 // pointer. Slice i spans [i*step, (i+1)*step) measured clockwise from 12
 // o'clock; always spins forward at least `turns` full turns from `current`.
-export function landingRotation(current, idx, n, turns = 6, jitter = 0.5) {
-  if (n <= 0 || idx < 0) return current;
-  const step = 360 / n;
-  const center = idx * step + step / 2 + (jitter - 0.5) * step * 0.7;
+// spin: { from, index, count, turns = 6, jitter = 0.5 } (jitter 0..1 picks a
+// point inside the slice so landings don't all hit the exact centre).
+export function landingRotation({ from, index, count, turns = 6, jitter = 0.5 }) {
+  if (count <= 0 || index < 0) return from;
+  const step = 360 / count;
+  const center = index * step + step / 2 + (jitter - 0.5) * step * 0.7;
   const target = (360 - center) % 360;
-  const base = current - (current % 360) + turns * 360;
+  const base = from - (from % 360) + turns * 360;
   return base + target;
 }
 
@@ -99,10 +101,36 @@ export function sliceAtPointer(deg, n) {
   return Math.min(n - 1, Math.floor(at / (360 / n)));
 }
 
+// Clockwise rotation (deg) of a computed CSS `matrix(a, b, ...)` transform;
+// null when there is none to read.
+export function transformDegrees(matrix) {
+  const m = typeof matrix === 'string' ? matrix.match(/^matrix\(([^)]+)\)$/) : null;
+  if (!m) return null;
+  const [a, b] = m[1].split(',').map(Number);
+  return (Math.atan2(b, a) * 180) / Math.PI;
+}
+
+const COLOR_CODES = { WHITE: 'W', BLUE: 'U', BLACK: 'B', RED: 'R', GREEN: 'G' };
+const WUBRG = 'WUBRG';
+
+// Colour identity as WUBRG letters. /api/search sends full names (['Blue']);
+// other sources send letters ('w,u' / ['W']). Names must be mapped first:
+// stripping non-WUBRG letters from "BLUE" would yield B + U.
+export function identityLetters(identity) {
+  const parts = Array.isArray(identity) ? identity : String(identity || '').split(/[\s,]+/);
+  const letters = new Set();
+  for (const part of parts) {
+    const word = String(part || '').trim().toUpperCase();
+    if (COLOR_CODES[word]) letters.add(COLOR_CODES[word]);
+    else for (const ch of word) if (WUBRG.includes(ch)) letters.add(ch);
+  }
+  return [...WUBRG].filter(c => letters.has(c));
+}
+
 const IDENTITY_FILL = { W: '#e9dfb8', U: '#3a7bc8', B: '#5b5560', R: '#c8453a', G: '#3c8c55' };
 export function sliceColor(identity, i) {
-  const ids = String(identity || '').toUpperCase().replace(/[^WUBRG]/g, '');
-  if (ids.length === 1) return IDENTITY_FILL[ids];
+  const ids = identityLetters(identity);
+  if (ids.length === 1) return IDENTITY_FILL[ids[0]];
   if (ids.length > 1) return '#c9a43a';
   return i % 2 ? '#8a8f98' : '#a3a8b0';
 }

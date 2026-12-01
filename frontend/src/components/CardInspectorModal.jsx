@@ -175,6 +175,7 @@ function CardInspectorModal({ card, onClose, onUpdate, onEntryChanged = null, on
     }
   };
 
+  const canChangePrinting = !!onChangePrinting || (!readOnly && !!targetEntryId);
   const openPrintings = async () => {
     setPrints('loading');
     try {
@@ -353,19 +354,8 @@ function CardInspectorModal({ card, onClose, onUpdate, onEntryChanged = null, on
                 <span>{t('inspector.flip')}</span>
               </button>
             )}
-            {(onChangePrinting || (!readOnly && targetEntryId)) && (
-              <button
-                type="button"
-                className="ci-flip-btn ci-printing-btn"
-                onClick={(e) => { e.stopPropagation(); openPrintings(); }}
-                title={t('scan.changePrinting')}
-              >
-                <Layers size={13} />
-                <span>{t('printings.short')}</span>
-              </button>
-            )}
           </div>
-          <CardImageActions card={card} compact share={false} onEdit={!readOnly && mode !== 'edit' ? () => setMode('edit') : null} getSrc={() => (flipped && backUrl) || document.querySelector('.card-inspector .ci-image-wrap img')?.currentSrc} />
+          <CardImageActions card={card} compact share={false} onEdit={!readOnly && mode !== 'edit' ? () => setMode('edit') : null} onPrintings={canChangePrinting ? openPrintings : null} getSrc={() => (flipped && backUrl) || document.querySelector('.card-inspector .ci-image-wrap img')?.currentSrc} />
         </div>
 
         {/* Right side: Information / Edit */}
@@ -535,7 +525,7 @@ function CardInspectorModal({ card, onClose, onUpdate, onEntryChanged = null, on
       )}
 
       {isFullScreen && (
-        <CardImageZoom card={flipped && backUrl ? { ...card, card_id: null, id: null, image_url: backUrl } : card} onClose={() => setIsFullScreen(false)} />
+        <CardImageZoom card={flipped && backUrl ? { ...card, card_id: null, id: null, image_url: backUrl } : card} onClose={() => setIsFullScreen(false)} onPrintings={canChangePrinting ? () => { setIsFullScreen(false); openPrintings(); } : null} />
       )}
     </div>
   );

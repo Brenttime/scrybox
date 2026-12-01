@@ -10,7 +10,7 @@
 //! `toScryfall` back to the tokens joined by single spaces — a normalization
 //! small enough to reproduce byte-exactly. Anything with operator syntax,
 //! quoting, grouping or parser-visible structure (`t:`, `!`, `|`, `or`,
-//! keywords, comparators…) is LEFT TO NODE: plan() returns Proxy and Node
+//! keywords, comparators…) is LEFT TO NODE: `plan()` returns Proxy and Node
 //! answers verbatim, so the parity contract never depends on Rust modelling
 //! the whole Scryfall grammar.
 //!
@@ -23,7 +23,7 @@
 //! entry is warm here and vice versa.
 //!
 //! Deliberate divergences (design notes):
-//!  - No card_cache backfill of walked cards (same call as iter-7's walk):
+//!  - No `card_cache` backfill of walked cards (same call as iter-7's walk):
 //!    owned rows already join cached cards; the backfill never affects a
 //!    response, only warming.
 //!  - No background revalidation of stale (>6 h) entries. The durable
@@ -32,7 +32,7 @@
 //!    revalidate it on their side when they age.
 //!  - Transport-level walk failures proxy (Node's local-fallback/503 legs are
 //!    Node's to answer); deterministic engine verdicts answer natively:
-//!    404 → the durable empty answer, 400/422 → 400 INVALID_QUERY (uncached,
+//!    404 → the durable empty answer, 400/422 → 400 `INVALID_QUERY` (uncached,
 //!    exactly like Node).
 
 use std::{
@@ -44,10 +44,11 @@ use std::{
 };
 use tokio::sync::OnceCell;
 
-use rusqlite::{types::Value as Sql, Connection};
+use crate::poison::LockExt;
+use rusqlite::types::Value as Sql;
+use rusqlite::Connection;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use crate::poison::LockExt;
 
 use crate::{
     collection::{parse_array_col, resolve_card_price, sqlite_value, truthy},
@@ -57,7 +58,7 @@ use crate::{
     AppState,
 };
 
-/// scryfallApi.js CQC_SWR_MAX_AGE_MS / CQC_STALE_MS / CQC_DEFAULT_WALK_LIMIT.
+/// `scryfallApi.js` `CQC_SWR_MAX_AGE_MS` / `CQC_STALE_MS` / `CQC_DEFAULT_WALK_LIMIT`.
 const FRESH_MS: i64 = 6 * 60 * 60 * 1000;
 const STALE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const WALK_LIMIT: i64 = 20000;
@@ -86,7 +87,7 @@ pub struct CollectionQ {
     pub include_total: bool,
     /// Route line 140: `typeof query.snapshot === 'string' ? query.snapshot
     /// : null` — a duplicated key is an array, so no check happens anywhere
-    /// in Node (plan_collection_q passes None). The walk leg verifies it
+    /// in Node (`plan_collection_q` passes None). The walk leg verifies it
     /// against the fresh `remote:{membershipVersion}:{revision}` token per
     /// request (`check_remote_snapshot`).
     pub expected_snapshot: Option<String>,
@@ -98,13 +99,29 @@ pub struct CollectionQ {
     pub fallback_ast: Option<crate::scryq::Node>,
 }
 
+/// How the owned-rows predicate matches the walk answer: by canonical
+/// lowercased name (`ownedByNames`) or, for printing-level terms, by exact
+/// card id (`ownedByCardIds`). Strategy: one enum switch instead of the
+/// `by_printing` bool flag threaded through the query builders.
+#[derive(Clone, Copy)]
+enum OwnedMatch {
+    ByName,
+    ByCardId,
+}
+
 impl CollectionQ {
-    /// SearchCache key. Distinct prefix ('q|') from the field-filter leg's
+    /// `SearchCache` key. Distinct prefix (`q|`) from the field-filter leg's
     /// keys so the two legs can never collide on one entry.
     pub fn cache_key(&self) -> String {
         format!(
             "q|{}|{}|{}|{}|{}|{}|{}",
-            self.user_id, self.walk_base, self.lang_code, self.page, self.limit, self.has_window, self.include_total
+            self.user_id,
+            self.walk_base,
+            self.lang_code,
+            self.page,
+            self.limit,
+            self.has_window,
+            self.include_total
         )
     }
     /// `fetchCollectionNames` key: `${q}\u{0}${langCode}` where q is the
@@ -119,7 +136,11 @@ impl CollectionQ {
         } else {
             format!("({})", self.walk_base)
         };
-        if self.by_printing { format!("{base} unique:prints") } else { base }
+        if self.by_printing {
+            format!("{base} unique:prints")
+        } else {
+            base
+        }
     }
     /// The engine query: `runWalk` fetches `${q} unique:cards` (byPrinting is
     /// always false on this branch — printing operators fail the gate).
@@ -131,8 +152,27 @@ impl CollectionQ {
     }
     /// (limit, offset) when the caller asked for a window; None = unbounded.
     pub fn row_window(&self) -> Option<(i64, i64)> {
-        self.has_window.then(|| (self.limit, (self.page - 1).saturating_mul(self.limit)))
+        self.has_window.then(|| row_window(self.page, self.limit))
     }
+    /// The membership predicate matching this plan's `by_printing` mode.
+    fn owned_match(&self) -> OwnedMatch {
+        if self.by_printing {
+            OwnedMatch::ByCardId
+        } else {
+            OwnedMatch::ByName
+        }
+    }
+}
+
+/// The shared (limit, offset) derivation of both q-leg plans: the bounded
+/// window over an explicit page request, clamped at 0. `saturating_mul` is
+/// load-bearing: `page` is user-controlled with no upper bound (`search.rs`
+/// only floors it at 1) and `limit` reaches 250, so a huge `page` must
+/// saturate to `i64::MAX` (empty window), matching the pre-refactor
+/// `(page - 1).saturating_mul(limit)` — a plain `*` would overflow and
+/// panic in debug / wrap to a negative OFFSET in release.
+fn row_window(page: i64, limit: i64) -> (i64, i64) {
+    (limit, (page - 1).max(0).saturating_mul(limit))
 }
 
 /// The hybrid-mode subsets refuse any query containing these characters
@@ -156,7 +196,10 @@ fn subset_leaves(raw: &str) -> Option<(crate::scryq::Node, Vec<crate::scryq::Nod
         Node::And(ts) => ts.clone(),
         n => vec![n.clone()],
     };
-    if leaves.iter().any(|l| matches!(l, Node::And(_) | Node::Or(_) | Node::Not(_))) {
+    if leaves
+        .iter()
+        .any(|l| matches!(l, Node::And(_) | Node::Or(_) | Node::Not(_)))
+    {
         return None;
     }
     Some((ast, leaves))
@@ -166,9 +209,11 @@ fn subset_leaves(raw: &str) -> Option<(crate::scryq::Node, Vec<crate::scryq::Nod
 /// does not start with `!`/`-`/`/` and is not the word `not`.
 fn plain_name(n: &crate::scryq::Node) -> bool {
     match n {
-        crate::scryq::Node::Name { value, exact: false, quoted: false } => {
-            !value.starts_with(['!', '-', '/']) && value != "not" && value != "or"
-        }
+        crate::scryq::Node::Name {
+            value,
+            exact: false,
+            quoted: false,
+        } => !value.starts_with(['!', '-', '/']) && value != "not" && value != "or",
         _ => false,
     }
 }
@@ -176,13 +221,17 @@ fn plain_name(n: &crate::scryq::Node) -> bool {
 /// An operator leaf typed with the bare `:` comparator on a plain value.
 fn colon_op(n: &crate::scryq::Node) -> Option<&crate::scryq::OpLeaf> {
     match n {
-        crate::scryq::Node::Op(l) if l.cmp == ":" && !l.quoted && !l.regex && !l.value.is_empty() => Some(l),
+        crate::scryq::Node::Op(l)
+            if l.cmp == ":" && !l.quoted && !l.regex && !l.value.is_empty() =>
+        {
+            Some(l)
+        }
         _ => None,
     }
 }
 
 /// The free-text + operator-conjunction gate + `toScryfall` normalization,
-/// decided on local-scryfall's parse (scryq::parse) — no tokenizer here.
+/// decided on local-scryfall's parse (`scryq::parse`) — no tokenizer here.
 /// Returns the canonical walk base when the query is an AND of:
 ///
 ///  * bare name leaves (lowercased by the parser);
@@ -197,7 +246,10 @@ fn colon_op(n: &crate::scryq::Node) -> Option<&crate::scryq::OpLeaf> {
 /// bare word `colorless` (the parser rewrites it to `c:c`, a walk Node
 /// never sends verbatim).
 pub fn walk_base(raw: &str) -> Option<String> {
-    if raw.split(is_js_ws).any(|t| t.eq_ignore_ascii_case("colorless")) {
+    if raw
+        .split(is_js_ws)
+        .any(|t| t.eq_ignore_ascii_case("colorless"))
+    {
         return None;
     }
     let (ast, leaves) = subset_leaves(raw)?;
@@ -206,7 +258,10 @@ pub fn walk_base(raw: &str) -> Option<String> {
             continue;
         }
         let op = colon_op(l)?;
-        if !matches!(op.raw.as_str(), "is" | "t" | "type" | "c" | "color" | "colour" | "otag" | "oracletag" | "function") {
+        if !matches!(
+            op.raw.as_str(),
+            "is" | "t" | "type" | "c" | "color" | "colour" | "otag" | "oracletag" | "function"
+        ) {
             return None;
         }
     }
@@ -223,8 +278,8 @@ use crate::scryq::is_js_ws;
 pub struct QEntry {
     pub names: Vec<String>,
     pub complete: bool,
-    /// upstream total_cards, kept as JSON so the durable round-trip and the
-    /// X-Catalog-Upstream-Total String() stay byte-faithful.
+    /// upstream `total_cards`, kept as JSON so the durable round-trip and the
+    /// X-Catalog-Upstream-Total `String()` stay byte-faithful.
     pub total: Option<Value>,
     pub fetched_count: u64,
     /// epoch ms of the last successful walk.
@@ -235,11 +290,11 @@ pub enum NamesOutcome {
     /// Match list available; bool = "this request performed the walk"
     /// (Node's `resolved` status belongs to exactly those requests).
     Ready(Arc<QEntry>, bool),
-    /// Node owns this leg (no sidecar configured / kill switch off /
+    /// Node owns this leg (no sidecar configured / route unavailable /
     /// transport failure): every caller proxies.
     Proxy,
     /// The engine answered 400/422 for this exact query: Node's contract is
-    /// a 400 {"error":"INVALID_QUERY"}, uncached.
+    /// a 400 `{"error":"INVALID_QUERY"}`, uncached.
     InvalidQuery,
 }
 
@@ -252,7 +307,7 @@ struct CollQInner {
 }
 
 /// Process-wide walk cache mirroring Node's `collectionQueryCache` map +
-/// `inflightCollectionNames`. Kept separate from SearchCache because its
+/// `inflightCollectionNames`. Kept separate from `SearchCache` because its
 /// lifetime is rev-INDEPENDENT (the match list does not depend on the
 /// collection; only the intersect does).
 #[derive(Default)]
@@ -279,7 +334,13 @@ impl CollQCache {
         g.entries.insert(key, e);
     }
     fn slot(&self, key: &str) -> Arc<WalkSlot> {
-        self.inner.guard().inflight.entry(key.to_string()).or_default().clone()
+        Arc::clone(
+            self.inner
+                .guard()
+                .inflight
+                .entry(key.to_string())
+                .or_default(),
+        )
     }
     fn finish(&self, key: &str) {
         self.inner.guard().inflight.remove(key);
@@ -295,13 +356,19 @@ impl crate::flight::FlightCache for CollQCache {
         self.slot(key)
     }
     fn flight_remove(&self, key: &str, slot: &Arc<Self::Slot>) {
-        if self.inner.guard().inflight.get(key).is_some_and(|c| Arc::ptr_eq(c, slot)) {
+        if self
+            .inner
+            .guard()
+            .inflight
+            .get(key)
+            .is_some_and(|c| Arc::ptr_eq(c, slot))
+        {
             self.finish(key);
         }
     }
     #[cfg(test)]
     fn flight_len(&self, key: &str) -> usize {
-        self.inner.guard().inflight.contains_key(key) as usize
+        usize::from(self.inner.guard().inflight.contains_key(key))
     }
 }
 
@@ -330,15 +397,29 @@ fn durable_read(pool: &DbPool, cq: &CollectionQ) -> Option<Arc<QEntry>> {
             "SELECT names, upstream_total, fetched_count, complete, resolved_at FROM collection_query_cache WHERE query = ? AND lang = ?",
         )
         .ok()?;
-    let mut rows = stmt.query(rusqlite::params![cq.cqc_q(), cq.lang_code]).ok()?;
+    let mut rows = stmt
+        .query(rusqlite::params![cq.cqc_q(), cq.lang_code])
+        .ok()?;
     let row = rows.next().ok().flatten()?;
     let names_raw = row.get::<_, String>(0).ok()?;
     let names: Vec<String> = serde_json::from_str(&names_raw).ok()?;
-    let total = sqlite_value(&row, 1).ok().filter(|v| !v.is_null());
-    let fetched_count = sqlite_value(&row, 2).ok().and_then(|v| v.as_u64()).unwrap_or(0);
-    let complete = sqlite_value(&row, 3).ok().map(|v| truthy(&v)).unwrap_or(false);
-    let resolved_at = sqlite_value(&row, 4).ok().and_then(|v| v.as_i64()).unwrap_or(0);
-    Some(Arc::new(QEntry { names, complete, total, fetched_count, resolved_at }))
+    let total = sqlite_value(row, 1).ok().filter(|v| !v.is_null());
+    let fetched_count = sqlite_value(row, 2)
+        .ok()
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let complete = sqlite_value(row, 3).is_ok_and(|v| truthy(&v));
+    let resolved_at = sqlite_value(row, 4)
+        .ok()
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+    Some(Arc::new(QEntry {
+        names,
+        complete,
+        total,
+        fetched_count,
+        resolved_at,
+    }))
 }
 
 /// Best-effort persist of a walked entry, matching Node's upsert column-for-
@@ -370,7 +451,7 @@ fn durable_write(pool: &DbPool, cq: &CollectionQ, e: &QEntry) {
                 names_json,
                 total_sql,
                 e.fetched_count as i64,
-                if e.complete { 1i64 } else { 0i64 },
+                i64::from(e.complete),
                 e.resolved_at,
                 now_ms() + STALE_MS,
             ],
@@ -394,10 +475,13 @@ pub async fn get_names(st: AppState, cq: &Arc<CollectionQ>) -> NamesOutcome {
     };
     let pool_h = Arc::clone(pool);
     let cq_d = Arc::clone(cq);
-    if let Some(e) = tokio::task::spawn_blocking(move || durable_read(&pool_h, &cq_d)).await.unwrap_or(None) {
+    if let Some(e) = tokio::task::spawn_blocking(move || durable_read(&pool_h, &cq_d))
+        .await
+        .unwrap_or(None)
+    {
         let usable = e.complete || now_ms() - e.resolved_at <= STALE_MS;
         if usable {
-            st.collq_cache.mem_put(key, e.clone());
+            st.collq_cache.mem_put(key, Arc::clone(&e));
             return NamesOutcome::Ready(e, false);
         }
     }
@@ -411,7 +495,7 @@ pub async fn get_names(st: AppState, cq: &Arc<CollectionQ>) -> NamesOutcome {
     else {
         return NamesOutcome::Proxy;
     };
-    let (slot, _slot_guard) = crate::flight::slot_guarded(&st.collq_cache, &key);
+    let (slot, slot_guard) = crate::flight::slot_guarded(&st.collq_cache, &key);
     let init_st = st.clone();
     let init_cq = Arc::clone(cq);
     let init_key = key.clone();
@@ -423,74 +507,128 @@ pub async fn get_names(st: AppState, cq: &Arc<CollectionQ>) -> NamesOutcome {
             if let Some(e) = init_st.collq_cache.mem_get(&init_key) {
                 return Ok(Ok((e, false)));
             }
-            init_st.collq_cache.walks.fetch_add(1, Ordering::Relaxed);
-            let mut walk = match sidecar::walk_collection_names(&init_st, &init_base, &init_cq.walk_q(), &init_cq.lang_code, WALK_LIMIT, init_cq.by_printing).await {
-                Ok(w) => w,
-                Err(e) => return Ok(Err(e)),
-            };
-            // resolveCollectionQuery's bounded backfill (unit 7c): the first
-            // 500 RAW cards of the window, normalized and upserted through
-            // the shared card_cache writer WITHOUT blocking the answer —
-            // Node runs it on a floating promise for exactly this reason.
-            // `fetched` is only non-empty on a real walk (never on an
-            // entry reuse), matching Node's `{ entry, fetched }` contract.
-            if !walk.fetched.is_empty() {
-                let backfill_raw = std::mem::take(&mut walk.fetched);
-                let lang_name = crate::search::to_name(Some(init_cq.scry_code.as_str()));
-                let backfill_pool = Arc::clone(init_st.db.as_ref().expect("db present above"));
-                tokio::spawn(async move {
-                    let res = tokio::task::spawn_blocking(move || {
-                        let maps: Vec<serde_json::Map<String, Value>> = backfill_raw
-                            .iter()
-                            .map(|raw| sidecar::normalize_card(raw, &lang_name))
-                            .collect();
-                        let conn = backfill_pool.get().map_err(|e| e.to_string())?;
-                        crate::card_cache::cache_normalized_cards(&conn, &maps)
-                            .map_err(|e| e.to_string())
-                    })
-                    .await;
-                    match res {
-                        Err(j) => tracing::error!("Scryfall collection query caching failed: {j}"),
-                        Ok(Err(s)) => tracing::error!("Scryfall collection query caching failed: {s}"),
-                        Ok(Ok(())) => {}
-                    }
-                });
-            }
-            let entry = Arc::new(QEntry {
-                names: walk.names,
-                complete: walk.complete,
-                total: walk.total,
-                fetched_count: walk.fetched_count,
-                resolved_at: now_ms(),
-            });
-            init_st.collq_cache.mem_put(init_key.clone(), entry.clone());
-            let pool_w = Arc::clone(init_st.db.as_ref().expect("db present above"));
-            let cq_w = Arc::clone(&init_cq);
-            let e_w = Arc::clone(&entry);
-            let _ = tokio::task::spawn_blocking(move || durable_write(&pool_w, &cq_w, &e_w)).await;
-            Ok(Ok((entry, true)))
+            Ok(run_names_walk(&init_st, &init_base, &init_cq).await)
         })
         .await;
-    drop(_slot_guard);
+    drop(slot_guard);
     match res {
-        Ok(Ok((e, resolved_now))) => NamesOutcome::Ready(e.clone(), *resolved_now),
+        Ok(Ok((e, resolved_now))) => NamesOutcome::Ready(Arc::clone(e), *resolved_now),
         Ok(Err(NamesWalkErr::Invalid)) => NamesOutcome::InvalidQuery,
-        Ok(Err(NamesWalkErr::Transport)) | Err(_) => NamesOutcome::Proxy,
+        Ok(Err(NamesWalkErr::Transport)) | Err(()) => NamesOutcome::Proxy,
     }
+}
+
+/// The shared synchronous walk half of `fetchCollectionNames`: engine walk,
+/// bounded `card_cache` backfill, in-memory + durable persist.
+async fn run_names_walk(
+    st: &AppState,
+    base: &str,
+    cq: &Arc<CollectionQ>,
+) -> Result<(Arc<QEntry>, bool), NamesWalkErr> {
+    st.collq_cache.walks.fetch_add(1, Ordering::Relaxed);
+    let mut walk = sidecar::walk_collection_names(
+        st,
+        &sidecar::NamesWalkSpec {
+            base,
+            walk_q: &cq.walk_q(),
+            lang_code: &cq.lang_code,
+            walk_limit: WALK_LIMIT,
+            by_printing: sidecar::ByPrinting::from(cq.by_printing),
+        },
+    )
+    .await?;
+    if !walk.fetched.is_empty() {
+        spawn_card_backfill(st, cq, std::mem::take(&mut walk.fetched));
+    }
+    let entry = Arc::new(QEntry {
+        names: walk.names,
+        complete: walk.complete,
+        total: walk.total,
+        fetched_count: walk.fetched_count,
+        resolved_at: now_ms(),
+    });
+    st.collq_cache.mem_put(cq.names_key(), Arc::clone(&entry));
+    // INFALLIBLE: get_names only reaches the walk leg when st.db is Some.
+    let pool_w = Arc::clone(st.db.as_ref().expect("db present above"));
+    let cq_w = Arc::clone(cq);
+    let e_w = Arc::clone(&entry);
+    if let Err(join_err) =
+        tokio::task::spawn_blocking(move || durable_write(&pool_w, &cq_w, &e_w)).await
+    {
+        tracing::warn!(error = %join_err, "collection_query_cache write task failed");
+    }
+    Ok((entry, true))
+}
+
+/// resolveCollectionQuery's bounded backfill (unit 7c): the first 500 RAW
+/// cards of the window, normalized and upserted through the shared
+/// `card_cache` writer WITHOUT blocking the answer — Node runs it on a
+/// floating promise for exactly this reason. `fetched` is only non-empty on
+/// a real walk (never on an entry reuse), matching Node's `{ entry, fetched }`
+/// contract.
+fn spawn_card_backfill(st: &AppState, cq: &CollectionQ, backfill_raw: Vec<Value>) {
+    let lang_name = crate::search::to_name(Some(cq.scry_code.as_str()));
+    // INFALLIBLE: get_names only reaches the walk leg when st.db is Some.
+    let backfill_pool = Arc::clone(st.db.as_ref().expect("db present above"));
+    tokio::spawn(async move {
+        let res = tokio::task::spawn_blocking(move || {
+            let maps: Vec<Map<String, Value>> = backfill_raw
+                .iter()
+                .map(|raw| sidecar::normalize_card(raw, &lang_name))
+                .collect();
+            let conn = backfill_pool.get().map_err(|e| e.to_string())?;
+            crate::card_cache::cache_normalized_cards(&conn, &maps).map_err(|e| e.to_string())
+        })
+        .await;
+        match res {
+            Err(j) => tracing::error!("Scryfall collection query caching failed: {j}"),
+            Ok(Err(s)) => tracing::error!("Scryfall collection query caching failed: {s}"),
+            Ok(Ok(())) => {}
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
 // ownedByNames intersect + response build
 // ---------------------------------------------------------------------------
 
-/// ownedByNames projection column order — the q-leg's row shape (differs
-/// from /api/collection's SELECT by carrying oracle_id and price_etched).
+/// `ownedByNames` projection column order — the q-leg's row shape (differs
+/// from /api/collection's SELECT by carrying `oracle_id` and `price_etched`).
 const Q_COLS: &[&str] = &[
-    "entry_id", "card_id", "quantity", "condition", "printing", "language", "purchase_price",
-    "added_at", "is_trade", "notes", "is_proxy", "oracle_id", "name", "printed_name", "supertype",
-    "subtypes", "types", "cmc", "color_identity", "rarity", "set_id", "set_name", "number",
-    "image_url", "price_trend", "price_normal", "price_holofoil", "price_etched", "price_currency",
-    "price_source", "price_estimated", "tcgplayer_url", "cardmarket_url", "tcgplayer_product_id",
+    "entry_id",
+    "card_id",
+    "quantity",
+    "condition",
+    "printing",
+    "language",
+    "purchase_price",
+    "added_at",
+    "is_trade",
+    "notes",
+    "is_proxy",
+    "oracle_id",
+    "name",
+    "printed_name",
+    "supertype",
+    "subtypes",
+    "types",
+    "cmc",
+    "color_identity",
+    "rarity",
+    "set_id",
+    "set_name",
+    "number",
+    "image_url",
+    "price_trend",
+    "price_normal",
+    "price_holofoil",
+    "price_etched",
+    "price_currency",
+    "price_source",
+    "price_estimated",
+    "tcgplayer_url",
+    "cardmarket_url",
+    "tcgplayer_product_id",
 ];
 
 const OWNED_BASE: &str = "
@@ -506,14 +644,18 @@ const OWNED_BASE_IDS: &str = "
     WHERE c.user_id = ? AND c.quantity > 0
       AND c.card_id IN (SELECT value FROM json_each(?))";
 
-fn owned_base(by_printing: bool) -> &'static str {
-    if by_printing { OWNED_BASE_IDS } else { OWNED_BASE }
+fn owned_base(m: OwnedMatch) -> &'static str {
+    match m {
+        OwnedMatch::ByName => OWNED_BASE,
+        OwnedMatch::ByCardId => OWNED_BASE_IDS,
+    }
 }
 
 /// The fully-built native response for the q leg.
 pub struct Built {
     pub raw: Vec<u8>,
-    /// X-Total-Count when include_total (String(JS number)); None omits it.
+    /// X-Total-Count when `include_total` (`String()` of a JS number); None
+    /// omits it.
     pub total_header: Option<String>,
     pub complete: bool,
     pub upstream_total: Option<String>,
@@ -528,15 +670,21 @@ pub enum BuildOutcome {
     Failed(String),
 }
 
+const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+
 /// `catalogMembershipVersion`: sha256 over the sorted names joined by NUL,
 /// first 20 hex chars. JS sort is UTF-16 code-unit order; Rust's byte order
 /// agrees for all valid (non-lone-surrogate) text.
 fn membership_version(names: &[String]) -> String {
-    let mut sorted: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+    let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
     sorted.sort_unstable();
     let joined = sorted.join("\u{0}");
     let digest = Sha256::digest(joined.as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        hex.push(HEX_DIGITS[usize::from(byte >> 4)] as char);
+        hex.push(HEX_DIGITS[usize::from(byte & 0x0f)] as char);
+    }
     hex[..20].to_string()
 }
 
@@ -571,41 +719,10 @@ pub fn build(pool: &DbPool, cq: &CollectionQ, entry: &Arc<QEntry>) -> BuildOutco
     };
     let snapshot = format!("remote:{mv}:{snapshot}");
 
-    // Dedup/clean like ownedByNames' `clean` (names arrive lowercased and
-    // trimmed from the walk; the Set is defensive against hand-edited rows).
-    let mut seen: HashSet<String> = HashSet::new();
-    let clean: Vec<String> = entry
-        .names
-        .iter()
-        .map(|n| if cq.by_printing { n.clone() } else { n.trim().to_lowercase() })
-        .filter(|n| !n.is_empty())
-        .filter(|n| seen.insert(n.clone()))
-        .collect();
-
-    let (cards, total_header) = if clean.is_empty() {
-        (Vec::new(), cq.include_total.then(|| "0".to_string()))
-    } else {
-        let membership = match serde_json::to_string(&clean) {
-            Ok(m) => m,
-            Err(e) => return BuildOutcome::Failed(format!("membership: {e}")),
-        };
-        match owned_rows(&conn, cq, &membership) {
-            Ok(v) => (v, None),
-            Err(e) => return BuildOutcome::Failed(e),
-        }
-    };
-    // count runs on the SAME pinned view, only when the caller wants the
-    // header; empty-name answers already pinned total to 0 above.
-    let total_header = if clean.is_empty() {
-        total_header
-    } else if cq.include_total {
-        let membership = serde_json::to_string(&clean).unwrap_or_else(|_| "[]".into());
-        match owned_count(&conn, cq.user_id, &membership, cq.by_printing) {
-            Ok(n) => Some(n.to_string()),
-            Err(e) => return BuildOutcome::Failed(e),
-        }
-    } else {
-        None
+    let clean = clean_member_names(cq, entry);
+    let (cards, total_header) = match rows_and_total(&conn, cq, &clean) {
+        Ok(v) => v,
+        Err(e) => return BuildOutcome::Failed(e),
     };
 
     if let Err(e) = txn.commit() {
@@ -624,6 +741,46 @@ pub fn build(pool: &DbPool, cq: &CollectionQ, entry: &Arc<QEntry>) -> BuildOutco
     })
 }
 
+/// ownedByNames' `clean` dedup (names arrive lowercased and trimmed from the
+/// walk; the Set is defensive against hand-edited rows).
+fn clean_member_names(cq: &CollectionQ, entry: &QEntry) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    entry
+        .names
+        .iter()
+        .map(|n| {
+            if cq.by_printing {
+                n.clone()
+            } else {
+                n.trim().to_lowercase()
+            }
+        })
+        .filter(|n| !n.is_empty())
+        .filter(|n| seen.insert(n.clone()))
+        .collect()
+}
+
+/// The pinned (rows, X-Total-Count) pair of the walk leg: ownedByNames rows,
+/// plus the count on the SAME pinned view only when the caller wants the
+/// header; empty-name answers pin the total to 0 without touching SQL.
+fn rows_and_total(
+    conn: &Connection,
+    cq: &CollectionQ,
+    clean: &[String],
+) -> Result<(Vec<Value>, Option<String>), String> {
+    if clean.is_empty() {
+        return Ok((Vec::new(), cq.include_total.then(|| "0".to_string())));
+    }
+    let membership = serde_json::to_string(clean).map_err(|e| format!("membership: {e}"))?;
+    let cards = owned_rows(conn, cq, &membership)?;
+    let total_header = if cq.include_total {
+        Some(owned_count(conn, cq.user_id, &membership, cq.owned_match())?.to_string())
+    } else {
+        None
+    };
+    Ok((cards, total_header))
+}
+
 /// `readCatalogSnapshot(readDb, 'remote', membershipVersion)` — token parts
 /// only; the caller composes `remote:{mv}:{revision}`.
 fn catalog_snapshot(conn: &Connection) -> Result<i64, String> {
@@ -636,8 +793,7 @@ fn catalog_snapshot(conn: &Connection) -> Result<i64, String> {
             .ok()
             .and_then(|v| v.as_f64())
             .filter(|f| *f != 0.0 && !f.is_nan())
-            .map(|f| f as i64)
-            .unwrap_or(0), // `Number(row?.revision) || 0`
+            .map_or(0, |f| f as i64), // `Number(row?.revision) || 0`
         None => 0,
     };
     Ok(rev)
@@ -646,14 +802,14 @@ fn catalog_snapshot(conn: &Connection) -> Result<i64, String> {
 /// `readCatalogSnapshot(readDb, 'remote', membershipVersion, expected)` —
 /// the walk leg's per-request snapshot check (iter-16). Node computes
 /// `remote:{mv}:{revision}` inside the same dedicated read transaction that
-/// reads the owned rows and throws CATALOG_SNAPSHOT_CHANGED on mismatch
+/// reads the owned rows and throws `CATALOG_SNAPSHOT_CHANGED` on mismatch
 /// (route → 409 `{error}`). Here the response cache is rev-gated and the
-/// header token build() minted came from a pinned txn of the same revision,
+/// header token `build()` minted came from a pinned txn of the same revision,
 /// so the check re-reads the revision itself on its own pinned txn per
 /// request — a cached replay never skips it. Falsy `expected` (empty string,
 /// absent, duplicated key → array → None) skips the check exactly like
 /// Node's `if (expectedSnapshot && expectedSnapshot !== token)`.
-/// Ok(()) = serve; Err(actual token) = 409 CATALOG_SNAPSHOT_CHANGED.
+/// `Ok(())` = serve; `Err(actual token)` = 409 `CATALOG_SNAPSHOT_CHANGED`.
 pub fn check_remote_snapshot(
     pool: &DbPool,
     names: &[String],
@@ -675,7 +831,7 @@ pub fn check_remote_snapshot(
 fn owned_rows(conn: &Connection, cq: &CollectionQ, membership: &str) -> Result<Vec<Value>, String> {
     let window = cq.row_window();
     let mut sql = format!("SELECT {PROJECTION}");
-    sql.push_str(owned_base(cq.by_printing));
+    sql.push_str(owned_base(cq.owned_match()));
     let mut params: Vec<Sql> = vec![Sql::Integer(cq.user_id), Sql::Text(membership.to_string())];
     if let Some((limit, offset)) = window {
         sql.push_str("\n    ORDER BY c.added_at DESC, c.id DESC LIMIT ? OFFSET ?");
@@ -684,7 +840,15 @@ fn owned_rows(conn: &Connection, cq: &CollectionQ, membership: &str) -> Result<V
     } else {
         sql.push_str("\n    ORDER BY c.added_at DESC, c.id DESC");
     }
-    let mut stmt = conn.prepare_cached(&sql).map_err(|e| format!("prepare rows: {e}"))?;
+    query_shaped_rows(conn, &sql, &params)
+}
+
+/// Run one ownedByNames-projection SELECT over the pinned connection and
+/// shape each row like parseCardRow + resolveCardPrice (`shape_q_row`).
+fn query_shaped_rows(conn: &Connection, sql: &str, params: &[Sql]) -> Result<Vec<Value>, String> {
+    let mut stmt = conn
+        .prepare_cached(sql)
+        .map_err(|e| format!("prepare rows: {e}"))?;
     let mut rows = stmt
         .query(rusqlite::params_from_iter(params.iter()))
         .map_err(|e| format!("rows query: {e}"))?;
@@ -694,20 +858,30 @@ fn owned_rows(conn: &Connection, cq: &CollectionQ, membership: &str) -> Result<V
         for i in 0..Q_COLS.len() {
             raw.push(sqlite_value(row, i).map_err(|e| e.to_string())?);
         }
-        out.push(Value::Object(shape_q_row(raw)?));
+        out.push(Value::Object(shape_q_row(&raw)?));
     }
     Ok(out)
 }
 
-fn owned_count(conn: &Connection, user_id: i64, membership: &str, by_printing: bool) -> Result<i64, String> {
-    let sql = format!("SELECT COUNT(*) AS n {}", owned_base(by_printing));
-    let mut stmt = conn.prepare_cached(&sql).map_err(|e| format!("prepare count: {e}"))?;
+fn owned_count(
+    conn: &Connection,
+    user_id: i64,
+    membership: &str,
+    m: OwnedMatch,
+) -> Result<i64, String> {
+    let sql = format!("SELECT COUNT(*) AS n {}", owned_base(m));
+    let mut stmt = conn
+        .prepare_cached(&sql)
+        .map_err(|e| format!("prepare count: {e}"))?;
     let mut rows = stmt
         .query(rusqlite::params![user_id, membership])
         .map_err(|e| format!("count query: {e}"))?;
     let row = rows.next().map_err(|e| e.to_string())?;
     let n = match row {
-        Some(r) => sqlite_value(r, 0).ok().and_then(|v| v.as_i64()).unwrap_or(0),
+        Some(r) => sqlite_value(r, 0)
+            .ok()
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
         None => 0,
     };
     // `Number(count && count.n) || 0`
@@ -716,16 +890,24 @@ fn owned_count(conn: &Connection, user_id: i64, membership: &str, by_printing: b
 
 /// `{...parseCardRow(row), price_trend: resolveCardPrice(row)}` on the
 /// ownedByNames projection — the same applyProxyRarity/array-column contract
-/// collection.rs's shape_row proved against Node, on this leg's column set.
-fn shape_q_row(raw: Vec<Value>) -> Result<Map<String, Value>, String> {
-    let idx = |name: &str| Q_COLS.iter().position(|c| *c == name).unwrap();
+/// `collection.rs`'s `shape_row` proved against Node, on this leg's column set.
+fn shape_q_row(raw: &[Value]) -> Result<Map<String, Value>, String> {
+    // INFALLIBLE: every name looked up here is a literal that appears in the
+    // Q_COLS projection const above (checked against it by the tests); a
+    // typo is a build-time bug, never runtime input.
+    let idx = |name: &str| {
+        Q_COLS
+            .iter()
+            .position(|c| *c == name)
+            .expect("column present in Q_COLS")
+    };
     let is_proxy = &raw[idx("is_proxy")];
     let printing = &raw[idx("printing")];
     let rarity_raw = &raw[idx("rarity")];
     let mut obj = Map::with_capacity(Q_COLS.len() + 1);
     for (i, name) in Q_COLS.iter().enumerate() {
         let v = match *name {
-            "is_proxy" => Value::from(if truthy(is_proxy) { 1 } else { 0 }),
+            "is_proxy" => Value::from(i64::from(truthy(is_proxy))),
             "rarity" => {
                 if truthy(is_proxy) {
                     Value::String("Proxy".into())
@@ -767,6 +949,13 @@ fn shape_q_row(raw: Vec<Value>) -> Result<Map<String, Value>, String> {
 // mv, set, number, lang, quoted terms, …) stays on the walk/proxy contract.
 // ---------------------------------------------------------------------------
 
+// Reviewer note: these flags mirror query-string options and the two leg
+// kinds; the field set is struct-literal-initialized by search.rs (outside
+// this lane's files), so the shape is pinned there.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "field set is pinned by search.rs struct-literal call sites outside this lane; collapsing flags needs a coordinated cross-file redesign (tracked in scrybox#197)"
+)]
 #[derive(Clone, Debug)]
 pub struct LocalQ {
     pub user_id: i64,
@@ -802,9 +991,15 @@ fn local_kind(n: &crate::scryq::Node) -> Option<LocalKind> {
     }
     let l = colon_op(n)?;
     Some(match l.op.as_str() {
-        "is" => LocalKind::Type, // is:<TYPE_WORD> (isflag refuses)
-        "type" => LocalKind::Type,
-        "color" | "identity" if matches!(l.raw.as_str(), "c" | "color" | "colour" | "id" | "ci" | "commander" | "cmd") => LocalKind::Color,
+        "is" | "type" => LocalKind::Type, // is:<TYPE_WORD> (isflag refuses)
+        "color" | "identity"
+            if matches!(
+                l.raw.as_str(),
+                "c" | "color" | "colour" | "id" | "ci" | "commander" | "cmd"
+            ) =>
+        {
+            LocalKind::Color
+        }
         "otag" => LocalKind::Otag,
         op if crate::scryq::DIRECTIVES.contains(&op) => LocalKind::Directive,
         _ => return None,
@@ -812,11 +1007,22 @@ fn local_kind(n: &crate::scryq::Node) -> Option<LocalKind> {
 }
 
 /// Gate for both local legs, on local-scryfall's parse. The caller
-/// (search::plan) owns the mode gate: rows leg only when `!LOCAL_SCRYFALL`;
+/// (`search::plan`) owns the mode gate: rows leg only when `!LOCAL_SCRYFALL`;
 /// tag leg in both modes. `tag_leg` restricts leaves to
-/// LOCAL_COLLECTION_OPERATORS (otag + color family + directives) with at
+/// `LOCAL_COLLECTION_OPERATORS` (otag + color family + directives) with at
 /// least one otag leaf; the rows leg must have none (an otag leaf makes
-/// analyze() return 'catalog').
+/// `analyze()` return 'catalog').
+// Reviewer note: the signature is pinned by search.rs's call sites (outside
+// this lane's files), so the bool/arity lints are suppressed rather than
+// fixed here.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "signature pinned by search.rs call sites outside this lane; redesign needs a coordinated cross-file parameter struct (tracked in scrybox#197)"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "has_window/tag_leg flags mirror the query string and search.rs's mode gate; the public signature is pinned outside this lane (tracked in scrybox#197)"
+)]
 pub fn local_plan(
     user_id: i64,
     qraw: &str,
@@ -839,11 +1045,21 @@ pub fn local_plan(
     if tag_leg != has_otag {
         return None;
     }
-    Some(LocalQ { user_id, tag_leg, has_window, page, limit, include_total, expected_snapshot, ast, outage_fallback: false })
+    Some(LocalQ {
+        user_id,
+        tag_leg,
+        has_window,
+        page,
+        limit,
+        include_total,
+        expected_snapshot,
+        ast,
+        outage_fallback: false,
+    })
 }
 
-/// Node's QuerySyntaxError verdict for the upstream-mode pre-reject
-/// (`classifyQuery` throw → route 400 INVALID_QUERY), decided by
+/// Node's `QuerySyntaxError` verdict for the upstream-mode pre-reject
+/// (`classifyQuery` throw → route 400 `INVALID_QUERY`), decided by
 /// local-scryfall's parser (via scryq). Returns the error message.
 pub fn syntax_reject(q: &str) -> Option<String> {
     crate::scryq::parse(q).err().map(|e| e.0)
@@ -853,14 +1069,14 @@ pub fn definitely_invalid(q: &str) -> bool {
     syntax_reject(q).is_some()
 }
 
-/// compileCollectionQuery's projection == Q_COLS (the walk leg's row order).
+/// `compileCollectionQuery`'s projection == `Q_COLS` (the walk leg's row order).
 const LOCAL_BASE: &str = "
     FROM collection c
     JOIN card_cache cc ON cc.id = c.card_id
     WHERE c.user_id = ? AND c.quantity > 0";
 
-/// ownedByNames projection (shared by the walk leg's owned_rows and the
-/// local legs — identical Q_COLS column order).
+/// `ownedByNames` projection (shared by the walk leg's `owned_rows` and the
+/// local legs — identical `Q_COLS` column order).
 const PROJECTION: &str = "
       c.id AS entry_id,
       c.card_id,
@@ -899,10 +1115,16 @@ const PROJECTION: &str = "
     ";
 
 pub enum LocalOutcome {
-    Built { cards: Vec<Value>, total: Option<String>, snapshot: String },
-    /// expectedSnapshot mismatch — Node throws CATALOG_SNAPSHOT_CHANGED and
+    Built {
+        cards: Vec<Value>,
+        total: Option<String>,
+        snapshot: String,
+    },
+    /// `expectedSnapshot` mismatch — Node throws `CATALOG_SNAPSHOT_CHANGED` and
     /// the route answers 409; carries the ACTUAL token for the log.
-    Mismatch { actual: String },
+    Mismatch {
+        actual: String,
+    },
     /// tag leg, isReady gate failed → Node continues to the walk.
     NotReady,
     Failed(String),
@@ -924,41 +1146,14 @@ pub fn build_local(pool: &DbPool, lq: &LocalQ) -> LocalOutcome {
     let mut gen_id: i64 = 0;
     if lq.tag_leg {
         // oracleTags.supportsLocalCollectionQuery fired at plan time; here
-        // isReady(database, userId) decides, exactly like Node:
-        // active generation + no owned mtg-% row missing oracle_id /
-        // scryfall_search_eligible. Failure answers `null` → the walk runs.
-        let active: Option<i64> = match conn.query_row(
-            "SELECT id FROM oracle_tag_generations WHERE active = 1 LIMIT 1",
-            [],
-            |r| r.get::<_, Option<i64>>(0),
-        ) {
-            Ok(v) => v,
-            Err(rusqlite::Error::QueryReturnedNoRows) => None,
-            Err(e) => return LocalOutcome::Failed(format!("generation: {e}")),
-        };
-        let Some(id) = active else {
+        // isReady(database, userId) decides, exactly like Node: active
+        // generation + no owned mtg-% row missing oracle_id /
+        // scryfall_search_eligible. Ok(None) answers `null` → the walk runs.
+        match tag_leg_state(&conn, lq.user_id) {
+            Ok(Some(id)) => gen_id = id,
             // Txn::Drop issues the ROLLBACK.
-            return LocalOutcome::NotReady;
-        };
-        gen_id = id;
-        let missing: Option<i64> = match conn.query_row(
-            "SELECT 1 AS missing FROM card_cache
-             WHERE id LIKE 'mtg-%'
-               AND (oracle_id IS NULL OR scryfall_search_eligible IS NULL)
-               AND EXISTS (
-                 SELECT 1 FROM collection c
-                 WHERE c.card_id = card_cache.id AND c.user_id = ? AND c.quantity > 0
-               ) LIMIT 1",
-            rusqlite::params![lq.user_id],
-            |r| r.get::<_, Option<i64>>(0),
-        ) {
-            Ok(v) => v,
-            // No row = nothing missing (Node's `get` returns undefined).
-            Err(rusqlite::Error::QueryReturnedNoRows) => None,
-            Err(e) => return LocalOutcome::Failed(format!("readiness: {e}")),
-        };
-        if missing.is_some() {
-            return LocalOutcome::NotReady;
+            Ok(None) => return LocalOutcome::NotReady,
+            Err(e) => return LocalOutcome::Failed(e),
         }
     }
 
@@ -981,60 +1176,141 @@ pub fn build_local(pool: &DbPool, lq: &LocalQ) -> LocalOutcome {
         Ok(s) => s,
         Err(e) => return LocalOutcome::Failed(e),
     };
-    let eligible = if lq.tag_leg { "\n      AND cc.scryfall_search_eligible = 1" } else { "" };
+    let eligible = if lq.tag_leg {
+        "\n      AND cc.scryfall_search_eligible = 1"
+    } else {
+        ""
+    };
     let base = format!("{LOCAL_BASE}{eligible}");
 
-    let rows_sql = format!(
-        "SELECT {PROJECTION} {base} {where_sql}\n      ORDER BY c.added_at DESC, c.id DESC{}",
-        if lq.has_window { " LIMIT ? OFFSET ?" } else { "" }
-    );
-    let mut row_params = params.clone();
-    if let Some((limit, offset)) = lq.row_window() {
-        row_params.push(Sql::Integer(limit));
-        row_params.push(Sql::Integer(offset));
-    }
-    let cards = (|| -> Result<Vec<Value>, String> {
-        let mut stmt = conn.prepare_cached(&rows_sql).map_err(|e| format!("prepare rows: {e}"))?;
-        let mut rows = stmt
-            .query(rusqlite::params_from_iter(row_params.iter()))
-            .map_err(|e| format!("rows query: {e}"))?;
-        let mut out: Vec<Value> = Vec::new();
-        while let Some(row) = rows.next().map_err(|e| format!("row scan: {e}"))? {
-            let mut raw = Vec::with_capacity(Q_COLS.len());
-            for i in 0..Q_COLS.len() {
-                raw.push(sqlite_value(row, i).map_err(|e| e.to_string())?);
-            }
-            out.push(Value::Object(shape_q_row(raw)?));
-        }
-        Ok(out)
-    })();
-    let cards = match cards {
+    let cards = match local_rows(&conn, lq, &base, &where_sql, &params) {
         Ok(v) => v,
         Err(e) => return LocalOutcome::Failed(e),
     };
     let total = if lq.include_total {
-        let count_sql = format!("SELECT COUNT(*) AS n {base} {where_sql}");
-        let n: i64 = match conn.query_row(
-            &count_sql,
-            rusqlite::params_from_iter(params.iter()),
-            |r| r.get::<_, Option<i64>>(0),
-        ) {
-            Ok(v) => v.unwrap_or(0),
+        match local_total(&conn, &base, &where_sql, &params) {
+            Ok(n) => Some(n.to_string()),
             Err(e) => return LocalOutcome::Failed(format!("count: {e}")),
-        };
-        // `Number(count && count.n) || 0`
-        Some(n.to_string())
+        }
     } else {
         None
     };
     if txn.commit().is_err() {
         return LocalOutcome::Failed("COMMIT".to_string());
     }
-    LocalOutcome::Built { cards, total, snapshot: token }
+    LocalOutcome::Built {
+        cards,
+        total,
+        snapshot: token,
+    }
+}
+
+/// oracleTags readiness for the tag leg: the active generation id when
+/// every owned `mtg-%` row carries `oracle_id` + `scryfall_search_eligible`.
+/// Ok(None) = not ready (Node's `null` → the walk runs instead).
+fn tag_leg_state(conn: &Connection, user_id: i64) -> Result<Option<i64>, String> {
+    let active: Option<i64> = match conn.query_row(
+        "SELECT id FROM oracle_tag_generations WHERE active = 1 LIMIT 1",
+        [],
+        |r| r.get::<_, Option<i64>>(0),
+    ) {
+        Ok(v) => v,
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return Err(format!("generation: {e}")),
+    };
+    let Some(id) = active else {
+        return Ok(None);
+    };
+    let missing: Option<i64> = match conn.query_row(
+        "SELECT 1 AS missing FROM card_cache
+         WHERE id LIKE 'mtg-%'
+           AND (oracle_id IS NULL OR scryfall_search_eligible IS NULL)
+           AND EXISTS (
+             SELECT 1 FROM collection c
+             WHERE c.card_id = card_cache.id AND c.user_id = ? AND c.quantity > 0
+           ) LIMIT 1",
+        rusqlite::params![user_id],
+        |r| r.get::<_, Option<i64>>(0),
+    ) {
+        Ok(v) => v,
+        // No row = nothing missing (Node's `get` returns undefined).
+        Err(rusqlite::Error::QueryReturnedNoRows) => None,
+        Err(e) => return Err(format!("readiness: {e}")),
+    };
+    if missing.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(id))
+}
+
+/// The tag/rows leg's SELECT: shared projection, compiled WHERE, optional
+/// bounded window.
+fn local_rows(
+    conn: &Connection,
+    lq: &LocalQ,
+    base: &str,
+    where_sql: &str,
+    params: &[Sql],
+) -> Result<Vec<Value>, String> {
+    let rows_sql = format!(
+        "SELECT {PROJECTION} {base} {where_sql}\n      ORDER BY c.added_at DESC, c.id DESC{}",
+        if lq.has_window {
+            " LIMIT ? OFFSET ?"
+        } else {
+            ""
+        }
+    );
+    let mut row_params = params.to_vec();
+    if let Some((limit, offset)) = lq.row_window() {
+        row_params.push(Sql::Integer(limit));
+        row_params.push(Sql::Integer(offset));
+    }
+    query_shaped_rows(conn, &rows_sql, &row_params)
+}
+
+/// The X-Total-Count SELECT over the same pinned view + compiled WHERE.
+fn local_total(
+    conn: &Connection,
+    base: &str,
+    where_sql: &str,
+    params: &[Sql],
+) -> Result<i64, String> {
+    let count_sql = format!("SELECT COUNT(*) AS n {base} {where_sql}");
+    let n: i64 = conn
+        .query_row(&count_sql, rusqlite::params_from_iter(params.iter()), |r| {
+            r.get::<_, Option<i64>>(0)
+        })
+        .map_err(|e| e.to_string())?
+        .unwrap_or(0);
+    // `Number(count && count.n) || 0`
+    Ok(n)
 }
 
 impl LocalQ {
     fn row_window(&self) -> Option<(i64, i64)> {
-        self.has_window.then(|| (self.limit, (self.page - 1).saturating_mul(self.limit)))
+        self.has_window.then(|| row_window(self.page, self.limit))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_window;
+
+    #[test]
+    fn row_window_normal_pages() {
+        assert_eq!(row_window(1, 50), (50, 0));
+        assert_eq!(row_window(3, 20), (20, 40));
+        assert_eq!(row_window(0, 50), (50, 0)); // clamped at 0
+        assert_eq!(row_window(-5, 50), (50, 0));
+    }
+
+    #[test]
+    fn row_window_huge_page_saturates_instead_of_overflowing() {
+        // `page` is user-controlled with no upper bound (search.rs floors
+        // at 1 only) and `limit` can be 250: the offset must saturate to
+        // i64::MAX (empty window), never overflow to a negative OFFSET.
+        assert_eq!(row_window(99_999_999_999_999_999, 250), (250, i64::MAX));
+        assert_eq!(row_window(i64::MAX, 250), (250, i64::MAX));
+        assert_eq!(row_window(i64::MAX, 1), (1, i64::MAX - 1));
     }
 }

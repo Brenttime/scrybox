@@ -1,7 +1,7 @@
 //! Client-IP resolution + the authLimiter twin.
 //!
 //! Node runs behind `TRUST_PROXY` (server.js) so `req.ip` — which
-//! express-rate-limit keys on — is the real client, taken from
+//! `express-rate-limit` keys on — is the real client, taken from
 //! `X-Forwarded-For` exactly as `proxy-addr` does: walk hops from the socket
 //! outward (socket, then XFF right-to-left), skip trusted hops, the first
 //! untrusted one is the client. The Rust-native limiter must make the same
@@ -13,6 +13,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Mutex;
 
 use axum::http::HeaderMap;
+
 use crate::poison::LockExt;
 
 /// Opaque trust-rule detail of `Trust::Rules` (built only by
@@ -27,18 +28,20 @@ pub enum TrustRule {
 
 #[derive(Clone, Debug)]
 pub enum Trust {
-    /// TRUST_PROXY unset: never believe XFF.
+    /// `TRUST_PROXY` unset: never believe XFF.
     None,
-    /// TRUST_PROXY=true: every hop is trusted (req.ip = leftmost XFF entry).
+    /// `TRUST_PROXY=true`: every hop is trusted (req.ip = leftmost XFF entry).
     All,
-    /// TRUST_PROXY=<n>: the n rightmost proxy hops are trusted.
+    /// `TRUST_PROXY=<n>`: the n rightmost proxy hops are trusted.
     Hops(usize),
-    /// TRUST_PROXY="loopback, uniquelocal" (or CIDR list).
+    /// `TRUST_PROXY="loopback, uniquelocal"` (or CIDR list).
     Rules(Vec<TrustRule>),
 }
 
 impl Trust {
-    /// Same parsing ladder as backend/src/server.js:91-94.
+    /// Same parsing ladder as `backend/src/server.js`:91-94:
+    /// `true` -> All, integer -> Hops, else a comma list mapped to
+    /// loopback/uniqueLocal/linkLocal/CIDR.
     pub fn from_env_value(v: &str) -> Trust {
         let v = v.trim();
         if v == "true" {
@@ -49,7 +52,7 @@ impl Trust {
             return Trust::Hops(hops);
         }
         let mut rules = Vec::new();
-        for token in v.split(',').map(|t| t.trim()).filter(|t| !t.is_empty()) {
+        for token in v.split(',').map(str::trim).filter(|t| !t.is_empty()) {
             match token {
                 "loopback" => rules.push(TrustRule::Loopback),
                 "uniquelocal" | "private" => rules.push(TrustRule::UniqueLocal),
@@ -70,9 +73,10 @@ impl Trust {
 
     fn trusts(&self, ip: &IpAddr) -> bool {
         match self {
-            Trust::None => false,
+            // `None` never trusts a hop; `Hops` trusts positionally (handled
+            // in client_ip_key) — same answer, so one arm (match_same_arms).
+            Trust::None | Trust::Hops(_) => false,
             Trust::All => true,
-            Trust::Hops(_) => false, // handled positionally in client_ip
             Trust::Rules(rules) => rules.iter().any(|r| match r {
                 TrustRule::Loopback => ip.is_loopback(),
                 TrustRule::UniqueLocal => is_uniquelocal(ip),
@@ -86,7 +90,10 @@ impl Trust {
 fn parse_cidr(s: &str) -> Option<(IpAddr, u8)> {
     let (addr, bits) = match s.split_once('/') {
         Some((a, b)) => (a.parse::<IpAddr>().ok()?, b.parse::<u8>().ok()?),
-        None => (s.parse::<IpAddr>().ok()?, if s.contains(':') { 128 } else { 32 }),
+        None => (
+            s.parse::<IpAddr>().ok()?,
+            if s.contains(':') { 128 } else { 32 },
+        ),
     };
     let max = if addr.is_ipv6() { 128 } else { 32 };
     if bits > max {
@@ -112,7 +119,7 @@ fn in_net(ip: &IpAddr, net: &IpAddr, bits: u8) -> bool {
     if bits > width {
         return false;
     }
-    let shift = (width - bits) as u32;
+    let shift = u32::from(width - bits);
     (masked(ip) >> shift) == (masked(net) >> shift)
 }
 
@@ -120,9 +127,7 @@ fn is_uniquelocal(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();
-            o[0] == 10
-                || (o[0] == 172 && (16..=31).contains(&o[1]))
-                || (o[0] == 192 && o[1] == 168)
+            o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168)
         }
         IpAddr::V6(v6) => {
             let s = v6.segments()[0];
@@ -141,14 +146,18 @@ fn is_linklocal(ip: &IpAddr) -> bool {
 fn xff_values(headers: &HeaderMap) -> Vec<String> {
     // Node's http joins repeated XFF headers with ", "; proxy-addr splits
     // on ',' and trims.
-    let joined: String = headers
+    let joined = headers
         .get_all("x-forwarded-for")
         .iter()
         .filter_map(|v| v.to_str().ok())
-        .map(|s| s.to_string())
+        .map(String::from)
         .collect::<Vec<_>>()
         .join(", ");
-    joined.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    joined
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 /// express-rate-limit v8 `ipKeyGenerator`: IPv6 clients bucket per /64 so a
@@ -164,7 +173,7 @@ fn key_for(ip: IpAddr) -> String {
 }
 
 /// Resolve the limiter key exactly as Express `req.ip` would under the
-/// configured TRUST_PROXY value.
+/// configured `TRUST_PROXY` value.
 pub fn client_ip_key(peer: Option<IpAddr>, headers: &HeaderMap, trust: &Trust) -> String {
     let socket = peer.unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let xff = xff_values(headers);
@@ -207,8 +216,10 @@ pub fn client_ip_key(peer: Option<IpAddr>, headers: &HeaderMap, trust: &Trust) -
             }
             for entry in xff.iter().rev() {
                 match entry.parse::<IpAddr>() {
-                    Ok(ip) if trust.trusts(&ip) => continue,
-                    Ok(ip) => return key_for(ip),
+                    // Trusted hop: keep walking left. First untrusted hop is
+                    // the client.
+                    Ok(ip) if !trust.trusts(&ip) => return key_for(ip),
+                    Ok(_) => {}
                     // Non-parseable hop: proxy-addr stops the trusted walk
                     // there — this entry is the client (live oracle:
                     // 'garbage, 10.0.0.9' -> req.ip 'garbage').
@@ -224,15 +235,14 @@ pub fn client_ip_key(peer: Option<IpAddr>, headers: &HeaderMap, trust: &Trust) -
             // Returning the socket here collapsed an entire trusted subnet
             // of clients behind a loopback front into one limiter bucket.
             // The walk above guarantees xff[0] parses.
-            match xff.first().and_then(|s| s.parse::<IpAddr>().ok()) {
-                Some(ip) => key_for(ip),
-                None => key_for(socket),
-            }
+            xff.first()
+                .and_then(|s| s.parse::<IpAddr>().ok())
+                .map_or_else(|| key_for(socket), key_for)
         }
     }
 }
 
-/// express-rate-limit v8 MemoryStore twin: fixed window anchored at the
+/// `express-rate-limit` v8 `MemoryStore` twin: fixed window anchored at the
 /// first request in it; `limit` requests per `window_ms` per key; headers
 /// follow the draft-7 set the Node process emits (verified against :3312:
 /// RateLimit-Policy/Limit/Remaining/Reset, Retry-After on 429).
@@ -270,7 +280,10 @@ impl FixedWindowLimiter {
         Self {
             window_ms,
             limit,
-            buckets: Mutex::new(Buckets { map: HashMap::new(), high_water: PRUNE_FLOOR }),
+            buckets: Mutex::new(Buckets {
+                map: HashMap::new(),
+                high_water: PRUNE_FLOOR,
+            }),
         }
     }
 

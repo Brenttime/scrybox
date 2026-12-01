@@ -3,8 +3,8 @@
 //! server error'})`) instead of hyper resetting the connection.
 //!
 //! The route under test is the env-gated `/api/__test_panic` in lib.rs
-//! (SCRYBOX_TEST_PANIC_ROUTE), registered inside the REAL app() so it rides
-//! the exact production layer stack: CatchPanicLayer INNER of the
+//! (`SCRYBOX_TEST_PANIC_ROUTE`), registered inside the REAL `app()` so it rides
+//! the exact production layer stack: `CatchPanicLayer` INNER of the
 //! secheaders guard, so the panic-500 comes back out through the guard and
 //! gets the same COEP/helmet/cors twin headers Node's stack set before the
 //! route threw. Red before the fix (catcher removed): the panic unwinds
@@ -12,8 +12,12 @@
 //!
 //! Byte-level pins: body `{"error":"Internal server error"}` (33B), CT
 //! `application/json; charset=utf-8`, express res.send stamp order
-//! CT→CL→ETag with ETag W/"21-<b64 sha1[..27]>" (same twin as
-//! static_assets::express_json, live-pinned there at :3312).
+//! CT→CL→`ETag` with `ETag` `W/"21-<b64 sha1[..27]>"` (same twin as
+//! `static_assets::express_json`, live-pinned there at :3312).
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr};
 
@@ -48,7 +52,10 @@ async fn spawn_fake_node() -> SocketAddr {
     });
     let health = get(|| async {
         let mut out = HeaderMap::new();
-        out.insert(HeaderName::from_static("x-node"), HeaderValue::from_static("1"));
+        out.insert(
+            HeaderName::from_static("x-node"),
+            HeaderValue::from_static("1"),
+        );
         (StatusCode::OK, out, axum::Json(json!({"status":"ok"}))).into_response()
     });
     let r = Router::new().route("/api/health", health).fallback(echo);
@@ -77,7 +84,12 @@ async fn fixture() -> Router {
     app(AppState::new(cfg))
 }
 
-async fn get_routed(r: &Router, path: &str, ua: Option<&str>, origin: Option<&str>) -> axum::response::Response {
+async fn get_routed(
+    r: &Router,
+    path: &str,
+    ua: Option<&str>,
+    origin: Option<&str>,
+) -> axum::response::Response {
     let mut b = Request::builder().method("GET").uri(path);
     if let Some(ua) = ua {
         b = b.header(header::USER_AGENT, ua);
@@ -85,11 +97,19 @@ async fn get_routed(r: &Router, path: &str, ua: Option<&str>, origin: Option<&st
     if let Some(o) = origin {
         b = b.header(header::ORIGIN, o);
     }
-    r.clone().oneshot(b.body(Body::empty()).unwrap()).await.unwrap()
+    r.clone()
+        .oneshot(b.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
 }
 
 async fn body_str(res: axum::response::Response) -> String {
-    String::from_utf8_lossy(&axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap()).into_owned()
+    String::from_utf8_lossy(
+        &axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .into_owned()
 }
 
 // The core red-before-fix assertion: a panicking native handler answers
@@ -98,14 +118,25 @@ async fn body_str(res: axum::response::Response) -> String {
 async fn panic_answers_node_500_bytes() {
     let r = fixture().await;
     let res = get_routed(&r, "/api/__test_panic", Some("curl/8.0"), None).await;
-    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR, "Node answers 500 on handler error");
+    assert_eq!(
+        res.status(),
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Node answers 500 on handler error"
+    );
     assert_eq!(
         res.headers()[header::CONTENT_TYPE],
         "application/json; charset=utf-8",
         "res.json twin"
     );
-    assert_eq!(res.headers()[header::CONTENT_LENGTH], PANIC_BODY.len().to_string());
-    assert_eq!(res.headers()[header::ETAG], PANIC_ETAG, "etag package twin over the 500 body");
+    assert_eq!(
+        res.headers()[header::CONTENT_LENGTH],
+        PANIC_BODY.len().to_string()
+    );
+    assert_eq!(
+        res.headers()[header::ETAG],
+        PANIC_ETAG,
+        "etag package twin over the 500 body"
+    );
     // Header stamp order: express res.json emits Content-Type before
     // Content-Length, which is inserted before the ETag callback writes it.
     let names: Vec<String> = res
@@ -126,13 +157,22 @@ async fn panic_answers_node_500_bytes() {
 #[tokio::test]
 async fn panic_500_carries_security_headers_in_guard_order() {
     let r = fixture().await;
-    let res = get_routed(&r, "/api/__test_panic", Some("Mozilla/5.0 (X11; Linux x86_64)"), Some("https://scrybox.app")).await;
+    let res = get_routed(
+        &r,
+        "/api/__test_panic",
+        Some("Mozilla/5.0 (X11; Linux x86_64)"),
+        Some("https://scrybox.app"),
+    )
+    .await;
     assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let h = res.headers();
     // The twin set actually emitted by secheaders (helmet_pre/post + COEP),
     // asserted here to prove the panic path is decorated exactly like a
     // normal native reply.
-    assert_eq!(h["cross-origin-embedder-policy"], "credentialless", "browser UA gets the COEP twin");
+    assert_eq!(
+        h["cross-origin-embedder-policy"], "credentialless",
+        "browser UA gets the COEP twin"
+    );
     assert_eq!(
         h["content-security-policy-report-only"],
         scrybox_server::secheaders::CSP_REPORT_ONLY,
@@ -148,16 +188,39 @@ async fn panic_500_carries_security_headers_in_guard_order() {
     assert_eq!(h["x-frame-options"], "SAMEORIGIN");
     assert_eq!(h["x-permitted-cross-domain-policies"], "none");
     assert_eq!(h["x-xss-protection"], "0");
-    assert_eq!(h[header::ACCESS_CONTROL_ALLOW_ORIGIN], "https://scrybox.app", "cors twin stamps the allowed origin");
-    assert_eq!(h[header::VARY], "User-Agent, Origin, Accept-Encoding", "compressible non-empty JSON + UA + Origin");
+    assert_eq!(
+        h[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+        "https://scrybox.app",
+        "cors twin stamps the allowed origin"
+    );
+    assert_eq!(
+        h[header::VARY],
+        "User-Agent, Origin, Accept-Encoding",
+        "compressible non-empty JSON + UA + Origin"
+    );
     let names: Vec<String> = h.keys().map(|k| k.as_str().to_string()).collect();
-    let coep = names.iter().position(|n| n == "cross-origin-embedder-policy").unwrap();
+    let coep = names
+        .iter()
+        .position(|n| n == "cross-origin-embedder-policy")
+        .unwrap();
     let vary = names.iter().position(|n| n == "vary").unwrap();
-    let csp = names.iter().position(|n| n == "content-security-policy-report-only").unwrap();
-    let acao = names.iter().position(|n| n == "access-control-allow-origin").unwrap();
+    let csp = names
+        .iter()
+        .position(|n| n == "content-security-policy-report-only")
+        .unwrap();
+    let acao = names
+        .iter()
+        .position(|n| n == "access-control-allow-origin")
+        .unwrap();
     let ct = names.iter().position(|n| n == "content-type").unwrap();
-    assert!(coep < vary && vary < csp, "guard stamp order preserved on the panic path: {names:?}");
-    assert!(acao < ct, "ACAO lands with the guard block, before the express tail: {names:?}");
+    assert!(
+        coep < vary && vary < csp,
+        "guard stamp order preserved on the panic path: {names:?}"
+    );
+    assert!(
+        acao < ct,
+        "ACAO lands with the guard block, before the express tail: {names:?}"
+    );
     assert_eq!(body_str(res).await, PANIC_BODY);
 }
 
@@ -166,7 +229,13 @@ async fn panic_500_carries_security_headers_in_guard_order() {
 #[tokio::test]
 async fn rejected_origin_short_circuits_before_panic() {
     let r = fixture().await;
-    let res = get_routed(&r, "/api/__test_panic", Some("Mozilla/5.0 (X11)"), Some("https://evil.test")).await;
+    let res = get_routed(
+        &r,
+        "/api/__test_panic",
+        Some("Mozilla/5.0 (X11)"),
+        Some("https://evil.test"),
+    )
+    .await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     let h = res.headers();
     // Rejected origin: guard's 403 twin runs COEP+Vary:User-Agent + full
@@ -177,9 +246,16 @@ async fn rejected_origin_short_circuits_before_panic() {
     assert_eq!(names[0], "cross-origin-embedder-policy");
     assert_eq!(names[1], "vary");
     assert_eq!(h[header::VARY], "User-Agent");
-    assert!(!names.iter().any(|n| n == "access-control-allow-origin"), "rejected origin never gets ACAO");
+    assert!(
+        !names.iter().any(|n| n == "access-control-allow-origin"),
+        "rejected origin never gets ACAO"
+    );
     let tail = &names[names.len() - 3..];
-    assert_eq!(tail, ["content-type", "etag", "content-length"], "express CT→ETag stamp, CL appended: {names:?}");
+    assert_eq!(
+        tail,
+        ["content-type", "etag", "content-length"],
+        "express CT→ETag stamp, CL appended: {names:?}"
+    );
     assert_eq!(body_str(res).await, "{\"error\":\"Origin not allowed\"}");
 }
 
@@ -193,5 +269,8 @@ async fn normal_route_unaffected_by_catcher() {
     assert_eq!(res.headers()["x-node"], "1", "proxy twin untouched");
     // Guard's normal path always leads "User-Agent, Origin" (compose at
     // :444) and adds Accept-Encoding for the non-empty JSON health body.
-    assert_eq!(res.headers()[header::VARY], "User-Agent, Origin, Accept-Encoding");
+    assert_eq!(
+        res.headers()[header::VARY],
+        "User-Agent, Origin, Accept-Encoding"
+    );
 }

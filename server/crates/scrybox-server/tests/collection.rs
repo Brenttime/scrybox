@@ -1,6 +1,10 @@
 //! Ported `GET /api/collection` tests. These encode the Node parity contract
 //! (status, exact bodies, key order, ETag/304, X-Total-Count, auth errors)
 //! against a temp DB built from the prod schema fixture.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{collections::BTreeSet, net::SocketAddr, path::PathBuf};
 
@@ -17,16 +21,43 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const TOKEN: &str = "tok-session";
-const API_KEY: &str = "tok-api";
 
 /// The 32 selected columns in Node's order, plus the appended keys.
 fn base_keys() -> Vec<&'static str> {
     vec![
-        "entry_id", "card_id", "quantity", "condition", "printing", "language", "purchase_price",
-        "added_at", "is_trade", "notes", "is_proxy", "name", "printed_name", "supertype", "subtypes",
-        "types", "cmc", "color_identity", "rarity", "set_id", "set_name", "number", "image_url",
-        "price_trend", "price_normal", "price_holofoil", "price_currency", "price_source",
-        "price_estimated", "tcgplayer_url", "cardmarket_url", "tcgplayer_product_id", "base_rarity",
+        "entry_id",
+        "card_id",
+        "quantity",
+        "condition",
+        "printing",
+        "language",
+        "purchase_price",
+        "added_at",
+        "is_trade",
+        "notes",
+        "is_proxy",
+        "name",
+        "printed_name",
+        "supertype",
+        "subtypes",
+        "types",
+        "cmc",
+        "color_identity",
+        "rarity",
+        "set_id",
+        "set_name",
+        "number",
+        "image_url",
+        "price_trend",
+        "price_normal",
+        "price_holofoil",
+        "price_currency",
+        "price_source",
+        "price_estimated",
+        "tcgplayer_url",
+        "cardmarket_url",
+        "tcgplayer_product_id",
+        "base_rarity",
     ]
 }
 
@@ -47,7 +78,8 @@ fn seeded_db_named(dir: &std::path::Path, name: &str) -> PathBuf {
          INSERT OR IGNORE INTO deck_list_revision (id, revision) VALUES (1, 0);",
     )
     .unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(
         "
         INSERT INTO users (id, username, password_hash, role, share_token, api_key)
@@ -91,7 +123,10 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
         static_dir: None,
-        rust_routes: routes.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>(),
+        rust_routes: routes
+            .iter()
+            .map(ToString::to_string)
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db_path),
         sidecar_url: None,
     };
@@ -99,7 +134,11 @@ fn router_for(db_path: PathBuf, routes: &[&str], upstream: &str) -> Router {
 }
 
 async fn get(r: &Router, path: &str, headers: &[(&str, &str)]) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let mut req = Request::builder().method("GET").uri(path).body(Body::empty()).unwrap();
+    let mut req = Request::builder()
+        .method("GET")
+        .uri(path)
+        .body(Body::empty())
+        .unwrap();
     for (k, v) in headers {
         req.headers_mut().insert(
             header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
@@ -108,7 +147,14 @@ async fn get(r: &Router, path: &str, headers: &[(&str, &str)]) -> (StatusCode, H
     }
     let res = r.clone().oneshot(req).await.unwrap();
     let (parts, body) = res.into_parts();
-    (parts.status, parts.headers, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
+    (
+        parts.status,
+        parts.headers,
+        axum::body::to_bytes(body, usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
 }
 
 fn auth() -> Vec<(&'static str, &'static str)> {
@@ -141,7 +187,10 @@ async fn no_token_401_exact_body() {
         serde_json::from_slice::<Value>(&b).unwrap(),
         json!({ "error": "Access denied. No token provided." })
     );
-    assert!(h[header::CONTENT_TYPE].to_str().unwrap().starts_with("application/json"));
+    assert!(h[header::CONTENT_TYPE]
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
 }
 
 #[tokio::test]
@@ -149,7 +198,12 @@ async fn expired_and_unknown_token_401() {
     let dir = tempfile::tempdir().unwrap();
     let r = router_for(seeded_db(dir.path()), &["collection"], "http://127.0.0.1:1");
     for tok in ["tok-expired", "nope"] {
-        let (s, _, b) = get(&r, "/api/collection", &[("authorization", &format!("Bearer {tok}"))]).await;
+        let (s, _, b) = get(
+            &r,
+            "/api/collection",
+            &[("authorization", &format!("Bearer {tok}"))],
+        )
+        .await;
         assert_eq!(s, StatusCode::UNAUTHORIZED, "{tok}");
         assert_eq!(
             serde_json::from_slice::<Value>(&b).unwrap(),
@@ -162,7 +216,12 @@ async fn expired_and_unknown_token_401() {
 async fn api_key_get_is_authorized() {
     let dir = tempfile::tempdir().unwrap();
     let r = router_for(seeded_db(dir.path()), &["collection"], "http://127.0.0.1:1");
-    let (s, _, _) = get(&r, "/api/collection?limit=10", &[("authorization", "Bearer tok-api")]).await;
+    let (s, _, _) = get(
+        &r,
+        "/api/collection?limit=10",
+        &[("authorization", "Bearer tok-api")],
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
 }
 
@@ -177,17 +236,28 @@ async fn paginated_shape_headers_and_key_order() {
     assert_eq!(h["x-total-count"], "5"); // user 1 only
     assert_eq!(h["access-control-expose-headers"], "X-Total-Count");
     let etag = h[header::ETAG].to_str().unwrap().to_string();
-    assert!(etag.starts_with("W/\"col-") && etag.ends_with('"'), "etag: {etag}");
+    assert!(
+        etag.starts_with("W/\"col-") && etag.ends_with('"'),
+        "etag: {etag}"
+    );
     assert_eq!(h[header::CACHE_CONTROL], "private, no-cache");
     assert_eq!(h[header::CONTENT_TYPE], "application/json; charset=utf-8");
 
     let rows = v.as_array().unwrap();
     assert_eq!(rows.len(), 5);
     // Newest first by added_at DESC, id DESC.
-    let ids: Vec<i64> = rows.iter().map(|r| r["entry_id"].as_i64().unwrap()).collect();
+    let ids: Vec<i64> = rows
+        .iter()
+        .map(|r| r["entry_id"].as_i64().unwrap())
+        .collect();
     assert_eq!(ids, vec![1, 2, 3, 4, 5]);
     // Key order: 32 SELECT keys then appended base_rarity; no checked_out_qty.
-    let keys: Vec<&str> = rows[0].as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    let keys: Vec<&str> = rows[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(keys, base_keys());
 }
 
@@ -197,7 +267,12 @@ async fn row_semantics_proxy_rarity_prices_and_arrays() {
     let r = router_for(seeded_db(dir.path()), &["collection"], "http://127.0.0.1:1");
     let (_, _, v) = get_json(&r, "/api/collection?limit=100").await;
     let rows = v.as_array().unwrap();
-    let by_id = |id: i64| rows.iter().find(|r| r["entry_id"] == json!(id)).unwrap().clone();
+    let by_id = |id: i64| {
+        rows.iter()
+            .find(|r| r["entry_id"] == json!(id))
+            .unwrap()
+            .clone()
+    };
 
     let e1 = by_id(1); // Normal printing, price_normal 3.0 > 0
     assert_eq!(e1["price_trend"], json!(3));
@@ -234,17 +309,27 @@ async fn full_response_appends_checked_out_qty() {
     let r = router_for(seeded_db(dir.path()), &["collection"], "http://127.0.0.1:1");
     let (s, h, v) = get_json(&r, "/api/collection").await;
     assert_eq!(s, StatusCode::OK);
-    assert!(h.get("x-total-count").is_none(), "no total header when unpaginated");
+    assert!(
+        h.get("x-total-count").is_none(),
+        "no total header when unpaginated"
+    );
     let rows = v.as_array().unwrap();
     assert_eq!(rows.len(), 5);
     for row in rows {
-        let mut keys: Vec<&str> = row.as_object().unwrap().keys().map(|k| k.as_str()).collect();
+        let mut keys: Vec<&str> = row
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         let last = keys.pop().unwrap();
         assert_eq!(last, "checked_out_qty");
         keys.pop().unwrap();
         assert_eq!(keys, base_keys()[..32]);
     }
-    let qty = |id: i64| rows.iter().find(|r| r["entry_id"] == json!(id)).unwrap()["checked_out_qty"].clone();
+    let qty = |id: i64| {
+        rows.iter().find(|r| r["entry_id"] == json!(id)).unwrap()["checked_out_qty"].clone()
+    };
     assert_eq!(qty(1), json!(2)); // greedy: deck needs 2x cc1, newest entry takes all
     assert_eq!(qty(5), json!(1)); // dual land is not basic -> allocated
     assert_eq!(qty(2), json!(0)); // Plains excluded via basic-land rule
@@ -263,8 +348,14 @@ async fn include_allocation_on_paginated() {
     // (routes/collection.js:389), but Express's res.json() still stamps its
     // default body tag — so the tag here must be the body form, not `col-`.
     let etag = h[header::ETAG].to_str().unwrap().to_string();
-    assert!(!etag.starts_with("W/\"col-"), "alloc read must not carry the route tag: {etag}");
-    assert!(etag.starts_with("W/\"") && etag.len() > 4, "expected Express body tag: {etag}");
+    assert!(
+        !etag.starts_with("W/\"col-"),
+        "alloc read must not carry the route tag: {etag}"
+    );
+    assert!(
+        etag.starts_with("W/\"") && etag.len() > 4,
+        "expected Express body tag: {etag}"
+    );
     assert!(h.get(header::CACHE_CONTROL).is_none());
     let rows = v.as_array().unwrap();
     assert_eq!(rows[0]["checked_out_qty"], json!(2));
@@ -333,24 +424,41 @@ async fn etag_304_and_revision_invalidates_cache() {
     let etag = h[header::ETAG].to_str().unwrap().to_string();
 
     // Replay -> 304 with empty body.
-    let (s, _, b) = get(&r, "/api/collection?limit=2&offset=0", &[("authorization", &format!("Bearer {TOKEN}")), ("if-none-match", &etag)]).await;
+    let (s, _, replay_body) = get(
+        &r,
+        "/api/collection?limit=2&offset=0",
+        &[
+            ("authorization", &format!("Bearer {TOKEN}")),
+            ("if-none-match", &etag),
+        ],
+    )
+    .await;
     assert_eq!(s, StatusCode::NOT_MODIFIED);
-    assert!(b.is_empty());
+    assert_eq!(replay_body, Vec::<u8>::new());
 
     // Node-side write (via trigger-bumped revision) must invalidate both the
     // ETag and the cached bytes.
     {
         let conn = Connection::open(&path).unwrap();
-        conn.execute("UPDATE collection SET notes = 'sold copy' WHERE id = 1", []).unwrap();
+        conn.execute("UPDATE collection SET notes = 'sold copy' WHERE id = 1", [])
+            .unwrap();
     }
-    let (s, h2, v) = get_json(&r, "/api/collection?limit=2&offset=0").await;
+    let (s, h2, value) = get_json(&r, "/api/collection?limit=2&offset=0").await;
     assert_eq!(s, StatusCode::OK);
     let etag2 = h2[header::ETAG].to_str().unwrap().to_string();
     assert_ne!(etag, etag2, "etag must follow the revision counter");
-    assert_eq!(v.as_array().unwrap()[0]["notes"], json!("sold copy"));
+    assert_eq!(value.as_array().unwrap()[0]["notes"], json!("sold copy"));
 
     // Old tag no longer matches.
-    let (s, _, _) = get(&r, "/api/collection?limit=2&offset=0", &[("authorization", &format!("Bearer {TOKEN}")), ("if-none-match", &etag)]).await;
+    let (s, _, _) = get(
+        &r,
+        "/api/collection?limit=2&offset=0",
+        &[
+            ("authorization", &format!("Bearer {TOKEN}")),
+            ("if-none-match", &etag),
+        ],
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
 }
 
@@ -367,8 +475,16 @@ async fn card_cache_price_update_invalidates_full_cache() {
     {
         let conn = Connection::open(&path).unwrap();
         // Holofoil price movement through card_cache (trigger bumps revision).
-        conn.execute("UPDATE card_cache SET price_holofoil = 10.0 WHERE id = 'cc1'", []).unwrap();
-        conn.execute("UPDATE collection SET printing = 'Holofoil' WHERE id = 1", []).unwrap();
+        conn.execute(
+            "UPDATE card_cache SET price_holofoil = 10.0 WHERE id = 'cc1'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE collection SET printing = 'Holofoil' WHERE id = 1",
+            [],
+        )
+        .unwrap();
     }
     let (_, _, v) = get_json(&r, "/api/collection").await;
     let rows = v.as_array().unwrap();
@@ -377,9 +493,9 @@ async fn card_cache_price_update_invalidates_full_cache() {
 
 // --- review 2026-11-13 C1: allocation shapes keyed on deck_list_revision ------
 
-/// The full and include_allocation=1 shapes embed checked_out_qty, which is
-/// computed from decks/deck_cards — tables whose triggers bump
-/// deck_list_revision, NOT collection_read_revision. The cache must key
+/// The full and `include_allocation=1` shapes embed `checked_out_qty`, which is
+/// computed from `decks`/`deck_cards` — tables whose triggers bump
+/// `deck_list_revision`, NOT `collection_read_revision`. The cache must key
 /// those shapes on BOTH counters or a deck edit serves stale allocations
 /// forever (Node computes them fresh every request).
 #[tokio::test]
@@ -388,14 +504,20 @@ async fn deck_edit_invalidates_checked_out_qty_in_alloc_shapes() {
     let path = seeded_db(dir.path());
     let r = router_for(path.clone(), &["collection"], "http://127.0.0.1:1");
 
-    let alloc_paths = ["/api/collection", "/api/collection?include_allocation=1&limit=10"];
+    let alloc_paths = [
+        "/api/collection",
+        "/api/collection?include_allocation=1&limit=10",
+    ];
 
     // Prime both allocation caches: deck d1 (user 1) is checked out with
     // 2x cc1, so entry_id 1 carries checked_out_qty = 2.
     for path in alloc_paths {
         let (s, _, v) = get_json(&r, path).await;
         assert_eq!(s, StatusCode::OK, "{path}");
-        let rows = v.as_array().cloned().unwrap_or_else(|| v["data"].as_array().unwrap().clone());
+        let rows = v
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| v["data"].as_array().unwrap().clone());
         let e1 = rows.iter().find(|e| e["entry_id"] == json!(1)).unwrap();
         assert_eq!(e1["checked_out_qty"], json!(2), "seed state: {path}");
     }
@@ -407,27 +529,52 @@ async fn deck_edit_invalidates_checked_out_qty_in_alloc_shapes() {
     let (dl_before, cr_before) = {
         let conn = Connection::open(&path).unwrap();
         (
-            conn.query_row("SELECT revision FROM deck_list_revision WHERE id = 1", [], |r| r.get::<_, i64>(0)).unwrap(),
-            conn.query_row("SELECT revision FROM collection_read_revision WHERE id = 1", [], |r| r.get::<_, i64>(0)).unwrap(),
+            conn.query_row(
+                "SELECT revision FROM deck_list_revision WHERE id = 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap(),
+            conn.query_row(
+                "SELECT revision FROM collection_read_revision WHERE id = 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap(),
         )
     };
     {
         let conn = Connection::open(&path).unwrap();
-        conn.execute("UPDATE decks SET checked_out = 0 WHERE id = 1", []).unwrap();
+        conn.execute("UPDATE decks SET checked_out = 0 WHERE id = 1", [])
+            .unwrap();
         let dl: i64 = conn
-            .query_row("SELECT revision FROM deck_list_revision WHERE id = 1", [], |r| r.get(0))
+            .query_row(
+                "SELECT revision FROM deck_list_revision WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         let cr: i64 = conn
-            .query_row("SELECT revision FROM collection_read_revision WHERE id = 1", [], |r| r.get(0))
+            .query_row(
+                "SELECT revision FROM collection_read_revision WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(dl, dl_before + 1, "deck trigger bumped deck_list_revision");
-        assert_eq!(cr, cr_before, "collection counter must be untouched for this test");
+        assert_eq!(
+            cr, cr_before,
+            "collection counter must be untouched for this test"
+        );
     }
 
     for path in alloc_paths {
         let (s, _, v) = get_json(&r, path).await;
         assert_eq!(s, StatusCode::OK, "{path}");
-        let rows = v.as_array().cloned().unwrap_or_else(|| v["data"].as_array().unwrap().clone());
+        let rows = v
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| v["data"].as_array().unwrap().clone());
         let e1 = rows.iter().find(|e| e["entry_id"] == json!(1)).unwrap();
         assert_eq!(
             e1["checked_out_qty"],
@@ -446,11 +593,23 @@ async fn gzip_served_when_accepted_and_above_threshold() {
     // Push one row's notes past the 1 KB compression threshold.
     {
         let conn = Connection::open(&path).unwrap();
-        conn.execute("UPDATE collection SET notes = ?1 WHERE id = 1", [ "z".repeat(1500) ]).unwrap();
+        conn.execute(
+            "UPDATE collection SET notes = ?1 WHERE id = 1",
+            ["z".repeat(1500)],
+        )
+        .unwrap();
     }
     let r = router_for(path, &["collection"], "http://127.0.0.1:1");
 
-    let (s, h, gz) = get(&r, "/api/collection?limit=100", &[("authorization", &format!("Bearer {TOKEN}")), ("accept-encoding", "gzip, deflate, br")]).await;
+    let (s, h, gz) = get(
+        &r,
+        "/api/collection?limit=100",
+        &[
+            ("authorization", &format!("Bearer {TOKEN}")),
+            ("accept-encoding", "gzip, deflate, br"),
+        ],
+    )
+    .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h[header::CONTENT_ENCODING], "gzip");
     let mut dec = flate2::read::GzDecoder::new(&gz[..]);
@@ -461,7 +620,15 @@ async fn gzip_served_when_accepted_and_above_threshold() {
     assert_eq!(plain, raw);
 
     // Small bodies stay identity even when gzip is offered.
-    let (_, h, _) = get(&r, "/api/collection?limit=1&offset=1", &[("authorization", &format!("Bearer {TOKEN}")), ("accept-encoding", "gzip")]).await;
+    let (_, h, _) = get(
+        &r,
+        "/api/collection?limit=1&offset=1",
+        &[
+            ("authorization", &format!("Bearer {TOKEN}")),
+            ("accept-encoding", "gzip"),
+        ],
+    )
+    .await;
     assert!(h.get(header::CONTENT_ENCODING).is_none());
 }
 
@@ -469,15 +636,27 @@ async fn gzip_served_when_accepted_and_above_threshold() {
 
 /// Vectors from the `etag` npm package that Express's `res.json()` uses
 /// (`base64(sha1(body))` truncated to 27 chars, byte length in hex), verified
-/// against openssl and the copy installed in backend/node_modules/etag.
+/// against openssl and the copy installed in `backend/node_modules/etag`.
 #[test]
 fn body_etag_matches_the_etag_package() {
-    assert_eq!(scrybox_server::collection::body_etag(b""), "W/\"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk\"");
-    assert_eq!(scrybox_server::collection::body_etag(b"abc"), "W/\"3-qZk+NkcGgWq6PiVxeFDCbJzQ2J0\"");
-    assert_eq!(scrybox_server::collection::body_etag(b"hello"), "W/\"5-qvTGHdzF6KLavt4PO0gs2a6pQ00\"");
+    assert_eq!(
+        scrybox_server::collection::body_etag(b""),
+        "W/\"0-2jmj7l5rSw0yVb/vlWAYkK/YBwk\""
+    );
+    assert_eq!(
+        scrybox_server::collection::body_etag(b"abc"),
+        "W/\"3-qZk+NkcGgWq6PiVxeFDCbJzQ2J0\""
+    );
+    assert_eq!(
+        scrybox_server::collection::body_etag(b"hello"),
+        "W/\"5-qvTGHdzF6KLavt4PO0gs2a6pQ00\""
+    );
     // Multi-byte characters hash as UTF-8 bytes (2 bytes for "é"), matching
     // Buffer.byteLength(entity, 'utf8').
-    assert_eq!(scrybox_server::collection::body_etag("é".as_bytes()), "W/\"2-vxW+cXrBsIC08cRWaSgliR/1Bz0\"");
+    assert_eq!(
+        scrybox_server::collection::body_etag("é".as_bytes()),
+        "W/\"2-vxW+cXrBsIC08cRWaSgliR/1Bz0\""
+    );
 }
 
 /// Unpaginated and allocation-carrying reads get no route tag, so they must
@@ -486,20 +665,42 @@ fn body_etag_matches_the_etag_package() {
 async fn untagged_paths_get_body_etag_and_answer_304() {
     let dir = tempfile::tempdir().unwrap();
     let r = router_for(seeded_db(dir.path()), &["collection"], "http://127.0.0.1:1");
-    for path in ["/api/collection", "/api/collection?include_allocation=1&limit=50"] {
+    for path in [
+        "/api/collection",
+        "/api/collection?include_allocation=1&limit=50",
+    ] {
         let (s, h, body) = get(&r, path, &auth()).await;
         assert_eq!(s, StatusCode::OK, "{path}");
-        assert!(h.get(header::CACHE_CONTROL).is_none(), "{path}: body tag carries no Cache-Control");
+        assert!(
+            h.get(header::CACHE_CONTROL).is_none(),
+            "{path}: body tag carries no Cache-Control"
+        );
         let etag = h[header::ETAG].to_str().unwrap().to_string();
         assert_eq!(etag, scrybox_server::collection::body_etag(&body), "{path}");
 
-        let (s, h2, b2) = get(&r, path, &[("authorization", "Bearer tok-session"), ("if-none-match", &etag)]).await;
+        let (s, h2, b2) = get(
+            &r,
+            path,
+            &[
+                ("authorization", "Bearer tok-session"),
+                ("if-none-match", &etag),
+            ],
+        )
+        .await;
         assert_eq!(s, StatusCode::NOT_MODIFIED, "{path}");
         assert!(b2.is_empty(), "{path}: 304 carried a body");
         assert_eq!(h2[header::ETAG].to_str().unwrap(), etag);
 
         // A stale tag must not short-circuit the read.
-        let (s, _, b3) = get(&r, path, &[("authorization", "Bearer tok-session"), ("if-none-match", "\"dead-beef\"")]).await;
+        let (s, _, b3) = get(
+            &r,
+            path,
+            &[
+                ("authorization", "Bearer tok-session"),
+                ("if-none-match", "\"dead-beef\""),
+            ],
+        )
+        .await;
         assert_eq!(s, StatusCode::OK, "{path}");
         assert_eq!(b3, body);
     }
@@ -533,10 +734,17 @@ async fn database_owns_collection_even_when_legacy_routes_are_empty_or_read_only
     assert!(serde_json::from_slice::<Value>(&b).unwrap().is_array());
 
     // A read-only legacy route set likewise does not exclude native writes.
-    let r = router_for(seeded_db_named(dir.path(), "bindarr-post.db"), &["collection"], &upstream);
-    let req = Request::builder().method("POST").uri("/api/collection")
+    let r = router_for(
+        seeded_db_named(dir.path(), "bindarr-post.db"),
+        &["collection"],
+        &upstream,
+    );
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/collection")
         .header("authorization", "Bearer tok-session")
-        .body(Body::empty()).unwrap();
+        .body(Body::empty())
+        .unwrap();
     let res = r.clone().oneshot(req).await.unwrap();
     assert!(res.headers().get("x-node").is_none());
 }
@@ -563,24 +771,70 @@ async fn missing_database_keeps_collection_proxy_fallback() {
 // single-flight.
 // ---------------------------------------------------------------------------
 
-/// Bulk variant of `seeded_db_named`: enough rows (and enough edge-case
-/// variety — unicode names, quotes, nulls, empty-string JSON columns,
-/// proxies, holofoil printings, float prices) to push the parallel shaper
-/// past its 4000-row threshold and cover every shaping branch.
-fn seeded_bulk_db(dir: &std::path::Path, name: &str, rows: usize) -> PathBuf {
-    let path = seeded_db_named(dir, name);
-    let conn = Connection::open(&path).unwrap();
-    conn.execute_batch("BEGIN").unwrap();
+/// Per-`i % 6` `card_cache` shape for the bulk INSERT: `subtypes`, `types`,
+/// `rarity`, `price_trend`, `price_normal`, `price_holofoil`,
+/// `color_identity`.
+type BulkCardShape<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    Option<f64>,
+    Option<f64>,
+    Option<f64>,
+    Option<&'a str>,
+);
+
+/// The 300 `bulk{i}` `card_cache` rows behind [`seeded_bulk_db`].
+fn insert_bulk_cards(conn: &Connection) {
     for i in 0..300 {
-        let (subtype, types, rarity, pt, pn, ph, ci): (&str, &str, &str, Option<f64>, Option<f64>, Option<f64>, Option<&str>) =
-            match i % 6 {
-                0 => ("[]", "[\"Artifact\"]", "Common", Some(2.5), Some(3.0), Some(4.5), Some("[]")),
-                1 => ("", "[]", "Uncommon", None, None, None, None),
-                2 => ("[\"Human\",\"Wizard\"]", "[\"Creature\"]", "Rare", Some(0.0), Some(0.0), None, Some("[\"U\",\"B\"]")),
-                3 => ("[\"Land\"]", "[\"Land\"]", "Basic Land", None, Some(0.01), None, Some("[]")),
-                4 => ("[\"Elf\"]", "[\"Creature\",\"Elf\"]", "Mythic Rare", Some(1234.5678), Some(1000.0), Some(1500.0), Some("[\"G\"]")),
-                _ => ("[\"Weird \\\"Quoted\\\" Token\"]", "[\"Creature\"]", "", Some(-1.5), None, Some(0.0), Some("[\"R\"]")),
-            };
+        let (subtype, types, rarity, pt, pn, ph, ci): BulkCardShape<'_> = match i % 6 {
+            0 => (
+                "[]",
+                "[\"Artifact\"]",
+                "Common",
+                Some(2.5),
+                Some(3.0),
+                Some(4.5),
+                Some("[]"),
+            ),
+            1 => ("", "[]", "Uncommon", None, None, None, None),
+            2 => (
+                "[\"Human\",\"Wizard\"]",
+                "[\"Creature\"]",
+                "Rare",
+                Some(0.0),
+                Some(0.0),
+                None,
+                Some("[\"U\",\"B\"]"),
+            ),
+            3 => (
+                "[\"Land\"]",
+                "[\"Land\"]",
+                "Basic Land",
+                None,
+                Some(0.01),
+                None,
+                Some("[]"),
+            ),
+            4 => (
+                "[\"Elf\"]",
+                "[\"Creature\",\"Elf\"]",
+                "Mythic Rare",
+                Some(1234.5678),
+                Some(1000.0),
+                Some(1500.0),
+                Some("[\"G\"]"),
+            ),
+            _ => (
+                "[\"Weird \\\"Quoted\\\" Token\"]",
+                "[\"Creature\"]",
+                "",
+                Some(-1.5),
+                None,
+                Some(0.0),
+                Some("[\"R\"]"),
+            ),
+        };
         conn.execute(
             "INSERT INTO card_cache (id, name, supertype, subtypes, types, rarity, set_id, set_name, number,
                                       price_trend, price_normal, price_holofoil, cmc, color_identity, image_url)
@@ -589,12 +843,23 @@ fn seeded_bulk_db(dir: &std::path::Path, name: &str, rows: usize) -> PathBuf {
                 format!("bulk{i}"),
                 format!("Ünïcode & \"quoted\" <card> {i} — 東京"),
                 subtype, types, rarity, format!("{i}½"), pt, pn, ph,
-                rusqlite::types::Value::Real((i % 9) as f64 + 0.125), ci,
+                rusqlite::types::Value::Real(f64::from(i % 9) + 0.125), ci,
                 if i % 7 == 0 { None } else { Some(format!("https://img/{i}.jpg")) },
             ],
         )
         .unwrap();
     }
+}
+
+/// Bulk variant of `seeded_db_named`: enough rows (and enough edge-case
+/// variety — unicode names, quotes, nulls, empty-string JSON columns,
+/// proxies, holofoil printings, float prices) to push the parallel shaper
+/// past its 4000-row threshold and cover every shaping branch.
+fn seeded_bulk_db(dir: &std::path::Path, name: &str, rows: usize) -> PathBuf {
+    let path = seeded_db_named(dir, name);
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch("BEGIN").unwrap();
+    insert_bulk_cards(&conn);
     for j in 0..rows {
         conn.execute(
             "INSERT INTO collection (id, card_id, quantity, condition, printing, language, purchase_price,
@@ -610,7 +875,7 @@ fn seeded_bulk_db(dir: &std::path::Path, name: &str, rows: usize) -> PathBuf {
                 format!("2024-{:02}-{:02} 00:00:00", j % 12 + 1, j % 28 + 1),
                 if j % 11 == 0 { "ñotes \"x\"" } else { "" },
                 (j % 2) as i64,
-                (j % 9 == 0) as i64,
+                i64::from(j % 9 == 0),
             ],
         )
         .unwrap();
@@ -640,7 +905,8 @@ fn parallel_build_matches_sequential_oracle_byte_for_byte() {
     for qs in cases {
         let p = scrybox_server::collection::parse_params(1, qs);
         let seq = scrybox_server::collection::build_body(&pool, &p).expect("sequential build");
-        let par = scrybox_server::collection::build_body_parallel(&pool, &p).expect("parallel build");
+        let par =
+            scrybox_server::collection::build_body_parallel(&pool, &p).expect("parallel build");
         assert_eq!(seq.1, par.1, "x-total-count mismatch for {qs:?}");
         assert_eq!(seq.0, par.0, "body bytes diverged for {qs:?}");
     }
@@ -654,7 +920,9 @@ fn parallel_build_matches_sequential_oracle_byte_for_byte() {
 fn gunzip_all(b: &[u8]) -> Vec<u8> {
     use std::io::Read;
     let mut out = Vec::new();
-    flate2::read::MultiGzDecoder::new(b).read_to_end(&mut out).unwrap();
+    flate2::read::MultiGzDecoder::new(b)
+        .read_to_end(&mut out)
+        .unwrap();
     out
 }
 
@@ -668,7 +936,9 @@ fn one_shot_gzip6(raw: &[u8]) -> Vec<u8> {
 
 #[test]
 fn stream_build_matches_sequential_oracle_byte_for_byte() {
-    use scrybox_server::collection::{build_body, build_body_stream, body_etag, parse_params, StreamedBody};
+    use scrybox_server::collection::{
+        body_etag, build_body, build_body_stream, parse_params, StreamedBody,
+    };
     let dir = tempfile::tempdir().unwrap();
     let path = seeded_bulk_db(dir.path(), "stream-identity.db", 4500);
     let pool = std::sync::Arc::new(scrybox_server::db::DbPool::open(&path, 4).unwrap());
@@ -693,17 +963,50 @@ fn stream_build_matches_sequential_oracle_byte_for_byte() {
         for (thr, want_encoded) in [(4u64 << 20, None), (0, Some(true)), (u64::MAX, Some(false))] {
             match build_body_stream(&pool, &p, thr).expect("stream build") {
                 StreamedBody::Small { raw, total } => {
-                    assert_ne!(want_encoded, Some(true), "threshold {thr} for {qs:?} must yield Encoded");
-                    assert_eq!(raw, seq.0, "streamed Small body must equal the oracle bytes for {qs:?}");
+                    assert_ne!(
+                        want_encoded,
+                        Some(true),
+                        "threshold {thr} for {qs:?} must yield Encoded"
+                    );
+                    assert_eq!(
+                        raw, seq.0,
+                        "streamed Small body must equal the oracle bytes for {qs:?}"
+                    );
                     assert_eq!(total, seq.1, "x-total-count must match for {qs:?}");
                 }
-                StreamedBody::Encoded { gz, etag, raw_len, members, total } => {
-                    assert_ne!(want_encoded, Some(false), "threshold {thr} for {qs:?} must yield Small");
+                StreamedBody::Encoded {
+                    gz,
+                    etag,
+                    raw_len,
+                    members,
+                    total,
+                } => {
+                    assert_ne!(
+                        want_encoded,
+                        Some(false),
+                        "threshold {thr} for {qs:?} must yield Small"
+                    );
                     assert_eq!(total, seq.1, "x-total-count must match for {qs:?}");
-                    assert_eq!(raw_len, seq.0.len(), "stream raw_len must be the oracle length for {qs:?}");
-                    assert_eq!(gunzip_all(&gz), seq.0, "streamed gz must decompress to the oracle bytes for {qs:?}");
-                    assert_eq!(etag, body_etag(&seq.0), "streamed etag must equal body_etag(oracle) for {qs:?}");
-                    assert_eq!(members, seq.0.len().div_ceil(4 << 20).max(1), "members must split at exact 4 MiB raw boundaries for {qs:?}");
+                    assert_eq!(
+                        raw_len,
+                        seq.0.len(),
+                        "stream raw_len must be the oracle length for {qs:?}"
+                    );
+                    assert_eq!(
+                        gunzip_all(&gz),
+                        seq.0,
+                        "streamed gz must decompress to the oracle bytes for {qs:?}"
+                    );
+                    assert_eq!(
+                        etag,
+                        body_etag(&seq.0),
+                        "streamed etag must equal body_etag(oracle) for {qs:?}"
+                    );
+                    assert_eq!(
+                        members,
+                        seq.0.len().div_ceil(4 << 20).max(1),
+                        "members must split at exact 4 MiB raw boundaries for {qs:?}"
+                    );
                 }
             }
         }
@@ -721,9 +1024,16 @@ fn stream_single_member_equals_one_shot_gzip_bytes() {
     let pool = std::sync::Arc::new(scrybox_server::db::DbPool::open(&path, 4).unwrap());
     let p = parse_params(1, None);
     let seq = build_body(&pool, &p).unwrap();
-    assert!(seq.0.len() < (4 << 20), "seed must produce a sub-member body");
+    assert!(
+        seq.0.len() < (4 << 20),
+        "seed must produce a sub-member body"
+    );
     match build_body_stream(&pool, &p, 0).unwrap() {
-        StreamedBody::Encoded { gz, .. } => assert_eq!(gz, one_shot_gzip6(&seq.0), "single member must be byte-identical to one-shot gzip"),
+        StreamedBody::Encoded { gz, .. } => assert_eq!(
+            gz,
+            one_shot_gzip6(&seq.0),
+            "single member must be byte-identical to one-shot gzip"
+        ),
         StreamedBody::Small { .. } => panic!("threshold 0 must yield Encoded"),
     }
 }
@@ -735,21 +1045,23 @@ async fn build_and_store_serves_incompressible_full_shape_via_classic_fallback()
     // path — the route still answers byte-identical identity AND gzip.
     // Deterministic pseudo-random base64 names keep gzip at ~0.75 of raw.
     use scrybox_server::collection::{build_body, parse_params};
+    const ALPHA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let dir = tempfile::tempdir().unwrap();
     let path = seeded_db_named(dir.path(), "incompressible.db");
     {
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        let mut state: u64 = 0x2545F4914F6CDD1D;
+        let conn = Connection::open(&path).unwrap();
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
         let mut rnd = move || {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
             state
         };
-        const ALPHA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         conn.execute_batch("BEGIN").unwrap();
         for c in 0..600u32 {
-            let name: String = (0..800).map(|_| ALPHA[(rnd() % 64) as usize] as char).collect();
+            let name: String = (0..800)
+                .map(|_| ALPHA[(rnd() % 64) as usize] as char)
+                .collect();
             conn.execute(
                 "INSERT INTO card_cache (id, name, supertype, types, rarity, set_id, set_name, number, cmc)
                  VALUES (?1, ?2, 'Card', '[\"Creature\"]', 'Common', 'rnd', 'Rnd', '1', 1)",
@@ -771,33 +1083,62 @@ async fn build_and_store_serves_incompressible_full_shape_via_classic_fallback()
         let pool = std::sync::Arc::new(scrybox_server::db::DbPool::open(&path, 4).unwrap());
         build_body(&pool, &parse_params(1, None)).unwrap().0
     };
-    assert!(oracle.len() >= (4 << 20), "seed must push the body past the gz threshold");
+    assert!(
+        oracle.len() >= (4 << 20),
+        "seed must push the body past the gz threshold"
+    );
 
     let r = router_for(path, &["collection"], "http://127.0.0.1:1");
     let (s1, _, raw) = get(&r, "/api/collection", &auth()).await;
     assert_eq!(s1, StatusCode::OK, "fallback build must serve 200");
-    assert_eq!(raw, oracle, "incompressible full shape must serve the oracle bytes (classic path)");
-    let (s2, h2, gzipped) = get(&r, "/api/collection", &[("authorization", "Bearer tok-session"), ("accept-encoding", "gzip")]).await;
+    assert_eq!(
+        raw, oracle,
+        "incompressible full shape must serve the oracle bytes (classic path)"
+    );
+    let (s2, h2, gzipped) = get(
+        &r,
+        "/api/collection",
+        &[
+            ("authorization", "Bearer tok-session"),
+            ("accept-encoding", "gzip"),
+        ],
+    )
+    .await;
     assert_eq!(s2, StatusCode::OK);
     assert_eq!(h2[header::CONTENT_ENCODING], "gzip");
-    assert_eq!(gunzip_all(&gzipped), oracle, "lazy gz of the fallback entry must inflate to the oracle");
+    assert_eq!(
+        gunzip_all(&gzipped),
+        oracle,
+        "lazy gz of the fallback entry must inflate to the oracle"
+    );
 }
 
 #[tokio::test]
 async fn lazy_gzip_body_decompresses_to_the_raw_body() {
+    use std::io::Read;
     let dir = tempfile::tempdir().unwrap();
     let path = seeded_bulk_db(dir.path(), "lazy-gz.db", 4500);
     let r = router_for(path, &["collection"], "http://127.0.0.1:1");
     let (s1, _, raw) = get(&r, "/api/collection", &auth()).await;
     assert_eq!(s1, StatusCode::OK);
-    let (s2, h2, gzipped) = get(&r, "/api/collection", &[("authorization", "Bearer tok-session"), ("accept-encoding", "gzip")]).await;
+    let (s2, h2, gzipped) = get(
+        &r,
+        "/api/collection",
+        &[
+            ("authorization", "Bearer tok-session"),
+            ("accept-encoding", "gzip"),
+        ],
+    )
+    .await;
     assert_eq!(s2, StatusCode::OK);
     assert_eq!(h2[header::CONTENT_ENCODING], "gzip");
-    use std::io::Read;
     let mut dec = flate2::read::GzDecoder::new(&gzipped[..]);
     let mut out = Vec::new();
     dec.read_to_end(&mut out).unwrap();
-    assert_eq!(out, raw, "lazy multi-member gzip must decompress to the exact raw body");
+    assert_eq!(
+        out, raw,
+        "lazy multi-member gzip must decompress to the exact raw body"
+    );
 }
 
 #[tokio::test]
@@ -833,7 +1174,13 @@ async fn concurrent_misses_coalesce_into_one_computation() {
                 .unwrap();
             let res = r.oneshot(req).await.unwrap();
             let (parts, body) = res.into_parts();
-            (parts.status, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
+            (
+                parts.status,
+                axum::body::to_bytes(body, usize::MAX)
+                    .await
+                    .unwrap()
+                    .to_vec(),
+            )
         }));
     }
     let mut hits = Vec::new();
@@ -842,9 +1189,16 @@ async fn concurrent_misses_coalesce_into_one_computation() {
     }
     for (s, b) in &hits {
         assert_eq!(*s, StatusCode::OK);
-        assert_eq!(b, &hits[0].1, "every waiter in the burst gets the same body");
+        assert_eq!(
+            b, &hits[0].1,
+            "every waiter in the burst gets the same body"
+        );
     }
-    assert_eq!(cache.computes(), 1, "burst of 8 cold requests must compute the body exactly once");
+    assert_eq!(
+        cache.computes(),
+        1,
+        "burst of 8 cold requests must compute the body exactly once"
+    );
 }
 
 // --- background pre-warm refresher (iter 14) ---------------------------------
@@ -886,8 +1240,10 @@ async fn refresher_prebuilds_post_bump_body_without_requests() {
     // Node-side write: bump the counter exactly like the schema trigger does.
     {
         let conn = Connection::open(&path).unwrap();
-        conn.execute_batch("UPDATE collection_read_revision SET revision = revision + 1 WHERE id = 1;")
-            .unwrap();
+        conn.execute_batch(
+            "UPDATE collection_read_revision SET revision = revision + 1 WHERE id = 1;",
+        )
+        .unwrap();
     }
 
     // No requests in flight: poll for the refresher's own compute.
@@ -895,14 +1251,25 @@ async fn refresher_prebuilds_post_bump_body_without_requests() {
     while cache.computes() < 2 && std::time::Instant::now() < deadline {
         wait_refresher_window(50).await;
     }
-    assert_eq!(cache.computes(), 2, "refresher must pre-build the post-bump body with no requests in flight");
+    assert_eq!(
+        cache.computes(),
+        2,
+        "refresher must pre-build the post-bump body with no requests in flight"
+    );
 
     // The next request is served from the store — no new compute — and the
     // body is byte-identical (data unchanged; only the counter moved).
     let (s, _, second) = get_json(&r, "/api/collection").await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(second, first, "post-bump body must equal the pre-bump body (data unchanged)");
-    assert_eq!(cache.computes(), 2, "request after the pre-build must be a store hit");
+    assert_eq!(
+        second, first,
+        "post-bump body must equal the pre-bump body (data unchanged)"
+    );
+    assert_eq!(
+        cache.computes(),
+        2,
+        "request after the pre-build must be a store hit"
+    );
 }
 
 #[tokio::test]
@@ -928,7 +1295,11 @@ async fn refresher_does_no_unrequested_work_or_spurious_builds() {
 
     // Idle server: many ticks, zero requests → zero builds.
     wait_refresher_window(1200).await;
-    assert_eq!(cache.computes(), 0, "no requests must mean no background builds");
+    assert_eq!(
+        cache.computes(),
+        0,
+        "no requests must mean no background builds"
+    );
 
     let (s, _, _) = get_json(&r, "/api/collection?limit=50&offset=100").await;
     assert_eq!(s, StatusCode::OK);
@@ -936,5 +1307,9 @@ async fn refresher_does_no_unrequested_work_or_spurious_builds() {
 
     // Revision stable: the poller must skip (is_current) — no spurious compute.
     wait_refresher_window(1500).await;
-    assert_eq!(cache.computes(), 1, "a current entry at a stable revision must not be rebuilt");
+    assert_eq!(
+        cache.computes(),
+        1,
+        "a current entry at a stable revision must not be rebuilt"
+    );
 }

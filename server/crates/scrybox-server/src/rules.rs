@@ -11,7 +11,7 @@
 //!
 //! Byte-parity surface (BRIEF rule 1): `res.json` body shape + key ORDER.
 //! The cache doc is `{fetched, crUrl, crVersion, commanderUrl, rules}`
-//! (build() literal order, which is also the file's round-trip order); a
+//! (`build()` literal order, which is also the file's round-trip order); a
 //! failed refetch with a good copy answers `{...mem, stale: err.message}` —
 //! stale APPENDS unless the cached doc already had one (JS spread keeps the
 //! original slot). Rule rows keep their build order: Commander rows first,
@@ -19,7 +19,7 @@
 //! last), then Glossary. Keywords answer `{fetched, crVersion, keywords}`
 //! with rows `{name,id,kind,reminder,summary,cards,rules}`.
 //!
-//! Cache sharing: CACHE = RULES_CACHE env || dirname(DB)/mtg-rules.json —
+//! Cache sharing: `CACHE` = `RULES_CACHE` env || dirname(DB)/mtg-rules.json —
 //! the SAME bind-mounted file the Node container reads at
 //! /app/database/mtg-rules.json, so both processes share one cache exactly
 //! like two Node processes would (each with its own process `mem` memo,
@@ -30,14 +30,14 @@
 //! 30000ms exceeded', non-2xx → 'Request failed with status code N',
 //! transport → '{url}: {err}'), plus axios' default redirect-following
 //! (maxRedirects 5 → 'Exceeded maxRedirects...' on the 6th hop). URLs are
-//! AppState fields snapshotted at boot from the real constants; tests point
+//! `AppState` fields snapshotted at boot from the real constants; tests point
 //! them at a mock origin (same pattern as `mtgjson_base`).
 //!
 //! JS-semantics twins reused, never re-implemented: `precons::js_trim`
 //! (String.prototype.trim), `decks_reads::root_collator` (localeCompare on
 //! the keyword sort), `lists_reads::qs_get` ('refresh' in req.query, incl.
 //! `refresh[k]=`/`refresh[]=` forms → key present), `collection::{body_etag,
-//! etag_matches}` (Express default weak body ETag + conditional-GET 304).
+//! etag_matches}` (Express default weak body `ETag` + conditional-GET 304).
 //! Backreference-free scans replace the two JS regexes the regex crate
 //! cannot express (`</\1>` close-tag matching in parseCommander is a manual
 //! leftmost scan with the same semantics).
@@ -60,15 +60,15 @@ use hyper_util::rt::TokioExecutor;
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use crate::poison::LockExt;
 use crate::auth::{authenticate_async, bearer_token};
 use crate::collection::{body_etag, etag_matches};
 use crate::decks_reads::root_collator;
 use crate::lists_reads::{qs_get, QsVal};
+use crate::poison::LockExt;
 use crate::precons::js_trim;
 use crate::AppState;
 
-/// rules.js MAX_AGE — refetch once Date.now() - fetched >= it.
+/// rules.js `MAX_AGE` — refetch once `Date.now()` - fetched >= it.
 const MAX_AGE: i64 = 7 * 86400 * 1000;
 /// rules.js axios per-request timeout.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -88,20 +88,24 @@ pub const DEFAULT_CR_BASE: &str = "https://media.wizards.com/";
 
 type HttpsClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, String>;
 
-fn https_client() -> &'static HttpsClient {
-    static C: OnceLock<HttpsClient> = OnceLock::new();
-    C.get_or_init(|| {
-        let mut https = HttpConnector::new();
-        https.set_nodelay(true);
-        https.enforce_http(false);
-        let https = hyper_rustls::HttpsConnectorBuilder::new()
+/// Shared HTTPS client. Native root resolution can fail at runtime (no
+/// trust anchors), so the failure is memoised and surfaced as the fetch's
+/// error string rather than unwrapped (SB001).
+fn https_client() -> Result<&'static HttpsClient, String> {
+    static C: OnceLock<Result<HttpsClient, String>> = OnceLock::new();
+    let init = C.get_or_init(|| {
+        let mut http = HttpConnector::new();
+        http.set_nodelay(true);
+        http.enforce_http(false);
+        hyper_rustls::HttpsConnectorBuilder::new()
             .with_native_roots()
-            .unwrap()
-            .https_or_http()
-            .enable_http1()
-            .build();
-        Client::builder(TokioExecutor::new()).build(https)
-    })
+            .map_err(|e| format!("native TLS roots unavailable: {e}"))
+            .map(|roots| {
+                let https = roots.https_or_http().enable_http1().build();
+                Client::builder(TokioExecutor::new()).build(https)
+            })
+    });
+    init.as_ref().map_err(Clone::clone)
 }
 
 /// `decode(buf)`: utf8 (Node's lossy toString), U+FFFD anywhere → latin1 of
@@ -121,12 +125,21 @@ async fn fetch_text(url: &str) -> Result<String, String> {
     let mut url = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         let req = hyper::Request::get(&url)
-            .header("user-agent", HeaderValue::from_static("Scrybox/1.0 (rules reference)"))
+            .header(
+                "user-agent",
+                HeaderValue::from_static("Scrybox/1.0 (rules reference)"),
+            )
             .body(String::new())
             .map_err(|e| format!("{url}: {e}"))?;
-        let res = tokio::time::timeout(FETCH_TIMEOUT, https_client().request(req))
+        let client = https_client().map_err(|e| format!("{url}: {e}"))?;
+        let res = tokio::time::timeout(FETCH_TIMEOUT, client.request(req))
             .await
-            .map_err(|_| "timeout of 30000ms exceeded".to_string())?
+            // The axios message is the contract; the Elapsed itself is only
+            // worth a debug line (map_err_ignore).
+            .map_err(|e| {
+                tracing::debug!(%e, "rules fetch timed out");
+                "timeout of 30000ms exceeded".to_string()
+            })?
             .map_err(|e| format!("{url}: {e}"))?;
         let status = res.status().as_u16();
         if (300..400).contains(&status) {
@@ -135,7 +148,7 @@ async fn fetch_text(url: &str) -> Result<String, String> {
                 .headers()
                 .get(header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .map(|s| s.to_string());
+                .map(str::to_string);
             let Some(loc) = loc else {
                 // 3xx without Location: axios treats it like any non-2xx.
                 return Err(format!("Request failed with status code {status}"));
@@ -155,7 +168,10 @@ async fn fetch_text(url: &str) -> Result<String, String> {
     Err("Exceeded maxRedirects. Probably stuck in a redirect loop".to_string())
 }
 
-async fn collect_body(res: hyper::Response<hyper::body::Incoming>, url: &str) -> Result<Vec<u8>, String> {
+async fn collect_body(
+    res: hyper::Response<hyper::body::Incoming>,
+    url: &str,
+) -> Result<Vec<u8>, String> {
     BodyExt::collect(res.into_body())
         .await
         .map(|b| b.to_bytes().to_vec())
@@ -171,8 +187,14 @@ fn req_uri_join(base: &str, loc: &str) -> Result<String, String> {
     if loc.starts_with("http://") || loc.starts_with("https://") {
         return Ok(loc.to_string());
     }
-    let scheme_end = base.find("://").ok_or_else(|| format!("{base}: invalid base url"))?;
-    let origin = &base[..scheme_end + 3 + base[scheme_end + 3..].find('/').map(|i| i + 1).unwrap_or(base.len())];
+    let scheme_end = base
+        .find("://")
+        .ok_or_else(|| format!("{base}: invalid base url"))?;
+    let origin = &base[..scheme_end
+        + 3
+        + base[scheme_end + 3..]
+            .find('/')
+            .map_or(base.len(), |i| i + 1)];
     if let Some(rest) = loc.strip_prefix("//") {
         let scheme = &base[..scheme_end];
         return Ok(format!("{scheme}//{rest}"));
@@ -182,7 +204,7 @@ fn req_uri_join(base: &str, loc: &str) -> Result<String, String> {
     }
     // relative to the base's directory
     let dir = match base.rfind('/') {
-        Some(i) if i + 1 < base.len() => &base[..i + 1],
+        Some(i) if base.len() - i > 1 => &base[..=i],
         _ => origin,
     };
     Ok(format!("{dir}{loc}"))
@@ -197,7 +219,9 @@ fn rule_re() -> &'static Regex {
     // JS ^(\d{3}\.\d+[a-z]?)\.?\s+(.*)$ — \d/\s are the ASCII/ES sets:
     // [0-9] and WhiteSpace+LineTerminator (\u0085, \u00a0, \uFEFF …).
     // INFALLIBLE: static regex literal, compiled once and exercised by unit tests
-    R.get_or_init(|| Regex::new(r"^([0-9]{3}\.[0-9]+[a-z]?)\.?[\s\u{feff}]+(.*)$").expect("static regex"))
+    R.get_or_init(|| {
+        Regex::new(r"^([0-9]{3}\.[0-9]+[a-z]?)\.?[\s\u{feff}]+(.*)$").expect("static regex")
+    })
 }
 fn sec3_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -212,7 +236,9 @@ fn sec1_re() -> &'static Regex {
 fn entry_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     // INFALLIBLE: static regex literal, compiled once and exercised by unit tests
-    R.get_or_init(|| Regex::new(r#"(?s)<div class="entry-content[^>]*>(.*?)</article"#).expect("static regex"))
+    R.get_or_init(|| {
+        Regex::new(r#"(?s)<div class="entry-content[^>]*>(.*?)</article"#).expect("static regex")
+    })
 }
 fn open_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
@@ -257,7 +283,9 @@ fn digits8_re() -> &'static Regex {
 fn rem_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     // INFALLIBLE: static regex literal, compiled once and exercised by unit tests
-    R.get_or_init(|| Regex::new(r"(?:^|\n)([A-Z][^\n(]{0,60}?) \(([^()]{8,400})\)").expect("static regex"))
+    R.get_or_init(|| {
+        Regex::new(r"(?:^|\n)([A-Z][^\n(]{0,60}?) \(([^()]{8,400})\)").expect("static regex")
+    })
 }
 
 fn obj(pairs: &[(&str, Value)]) -> Value {
@@ -268,19 +296,23 @@ fn obj(pairs: &[(&str, Value)]) -> Value {
     Value::Object(m)
 }
 
-/// JS String() over a JSON value (only the arms this module can observe).
+/// JS `String()` over a JSON value (only the arms this module can observe).
 fn js_str(v: Option<&Value>) -> String {
     match v {
         None | Some(Value::Null) => "null".into(),
         Some(Value::Bool(b)) => b.to_string(),
         Some(Value::Number(n)) => n.to_string(),
         Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(a)) => a.iter().map(|x| js_str(Some(x))).collect::<Vec<_>>().join(","),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|x| js_str(Some(x)))
+            .collect::<Vec<_>>()
+            .join(","),
         Some(Value::Object(_)) => "[object Object]".into(),
     }
 }
 
-/// `String(x)` / template formatting for a JS number (RangeError messages).
+/// `String(x)` / template formatting for a JS number (`RangeError` messages).
 fn js_number_string(f: f64) -> String {
     if f.is_nan() {
         return "NaN".into();
@@ -295,10 +327,58 @@ fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
+/// One `Glossary` block: the term line plus the following non-empty lines
+/// joined with single spaces; returns (row, index after the block).
+fn glossary_row(lines: &[String], i: usize) -> (Value, usize) {
+    let mut body: Vec<String> = Vec::new();
+    let mut j = i + 1;
+    while j < lines.len() && !lines[j].is_empty() {
+        body.push(lines[j].clone());
+        j += 1;
+    }
+    let row = obj(&[
+        ("src", Value::String("Glossary".into())),
+        ("id", Value::String(lines[i].clone())),
+        ("section", Value::String("Glossary".into())),
+        ("text", Value::String(body.join(" "))),
+    ]);
+    (row, j)
+}
+
+/// A `NNN.` section header row — `header:true` LAST, matching the build key
+/// order the Node twin serialises.
+fn push_cr_header(out: &mut Vec<Value>, l: &str) {
+    let head = l.split('.').next().unwrap_or("");
+    out.push(obj(&[
+        ("src", Value::String("Comprehensive".into())),
+        ("id", Value::String(head.to_string())),
+        ("section", Value::String(l.to_string())),
+        ("text", Value::String(l.to_string())),
+        ("header", Value::Bool(true)),
+    ]));
+}
+
+/// `Example:` continuation — append to the last emitted row's text (the
+/// last row always carries a string text in docs this function sees).
+fn append_example_line(out: &mut [Value], l: &str) {
+    if let Some(last) = out.last_mut() {
+        if let Some(t) = last
+            .get_mut("text")
+            .and_then(|t| t.as_str())
+            .map(str::to_string)
+        {
+            last["text"] = Value::String(format!("{t}\n{l}"));
+        }
+    }
+}
+
 /// `parseCR(txt)` — see rules.js. Returns rows in build order.
 pub fn parse_cr(txt: &str) -> Vec<Value> {
     let normalized = txt.replace("\r\n", "\n").replace('\r', "\n");
-    let lines: Vec<String> = normalized.split('\n').map(|l| js_trim(l).to_string()).collect();
+    let lines: Vec<String> = normalized
+        .split('\n')
+        .map(|l| js_trim(l).to_string())
+        .collect();
     let starts: Vec<usize> = lines
         .iter()
         .enumerate()
@@ -325,19 +405,9 @@ pub fn parse_cr(txt: &str) -> Vec<Value> {
             break;
         }
         if gloss {
-            let mut body: Vec<String> = Vec::new();
-            let mut j = i + 1;
-            while j < lines.len() && !lines[j].is_empty() {
-                body.push(lines[j].clone());
-                j += 1;
-            }
-            out.push(obj(&[
-                ("src", Value::String("Glossary".into())),
-                ("id", Value::String(l.clone())),
-                ("section", Value::String("Glossary".into())),
-                ("text", Value::String(body.join(" "))),
-            ]));
-            i = j;
+            let (row, next) = glossary_row(&lines, i);
+            out.push(row);
+            i = next;
             continue;
         }
         if let Some(c) = rule_re().captures(l) {
@@ -348,40 +418,31 @@ pub fn parse_cr(txt: &str) -> Vec<Value> {
                 ("text", Value::String(c[2].to_string())),
             ]));
         } else if sec3_re().is_match(l) {
-            section = l.clone();
-            let head = l.split('.').next().unwrap_or("").to_string();
-            out.push(obj(&[
-                ("src", Value::String("Comprehensive".into())),
-                ("id", Value::String(head)),
-                ("section", Value::String(l.clone())),
-                ("text", Value::String(l.clone())),
-                ("header", Value::Bool(true)),
-            ]));
+            section.clone_from(l);
+            push_cr_header(&mut out, l);
         } else if sec1_re().is_match(l) {
-            section = l.clone();
+            section.clone_from(l);
         } else if l.starts_with("Example:") && !out.is_empty() {
-            if let Some(last) = out.last_mut() {
-                if let Some(t) = last.get_mut("text").and_then(|t| t.as_str()).map(|t| t.to_string()) {
-                    last["text"] = Value::String(format!("{t}\n{l}"));
-                }
-            }
+            append_example_line(&mut out, l);
         }
         i += 1;
     }
     out
 }
 
-/// `String.fromCodePoint(n)` twin; Err is the RangeError message Node's
+/// `String.fromCodePoint(n)` twin; Err is the `RangeError` message Node's
 /// unescape callback would throw (propagated to the route's 502 text).
 fn from_code_point(n: f64) -> Result<String, String> {
     if !n.is_finite() || n < 0.0 || n.fract() != 0.0 {
         return Err(format!("Invalid code point {}", js_number_string(n)));
     }
     let cp = n as u32;
-    if cp > 0x10FFFF || (0xD800..=0xDFFF).contains(&cp) {
+    if cp > 0x10_FFFF || (0xD8_00..=0xDF_FF).contains(&cp) {
         return Err(format!("Invalid code point {}", js_number_string(n)));
     }
-    Ok(char::from_u32(cp).map(|c| c.to_string()).unwrap_or_default())
+    Ok(char::from_u32(cp)
+        .map(|c| c.to_string())
+        .unwrap_or_default())
 }
 
 /// `unescape(s)` — sequential replace chain, &amp; LAST (so '&amp;lt;'
@@ -409,8 +470,10 @@ pub fn unescape(s: &str) -> Result<String, String> {
         // parseInt(n, 16)
         let mut acc: f64 = 0.0;
         for ch in c[1].chars() {
-            let d = ch.to_digit(16).ok_or_else(|| "Invalid code point NaN".to_string())?;
-            acc = acc * 16.0 + d as f64;
+            let d = ch
+                .to_digit(16)
+                .ok_or_else(|| "Invalid code point NaN".to_string())?;
+            acc = acc * 16.0 + f64::from(d);
         }
         out.push_str(&from_code_point(acc)?);
         last = whole.end();
@@ -437,7 +500,12 @@ pub fn unescape(s: &str) -> Result<String, String> {
 }
 
 fn js_number_f64(s: &str) -> Result<f64, String> {
-    s.parse::<f64>().map_err(|_| "Invalid code point NaN".to_string())
+    // Only reachable when Number(entity) is NaN (the caller filters those
+    // out); the parse error itself is logged rather than discarded.
+    s.parse::<f64>().map_err(|e| {
+        tracing::debug!(%e, raw = %s, "rules unescape: non-numeric entity");
+        "Invalid code point NaN".to_string()
+    })
 }
 
 /// `parseCommander(page)`. The JS scan `/<(h[1-6]|p|li)[^>]*>([\s\S]*?)<\/\1>/g`
@@ -446,20 +514,22 @@ fn js_number_f64(s: &str) -> Result<f64, String> {
 /// it; an open tag with no close advances the cursor by ONE and rescans.
 pub fn parse_commander(page: &str) -> Result<Vec<Value>, String> {
     let body: &str = match entry_re().captures(page) {
-        Some(c) => c.get(1).map(|m| m.as_str()).unwrap_or(page),
+        Some(c) => c.get(1).map_or(page, |m| m.as_str()),
         None => page,
     };
     let mut out: Vec<Value> = Vec::new();
     let mut section = "Commander".to_string();
     let mut n: i64 = 0;
     let mut pos = 0usize;
-    loop {
-        let Some(caps) = open_re().captures(&body[pos..]) else { break };
+    while let Some(caps) = open_re().captures(&body[pos..]) {
         // INFALLIBLE: capture group 0 (the whole match) is always present
         let m = caps.get(0).expect("group 0 always matches");
         let s = pos + m.start();
         let tag_end = pos + m.end();
-        let tag = caps.get(1).map(|g| g.as_str().to_string()).unwrap_or_default();
+        let tag = caps
+            .get(1)
+            .map(|g| g.as_str().to_string())
+            .unwrap_or_default();
         let close = format!("</{tag}>");
         match body[tag_end..].find(&close) {
             Some(rel) => {
@@ -498,7 +568,8 @@ fn cr_link_re(base: &str) -> Regex {
     // JS /https:\/\/media\.wizards\.com\/[^"']*?\.txt/g with the base swapped
     // for the AppState field (test hook); leftmost-first, non-overlapping.
     // INFALLIBLE: pattern is a constant shape around regex::escape()d input, always valid
-    Regex::new(&format!(r#"{}[^"']*?\.txt"#, regex::escape(base))).expect("escaped pattern is valid")
+    Regex::new(&format!(r#"{}[^"']*?\.txt"#, regex::escape(base)))
+        .expect("escaped pattern is valid")
 }
 
 /// `build()` — the three live legs + sanity gate. Err = `err.message`.
@@ -517,16 +588,26 @@ pub async fn build(st: &AppState) -> Result<Value, String> {
     let cmd_txt = fetch_text(&st.rules_commander_url).await?;
     let cmd = parse_commander(&cmd_txt)?;
     if cr.len() < 1000 || cmd.len() < 5 {
-        return Err(format!("parse sanity failed cr={} cmd={}", cr.len(), cmd.len()));
+        return Err(format!(
+            "parse sanity failed cr={} cmd={}",
+            cr.len(),
+            cmd.len()
+        ));
     }
-    let ver = digits8_re().find(&urls[0]).map(|m| m.as_str().to_string()).unwrap_or_default();
+    let ver = digits8_re()
+        .find(&urls[0])
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_default();
     let mut rules: Vec<Value> = cmd;
     rules.extend(cr);
     let mut m = Map::new();
     m.insert("fetched".into(), Value::Number(now_ms().into()));
     m.insert("crUrl".into(), Value::String(cr_url));
     m.insert("crVersion".into(), Value::String(ver));
-    m.insert("commanderUrl".into(), Value::String(st.rules_commander_url.clone()));
+    m.insert(
+        "commanderUrl".into(),
+        Value::String(st.rules_commander_url.clone()),
+    );
     m.insert("rules".into(), Value::Array(rules));
     Ok(Value::Object(m))
 }
@@ -545,7 +626,7 @@ fn fresh(m: &Value) -> bool {
             }
         }
         Some(Value::Bool(true)) => Some(1.0),
-        Some(Value::Bool(false)) | Some(Value::Null) => Some(0.0),
+        Some(Value::Bool(false) | Value::Null) => Some(0.0),
         _ => None,
     };
     match fetched {
@@ -561,21 +642,68 @@ fn read_cache(path: &Path) -> Option<Value> {
     serde_json::from_str::<Value>(&raw).ok()
 }
 
+/// Whether `get_rules` may serve the memo while it is fresh (Node's
+/// `getRules(false)`) or must rebuild unconditionally (Node's `getRules(true)`
+/// on `?refresh=1`) — enum over bool (SB011).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RefreshPolicy {
+    /// Serve the memo/cache while fresh; rebuild only when stale.
+    IfStale,
+    /// Always rebuild (the `?refresh=1` leg).
+    Always,
+}
+
+/// The memo value when it is present and fresh ([`fresh`] applies the TTL
+/// and age gates), else `None`.
+fn fresh_memo(mem: Option<&Value>) -> Option<Value> {
+    let m = mem?;
+    fresh(m).then(|| m.clone())
+}
+
+/// Success leg of [`get_rules`]: memo the built doc and best-effort mirror
+/// it to the CACHE file, like Node's `writeFileSync` try/catch; a failure
+/// (or the practically-unreachable serialize failure) leaves the previous
+/// file in place.
+fn cache_built(st: &AppState, built: &Value) {
+    *st.rules_mem.guard() = Some(built.clone());
+    match serde_json::to_vec(built) {
+        Ok(bytes) => {
+            if let Err(e) = std::fs::write(&st.rules_cache_path, bytes) {
+                tracing::debug!(error = %e, path = %st.rules_cache_path.display(), "rules cache write failed");
+            }
+        }
+        Err(e) => tracing::debug!(error = %e, "rules cache serialize failed"),
+    }
+}
+
+/// Failure leg of [`get_rules`]: with a memo, Node's `{...mem, stale:
+/// err.message}` twin; without one, the error itself.
+fn stale_copy(st: &AppState, msg: String) -> Result<Value, String> {
+    let mem = st.rules_mem.guard().clone();
+    match mem {
+        Some(m) => {
+            let mut map = m.as_object().cloned().unwrap_or_default();
+            map.insert("stale".into(), Value::String(msg));
+            Ok(Value::Object(map))
+        }
+        None => Err(msg),
+    }
+}
+
 /// `getRules(force)`. On success mem + CACHE file are updated (the file is
 /// the shared bind-mounted copy; Node's twin writeFileSync's the same file
 /// non-atomically — we write bytes in one call, best-effort like its
 /// try/catch). On failure with a good copy: `{...mem, stale: err.message}`.
-pub async fn get_rules(st: &AppState, force: bool) -> Result<Value, String> {
+pub async fn get_rules(st: &AppState, policy: RefreshPolicy) -> Result<Value, String> {
+    let force = policy == RefreshPolicy::Always;
     {
         let mut mem = st.rules_mem.guard();
         if mem.is_none() {
             *mem = read_cache(&st.rules_cache_path);
         }
         if !force {
-            if let Some(m) = mem.as_ref() {
-                if fresh(m) {
-                    return Ok(m.clone());
-                }
+            if let Some(v) = fresh_memo(mem.as_ref()) {
+                return Ok(v);
             }
         }
     }
@@ -587,30 +715,16 @@ pub async fn get_rules(st: &AppState, force: bool) -> Result<Value, String> {
     // has cleared.
     let _g = st.rules_build.lock().await;
     if !force {
-        let mem = st.rules_mem.guard();
-        if let Some(m) = mem.as_ref() {
-            if fresh(m) {
-                return Ok(m.clone());
-            }
+        if let Some(v) = fresh_memo(st.rules_mem.guard().as_ref()) {
+            return Ok(v);
         }
     }
     match build(st).await {
         Ok(built) => {
-            *st.rules_mem.guard() = Some(built.clone());
-            let _ = std::fs::write(&st.rules_cache_path, serde_json::to_vec(&built).unwrap_or_default());
+            cache_built(st, &built);
             Ok(built)
         }
-        Err(msg) => {
-            let mem = st.rules_mem.guard().clone();
-            match mem {
-                Some(m) => {
-                    let mut map = m.as_object().cloned().unwrap_or_default();
-                    map.insert("stale".into(), Value::String(msg));
-                    Ok(Value::Object(map))
-                }
-                None => Err(msg),
-            }
-        }
+        Err(msg) => stale_copy(st, msg),
     }
 }
 
@@ -629,12 +743,18 @@ fn split_words(s: &str) -> Vec<&str> {
         .collect()
 }
 
-/// `mineReminders(names)` — the card_cache LIKE '%(%' scan. Returns
+/// `mineReminders(names)` — the `card_cache` LIKE '%(%' scan. Returns
 /// key -> (winning reminder, card count). The win is
 /// `[...m.entries()].sort((a,b)=>b[1]-a[1])[0][0]`: descending count, STABLE,
 /// so among ties the FIRST-OBSERVED reminder wins (Vec keeps insertion).
-pub fn mine_reminders(st: &AppState, names: &[String]) -> Result<HashMap<String, (String, i64)>, String> {
-    let pool = st.db.as_ref().ok_or_else(|| "SqliteError: no database configured".to_string())?;
+pub fn mine_reminders(
+    st: &AppState,
+    names: &[String],
+) -> Result<HashMap<String, (String, i64)>, String> {
+    let pool = st
+        .db
+        .as_ref()
+        .ok_or_else(|| "SqliteError: no database configured".to_string())?;
     let want: HashSet<String> = names.iter().map(|n| norm(n)).collect();
     let mut tally: Vec<(String, Vec<(String, i64)>)> = Vec::new();
     let mut tally_idx: HashMap<String, usize> = HashMap::new();
@@ -684,7 +804,7 @@ pub fn mine_reminders(st: &AppState, names: &[String]) -> Result<HashMap<String,
     }
     let mut out = HashMap::new();
     for (key, mut entries) in tally {
-        entries.sort_by(|a, b| b.1.cmp(&a.1)); // stable, ties keep first-observed
+        entries.sort_by_key(|e| std::cmp::Reverse(e.1)); // stable, ties keep first-observed
         let reminder = entries[0].0.clone();
         let n_cards = *cards.get(&key).unwrap_or(&0);
         out.insert(key, (reminder, n_cards));
@@ -692,98 +812,118 @@ pub fn mine_reminders(st: &AppState, names: &[String]) -> Result<HashMap<String,
     Ok(out)
 }
 
+/// Head-filter gate for one Comprehensive-Rules row in `buildKeywords`:
+/// 701/702 sub-id, not the section openers 701.1/702.1, short text that is
+/// not a `General`/`Keyword` preamble.
+fn is_keyword_head(r: &Value) -> bool {
+    head_id_re().is_match(&js_str(r.get("id")))
+        && !matches!(r.get("id"), Some(Value::String(s)) if s == "701.1" || s == "702.1")
+        && match r.get("text") {
+            Some(Value::String(t)) => utf16_len(t) < 60 && !general_re().is_match(t),
+            // .length on a number/object is undefined → gate false; missing
+            // text would throw TypeError in Node — unreachable with our
+            // cache docs (every row carries text), so gate false too.
+            Some(_) | None => false,
+        }
+}
+
+/// One keyword row of `buildKeywords`: sub-rules, mined reminder fold,
+/// summary from the first sub-rule. `cr` is the Comprehensive-only rows.
+fn keyword_row(
+    cr: &[&Value],
+    h: &Value,
+    mined: &HashMap<String, (String, i64)>,
+) -> Result<Value, String> {
+    let hid = js_str(h.get("id"));
+    let sub_re = Regex::new(&format!("^{}[a-z]$", regex::escape(&hid)))
+        .map_err(|e| format!("keyword sub-rule pattern failed for {hid}: {e}"))?;
+    let sub: Vec<Value> = cr
+        .iter()
+        .filter(|r| sub_re.is_match(&js_str(r.get("id"))))
+        .map(|r| {
+            obj(&[
+                ("id", r.get("id").cloned().unwrap_or(Value::Null)),
+                (
+                    "text",
+                    r.get("text")
+                        .cloned()
+                        .unwrap_or(Value::String(String::new())),
+                ),
+            ])
+        })
+        .collect();
+    let name = js_str(h.get("text"));
+    let m = mined.get(&norm(&name));
+    let empty = || Value::String(String::new());
+    Ok(obj(&[
+        ("name", Value::String(name)),
+        ("id", h.get("id").cloned().unwrap_or(Value::Null)),
+        (
+            "kind",
+            Value::String(
+                if hid.starts_with("701") {
+                    "action"
+                } else {
+                    "ability"
+                }
+                .to_string(),
+            ),
+        ),
+        (
+            "reminder",
+            match m.map(|(r, _)| r.clone()).filter(|r| !r.is_empty()) {
+                Some(r) => Value::String(r),
+                None => Value::Null,
+            },
+        ),
+        (
+            "summary",
+            sub.first()
+                .map_or_else(empty, |s| s.get("text").cloned().unwrap_or_else(empty)),
+        ),
+        ("cards", Value::Number(m.map_or(0, |(_, c)| *c).into())),
+        ("rules", Value::Array(sub)),
+    ]))
+}
+
 /// `buildKeywords(data)` — head filter, per-head sub-rules, mined reminder
-/// fold, localeCompare sort. `data` is the mem object getRules answered with
+/// fold, localeCompare sort. `doc` is the mem object getRules answered with
 /// (Node's twin re-enters getRules(false), which returns that same object).
-pub fn build_keywords(st: &AppState, data: &Value) -> Result<Value, String> {
-    let rules = data
-        .get("rules")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| format!("Cannot read properties of {} (reading 'filter')", js_typeof(data.get("rules"))))?;
+pub fn build_keywords(st: &AppState, doc: &Value) -> Result<Value, String> {
+    let rules = doc.get("rules").and_then(|v| v.as_array()).ok_or_else(|| {
+        format!(
+            "Cannot read properties of {} (reading 'filter')",
+            js_typeof(doc.get("rules"))
+        )
+    })?;
     let cr: Vec<&Value> = rules
         .iter()
         .filter(|r| r.get("src").and_then(|s| s.as_str()) == Some("Comprehensive"))
         .collect();
-    let heads: Vec<&Value> = cr
-        .iter()
-        .copied()
-        .filter(|r| {
-            head_id_re().is_match(&js_str(r.get("id")))
-                && !matches!(r.get("id"), Some(Value::String(s)) if s == "701.1" || s == "702.1")
-                && match r.get("text") {
-                    Some(Value::String(t)) => utf16_len(t) < 60 && !general_re().is_match(t),
-                    // .length on a number/object is undefined → gate false;
-                    // missing text throws like Node.
-                    Some(_) => false,
-                    None => panic_unless(false),
-                }
-        })
-        .collect();
+    let heads: Vec<&Value> = cr.iter().copied().filter(|r| is_keyword_head(r)).collect();
     let names: Vec<String> = heads.iter().map(|h| js_str(h.get("text"))).collect();
     let mined = mine_reminders(st, &names)?;
     let mut keywords: Vec<Value> = Vec::new();
     for h in &heads {
-        let hid = js_str(h.get("id"));
-        // INFALLIBLE: pattern is a constant shape around regex::escape()d input, always valid
-        let sub_re = Regex::new(&format!("^{}[a-z]$", regex::escape(&hid))).expect("escaped pattern is valid");
-        let sub: Vec<Value> = cr
-            .iter()
-            .filter(|r| sub_re.is_match(&js_str(r.get("id"))))
-            .map(|r| {
-                obj(&[
-                    ("id", r.get("id").cloned().unwrap_or(Value::Null)),
-                    ("text", r.get("text").cloned().unwrap_or(Value::String(String::new()))),
-                ])
-            })
-            .collect();
-        let name = js_str(h.get("text"));
-        let m = mined.get(&norm(&name));
-        obj_push(
-            &mut keywords,
-            &[
-                ("name", Value::String(name.clone())),
-                ("id", h.get("id").cloned().unwrap_or(Value::Null)),
-                (
-                    "kind",
-                    Value::String(if hid.starts_with("701") { "action".to_string() } else { "ability".to_string() }),
-                ),
-                (
-                    "reminder",
-                    match m.map(|(r, _)| r.clone()).filter(|r| !r.is_empty()) {
-                        Some(r) => Value::String(r),
-                        None => Value::Null,
-                    },
-                ),
-                (
-                    "summary",
-                    sub.first()
-                        .map(|s| s.get("text").cloned().unwrap_or(Value::String(String::new())))
-                        .unwrap_or(Value::String(String::new())),
-                ),
-                ("cards", Value::Number(m.map(|(_, c)| *c).unwrap_or(0).into())),
-                ("rules", Value::Array(sub)),
-            ],
-        );
+        keywords.push(keyword_row(&cr, h, &mined)?);
     }
     let coll = root_collator();
     keywords.sort_by(|a, b| {
         let an = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let bn = b.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        coll.compare(an, bn).into()
+        coll.compare(an, bn)
     });
     let mut m = Map::new();
-    m.insert("fetched".into(), data.get("fetched").cloned().unwrap_or(Value::Null));
-    m.insert("crVersion".into(), data.get("crVersion").cloned().unwrap_or(Value::Null));
+    m.insert(
+        "fetched".into(),
+        doc.get("fetched").cloned().unwrap_or(Value::Null),
+    );
+    m.insert(
+        "crVersion".into(),
+        doc.get("crVersion").cloned().unwrap_or(Value::Null),
+    );
     m.insert("keywords".into(), Value::Array(keywords));
     Ok(Value::Object(m))
-}
-
-fn obj_push(v: &mut Vec<Value>, pairs: &[(&str, Value)]) {
-    let mut m = Map::new();
-    for (k, val) in pairs {
-        m.insert((*k).to_string(), val.clone());
-    }
-    v.push(Value::Object(m));
 }
 
 fn js_typeof(v: Option<&Value>) -> &'static str {
@@ -792,32 +932,41 @@ fn js_typeof(v: Option<&Value>) -> &'static str {
         Some(Value::Bool(_)) => "boolean",
         Some(Value::Number(_)) => "number",
         Some(Value::String(_)) => "string",
-        Some(Value::Array(_)) | Some(Value::Object(_)) => "object",
+        Some(Value::Array(_) | Value::Object(_)) => "object",
     }
-}
-
-fn panic_unless(_c: bool) -> bool {
-    // Node throws TypeError reading 'length' of undefined inside the heads
-    // filter — unreachable with our cache docs (every row carries text).
-    false
 }
 
 // ---------------------------------------------------------------------------
 // Handlers
 // ---------------------------------------------------------------------------
 
-/// npm `fresh` twin (same helper shared.rs pinned): a request Cache-Control
-/// with the standalone `no-cache` directive disables the ETag 304.
+/// npm `fresh` twin (same helper `shared.rs` pinned): a request
+/// `Cache-Control` with the standalone `no-cache` directive disables the
+/// `ETag` 304.
 fn fresh_allows_304(headers: &HeaderMap) -> bool {
-    match headers.get(header::CACHE_CONTROL).and_then(|v| v.to_str().ok()) {
+    match headers
+        .get(header::CACHE_CONTROL)
+        .and_then(|v| v.to_str().ok())
+    {
         Some(cc) => !cc.split(',').any(|d| d.trim() == "no-cache"),
         None => true,
     }
 }
 
-fn json_ok(raw: Vec<u8>, inm: Option<&str>, cache_control: bool) -> Response {
+/// Whether Express' `res.set('Cache-Control', 'private, max-age=3600')` had
+/// already run when the response was authored (`json_ok`/`json_error` bool →
+/// enum, SB011). `Omit` models "Node threw before res.set".
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CacheHeader {
+    /// Header set before the awaited work: send it and honour 304s.
+    Set,
+    /// Threw before res.set: no Cache-Control, no conditional 304.
+    Omit,
+}
+
+fn json_ok(raw: Vec<u8>, inm: Option<&str>, cache: CacheHeader) -> Response {
     let tag = body_etag(&raw);
-    if cache_control && etag_matches(inm, &tag) {
+    if cache == CacheHeader::Set && etag_matches(inm, &tag) {
         // Express res.send conditional GET: 304 + the tag, no entity headers.
         return Response::builder()
             .status(StatusCode::NOT_MODIFIED)
@@ -830,14 +979,17 @@ fn json_ok(raw: Vec<u8>, inm: Option<&str>, cache_control: bool) -> Response {
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
         .header(header::ETAG, tag);
-    if cache_control {
-        b = b.header(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+    if cache == CacheHeader::Set {
+        b = b.header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=3600"),
+        );
     }
     // INFALLIBLE: constant status + visible-ASCII header values (ETag/static strings); Response::builder cannot fail
     b.body(Body::from(raw)).expect("valid response parts")
 }
 
-fn json_error(status: StatusCode, msg: &str, cache_control: bool) -> Response {
+fn json_error(status: StatusCode, msg: &str, cache: CacheHeader) -> Response {
     let mut m = Map::new();
     m.insert("error".into(), Value::String(msg.to_string()));
     // INFALLIBLE: serializing a serde_json::Value (string keys only) cannot fail
@@ -849,8 +1001,11 @@ fn json_error(status: StatusCode, msg: &str, cache_control: bool) -> Response {
         .status(status)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
         .header(header::ETAG, tag);
-    if cache_control {
-        b = b.header(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+    if cache == CacheHeader::Set {
+        b = b.header(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, max-age=3600"),
+        );
     }
     // INFALLIBLE: constant status + visible-ASCII header values (ETag/static strings); Response::builder cannot fail
     b.body(Body::from(raw)).expect("valid response parts")
@@ -863,7 +1018,10 @@ fn has_refresh(query: Option<&str>) -> bool {
 }
 
 fn inm_header(headers: &HeaderMap) -> Option<String> {
-    headers.get("if-none-match").and_then(|v| v.to_str().ok()).map(|s| s.to_string())
+    headers
+        .get("if-none-match")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
 }
 
 /// GET /api/rules — routes/rules.js GET /.
@@ -871,7 +1029,9 @@ pub async fn route_rules(State(st): State<AppState>, req: Request) -> Response {
     if !st.owns("rules") || req.method() != Method::GET {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let headers = req.headers().clone();
     let query = req.uri().query().map(str::to_string);
     let token = bearer_token(&headers).map(str::to_string);
@@ -882,13 +1042,22 @@ pub async fn route_rules(State(st): State<AppState>, req: Request) -> Response {
     // Node order: res.set(Cache-Control) runs BEFORE the awaited getRules,
     // so even the 502 carries it.
     let inm = inm_header(&headers).filter(|_| !force && fresh_allows_304(&headers));
-    match get_rules(&st, force).await {
+    let policy = if force {
+        RefreshPolicy::Always
+    } else {
+        RefreshPolicy::IfStale
+    };
+    match get_rules(&st, policy).await {
         // INFALLIBLE: serializing a serde_json::Value (string keys only) cannot fail
-        Ok(v) => json_ok(serde_json::to_vec(&v).expect("Value serializes"), inm.as_deref(), true),
+        Ok(v) => json_ok(
+            serde_json::to_vec(&v).expect("Value serializes"),
+            inm.as_deref(),
+            CacheHeader::Set,
+        ),
         Err(msg) => json_error(
             StatusCode::BAD_GATEWAY,
             &format!("Could not load rules: {msg}"),
-            true,
+            CacheHeader::Set,
         ),
     }
 }
@@ -898,7 +1067,9 @@ pub async fn route_keywords(State(st): State<AppState>, req: Request) -> Respons
     if !st.owns("rules") || req.method() != Method::GET {
         return crate::proxy(State(st), req).await;
     }
-    let Some(pool) = st.db.clone() else { return crate::proxy(State(st), req).await };
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
     let headers = req.headers().clone();
     let query = req.uri().query().map(str::to_string);
     let token = bearer_token(&headers).map(str::to_string);
@@ -906,48 +1077,64 @@ pub async fn route_keywords(State(st): State<AppState>, req: Request) -> Respons
         return res;
     }
     let force = has_refresh(query.as_deref());
-    let data = match get_rules(&st, false).await {
+    // refresh forces the keyword rebuild only; the rules doc itself is read
+    // through the fresh-memo fast path, like Node's getRules(false).
+    let doc = match get_rules(&st, RefreshPolicy::IfStale).await {
         Ok(d) => d,
         // Throws BEFORE res.set runs on the Node side → no Cache-Control.
-        Err(msg) => return json_error(
-            StatusCode::BAD_GATEWAY,
-            &format!("Could not load keywords: {msg}"),
-            false,
-        ),
+        Err(msg) => {
+            return json_error(
+                StatusCode::BAD_GATEWAY,
+                &format!("Could not load keywords: {msg}"),
+                CacheHeader::Omit,
+            )
+        }
     };
     let need = {
         let kw = st.kw_mem.guard();
         !force
-            && kw.as_ref().map(|k| k.get("fetched") == data.get("fetched")).unwrap_or(false)
+            && kw
+                .as_ref()
+                .is_some_and(|k| k.get("fetched") == doc.get("fetched"))
     };
-    let cached = if need { st.kw_mem.guard().clone() } else { None };
+    let cached = if need {
+        st.kw_mem.guard().clone()
+    } else {
+        None
+    };
     let kw = if let Some(k) = cached {
         k
     } else {
-        match build_keywords(&st, &data) {
+        match build_keywords(&st, &doc) {
             Ok(k) => {
                 *st.kw_mem.guard() = Some(k.clone());
                 k
             }
             // buildKeywords threw AFTER res.set — the 502 carries the header.
-            Err(msg) => return json_error(
-                StatusCode::BAD_GATEWAY,
-                &format!("Could not load keywords: {msg}"),
-                true,
-            ),
+            Err(msg) => {
+                return json_error(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("Could not load keywords: {msg}"),
+                    CacheHeader::Set,
+                )
+            }
         }
     };
     let inm = inm_header(&headers).filter(|_| !force && fresh_allows_304(&headers));
     // INFALLIBLE: serializing a serde_json::Value (string keys only) cannot fail
-    json_ok(serde_json::to_vec(&kw).expect("Value serializes"), inm.as_deref(), true)
+    json_ok(
+        serde_json::to_vec(&kw).expect("Value serializes"),
+        inm.as_deref(),
+        CacheHeader::Set,
+    )
 }
 
 /// rules.js CACHE default: `__dirname/../../../database/mtg-rules.json` →
 /// inside the container that is /app/database — dirname(DB) for the host
-/// twin (same bind-mounted file, precons_index_path pattern).
+/// twin (same bind-mounted file, `precons_index_path` pattern).
 pub fn default_cache_path(db_path: Option<&PathBuf>) -> PathBuf {
-    db_path
-        .and_then(|p| p.parent())
-        .map(|d| d.join("mtg-rules.json"))
-        .unwrap_or_else(|| PathBuf::from("mtg-rules.json"))
+    db_path.and_then(|p| p.parent()).map_or_else(
+        || PathBuf::from("mtg-rules.json"),
+        |d| d.join("mtg-rules.json"),
+    )
 }

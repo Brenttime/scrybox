@@ -1,10 +1,14 @@
-//! Node-free (SCRYBOX_NODE_UPSTREAM empty): collection-scope `q` searches
-//! outside the old name/t:/c: subset used to return Plan::Proxy and answer
+//! Node-free (`SCRYBOX_NODE_UPSTREAM` empty): collection-scope `q` searches
+//! outside the old name/t:/c: subset used to return `Plan::Proxy` and answer
 //! 502 "Upstream unavailable" with no Node. They are now classified by the
 //! local-scryfall parser (via scryq.rs) and answered natively through
 //! Node's own legs: answerLocally (upstream mode), the local-scryfall walk
 //! (sidecar mode, by printing id for printing-level terms), and the
 //! engine-outage local-fallback / 503.
+#![expect(
+    clippy::unwrap_used,
+    reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
+)]
 
 use std::{
     collections::BTreeSet,
@@ -12,13 +16,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use axum::http::StatusCode;
 use axum::{
     body::Body,
     extract::{ConnectInfo, Query, Request},
     routing::get,
     Router,
 };
-use axum::http::StatusCode;
 use rusqlite::Connection;
 use scrybox_server::{app, AppState, Config};
 use serde_json::{json, Value};
@@ -33,16 +37,16 @@ async fn mock_sidecar(hits: Hits) -> String {
     let r = Router::new().route(
         "/cards/search",
         get(move |Query(qs): Query<std::collections::HashMap<String, String>>| {
-            let hits = hits.clone();
+            let hits = Arc::clone(&hits);
             async move {
                 let q = qs.get("q").cloned().unwrap_or_default();
                 hits.lock().unwrap().push(q.clone());
-                let data = if q == "s:lea unique:prints" {
+                let payload = if q == "s:lea unique:prints" {
                     json!([{"id": LOTUS, "name": "Black Lotus"}, {"id": BOLT, "name": "Lightning Bolt"}])
                 } else {
                     json!([])
                 };
-                axum::Json(json!({"object":"list","total_cards": data.as_array().unwrap().len(),"has_more":false,"data":data}))
+                axum::Json(json!({"object":"list","total_cards": payload.as_array().unwrap().len(),"has_more":false,"data":payload}))
             }
         }),
     );
@@ -58,14 +62,15 @@ struct H {
     _dir: tempfile::TempDir,
 }
 
-/// `sidecar`: None = upstream mode (LOCAL_SCRYFALL off); Some(true) =
+/// `sidecar`: None = upstream mode (`LOCAL_SCRYFALL` off); Some(true) =
 /// sidecar mode with a live mock engine; Some(false) = sidecar mode with
 /// the engine down (connection refused).
 async fn harness(sidecar: Option<bool>) -> H {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("t.db");
     let conn = Connection::open(&db).unwrap();
-    conn.execute_batch(include_str!("schema_fixture.sql")).unwrap();
+    conn.execute_batch(include_str!("schema_fixture.sql"))
+        .unwrap();
     conn.execute_batch(&format!(
         "INSERT INTO users (id, username, password_hash, role, share_token, share_enabled, api_key)
            VALUES (1,'u1','x','member','tok-1',1,NULL);
@@ -92,39 +97,57 @@ async fn harness(sidecar: Option<bool>) -> H {
     let hits: Hits = Arc::new(Mutex::new(Vec::new()));
     let sidecar_url = match sidecar {
         None => None,
-        Some(true) => Some(mock_sidecar(hits.clone()).await),
+        Some(true) => Some(mock_sidecar(Arc::clone(&hits)).await),
         Some(false) => Some("http://127.0.0.1:1".to_string()),
     };
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: String::new(),
         static_dir: None,
-        rust_routes: ["search".to_string(), "search_sidecar".to_string()].into_iter().collect::<BTreeSet<_>>(),
+        rust_routes: ["search".to_string(), "search_sidecar".to_string()]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
         db_path: Some(db.clone()),
         sidecar_url,
     };
     let mut st = AppState::new(cfg);
     st.local_scrayfall = sidecar.is_some();
-    H { router: app(st), hits, _dir: dir }
+    H {
+        router: app(st),
+        hits,
+        _dir: dir,
+    }
 }
 
 async fn get_search(r: &Router, q: &str) -> (StatusCode, axum::http::HeaderMap, Value) {
-    let qs = form_urlencoded::Serializer::new(String::new()).append_pair("q", q).append_pair("scope", "collection").finish();
+    let qs = form_urlencoded::Serializer::new(String::new())
+        .append_pair("q", q)
+        .append_pair("scope", "collection")
+        .finish();
     let req = Request::builder()
         .uri(format!("/api/search?{qs}"))
         .header("authorization", "Bearer sess-1")
-        .extension(ConnectInfo(SocketAddr::new("127.0.0.9".parse::<IpAddr>().unwrap(), 5555)))
+        .extension(ConnectInfo(SocketAddr::new(
+            "127.0.0.9".parse::<IpAddr>().unwrap(),
+            5555,
+        )))
         .body(Body::empty())
         .unwrap();
     let res = r.clone().oneshot(req).await.unwrap();
     let st = res.status();
     let h = res.headers().clone();
-    let b = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    let b = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
     (st, h, serde_json::from_slice(&b).unwrap_or(Value::Null))
 }
 
 fn entry_ids(v: &Value) -> Vec<i64> {
-    v.as_array().unwrap_or(&vec![]).iter().map(|c| c["entry_id"].as_i64().unwrap()).collect()
+    v.as_array()
+        .unwrap_or(&vec![])
+        .iter()
+        .map(|c| c["entry_id"].as_i64().unwrap())
+        .collect()
 }
 
 #[tokio::test]
@@ -151,7 +174,11 @@ async fn upstream_mode_parser_reject_is_invalid_query() {
     let h = harness(None).await;
     for q in ["c:zz", "mv:abc", "t>elf", "a and", "-or"] {
         let (st, _, v) = get_search(&h.router, q).await;
-        assert_eq!((st, v), (StatusCode::BAD_REQUEST, json!({"error":"INVALID_QUERY"})), "{q}");
+        assert_eq!(
+            (st, v),
+            (StatusCode::BAD_REQUEST, json!({"error":"INVALID_QUERY"})),
+            "{q}"
+        );
     }
 }
 
@@ -172,7 +199,10 @@ async fn sidecar_mode_normalizes_scrybox_extensions() {
     let (st, _, v) = get_search(&h.router, "is:basic-land OR (r:R -C:G) unique:prints").await;
     assert_eq!(st, StatusCode::OK, "{v}");
     // toScryfall(stripDirectives(ast)) + unique:cards (game-card walk).
-    assert_eq!(h.hits.lock().unwrap().as_slice(), ["t:\"basic land\" or (r:R -c:G) unique:cards"]);
+    assert_eq!(
+        h.hits.lock().unwrap().as_slice(),
+        ["t:\"basic land\" or (r:R -c:G) unique:cards"]
+    );
 }
 
 #[tokio::test]
@@ -195,6 +225,9 @@ async fn sidecar_down_catalog_query_is_503() {
     let (st, _, v) = get_search(&h.router, "o:flying").await;
     assert_eq!(
         (st, v),
-        (StatusCode::SERVICE_UNAVAILABLE, json!({"error":"Card API is having trouble. Try again in a moment."}))
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({"error":"Card API is having trouble. Try again in a moment."})
+        )
     );
 }
