@@ -12,22 +12,23 @@
 //! | Lightning Bolt (reprint)| m10/146     | common   | {R}       | 1  | R       | R   | Instant                      |        | 1.50    |
 //! | Lightning Bolt (reprint)| 2xm/137     | uncommon | {R}       | 1  | R       | R   | Instant (new art, Moeller)   |        | 2.00    |
 //! | Llanowar Elves          | dom/168     | common   | {G}       | 1  | G       | G   | Creature — Elf Druid         | 1/1    | 0.25    |
-//! | Serra Angel             | 2ed/40      | uncommon | {3}{W}{W} | 5  | W       | W   | Creature — Angel             | 4/4    | 20.00   |
-//! | Counterspell            | 2ed/54      | uncommon | {U}{U}    | 2  | U       | U   | Instant                      |        | 50.00   |
-//! | Dark Ritual             | 2ed/98      | common   | {B}       | 1  | B       | B   | Instant                      |        | 10.00   |
-//! | Sol Ring                | 2ed/270     | uncommon | {1}       | 1  | —       | —   | Artifact                     |        | 1000.00 |
+//! | Serra Angel             | 3ed/40      | uncommon | {3}{W}{W} | 5  | W       | W   | Creature — Angel             | 4/4    | 20.00   |
+//! | Counterspell            | 3ed/54      | uncommon | {U}{U}    | 2  | U       | U   | Instant                      |        | 50.00   |
+//! | Dark Ritual             | 3ed/98      | common   | {B}       | 1  | B       | B   | Instant                      |        | 10.00   |
+//! | Sol Ring                | 3ed/270     | uncommon | {1}       | 1  | —       | —   | Artifact                     |        | 1000.00 |
 //! | Tarmogoyf               | fut/153     | rare     | {1}{G}    | 2  | G       | G   | Creature — Lhurgoyf          | */1+*  | 15.00   |
 //! | Jace, the Mind Sculptor | wwk/31      | mythic   | {2}{U}{U} | 4  | U       | U   | Legendary Planeswalker — Jace| L3     | 80.00   |
-//! | Island                  | 2ed/292     | common   | —         | 0  | —       | U   | Basic Land — Island          |        | 5.00    |
+//! | Island                  | 3ed/292     | common   | —         | 0  | —       | U   | Basic Land — Island          |        | 5.00    |
 //! | Boros Charm             | gtc/148     | uncommon | {R}{W}    | 2  | R W     | R W | Instant (watermark boros)    |        | 0.50    |
-//! | Grizzly Bears           | 2ed/198     | common   | {1}{G}    | 2  | G       | G   | Creature — Bear (no text)    | 2/2    | 1.00    |
+//! | Grizzly Bears           | 3ed/198     | common   | {1}{G}    | 2  | G       | G   | Creature — Bear (no text)    | 2/2    | 1.00    |
 //! | Goblin (token)          | tm10/5      | common   | —         | 0  | R       | R   | Token Creature — Goblin      | 1/1    | —       |
 //!
 //! Default search pool: 11 oracles. The Goblin token (layout `token`, set
 //! type `token`) is an extra: hidden unless asked for (`include:extras`,
-//! `is:token`, `t:token`, `s:tm10`). Note `lea` is on the engine's hidden
-//! set-code list, so a lea-ONLY oracle would also be hidden; Bolt stays
-//! visible through its m10/2xm printings.
+//! `is:token`, `t:token`, `s:tm10`). Note `lea` (and `2ed`) are on the
+//! engine's calibrated hidden set-code list, so a lea-ONLY oracle would be
+//! hidden too; Bolt stays visible through its m10/2xm printings. The 3ed
+//! (Revised, 1994-04-01) cards are ordinary visible printings.
 //!
 //! Keywords: Serra Angel = Flying, Vigilance. Legalities: Sol Ring is
 //! legacy-banned / vintage-restricted / not modern; Counterspell and Dark

@@ -36,7 +36,11 @@ fn inproc_url_needs_the_exact_sentinel_authority() {
         ("http://scryfall-local:8420/x", false),
         ("/cards/search", false),
     ] {
-        assert_eq!(lsf::is_inproc_uri(&uri.parse::<Uri>().unwrap()), want, "{uri}");
+        assert_eq!(
+            lsf::is_inproc_uri(&uri.parse::<Uri>().unwrap()),
+            want,
+            "{uri}"
+        );
     }
 }
 
@@ -44,7 +48,8 @@ fn inproc_url_needs_the_exact_sentinel_authority() {
 fn gzip_ok_rejects_missing_and_truncated_streams() {
     let dir = tempfile::tempdir().unwrap();
     let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
-    enc.write_all(&b"{\"name\":\"Island\"}\n".repeat(2000)).unwrap();
+    enc.write_all(&b"{\"name\":\"Island\"}\n".repeat(2000))
+        .unwrap();
     let good = enc.finish().unwrap();
 
     let ok = dir.path().join("ok.jsonl.gz");
@@ -53,7 +58,10 @@ fn gzip_ok_rejects_missing_and_truncated_streams() {
 
     let cut = dir.path().join("cut.jsonl.gz");
     std::fs::write(&cut, &good[..good.len() / 2]).unwrap();
-    assert!(!gzip_ok(&cut), "a truncated download must not reach the loader");
+    assert!(
+        !gzip_ok(&cut),
+        "a truncated download must not reach the loader"
+    );
 
     let junk = dir.path().join("junk.jsonl.gz");
     std::fs::write(&junk, b"not gzip at all").unwrap();
@@ -108,10 +116,16 @@ fn env_routing_decisions() {
 
     // the sidecar's own env enables the engine
     std::env::set_var("SCRYFALL_DATA_DIR", "/data/b");
-    assert_eq!(lsf::configured_data_dir().unwrap().to_str(), Some("/data/b"));
+    assert_eq!(
+        lsf::configured_data_dir().unwrap().to_str(),
+        Some("/data/b")
+    );
     // SCRYBOX_LSF_DATA_DIR wins over it
     std::env::set_var("SCRYBOX_LSF_DATA_DIR", "  /data/a  ");
-    assert_eq!(lsf::configured_data_dir().unwrap().to_str(), Some("/data/a"));
+    assert_eq!(
+        lsf::configured_data_dir().unwrap().to_str(),
+        Some("/data/a")
+    );
     assert_eq!(lsf::local_scryfall_url(), INPROC_BASE);
     assert_eq!(lsf::resolve_sidecar_url(None).as_deref(), Some(INPROC_BASE));
     // an explicit sidecar URL keeps the HTTP fallback

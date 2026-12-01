@@ -138,12 +138,17 @@ async fn numeric_comparisons() {
         ("usd>100", &[BOLT, SOL]),
         ("usd<1", &[ELVES, CHARM]),
         ("usd>=1000", &[SOL]),
-        ("year=1993", &[BOLT, SERRA, COUNTER, RITUAL, SOL, ISLAND, BEARS]),
+        ("year=1994", &[SERRA, COUNTER, RITUAL, SOL, ISLAND, BEARS]),
+        ("year=1993", &[BOLT]),
         ("year>2010", &[BOLT, ELVES, CHARM]),
         ("date>=2018-01-01", &[BOLT, ELVES]),
-        ("date<1994-01-01", &[BOLT, SERRA, COUNTER, RITUAL, SOL, ISLAND, BEARS]),
+        (
+            "date<1995-01-01",
+            &[BOLT, SERRA, COUNTER, RITUAL, SOL, ISLAND, BEARS],
+        ),
+        ("date<1994-01-01", &[BOLT]),
         ("cn:146", &[BOLT]),
-        ("cn>200 s:2ed", &[SOL, ISLAND]),
+        ("cn>200 s:3ed", &[SOL, ISLAND]),
         ("prints>1", &[BOLT]),
         ("sets=3", &[BOLT]),
     ])
@@ -153,14 +158,22 @@ async fn numeric_comparisons() {
 #[tokio::test]
 async fn set_format_and_keyword_operators() {
     check_table(&[
-        ("s:2ed", &[SERRA, COUNTER, RITUAL, BEARS, SOL, ISLAND]),
+        ("s:3ed", &[SERRA, COUNTER, RITUAL, BEARS, SOL, ISLAND]),
         ("s:lea", &[BOLT]),
         ("set:m10", &[BOLT]),
         ("e:2xm", &[BOLT]),
         ("in:m10", &[BOLT]),
         ("st:masters", &[BOLT]),
-        ("f:modern", &[BOLT, ELVES, SERRA, GOYF, JACE, ISLAND, CHARM, BEARS]),
-        ("legal:legacy", &[BOLT, ELVES, SERRA, COUNTER, RITUAL, GOYF, JACE, ISLAND, CHARM, BEARS]),
+        (
+            "f:modern",
+            &[BOLT, ELVES, SERRA, GOYF, JACE, ISLAND, CHARM, BEARS],
+        ),
+        (
+            "legal:legacy",
+            &[
+                BOLT, ELVES, SERRA, COUNTER, RITUAL, GOYF, JACE, ISLAND, CHARM, BEARS,
+            ],
+        ),
         ("f:standard", &[ISLAND]),
         ("f:pauper", &[BOLT, ELVES, COUNTER, RITUAL, ISLAND, CHARM]),
         ("f:edh t:artifact", &[SOL]),
@@ -177,8 +190,16 @@ async fn set_format_and_keyword_operators() {
 #[tokio::test]
 async fn is_and_has_keywords() {
     check_table(&[
-        ("is:spell", &[BOLT, ELVES, SERRA, COUNTER, RITUAL, SOL, GOYF, JACE, CHARM, BEARS]),
-        ("is:permanent", &[ELVES, SERRA, SOL, GOYF, JACE, ISLAND, BEARS]),
+        (
+            "is:spell",
+            &[
+                BOLT, ELVES, SERRA, COUNTER, RITUAL, SOL, GOYF, JACE, CHARM, BEARS,
+            ],
+        ),
+        (
+            "is:permanent",
+            &[ELVES, SERRA, SOL, GOYF, JACE, ISLAND, BEARS],
+        ),
         ("is:vanilla", &[BEARS]),
         ("is:multicolored", &[CHARM]),
         ("is:colorless", &[SOL, ISLAND]),
@@ -208,7 +229,10 @@ async fn negation_boolean_logic_and_grouping() {
         ("t:instant and c:b", &[RITUAL]),
         ("(c:r or c:u) t:instant", &[BOLT, COUNTER, CHARM]),
         ("t:instant (c:r or c:u)", &[BOLT, COUNTER, CHARM]),
-        ("-(t:creature or t:land)", &[BOLT, COUNTER, RITUAL, SOL, JACE, CHARM]),
+        (
+            "-(t:creature or t:land)",
+            &[BOLT, COUNTER, RITUAL, SOL, JACE, CHARM],
+        ),
         ("((t:angel))", &[SERRA]),
         ("(t:angel or (t:elf and pow=1))", &[SERRA, ELVES]),
         ("-(-c:g) t:creature", &[ELVES, GOYF, BEARS]),
@@ -300,21 +324,48 @@ async fn sort_orders_and_direction() {
     let cases: &[(&[(&str, &str)], &[&str])] = &[
         // name asc (default)
         (&[("q", "t:instant")], &[CHARM, COUNTER, RITUAL, BOLT]),
-        (&[("q", "t:instant"), ("dir", "desc")], &[BOLT, RITUAL, COUNTER, CHARM]),
+        (
+            &[("q", "t:instant"), ("dir", "desc")],
+            &[BOLT, RITUAL, COUNTER, CHARM],
+        ),
         // cmc then name
-        (&[("q", "t:instant"), ("order", "cmc")], &[RITUAL, BOLT, CHARM, COUNTER]),
-        (&[("q", "t:instant"), ("order", "cmc"), ("dir", "desc")], &[COUNTER, CHARM, BOLT, RITUAL]),
-        (&[("q", "t:creature"), ("order", "mv")], &[ELVES, BEARS, GOYF, SERRA]),
+        (
+            &[("q", "t:instant"), ("order", "cmc")],
+            &[RITUAL, BOLT, CHARM, COUNTER],
+        ),
+        (
+            &[("q", "t:instant"), ("order", "cmc"), ("dir", "desc")],
+            &[COUNTER, CHARM, BOLT, RITUAL],
+        ),
+        (
+            &[("q", "t:creature"), ("order", "mv")],
+            &[ELVES, BEARS, GOYF, SERRA],
+        ),
         // released: newest first, name tiebreak
-        (&[("q", "t:creature"), ("order", "released")], &[ELVES, GOYF, BEARS, SERRA]),
+        (
+            &[("q", "t:creature"), ("order", "released")],
+            &[ELVES, GOYF, BEARS, SERRA],
+        ),
         // rarity: mythic > rare > uncommon > common, then set code, then cn
-        (&[("q", "cmc>=2"), ("order", "rarity")], &[JACE, GOYF, SERRA, COUNTER, CHARM, BEARS]),
+        (
+            &[("q", "cmc>=2"), ("order", "rarity")],
+            &[JACE, GOYF, SERRA, COUNTER, CHARM, BEARS],
+        ),
         // set: set code then collector number (numeric)
-        (&[("q", "s:2ed"), ("order", "set")], &[SERRA, COUNTER, RITUAL, BEARS, SOL, ISLAND]),
+        (
+            &[("q", "s:3ed"), ("order", "set")],
+            &[SERRA, COUNTER, RITUAL, BEARS, SOL, ISLAND],
+        ),
         // unknown order falls back to name
-        (&[("q", "t:instant"), ("order", "bogus")], &[CHARM, COUNTER, RITUAL, BOLT]),
+        (
+            &[("q", "t:instant"), ("order", "bogus")],
+            &[CHARM, COUNTER, RITUAL, BOLT],
+        ),
         // `sort` is an alias of `order`
-        (&[("q", "t:instant"), ("sort", "cmc")], &[RITUAL, BOLT, CHARM, COUNTER]),
+        (
+            &[("q", "t:instant"), ("sort", "cmc")],
+            &[RITUAL, BOLT, CHARM, COUNTER],
+        ),
     ];
     for (params, want) in cases {
         let (st, v) = search_params(params).await;
@@ -376,9 +427,14 @@ async fn unique_modes() {
             .map(|c| c["set"].as_str().unwrap().to_string())
             .collect()
     };
-    let (_, v) = search_params(&[("q", "!\"Lightning Bolt\" unique:prints"), ("order", "released")]).await;
+    let (_, v) = search_params(&[
+        ("q", "!\"Lightning Bolt\" unique:prints"),
+        ("order", "released"),
+    ])
+    .await;
     assert_eq!(sets_of(&v), ["2xm", "m10", "lea"]);
-    let (_, v) = search_params(&[("q", "!\"Lightning Bolt\" unique:prints"), ("order", "set")]).await;
+    let (_, v) =
+        search_params(&[("q", "!\"Lightning Bolt\" unique:prints"), ("order", "set")]).await;
     assert_eq!(sets_of(&v), ["2xm", "lea", "m10"]);
 
     // unique:art = one per (oracle, illustration): lea+m10 share art
@@ -477,7 +533,12 @@ async fn unsupported_values_warn_with_zero_results() {
     // an unknown new: kind is reported (the term itself is not a filter)
     let (st, v) = search("new:bogus").await;
     assert_eq!(st, 200);
-    assert!(warnings(&v).iter().any(|w| w == "unknown new: value 'bogus'"), "{v}");
+    assert!(
+        warnings(&v)
+            .iter()
+            .any(|w| w == "unknown new: value 'bogus'"),
+        "{v}"
+    );
 }
 
 #[tokio::test]
@@ -522,7 +583,10 @@ fn syntax_errors_from_strict_parser_carry_messages() {
 async fn card_lookup_by_id_set_number_and_name() {
     let (st, v) = card("10000000-0000-4000-8000-000000000002").await;
     assert_eq!(st, 200);
-    assert_eq!((v["name"].as_str(), v["set"].as_str()), (Some(BOLT), Some("m10")));
+    assert_eq!(
+        (v["name"].as_str(), v["set"].as_str()),
+        (Some(BOLT), Some("m10"))
+    );
 
     let (st, v) = card("lea/161").await;
     assert_eq!(st, 200);
@@ -543,7 +607,7 @@ async fn card_lookup_by_id_set_number_and_name() {
 async fn collection_resolves_identifiers_and_caps_75() {
     let (st, v) = collection(json!({"identifiers": [
         {"id": "10000000-0000-4000-8000-000000000003"},
-        {"set": "2ed", "collector_number": "40"},
+        {"set": "3ed", "collector_number": "40"},
         {"name": "Sol Ring"},
         {"name": "No Such Card"},
         {"bogus": 1}
