@@ -513,13 +513,6 @@ fn seed_db() -> Fixture {
     )
     .unwrap();
     std::fs::create_dir_all(dir.join("models")).unwrap();
-    // User card-art layer (<db dir>/card-art): the PNG read is public.
-    std::fs::create_dir_all(dir.join("card-art")).unwrap();
-    std::fs::write(
-        dir.join("card-art").join("card-a.png"),
-        b"\x89PNG sweep-art",
-    )
-    .unwrap();
     let db = dir.join("bindarr.db");
     std::fs::write(&db, []).unwrap();
     let conn = Connection::open(&db).unwrap();
@@ -551,6 +544,14 @@ fn seed_db() -> Fixture {
          INSERT INTO moxfield_decks (author_id, public_id, name, bindarr_deck_id)
            VALUES (50,'pubA','AliceMfxDeckName',10);"
     ))
+    .unwrap();
+    // User card-art layer (<db dir>/card-art): the PNG read is public. Seeded
+    // after migrate(), whose retired-art sweep drops PNGs of unknown cards.
+    std::fs::create_dir_all(dir.join("card-art")).unwrap();
+    std::fs::write(
+        dir.join("card-art").join("card-a.png"),
+        b"\x89PNG sweep-art",
+    )
     .unwrap();
     Fixture { dir, db }
 }
