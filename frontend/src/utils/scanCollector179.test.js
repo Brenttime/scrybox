@@ -301,15 +301,27 @@ test('#179 review R9-S1: a digit-bearing code is never read across a word or num
   assert.equal(r.ok, true, JSON.stringify(r)); assert.equal(r.scryfallId, 'r250', JSON.stringify(r));
 });
 
-test('#179 review R10-B1: a lone rarity letter glued to a code still marks it ("044 cm21 en", "0044rmh2 en")', async () => {
+test('#179 review R10-B1/R11-B1: OCR letters glued to a code still mark it ("044 cm21 en", "0044rmh2 en", "004lcm21 en")', async () => {
   const mh2 = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['mh2', 'sta'], printings: [['x2', 'mh2', '2'], ['max', 'mh2', '300'], ['s44', 'sta', '44']], byTitle: { shock: [0, 2] }, uniqueAlias: {} });
   const m21 = () => shockIx([['shock-m21', 'm21', '21'], ['max', 'm21', '300'], ['s44', 'sta', '44']], [0, 2]);
-  for (const [index, glued, clean] of [[m21(), '044 c m21 en', 'm21 en'], [m21(), '044 cm21 en', 'm21 en'], [m21(), '044/274 cm21 en', 'm21 en'], [mh2, '0044rmh2 en', 'mh2 en']]) {
+  for (const [index, glued, clean] of [[m21(), '044 c m21 en', 'm21 en'], [m21(), '044 cm21 en', 'm21 en'], [m21(), '044/274 cm21 en', 'm21 en'], [mh2, '0044rmh2 en', 'mh2 en'], [m21(), '0041cm21 en', 'm21 en'], [m21(), '004lcm21 en', 'm21 en'], [m21(), '004lc m21 en', 'm21 en'], [m21(), '044acm21 en', 'm21 en']]) {
     let strip = 0;
     const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : strip++ % 2 ? clean : glued), { index });
     const r = (await reader.read(sharpFrame(), small)).results[0];
     assert.equal(r.ok, false, `${glued}: ${JSON.stringify(r)}`);
     assert.equal(r.code_digits, true, `${glued}: ${JSON.stringify(r)}`);
+  }
+});
+
+test('#179 review R11: code spans respect real set-code tokens and number fields on both sides', () => {
+  const index = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['2xm', 'cm1', 'rna', '3ed', 'bbd', 'ren', 'm21', 'mh2', '2x2', 'cm2', 'c13', '4bb', 'h1r', 'a25'], printings: [], byTitle: {}, uniqueAlias: {} });
+  // Positive controls: the number is its own field.
+  for (const [f, n] of [['2xm 21/280 c', '21'], ['cm1 1/280 c', '1'], ['c 044 bbd en', '44'], ['c 1 3ed en', '1'], ['rna 250/259 c', '250']]) {
+    assert.ok(footerNumbers([f], index).includes(n), `${f}: ${JSON.stringify(footerNumbers([f], index))}`);
+  }
+  // Negatives: every code digit stays proof-less, whatever is glued or split.
+  for (const [f, bad] of [['044 cm21 en', '21'], ['0442 x 2 en', '2'], ['0044 2.x 2 en', '2'], ['044h 1 ren', '1'], ['044m 2 1 en', '21'], ['004lcm21 en', '21']]) {
+    assert.ok(!footerNumbers([f], index).includes(bad), `${f}: ${JSON.stringify(footerNumbers([f], index))}`);
   }
 });
 

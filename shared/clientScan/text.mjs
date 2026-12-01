@@ -406,13 +406,32 @@ export function setCodeSpans(ix, raw) {
   const chars = [], at = [];
   for (let i = 0; i < text.length; i++) if (/[a-z0-9]/.test(text[i])) { chars.push(text[i]); at.push(i); }
   const compact = chars.join('');
+  const look = ix.setLookup || new Set(ix.sets || []);
   for (const code of digitSetCodes(ix)) {
     for (let p = compact.indexOf(code); p >= 0; p = compact.indexOf(code, p + 1)) {
       const s = at[p], e = at[p + code.length - 1] + 1;
-      // Keep word and number boundaries: a code never starts inside a word
-      // of 2+ letters ('rna 250' is not 'a25'; a lone rarity letter may be
-      // glued on: 'cm21', 'rmh2') or ends inside a number ('a25' in '250').
-      if (/[a-z]/.test(code[0]) && /[a-z]{2}$/.test(text.slice(0, s))) continue;
+      // Keep set-code and number boundaries: a code never starts inside a
+      // token that is itself a set code ('2xm 21' is not 'm21'; glued OCR
+      // letters are not a code: 'cm21', '004lcm21') or ends inside a number
+      // ('rna 250' is not 'a25').
+      let i = s, j = s;
+      while (i > 0 && /[a-z0-9]/.test(text[i - 1])) i--;
+      while (j < text.length && /[a-z0-9]/.test(text[j])) j++;
+      // A code that starts inside a number and jumps a separator into a word
+      // that is itself a set code is two fields: '044 bbd' is not '4bb'
+      // ('0442x2' and '0442 x 2' still are).
+      let split = false;
+      for (let q = p; q < p + code.length - 1; q++) {
+        if (!/\d/.test(compact[q]) || !/[a-z]/.test(compact[q + 1]) || at[q + 1] === at[q] + 1 || !/\d/.test(text[at[q] - 1] || '')) continue;
+        const word = /^[a-z]+/.exec(text.slice(at[q + 1]))[0];
+        if (look.has(word) || isSetCodeRun(ix, word) || [...look].some(k => k.length > 1 && word.startsWith(k))) split = true;
+      }
+      if (split) continue;
+      if (i < s && look.has(text.slice(i, j))) continue;
+      let a = e - 1, b = e;
+      while (a > 0 && /[a-z0-9]/.test(text[a - 1])) a--;
+      while (b < text.length && /[a-z0-9]/.test(text[b])) b++;
+      if (b > e && /^\d+$/.test(text.slice(a, e)) && look.has(text.slice(a, b))) continue;   // 'c 1 3ed' is not 'c13'
       if (/\d/.test(code[code.length - 1]) && /\d/.test(text[e] || '')) continue;
       spans.push([s, e]);
     }
