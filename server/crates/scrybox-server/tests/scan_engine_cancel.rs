@@ -79,6 +79,10 @@ fn identity(r: &Value) -> Value {
     ])
 }
 
+#[expect(
+    clippy::print_stderr,
+    reason = "an opted-in skip must leave a `skip:` line in the run log"
+)]
 fn engine() -> Option<Arc<Engine>> {
     if let Ok(e) = scan_engine::engine() {
         return Some(e);
@@ -87,6 +91,7 @@ fn engine() -> Option<Arc<Engine>> {
         std::env::var("SCRYBOX_ALLOW_EVAL_SKIP").is_ok(),
         "scan engine assets missing; set SCRYBOX_ALLOW_EVAL_SKIP=1 to skip"
     );
+    eprintln!("skip: scan engine assets not configured");
     None
 }
 
@@ -112,7 +117,7 @@ fn history_phase(rig: &mut Rig, raw: &[u8]) -> (Value, usize) {
     for k in 1..=n {
         let f = CancelFlag::trip_after(k);
         let got = rig.scan(raw, None, &f);
-        assert_cancelled(got, "trip_after({k}) of {n}");
+        assert_cancelled(got, &format!("trip_after({k}) of {n}"));
         assert_eq!(
             f.checkpoints(),
             k,
