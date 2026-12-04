@@ -14,11 +14,11 @@
 //!   was pinned).
 //! - Write -> read coherence on ONE app instance: PUT / DELETE / bulk /
 //!   POST add through the routes are visible on the next GET
-//!   /api/collection (the cached body + ETag must not be served stale).
+//!   /api/collection (the cached body + `ETag` must not be served stale).
 //! - GET/POST/DELETE /api/search-history: cross-user isolation.
 //!
 //! The warm collq (`/api/search?scope=collection&q=`) cross-user replay
-//! test lives with its harness in tests/search/collq_cross_user.rs.
+//! test lives with its harness in `tests/search/collq_cross_user.rs`.
 #![expect(
     clippy::unwrap_used,
     clippy::panic,
@@ -45,7 +45,7 @@ const READ_ONLY_KEY: &str = "API keys are read-only. Use a login session for thi
 
 /// Seed: users 1 (admin), 2, 3 (empty); sessions tok-session (1),
 /// tok-other (2), tok-empty (3); API key tok-api on user 1. Same shape as
-/// tests/collection_writes.rs so the production revision triggers apply.
+/// `tests/collection_writes.rs` so the production revision triggers apply.
 fn seeded_db(dir: &std::path::Path) -> PathBuf {
     let path = dir.join("bindarr.db");
     let conn = Connection::open(&path).unwrap();
@@ -172,10 +172,10 @@ async fn call_json(
     token: Option<&str>,
     body: Option<&str>,
 ) -> (StatusCode, HeaderMap, Value) {
-    let (s, h, b) = call(r, method, path, token, body).await;
-    let v = serde_json::from_slice(&b)
-        .unwrap_or_else(|e| panic!("json {path}: {e}: {}", String::from_utf8_lossy(&b)));
-    (s, h, v)
+    let (status, headers, bytes) = call(r, method, path, token, body).await;
+    let value = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|e| panic!("json {path}: {e}: {}", String::from_utf8_lossy(&bytes)));
+    (status, headers, value)
 }
 
 fn open(db: &PathBuf) -> Connection {
@@ -489,7 +489,7 @@ async fn read_collection(r: &Router) -> (String, Vec<i64>, Vec<Value>) {
         None,
     )
     .await;
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::OK, "collection read failed: {v}");
     let etag = h[header::ETAG].to_str().unwrap().to_string();
     let rows = v.as_array().unwrap().clone();
     let ids = rows
@@ -503,7 +503,7 @@ async fn read_collection(r: &Router) -> (String, Vec<i64>, Vec<Value>) {
 /// its OWN body/ETag (not a later re-read) is what the caller asserts on.
 async fn read_after_write(r: &Router, tag: &str) -> (String, Vec<i64>, Vec<Value>) {
     let auth = bearer("tok-session");
-    let (s, h, b) = send(
+    let (status, headers, bytes) = send(
         r,
         Method::GET,
         "/api/collection?limit=100",
@@ -512,18 +512,35 @@ async fn read_after_write(r: &Router, tag: &str) -> (String, Vec<i64>, Vec<Value
     )
     .await;
     assert_eq!(
-        s,
+        status,
         StatusCode::OK,
         "stale ETag {tag} replayed a 304 after a write"
     );
-    let etag = h[header::ETAG].to_str().unwrap().to_string();
-    let v: Value = serde_json::from_slice(&b).unwrap();
-    let rows = v.as_array().unwrap().clone();
+    let etag = headers[header::ETAG].to_str().unwrap().to_string();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let rows = body.as_array().unwrap().clone();
     let ids = rows
         .iter()
         .map(|r| r["entry_id"].as_i64().unwrap())
         .collect();
     (etag, ids, rows)
+}
+
+/// Another user's write does not change user 1's body.
+async fn other_user_write_leaves_rows(r: &Router, rows4: &[Value]) {
+    let (s, _h, v) = call_json(
+        r,
+        Method::POST,
+        "/api/collection/bulk",
+        Some("tok-other"),
+        Some(r#"{"entry_ids":[201],"action":"trade"}"#),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["affected"], 1, "user 2's own write must happen");
+    // The revision is global, so the ETag may move; user 1's rows must not.
+    let (_tag5, _ids5, rows5) = read_collection(r).await;
+    assert_eq!(rows5, rows4, "user 2's write changed user 1's rows");
 }
 
 #[tokio::test]
@@ -612,20 +629,7 @@ async fn route_writes_are_visible_on_the_next_collection_read() {
     let added = rows4.iter().find(|r| r["entry_id"] == new_id).unwrap();
     assert_eq!(added["card_id"], "c3");
 
-    // Another user's write does not change user 1's body.
-    let (s, _h, v) = call_json(
-        &r,
-        Method::POST,
-        "/api/collection/bulk",
-        Some("tok-other"),
-        Some(r#"{"entry_ids":[201],"action":"trade"}"#),
-    )
-    .await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(v["affected"], 1, "user 2's own write must happen");
-    // The revision is global, so the ETag may move; user 1's rows must not.
-    let (_tag5, _ids5, rows5) = read_collection(&r).await;
-    assert_eq!(rows5, rows4, "user 2's write changed user 1's rows");
+    other_user_write_leaves_rows(&r, &rows4).await;
 }
 
 // ---------------------------------------------------------------------------

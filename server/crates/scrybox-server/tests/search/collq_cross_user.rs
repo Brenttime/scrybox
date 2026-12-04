@@ -1,6 +1,6 @@
 //! Cross-user replay of a WARM collection-scope q answer
 //! (`/api/search?scope=collection&q=…`). The q leg caches its answer; the
-//! user must be part of that cache identity, and one user's ETag must never
+//! user must be part of that cache identity, and one user's `ETag` must never
 //! replay as a 304 for another user's (different) holdings. Public-route
 //! only, so it survives the collq params refactor (#197).
 
@@ -67,7 +67,7 @@ async fn collq_warm_answer_never_replays_across_users() {
     // The validator works for its owner: warm replay answers 304.
     let (s, _h, b) = get(&r, URL, &[u1[0], ("if-none-match", tag.as_str())]).await;
     assert_eq!(s, StatusCode::NOT_MODIFIED, "owner replay must 304");
-    assert!(b.is_empty());
+    assert_eq!(&b[..], b"", "304 must have an empty body");
 
     // User 2 (entry 4: cc1 x5) replaying user 1's tag on the same URL must
     // get its OWN rows, never a 304 or user 1's body.
