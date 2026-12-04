@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadIndex, footerNumbers, footerNumbersPadded, paddedNumbers, strongNumbers, footerCodes, resolveFooter, setCodeSpans, retroNumberAt, inSetCode, voteFooterGroup } from '../../../shared/clientScan/text.mjs';
+import { loadIndex, footerNumbers, footerNumbersPadded, paddedNumbers, strongNumbers, footerCodes, resolveFooter, setCodeSpans, retroNumberAt, inSetCode, voteFooterGroup, scopeDigitCodes } from '../../../shared/clientScan/text.mjs';
 import { createReader, CORN_SIZE, sceneFingerprint, sameScene, footerGroup, retroProvable } from '../../../shared/clientScan/pipeline.mjs';
 
 // Issue #179: collector-number edge cases B1 / B3 / B4 and the outline cost
@@ -425,17 +425,46 @@ test('#179 review R1-B3: an alias-proven printing is carried only while its alia
   assert.equal(b.scryfallId, 'bolt-2x2', JSON.stringify(b));
 });
 
-// --- B4: the in-frame footprint check applies to every quad ------------------
-test('#179 B4: a card inside the 1% band whose padded strips leave the frame never reads clamped pixels', async () => {
+// --- B4: reverted in R15 (saved-frame replay) -------------------------------
+test('#179 R15: a card inside the 1% band reads its padded strips as main does (no all-quads footprint skip)', async () => {
   // Bottom edge 5.6 px above a 280 px frame (> the 2.8 px band, so not a
   // near-edge card): the padded footer rows (7.9% below the outline) project
-  // past the frame. Old code sampled them from repeated edge rows.
+  // past the frame, but the true card is wholly in frame. The all-quads check
+  // (9b2714e5) re-projected or skipped such stages and lost 35 correct
+  // saved-frame reads; the near-edge rule alone governs off-frame strips.
   const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : '044/281 c sta en'), { corners: [0.2, 0.1, 0.8, 0.1, 0.8, 0.98, 0.2, 0.98] });
   const out = await reader.read(sharpFrame(), small);
   const res = out.results[0];
   assert.equal(out.candidates[0].near_edge, undefined, 'premise: not a near-edge card');
-  assert.ok(out.timings.pad_fit || res.near_edge_partial, `stage re-projected or skipped whole: ${JSON.stringify(out.timings)}`);
-  if (res.ok) assert.equal(res.scryfallId, 'shock-sta');
+  assert.equal(out.timings.pad_fit, undefined, JSON.stringify(out.timings));
+  assert.equal(res.near_edge_partial, undefined, JSON.stringify(res));
+  assert.equal(res.scryfallId, 'shock-sta', JSON.stringify(res));
+});
+
+// --- R15: only the read title's own digit codes are set-code digits ----------
+// Saved-frame replay losses of 9b2714e5: rarity 'P0228' read as code p02
+// (Herald's Horn FIC 228), 'uQQ06' as q06 (Hop to It SOA 6), '(c) 2024' as
+// c20 (Smokestack MB2 232). None of those titles is printed in that set.
+const hornIx = () => loadIndex({
+  names: ['horn', 'other', 'shock'], canon: {}, excluded: [], sets: ['fic', 'cmm', 'p02', 'm21'],
+  printings: [['horn-fic', 'fic', '228'], ['horn-cmm', 'cmm', '953'], ['other-p02', 'p02', '28'], ['shock-m21', 'm21', '21'], ['shock-fic', 'fic', '7']],
+  byTitle: { horn: [0, 1], other: [2], shock: [3, 4] }, uniqueAlias: {},
+});
+test('#179 R15: a digit code the title is not printed under is not set-code digits', () => {
+  const x = hornIx();
+  assert.deepEqual(setCodeSpans(x, 'P0228'), [[0, 3]], 'premise: p02 is a digit code of the index');
+  assert.deepEqual(setCodeSpans(scopeDigitCodes(x, 'horn'), 'P0228'), []);
+  assert.deepEqual(footerNumbers(['P0228'], scopeDigitCodes(x, 'horn')), footerNumbers(['P0228']));
+  // The B1 hazard is untouched: a title printed in M21 still drops 'M21' digits.
+  assert.deepEqual(footerNumbers(['M21·EN'], scopeDigitCodes(x, 'shock')), []);
+  assert.equal(scopeDigitCodes(scopeDigitCodes(x, 'horn'), 'shock'), scopeDigitCodes(x, 'shock'), 'scoping always starts from the full index');
+});
+test('#179 R15: pipeline: "fic en" + "p0228" proves FIC 228 as main does', async () => {
+  let k = 0;
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'horn' : k++ % 2 ? 'fic en' : 'p0228'), { index: hornIx() });
+  const res = (await reader.read(sharpFrame(), small)).results[0];
+  assert.equal(res.code_digits, undefined, JSON.stringify(res));
+  assert.equal(res.scryfallId, 'horn-fic', JSON.stringify(res));
 });
 
 // --- outline cost on empty frames -------------------------------------------

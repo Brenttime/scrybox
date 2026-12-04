@@ -423,6 +423,39 @@ function digitSetCodes(ix) {
   }
   return ix.__digitCodes;
 }
+// Proof-only (#179 R15): the index as the answer filter sees it for one read
+// TITLE. Only digit-bearing codes the title is printed under (its printings'
+// sets, their physical sets, and the original code of a reprint-sheet number
+// such as plst 'C17-53') can be set-code digits on that card's footer. A
+// digit code from any other set is an OCR collision with the printed number
+// itself, and withholding on it lost correct reads (saved-frame replay:
+// rarity 'P0228' -> p02 on Herald's Horn FIC 228, 'uQQ06' -> q06 on Hop to It
+// SOA 6, '(c) 2024' -> c20 on Smokestack MB2 232). The real B1 hazard needs
+// the code: 'M21·EN' read as #21 only proves a wrong printing of a title
+// printed in M21. Memoised per title on the base index.
+export function scopeDigitCodes(ix, title) {
+  if (!ix || !digitSetCodes(ix)) return ix;
+  ix = ix.__base || ix;   // always scope the full index
+  const memo = (ix.__scoped ||= new Map());
+  if (memo.has(title)) return memo.get(title);
+  const ph = physOf(ix);
+  const own = new Set();
+  for (const pi of ix.byTitle?.[title] || []) {
+    const p = ix.printings[pi];
+    own.add(String(p[1]).toLowerCase());
+    if (ph[pi]?.set) own.add(String(ph[pi].set).toLowerCase());
+    const orig = /^([a-z0-9]+)-/i.exec(String(p[2]));
+    if (orig) own.add(orig[1].toLowerCase());
+  }
+  const scoped = Object.create(ix);
+  scoped.__digitCodes = digitSetCodes(ix).filter(c => own.has(c));
+  scoped.__base = ix;
+  memo.set(title, scoped);
+  return scoped;
+}
+export function isDigitCode(ix, code) {
+  return !!digitSetCodes(ix)?.includes(code);
+}
 export function isSetCodeRun(ix, run) {
   const codes = digitSetCodes(ix);
   if (!codes?.length) return false;
@@ -495,7 +528,7 @@ export function setCodeSpans(ix, raw) {
     }
   }
   const c = ix.setLengths && ix.setRank ? footerCodeAt(ix, text) : null;
-  if (c && /\d/.test(c.code)) spans.push([c.start, c.end]);
+  if (c && isDigitCode(ix, c.code)) spans.push([c.start, c.end]);
   return spans;
 }
 const overlaps = (spans, s, e) => spans.some(([a, b]) => s < b && e > a);

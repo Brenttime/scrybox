@@ -19,7 +19,7 @@ import {
 } from './imaging.mjs';
 import {
   ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, uniqueOcrPrinting, titleCompatible, clippedAmbiguous,
-  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, blankCodes, overlapCodes, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
+  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, blankCodes, overlapCodes, scopeDigitCodes, isDigitCode, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
 } from './text.mjs';
 import { readListStamp, STAMP_RECT, stampClearAbsent } from './stamp.mjs';
 import { guessPrinting, CONTEXT_PRIMARY } from './guess.mjs';
@@ -307,12 +307,15 @@ export function proofCodes(ix, raws, group) {
   const ph = ix.phys || [];
   const nums = [...new Set((group || []).flatMap(pi => [ph[pi]?.num, ix.printings[pi]?.[2]]).filter(Boolean))];
   return [...new Set([...footerCodes(ix, raws), ...(group || []).flatMap(pi => [ph[pi]?.set, ix.printings[pi]?.[1]]), ...raws.flatMap(r => overlapCodes(ix, r, nums))])]
-    .filter(c => c && /\d/.test(c) && /[a-z]/.test(c));
+    .filter(c => c && isDigitCode(ix, c));
 }
 export function codeDigitFilter(ix, res) {
   const pf = res?.[PROOF];
   if (!pf || res.guess || !(res.ok || res.choices)) return res;
   const t = res.title;
+  // Only the read title's own digit-bearing codes count (text.mjs
+  // scopeDigitCodes, #179 R15).
+  ix = scopeDigitCodes(ix, t);
   const proofRaws = pf.kind === 'vote' ? pf.frames.flat() : pf.kind === 'footer' ? pf.raws : (pf.texts || []).map(x => x.text);
   const codes = proofCodes(ix, proofRaws, pf.group);
   const bl = (raw) => (codes.length ? blankCodes(raw, codes) : raw);
@@ -957,16 +960,20 @@ export function createReader(env) {
     // padding shrunk (PAD_SHRINK, guarded by coversStage) until every strip
     // fits; if none does, the whole stage is skipped (never a partial stage)
     // and the card fails this frame. The FIRST skipped stage is reported.
-    // Every quad gets this check (#179 B4), not only near-edge ones: a card
-    // just inside the 1% band can still have its PADDED footprint (3.6%
-    // above, 7.9% below the outline) leave the frame. Outline quads already
-    // require the whole padded footprint in frame (outlineCandidate).
+    // Near-edge cards only (#179 B4 was reverted in R15): a quad inside the
+    // 1% band has its whole TRUE card in frame; only the server-style padding
+    // margin can reach off-frame, and its clamped rows are background. The
+    // saved-frame replay proved the all-quads check cost 35 correct reads
+    // (Hamletback Goliath JMP 332, Command Tower CMR 479, ... cards filling
+    // a small frame), each title stage skipped whole, for no gained or fixed
+    // frame. Outline quads already require the padded footprint in frame
+    // (outlineCandidate).
     let truncated = false;
     const fitted = [];
     const stripsIn = (mm, rs) => rs.every(r => stripInFrame(mm, r, w, h));
     const strips = (rs, stage) => {
       let mm = m;
-      if (!stripsIn(mm, rs)) {
+      if (nearEdge && !stripsIn(mm, rs)) {
         const off = rs.map((r, i) => (stripInFrame(m, r, w, h) ? -1 : i)).filter(i => i >= 0);
         mm = null;
         if (quad) {
@@ -1159,9 +1166,10 @@ export function createReader(env) {
         // clean: the answer filter's own evidence check (proofCodes +
         // blankCodes, review R14-S2), so frame one's flag is as strict as
         // the check that governs emission.
-        const codes = clean ? proofCodes(ix, footer, group) : [];
+        const codes = clean ? proofCodes(scopeDigitCodes(ix, name), footer, group) : [];
         const fr = codes.length ? footer.map(r => blankCodes(r, codes)) : footer;
-        const nums = new Set([...footerNumbers(fr, clean ? ix : null), ...strongNumbers(fr, clean ? ix : null).keys()].map(normalizeCollector));
+        const cix = clean ? scopeDigitCodes(ix, name) : null;
+        const nums = new Set([...footerNumbers(fr, cix), ...strongNumbers(fr, cix).keys()].map(normalizeCollector));
         return footerCodes(ix, footer).includes(p[1]) && nums.has(ph[orig[0]].num);
       };
       if (env.stampAbsentPick === true && autoMode && curFrameId != null && !nearEdge && group.length === 2 && sheet.length === 1 && orig.length === 1 && !titleOwn
@@ -1247,7 +1255,7 @@ export function createReader(env) {
         if (n) { totals.set(n, Math.max(totals.get(n) || 0, retroLineTotal(r.text))); if (!held.includes(n)) held.push(n); }
         // The numbers whose own token is not a set code's digits (#179 B1),
         // for the answer filter (codeDigitFilter); the cascade is unchanged.
-        if (n && retroProvable(ix, r.text)) { provTotals.set(n, Math.max(provTotals.get(n) || 0, retroLineTotal(r.text))); provTexts.push({ text: r.text, n, total: retroLineTotal(r.text) }); }
+        if (n && retroProvable(scopeDigitCodes(ix, name), r.text)) { provTotals.set(n, Math.max(provTotals.get(n) || 0, retroLineTotal(r.text))); provTexts.push({ text: r.text, n, total: retroLineTotal(r.text) }); }
         if (ri < RETRO_LEGACY_ROWS) raws.push(r.text); else retroRaw.push(r.text);
       });
       if (retroRaw.length) timings.retro_raw = retroRaw;
