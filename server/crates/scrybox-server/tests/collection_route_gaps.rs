@@ -536,7 +536,7 @@ async fn other_user_write_leaves_rows(r: &Router, rows4: &[Value]) {
         Some(r#"{"entry_ids":[201],"action":"trade"}"#),
     )
     .await;
-    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, StatusCode::OK, "user 2 bulk trade failed: {v}");
     assert_eq!(v["affected"], 1, "user 2's own write must happen");
     // The revision is global, so the ETag may move; user 1's rows must not.
     let (_tag5, _ids5, rows5) = read_collection(r).await;
