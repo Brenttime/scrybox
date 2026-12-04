@@ -226,7 +226,13 @@ async fn run_job(
 }
 
 /// Run the due job for one author (skipped while another pass holds it).
-async fn tick_author(st: &AppState, pool: &DbPool, author: &Row, now: i64, intervals: &Intervals) {
+async fn tick_author(
+    st: &AppState,
+    pool: &std::sync::Arc<DbPool>,
+    author: &Row,
+    now: i64,
+    intervals: &Intervals,
+) {
     let author_id = row_i64(author, "id").unwrap_or(0);
     if sched().in_flight.contains(&author_id) {
         return; // one sync per author at a time
@@ -256,27 +262,45 @@ async fn tick_author(st: &AppState, pool: &DbPool, author: &Row, now: i64, inter
         job.label(),
         err.message
     );
-    if let Ok(conn) = pool.get() {
-        let recorded = exec(
-            &conn,
-            "UPDATE moxfield_authors SET last_error = ? WHERE id = ?",
-            &params_of(vec![Value::String(err.message).into(), author_id.into()]),
-        );
-        // Best effort: the failure is already logged above.
-        if let Err(e) = recorded {
-            tracing::debug!("Moxfield scheduler: could not record author error ({e})");
-        }
+    let pool = std::sync::Arc::clone(pool);
+    // Off the runtime worker (live-cap Condvar wait; see boot_catch_up).
+    let recorded =
+        tokio::task::spawn_blocking(move || record_author_error(&pool, author_id, err.message))
+            .await;
+    if let Err(e) = recorded {
+        tracing::error!("Moxfield scheduler: error-record task failed ({e})");
+    }
+}
+
+/// Best-effort `last_error` stamp for one author (the failure is already logged).
+fn record_author_error(pool: &DbPool, author_id: i64, message: String) {
+    let Ok(conn) = pool.get() else { return };
+    let recorded = exec(
+        &conn,
+        "UPDATE moxfield_authors SET last_error = ? WHERE id = ?",
+        &params_of(vec![Value::String(message).into(), author_id.into()]),
+    );
+    if let Err(e) = recorded {
+        tracing::debug!("Moxfield scheduler: could not record author error ({e})");
     }
 }
 
 pub async fn tick(st: &AppState) {
-    let Some(pool) = st.db.as_ref() else { return };
-    let Some((authors, intervals)) = load_tick_inputs(pool) else {
-        return;
-    };
+    let Some(pool) = st.db.clone() else { return };
+    // Off the runtime worker (live-cap Condvar wait; see boot_catch_up).
+    let pool_for_load = std::sync::Arc::clone(&pool);
+    let (authors, intervals) =
+        match tokio::task::spawn_blocking(move || load_tick_inputs(&pool_for_load)).await {
+            Ok(Some(inputs)) => inputs,
+            Ok(None) => return, // logged by load_tick_inputs, or nobody tracks Moxfield
+            Err(e) => {
+                tracing::error!("Moxfield scheduler: tick loader task failed: {e}");
+                return;
+            }
+        };
     let now = now_ms();
     for author in &authors {
-        tick_author(st, pool, author, now, &intervals).await;
+        tick_author(st, &pool, author, now, &intervals).await;
     }
 }
 
@@ -326,9 +350,19 @@ fn spawn_boot_decklist(st: &AppState, a: &Row, author_id: i64, in_flight: InFlig
 /// production calls it only through `spawn_scheduler`.
 pub async fn boot_catch_up(st: AppState) {
     let Some(pool) = st.db.clone() else { return };
-    let Some((authors, decklist_min)) = load_boot_inputs(&pool) else {
-        return;
-    };
+    // Off the runtime worker: `DbPool::get()` parks on the live-cap Condvar,
+    // and a parked worker can starve the very task that would free the slot
+    // (issue #228: every group now mounts with the DB, so this boot task
+    // rides alongside every request).
+    let (authors, decklist_min) =
+        match tokio::task::spawn_blocking(move || load_boot_inputs(&pool)).await {
+            Ok(Some(inputs)) => inputs,
+            Ok(None) => return, // already logged by load_boot_inputs
+            Err(e) => {
+                tracing::error!("Moxfield sync boot catch-up loader task failed: {e}");
+                return;
+            }
+        };
     let now = now_ms();
     for a in authors {
         // A never-synced author (NULL stamp) or one whose last decklist is

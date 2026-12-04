@@ -32,6 +32,10 @@ pub struct Ctx<'a> {
     pub rec: Recognize<'a>,
     pub rec_call: RecCall<'a>,
     pub history: &'a std::sync::Mutex<History>,
+    /// #178: raised when the requester is gone. OCR checkpoints poll it via
+    /// the recognizers; the batch commit point (`scan_prepared_scene`)
+    /// checks it before any history write.
+    pub cancel: &'a super::cancel::CancelFlag,
 }
 
 fn env(k: &str, d: &str) -> String {
@@ -166,7 +170,7 @@ pub fn detect_uploaded_scene(
     let image = decode(raw)?;
     let prepared = started.elapsed();
     let gray = Gray::pil_of(&image);
-    let cands: Vec<Cand> = detect::scene_candidates(&image, &gray);
+    let cands: Vec<Cand> = detect::scene_candidates(&image, &gray)?;
     let detected = started.elapsed();
     let (iw, ih) = (image.w as i64, image.h as i64);
     let keep = keep_images.into();
@@ -1004,8 +1008,36 @@ pub struct AcceptedCard<'a> {
 }
 
 impl History {
+    /// Whether [`History::record`] would accept `card` (exact physical
+    /// printing fields present). Pure, so callers can validate before the
+    /// write is committed.
+    #[must_use]
+    pub fn accepts(card: &AcceptedCard<'_>) -> bool {
+        !card.name.is_empty()
+            && truthy(card.scryfall_id)
+            && truthy(card.set_code)
+            && truthy(card.collector_number)
+            && truthy(card.image)
+    }
+
     /// `ScanHistory.record(...)` (in memory; Scrybox never reads it back).
     pub fn record(&mut self, card: &AcceptedCard<'_>) -> Option<(Map<String, Value>, bool)> {
+        self.record_at(card, &Self::now_ts())
+    }
+
+    /// The `first_seen`/`last_seen` stamp format `record` uses.
+    #[must_use]
+    pub fn now_ts() -> String {
+        chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
+    }
+
+    /// [`History::record`] with a caller-sampled timestamp (the batch
+    /// commit stages writes but keeps each card's acceptance time).
+    pub fn record_at(
+        &mut self,
+        card: &AcceptedCard<'_>,
+        ts: &str,
+    ) -> Option<(Map<String, Value>, bool)> {
         let AcceptedCard {
             name,
             image,
@@ -1016,10 +1048,9 @@ impl History {
             collector_number,
         } = *card;
         let (id, num) = (scryfall_id, collector_number);
-        if name.is_empty() || !truthy(id) || !truthy(set_code) || !truthy(num) || !truthy(image) {
+        if !Self::accepts(card) {
             return None;
         }
-        let ts = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         let slug = {
             let lowered = name.to_lowercase();
             let mut slug = String::new();

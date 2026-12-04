@@ -218,43 +218,42 @@ async fn decks_logical_match_all_printings_and_gates() {
 }
 
 #[tokio::test]
-async fn decks_requires_auth_and_off_switch() {
+async fn decks_requires_auth_and_rust_routes_is_inert() {
     let f = fixture(&["cards_meta"]).await;
     let (s, _, b) = request(&f.router, "GET", "/api/cards/mtg-bolt/decks", &[], None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert!(json_body(&b).get("error").is_some());
 
+    // #196 removed the per-group kill switch: with a database every group
+    // is native whatever `rust_routes` says. An empty list must answer
+    // exactly what the named group answers, never via the upstream.
     let off = fixture(&[]).await;
-    let (s, h, _) = request(
-        &off.router,
-        "GET",
-        "/api/cards/mtg-bolt/decks",
-        &MEMBER,
-        None,
-    )
-    .await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    let (_, h, _) = request(&off.router, "GET", "/api/suggest?q=light", &MEMBER, None).await;
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    let (_, h, _) = request(
-        &off.router,
-        "GET",
-        "/api/stats/commander-of-the-day",
-        &MEMBER,
-        None,
-    )
-    .await;
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    let (_, h, _) = request(
-        &off.router,
-        "POST",
-        "/api/cards/highlight",
-        &MEMBER_JSON,
-        Some("{\"q\":\"a\",\"names\":[\"a\"]}"),
-    )
-    .await;
-    assert_eq!(h.get("x-node").unwrap(), "1");
+    for (method, path, headers, body) in [
+        ("GET", "/api/cards/mtg-bolt/decks", &MEMBER[..], None),
+        ("GET", "/api/suggest?q=light", &MEMBER[..], None),
+        ("GET", "/api/stats/commander-of-the-day", &MEMBER[..], None),
+        (
+            "POST",
+            "/api/cards/highlight",
+            &MEMBER_JSON[..],
+            Some("{\"q\":\"a\",\"names\":[\"a\"]}"),
+        ),
+    ] {
+        let (s_off, h_off, b_off) = request(&off.router, method, path, headers, body).await;
+        let (s_on, _, b_on) = request(&f.router, method, path, headers, body).await;
+        assert!(
+            h_off.get("x-node").is_none(),
+            "{method} {path} must stay native"
+        );
+        assert_eq!(
+            s_off, s_on,
+            "{method} {path}: status independent of rust_routes"
+        );
+        assert_eq!(
+            b_off, b_on,
+            "{method} {path}: body independent of rust_routes"
+        );
+    }
 }
 
 // -------------------------------------------------------- price history

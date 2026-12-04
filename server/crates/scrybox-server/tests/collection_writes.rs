@@ -1703,7 +1703,7 @@ async fn add_english_equivalent_languages_stay_native() {
 }
 
 #[tokio::test]
-async fn add_get_still_native_and_proxied_alone() {
+async fn add_get_still_native_whatever_rust_routes_names() {
     // Both groups mounted: GET keeps the collection group's native handler
     // (the post() MethodRouter only overrides POST on the same path).
     let (_d, db) = db();
@@ -1719,8 +1719,10 @@ async fn add_get_still_native_and_proxied_alone() {
     .await;
     assert_eq!(s, StatusCode::OK);
     assert!(h.contains_key("x-total-count"), "GET stayed native");
-    // collection_adds ALONE: GET has no route → falls through to the proxy.
-    let (s, _h, _b) = send(RouteCall {
+    // collection_adds ALONE in `rust_routes`: since #196 the list is inert
+    // and the collection group is mounted with the database, so GET is still
+    // served natively (no fall-through to the dead upstream's 502).
+    let (s, h, _b) = send(RouteCall {
         db_path: db,
         routes: &["collection_adds"],
         upstream: "http://127.0.0.1:1",
@@ -1730,7 +1732,8 @@ async fn add_get_still_native_and_proxied_alone() {
         body: None,
     })
     .await;
-    assert_eq!(s, StatusCode::BAD_GATEWAY);
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.contains_key("x-total-count"), "GET stayed native");
 }
 
 #[tokio::test]
