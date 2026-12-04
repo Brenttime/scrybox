@@ -988,3 +988,96 @@ async fn kill_switch_and_shape_guards() {
     assert_eq!(h.get("x-node").map(|v| v.to_str().unwrap()), Some("1"));
     assert_eq!(s, 200, "{:?}", String::from_utf8_lossy(&bytes));
 }
+
+// ---------------------------------------------------------------------------
+// Coverage gaps: bulk-add cap boundary + foreign-list isolation on bulk add
+// and printing change.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn bulk_add_accepts_exactly_250_entries() {
+    let c = ctx("lb-bulk-250.db", &["lists_writes"]).await;
+    let full: Vec<Value> = (0..250)
+        .map(|_| json!({"card_id": "z-beta", "quantity": 1}))
+        .collect();
+    let (s, h, body) = c
+        .call(
+            "POST",
+            "/api/lists/201/cards/bulk",
+            &JSON_CT,
+            Some(json!({"cards": full})),
+        )
+        .await;
+    assert_eq!(s, 200, "{body}");
+    assert!(h.get("x-node").is_none());
+    assert_eq!(body["added"], 250);
+    assert_eq!(body["failed"], json!([]));
+    let got = lc(&c.conn(), 201);
+    assert!(
+        got.iter().any(|(card, q)| card == "z-beta" && *q == 252),
+        "2 seeded + 250 added {got:?}"
+    );
+}
+
+#[tokio::test]
+async fn bulk_add_to_foreign_list_404s_and_writes_nothing() {
+    let c = ctx("lb-bulk-foreign.db", &["lists_writes"]).await;
+    let (s, h, body) = c
+        .call(
+            "POST",
+            "/api/lists/204/cards/bulk",
+            &JSON_CT,
+            Some(json!({"cards": [{"card_id": "z-beta", "quantity": 2}]})),
+        )
+        .await;
+    assert_eq!(s, 404);
+    assert!(h.get("x-node").is_none());
+    assert_eq!(body["error"], "List not found or unauthorized");
+    assert!(lc(&c.conn(), 204).is_empty(), "foreign list untouched");
+    let (s, _, body) = c
+        .call(
+            "POST",
+            "/api/lists/999999/cards/bulk",
+            &JSON_CT,
+            Some(json!({"cards": [{"card_id": "z-beta"}]})),
+        )
+        .await;
+    assert_eq!(s, 404);
+    assert_eq!(body["error"], "List not found or unauthorized");
+}
+
+#[tokio::test]
+async fn printing_change_on_foreign_list_404s_and_writes_nothing() {
+    let c = ctx("lb-print-foreign.db", &["lists_writes"]).await;
+    c.conn()
+        .execute(
+            "INSERT INTO list_cards (list_id,card_id,quantity) VALUES (204,'z-alpha',1)",
+            [],
+        )
+        .unwrap();
+    let (s, h, body) = c
+        .call(
+            "PUT",
+            "/api/lists/204/cards/z-alpha/printing",
+            &JSON_CT,
+            Some(json!({"card_id": "z-alpha2"})),
+        )
+        .await;
+    assert_eq!(s, 404);
+    assert!(h.get("x-node").is_none());
+    assert_eq!(body["error"], "List not found or unauthorized");
+    assert_eq!(
+        lc(&c.conn(), 204),
+        vec![("z-alpha".to_string(), 1)],
+        "foreign row unchanged"
+    );
+    let (s, _, _) = c
+        .call(
+            "PUT",
+            "/api/lists/204/cards/z-alpha/printing",
+            &JSON_ONLY,
+            Some(json!({"card_id": "z-alpha2"})),
+        )
+        .await;
+    assert_eq!(s, 401, "auth precedes ownership");
+}
