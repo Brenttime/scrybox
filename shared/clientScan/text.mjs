@@ -424,7 +424,8 @@ function digitSetCodes(ix) {
   return ix.__digitCodes;
 }
 // Proof-only (#179 R15): the index as the answer filter sees it for one read
-// TITLE. Only digit-bearing codes the title is printed under (its printings'
+// TITLE. A standalone code field ('c19 en') always counts (setCodeSpans).
+// For codes found inside other tokens, only digit-bearing codes the title is printed under (its printings'
 // sets, their physical sets, and the original code of a reprint-sheet number
 // such as plst 'C17-53') can be set-code digits on that card's footer. A
 // digit code from any other set is an OCR collision with the printed number
@@ -488,8 +489,15 @@ function footerCodeAt(ix, raw) {
 export function setCodeSpans(ix, raw) {
   const text = String(raw).toLowerCase();
   const spans = [];
-  if (!ix || !digitSetCodes(ix)?.length) return spans;
-  for (const m of text.matchAll(/[a-z0-9]+/gi)) if (isSetCodeRun(ix, m[0])) spans.push([m.index, m.index + m[0].length]);
+  if (!ix) return spans;
+  // A whole alphanumeric run that IS a digit-bearing code (with at most a
+  // language tail: 'c19', 'c19en', 'm21e') is a code field on any card, so
+  // the FULL index decides it even on a title-scoped view (#179 review R15
+  // blocker: a clipped title 'purify' + 'c19 en' must not prove ULG #19).
+  // Only the separator-free and leading-code spans below are title-scoped.
+  const full = ix.__base || ix;
+  for (const m of text.matchAll(/[a-z0-9]+/gi)) if (isSetCodeRun(full, m[0])) spans.push([m.index, m.index + m[0].length]);
+  if (!digitSetCodes(ix)?.length) return spans;
   // Proof-only (footerCodes is unchanged): every occurrence of a digit-bearing
   // code in the read with separators removed ('044m21', '044 m 21 en',
   // '0442x2'), mapped back to its source characters. Over-marking only

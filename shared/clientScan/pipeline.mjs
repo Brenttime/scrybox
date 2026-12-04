@@ -960,14 +960,16 @@ export function createReader(env) {
     // padding shrunk (PAD_SHRINK, guarded by coversStage) until every strip
     // fits; if none does, the whole stage is skipped (never a partial stage)
     // and the card fails this frame. The FIRST skipped stage is reported.
-    // Near-edge cards only (#179 B4 was reverted in R15): a quad inside the
-    // 1% band has its whole TRUE card in frame; only the server-style padding
-    // margin can reach off-frame, and its clamped rows are background. The
-    // saved-frame replay proved the all-quads check cost 35 correct reads
-    // (Hamletback Goliath JMP 332, Command Tower CMR 479, ... cards filling
-    // a small frame), each title stage skipped whole, for no gained or fixed
-    // frame. Outline quads already require the padded footprint in frame
-    // (outlineCandidate).
+    // Near-edge cards only: this restores main's behaviour (#179 B4, the
+    // all-quads check, was reverted in R15). A quad inside the 1% band still
+    // samples clamped (repeated edge-row) pixels where its padding margin
+    // leaves the frame; that can in principle change a read (review R15 built
+    // a pixel-sensitive counterexample), exactly as on main. The all-quads
+    // check is not the fix for it: on the saved frames it cost 35 correct
+    // cold reads (Hamletback Goliath JMP 332, Command Tower CMR 479, ...:
+    // cards filling a small frame, title stage skipped whole) and changed no
+    // identity anywhere. Outline quads still require the padded footprint in
+    // frame (outlineCandidate).
     let truncated = false;
     const fitted = [];
     const stripsIn = (mm, rs) => rs.every(r => stripInFrame(mm, r, w, h));
@@ -1166,9 +1168,9 @@ export function createReader(env) {
         // clean: the answer filter's own evidence check (proofCodes +
         // blankCodes, review R14-S2), so frame one's flag is as strict as
         // the check that governs emission.
-        const codes = clean ? proofCodes(scopeDigitCodes(ix, name), footer, group) : [];
-        const fr = codes.length ? footer.map(r => blankCodes(r, codes)) : footer;
         const cix = clean ? scopeDigitCodes(ix, name) : null;
+        const codes = clean ? proofCodes(cix, footer, group) : [];
+        const fr = codes.length ? footer.map(r => blankCodes(r, codes)) : footer;
         const nums = new Set([...footerNumbers(fr, cix), ...strongNumbers(fr, cix).keys()].map(normalizeCollector));
         return footerCodes(ix, footer).includes(p[1]) && nums.has(ph[orig[0]].num);
       };

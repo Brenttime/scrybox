@@ -428,7 +428,7 @@ test('#179 review R1-B3: an alias-proven printing is carried only while its alia
 });
 
 // --- B4: reverted in R15 (saved-frame replay) -------------------------------
-test('#179 R15: a card inside the 1% band reads its padded strips as main does (no all-quads footprint skip)', async () => {
+test('#179 R15: a card inside the 1% band runs every stage as main does (no all-quads footprint skip; clamped padding is main behaviour, not proven harmless)', async () => {
   // Bottom edge 5.6 px above a 280 px frame (> the 2.8 px band, so not a
   // near-edge card): the padded footer rows (7.9% below the outline) project
   // past the frame, but the true card is wholly in frame. The all-quads check
@@ -462,6 +462,20 @@ test('#179 R15: a digit code the title is not printed under is not set-code digi
   // The B1 hazard is untouched: a title printed in M21 still drops 'M21' digits.
   assert.deepEqual(footerNumbers(['M21·EN'], scopeDigitCodes(x, 'shock')), []);
   assert.equal(scopeDigitCodes(scopeDigitCodes(x, 'horn'), 'shock'), scopeDigitCodes(x, 'shock'), 'scoping always starts from the full index');
+});
+test('#179 review R15 blocker: a standalone foreign code field still withholds ("purify" + "c19 en" is not ULG #19)', async () => {
+  // Purify the Grave C19 #71 with a clipped title read 'purify' (an exact
+  // index name). Main and the unscoped-run parse prove Purify ULG #19 from
+  // the C19 code's own digits.
+  const index = loadIndex({ names: ['purify', 'purify the grave'], canon: {}, excluded: [], sets: ['c19', 'ulg', 'ema'],
+    printings: [['purify-ulg', 'ulg', '19'], ['purify-ema', 'ema', '30'], ['ptg-c19', 'c19', '71']], byTitle: { purify: [0, 1], 'purify the grave': [2] }, uniqueAlias: {} });
+  const x = scopeDigitCodes(index, 'purify');
+  assert.deepEqual(footerNumbers(['c19 en'], x), []);
+  assert.deepEqual(footerNumbers(['C19EN'], x), []);
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'purify' : 'c19 en'), { index });
+  const res = (await reader.read(sharpFrame(), small)).results[0];
+  assert.notEqual(res.ok, true, JSON.stringify(res));
+  assert.equal(res.scryfallId, undefined);
 });
 test('#179 R15: pipeline: "fic en" + "p0228" proves FIC 228 as main does', async () => {
   let k = 0;
