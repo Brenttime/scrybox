@@ -143,7 +143,9 @@ test('#179 review R2-B3: a proof main made only from code digits stops the frame
 });
 
 test('#179 review R3-B1: a code-digit stop drops the pooled reads (no later proof from them)', async () => {
-  const index = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['j22', 'sta', 'akh'], printings: [['A', 'sta', '22'], ['B', 'akh', '44']], byTitle: { shock: [0, 1] }, uniqueAlias: {} });
+  // Shock is printed in J22 too (#179 R15: only the title's own digit codes
+  // are set-code digits).
+  const index = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['j22', 'sta', 'akh'], printings: [['A', 'sta', '22'], ['B', 'akh', '44'], ['C', 'j22', '99']], byTitle: { shock: [0, 1, 2] }, uniqueAlias: {} });
   let f = 0, k = 0;
   const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : f === 1 ? (k++ === 0 ? '044' : 'j22 en') : 'akh'), { index });
   f = 1;
@@ -438,7 +440,9 @@ test('#179 R15: a card inside the 1% band reads its padded strips as main does (
   assert.equal(out.candidates[0].near_edge, undefined, 'premise: not a near-edge card');
   assert.equal(out.timings.pad_fit, undefined, JSON.stringify(out.timings));
   assert.equal(res.near_edge_partial, undefined, JSON.stringify(res));
-  assert.equal(res.scryfallId, 'shock-sta', JSON.stringify(res));
+  // Exactly the read of the same card well inside the frame.
+  const { reader: inner } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : '044/281 c sta en'));
+  assert.deepEqual(res, (await inner.read(sharpFrame(), small)).results[0]);
 });
 
 // --- R15: only the read title's own digit codes are set-code digits ----------

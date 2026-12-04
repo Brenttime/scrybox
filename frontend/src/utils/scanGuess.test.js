@@ -212,24 +212,26 @@ test('#179 review R3: with a verified guess, an exact-only read still finds a ta
   assert.equal(st.scryfallId, 'ti-plst', JSON.stringify(st));
 });
 
-test('#179 review R1-B4: a verify pass whose footer stage was skipped off-frame verifies nothing', async () => {
-  // Bottom edge .986 of a 280 px frame: padded footer strips fit; at .987 the
-  // first footer stage leaves the frame (no re-projection covers it) and is
-  // skipped whole. That partial read must not mark the guess verified.
-  let bottom = 0.986;
+test('#179 R15: off-frame stage skips exist only on near-edge cards, which never run a verify pass', async () => {
+  // Bottom edge .987 of a 280 px frame is inside the 1% band: its padded
+  // footer strips read as on any interior card (the all-quads skip of
+  // 9b2714e5 is reverted), so the verify pass runs whole. At .991 the card is
+  // near-edge: no verify pass, so a skipped stage can never verify a guess.
+  let bottom = 0.986, top = 0.1;
   const { r } = reader((c, n) => (n === 2 || n === 3 ? 'twisted image' : 'zz'),
-    { corners: () => [0.2, 0.1, 0.8, 0.1, 0.8, bottom, 0.2, bottom] });
+    { corners: () => [0.2, top, 0.8, top, 0.8, bottom, 0.2, bottom] });
   const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
   const g = (await r.read(sharpFrame(), small, opts(1))).results[0];
   assert.equal(g.guess, 'context', JSON.stringify(g));
   bottom = 0.987;
   const p = await r.read(sharpFrame(), small, opts(2));
   assert.equal(p.timings.guess_verify, 1);
-  assert.equal(p.results[0].near_edge_partial?.stage, 'footer0', JSON.stringify(p.results[0]));
-  // Not verified: the next frame runs the verify cascade again.
-  const third = await r.read(sharpFrame(), small, opts(3));
-  assert.equal(third.timings.guess_verify, 1, 'the partial verify verified nothing');
-  assert.equal(third.timings.cache_confirm, undefined);
+  assert.equal(p.results[0].near_edge_partial, undefined, JSON.stringify(p.results[0]));
+  assert.equal(p.timings.pad_fit, undefined);
+  bottom = 0.991; top = 0.394;   // card-shaped, so the near-edge rule admits it
+  const e = await r.read(sharpFrame(), small, opts(3));
+  assert.equal(e.candidates[0].near_edge, true, 'premise: near-edge');
+  assert.equal(e.timings.guess_verify, undefined);
 });
 
 test('pipeline: a footer-proven printing is never overridden by context', async () => {
