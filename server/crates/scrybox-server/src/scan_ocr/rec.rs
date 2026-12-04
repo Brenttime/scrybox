@@ -262,6 +262,21 @@ impl RecEngine {
     /// `TextRecognizer.__call__` on a list of images (channel order as given;
     /// the sidecar passes BGR for scene strips, RGB for `ocr_name` reads).
     pub fn recognize(&self, imgs: &[Rgb]) -> Result<Vec<(String, f64)>, String> {
+        self.recognize_checked(imgs, &|| Ok(()))
+    }
+
+    /// [`RecEngine::recognize`] that calls `before_batch` before every ORT
+    /// batch and stops at its first `Err` (#178 cancellation). Batch order and
+    /// membership are unchanged, so a hook that never fails changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The hook's error, or an ORT/decode failure.
+    pub fn recognize_checked(
+        &self,
+        imgs: &[Rgb],
+        before_batch: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Vec<(String, f64)>, String> {
         let count = imgs.len();
         let mut res = vec![(String::new(), 0.0f64); count];
         if count == 0 {
@@ -277,6 +292,7 @@ impl RecEngine {
         let mut beg = 0;
         while beg < count {
             let end = (beg + BATCH).min(count);
+            before_batch()?;
             let decoded = self.recognize_batch(imgs, &idx[beg..end])?;
             for (slot, value) in decoded.into_iter().enumerate() {
                 res[idx[beg + slot]] = value;
@@ -382,6 +398,19 @@ impl RecEngine {
     /// `RapidOCR.__call__(img, use_det=False, use_cls=False, use_rec=True)`
     /// on an ndarray (no channel conversion; max/min side bounds applied).
     pub fn recognize_call(&self, img: &Rgb) -> Result<(String, f64), String> {
+        self.recognize_call_checked(img, &|| Ok(()))
+    }
+
+    /// [`RecEngine::recognize_call`] with the per-batch `before_batch` gate.
+    ///
+    /// # Errors
+    ///
+    /// The hook's error, or an ORT/decode failure.
+    pub fn recognize_call_checked(
+        &self,
+        img: &Rgb,
+        before_batch: &dyn Fn() -> Result<(), String>,
+    ) -> Result<(String, f64), String> {
         let mut im = img.clone();
         let (h, w) = (im.h as f64, im.w as f64);
         if h.max(w) > 2000.0 {
@@ -397,7 +426,9 @@ impl RecEngine {
             let rw = (((w * ratio) as i64 as f64) / 32.0).round_ties_even() as usize * 32;
             im = resize_linear(&im, rw.max(1), rh.max(1));
         }
-        Ok(self.recognize(std::slice::from_ref(&im))?.remove(0))
+        Ok(self
+            .recognize_checked(std::slice::from_ref(&im), before_batch)?
+            .remove(0))
     }
 }
 

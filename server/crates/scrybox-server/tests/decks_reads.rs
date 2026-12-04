@@ -161,18 +161,28 @@ fn open(db: &PathBuf) -> Connection {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_proxies_all_three_reads() {
+async fn empty_rust_routes_still_serves_all_three_reads_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` must
+    // answer exactly like `decks_reads`, never via Node.
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(
+    let off = router_for(
         seeded_db(dir.path(), "ks.db"),
         &[],
         &format!("http://{upstream}"),
     );
+    let on = router_for(
+        seeded_db(dir.path(), "ks-on.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
     for path in ["/api/decks", "/api/decks/101", "/api/decks/101/locations"] {
-        let (s, h, _) = request(&r, "GET", path, &AUTH, None).await;
+        let (s, h, b_off) = request(&off, "GET", path, &AUTH, None).await;
+        let (s_on, _, b_on) = request(&on, "GET", path, &AUTH, None).await;
         assert_eq!(s, StatusCode::OK, "{path}");
-        assert_eq!(h.get("x-node").unwrap(), "1", "{path}");
+        assert!(h.get("x-node").is_none(), "{path} must stay native");
+        assert_eq!(s, s_on, "{path}");
+        assert_eq!(b_off, b_on, "{path}");
     }
 }
 
@@ -472,8 +482,8 @@ async fn detail_404_foreign_and_422_unresolved() {
 
 #[tokio::test]
 async fn detail_never_405s_shared_shape_to_writes() {
-    // With decks_writes on and decks_reads off, GET on the shared shape must
-    // proxy (the write group only owns PUT/DELETE); never 405/404-from-us.
+    // Since #196 `rust_routes` is inert: naming only decks_writes still
+    // serves GET on the shared shape natively (never 405, never Node).
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(
@@ -481,23 +491,24 @@ async fn detail_never_405s_shared_shape_to_writes() {
         &["decks_writes"],
         &format!("http://{upstream}"),
     );
-    let (s, h, _) = request(&r, "GET", "/api/decks/101", &AUTH, None).await;
+    let (s, h, b_writes_only) = request(&r, "GET", "/api/decks/101", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    // And a shape neither group owns still proxies with both on.
+    assert!(h.get("x-node").is_none());
+    // A shape no native group owns still reaches the upstream.
     let dir2 = tempfile::tempdir().unwrap();
     let r2 = router_for(
         seeded_db(dir2.path(), "shared2.db"),
         &["decks_reads", "decks_writes"],
         &format!("http://{upstream}"),
     );
-    let (s, h, _) = request(&r2, "GET", "/api/decks/101/combos", &AUTH, None).await;
+    let (s, h, _) = request(&r2, "GET", "/api/decks/101/no-such-leg", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h.get("x-node").unwrap(), "1");
-    // GET on the shared shape with both on -> native reads.
-    let (s, h, _) = request(&r2, "GET", "/api/decks/101", &AUTH, None).await;
+    // GET on the shared shape with both named -> the same native read.
+    let (s, h, b_both) = request(&r2, "GET", "/api/decks/101", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(h.get("x-node").is_none());
+    assert_eq!(b_writes_only, b_both);
 }
 
 // ---------------------------------------------------------------------------

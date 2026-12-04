@@ -230,8 +230,10 @@ impl StatsCache {
 
     /// Current gen for a user WITHOUT marking them active (the stats
     /// refresher pre-builds the `/stats` body only; a /stats/history request
-    /// must not enroll a user in that background work).
-    pub(crate) fn gen_of(&self, user_id: i64) -> u64 {
+    /// must not enroll a user in that background work). Public so the
+    /// integration tests can observe the invalidateOnWrite bump directly,
+    /// independent of the DB-revision component of the cache key.
+    pub fn gen_of(&self, user_id: i64) -> u64 {
         *self.inner.guard().gens.get(&user_id).unwrap_or(&0)
     }
 

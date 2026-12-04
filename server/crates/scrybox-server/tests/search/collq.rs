@@ -608,11 +608,11 @@ async fn collq_engine_422_is_400_invalid_query_and_stays_uncached() {
 }
 
 #[tokio::test]
-async fn collq_transport_failure_and_missing_sidecar_proxy() {
+async fn collq_transport_failure_proxies_and_cold_key_walks() {
     let dir = tempfile::tempdir().unwrap();
     let path = seeded_db(dir.path());
     let upstream = spawn_fake_node().await;
-    let (sidecar, _seen) = spawn_fake_sidecar().await;
+    let (sidecar, seen) = spawn_fake_sidecar().await;
     let r = sidecar_router(path.clone(), &format!("http://{upstream}"), &sidecar);
     let (s, h, _) = get_json(&r, "/api/search?scope=collection&q=boom%20thing").await;
     assert_eq!(s, StatusCode::OK);
@@ -622,9 +622,9 @@ async fn collq_transport_failure_and_missing_sidecar_proxy() {
     );
     assert_eq!(h["x-source"], "live");
 
-    // Kill switch off (no search_sidecar): a cold key with no durable row
-    // proxies instead of walking. Sidecar mode — upstream mode would answer
-    // this name query natively via the iter-14 SQLite leg.
+    // #196 removed the per-group kill switch: naming only `search` (not
+    // `search_sidecar`) no longer turns the walk off. A cold key with no
+    // durable row is walked on the sidecar natively instead of proxying.
     let r2 = router_for_idx_owned_sidecar(
         path.clone(),
         &["search"],
@@ -635,8 +635,27 @@ async fn collq_transport_failure_and_missing_sidecar_proxy() {
         },
         Some(sidecar.clone()),
     );
+    let walked_before = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(q, _)| q.contains("cold"))
+        .count();
     let (_s, h2, _) = get_json(&r2, "/api/search?scope=collection&q=some%20cold%20name").await;
-    assert_eq!(h2["x-node"], "1");
+    assert!(
+        h2.get("x-node").is_none(),
+        "cold key is walked natively, not proxied"
+    );
+    let walked_after = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(q, _)| q.contains("cold"))
+        .count();
+    assert!(
+        walked_after > walked_before,
+        "the sidecar walk ran for the cold key"
+    );
 }
 
 #[tokio::test]
