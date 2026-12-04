@@ -5,6 +5,7 @@ use super::{
     Instant, Map, Rgb, Value,
 };
 
+#[derive(Clone)]
 pub struct IdentityEntry {
     signature: Vec<i64>,
     bx: Value,
@@ -12,7 +13,7 @@ pub struct IdentityEntry {
     result: Map<String, Value>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct IdentityCache {
     entries: std::collections::VecDeque<IdentityEntry>,
     session: Option<String>,
@@ -174,6 +175,53 @@ fn results_by_number(batch: &Map<String, Value>) -> indexmap::IndexMap<Value, Va
     by_number
 }
 
+/// `scan_frame`'s `timings` object (stage marks + the batch's own timings
+/// as `batch_*`). `marks` = (started, detected).
+fn frame_timings(
+    marks: (Instant, Instant),
+    read_cards: usize,
+    cached_cards: usize,
+    batch: &Map<String, Value>,
+) -> Map<String, Value> {
+    let (started, detected_i) = marks;
+    let mut timings = Map::new();
+    timings.insert(
+        "detect_ms".into(),
+        json!(ms_of(detected_i.saturating_duration_since(started))),
+    );
+    timings.insert("read_ms".into(), json!(ms(detected_i)));
+    timings.insert("total_ms".into(), json!(ms(started)));
+    timings.insert("read_cards".into(), json!(read_cards));
+    timings.insert("cached_cards".into(), json!(cached_cards));
+    if let Some(Value::Object(t)) = batch.get("timings") {
+        for (k, v) in t {
+            timings.insert(format!("batch_{k}"), v.clone());
+        }
+    }
+    timings
+}
+
+/// Read the cards the identity cache could not answer (an empty batch when
+/// every eligible card was a cache hit).
+fn read_batch(
+    ctx: &Ctx<'_>,
+    todo: Vec<Rgb>,
+    numbers: &[i64],
+    detected_i: Instant,
+) -> Result<Map<String, Value>, String> {
+    if todo.is_empty() {
+        // No OCR, so no `commit_history`: this is the no-OCR commit point
+        // (#178: a frame abandoned during detection publishes no cache).
+        ctx.cancel.check()?;
+        let mut m = Map::new();
+        m.insert("ok".into(), json!(true));
+        m.insert("results".into(), json!([]));
+        m.insert("timings".into(), json!({}));
+        return Ok(m);
+    }
+    scan_prepared_scene(ctx, todo, numbers, detected_i)
+}
+
 /// `scan_frame(raw, max_cards=8, session)`.
 pub fn scan_frame(
     ctx: &Ctx<'_>,
@@ -183,7 +231,9 @@ pub fn scan_frame(
 ) -> Result<Map<String, Value>, String> {
     let started = Instant::now();
     if raw.is_empty() {
-        // detect_uploaded_scene's {"ok": False, ...} has no candidates
+        // detect_uploaded_scene's {"ok": False, ...} has no candidates.
+        // #178: an abandoned upload must not switch the session either.
+        ctx.cancel.check()?;
         cache.set_session(session);
         return Ok(empty_frame_payload());
     }
@@ -191,8 +241,12 @@ pub fn scan_frame(
     let detected_i = Instant::now();
     let detected = now_s();
     let gap: f64 = env("CARDSCAN_IDENTITY_GAP_S", "2.5").parse().unwrap_or(2.5);
-    cache.set_session(session.clone());
-    cache.refresh(
+    // #178: update a copy (<= 64 entries) and commit it only once the batch
+    // passed its commit point, so an abandoned frame leaves the cache as if
+    // it never arrived. Non-cancelled errors still commit, as before.
+    let mut next: IdentityCache = cache.clone();
+    next.set_session(session.clone());
+    next.refresh(
         &det.candidates,
         &RefreshWindow {
             frame_w: det.frame.0 as f64,
@@ -201,41 +255,33 @@ pub fn scan_frame(
             gap_s: gap,
         },
     );
-    let (todo, numbers, cached) = split_candidate_cache(cache, &det.candidates, &det.images);
+    let (todo, numbers, cached) = split_candidate_cache(&next, &det.candidates, &det.images);
     let read_cards = todo.len();
-    let batch = if todo.is_empty() {
-        let mut m = Map::new();
-        m.insert("ok".into(), json!(true));
-        m.insert("results".into(), json!([]));
-        m.insert("timings".into(), json!({}));
-        m
-    } else {
-        scan_prepared_scene(ctx, todo, &numbers, detected_i)?
+    let batch = match read_batch(ctx, todo, &numbers, detected_i) {
+        Ok(b) => b,
+        // Decide once: the route maps exactly `CANCELLED` to 499, so a
+        // cancelled frame (nothing published) and an ordinary error
+        // (published, as before #178) can never be confused later.
+        Err(_) if ctx.cancel.is_cancelled() => {
+            return Err(super::super::cancel::CANCELLED.to_string());
+        }
+        Err(e) => {
+            *cache = next;
+            return Err(e);
+        }
     };
     let by_number = results_by_number(&batch);
     cache_proven_results(
-        cache,
+        &mut next,
         &det.candidates,
         &by_number,
         session.as_deref(),
         detected,
     );
+    *cache = next;
     let mut results: Vec<Value> = by_number.into_values().collect();
     results.extend(cached.values().cloned());
-    let mut timings = Map::new();
-    timings.insert(
-        "detect_ms".into(),
-        json!(ms_of(detected_i.saturating_duration_since(started))),
-    );
-    timings.insert("read_ms".into(), json!(ms(detected_i)));
-    timings.insert("total_ms".into(), json!(ms(started)));
-    timings.insert("read_cards".into(), json!(read_cards));
-    timings.insert("cached_cards".into(), json!(cached.len()));
-    if let Some(Value::Object(t)) = batch.get("timings") {
-        for (k, v) in t {
-            timings.insert(format!("batch_{k}"), v.clone());
-        }
-    }
+    let timings = frame_timings((started, detected_i), read_cards, cached.len(), &batch);
     let mut m = Map::new();
     m.insert("ok".into(), json!(true));
     m.insert(

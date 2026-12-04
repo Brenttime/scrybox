@@ -404,20 +404,18 @@ async fn unauthenticated_is_401_and_no_sidecar_leg() {
 }
 
 #[tokio::test]
-async fn kill_switch_off_proxies_everything() {
-    let h = harness(&[]).await;
-    let (st, hd, b) = call(
-        &h.router,
-        "POST",
-        "/api/cardscan/choices",
-        &JSON_CT,
-        Some(r#"{"ids":[]}"#),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(hd["x-node"], "1");
-    assert_eq!(json_body(&b)["pq"], "/api/cardscan/choices");
-    assert!(no_hit(|x| x.path == "/api/choices"));
+async fn empty_rust_routes_still_serves_cardscan_natively() {
+    // #196 removed the per-group kill switch: `rust_routes` is inert, so an
+    // empty list answers exactly like the named group, never via Node.
+    let off = harness(&[]).await;
+    let on = harness(&["cardscan"]).await;
+    let body = Some(r#"{"ids":[]}"#);
+    let (st_off, hd_off, b_off) =
+        call(&off.router, "POST", "/api/cardscan/choices", &JSON_CT, body).await;
+    let (st_on, _, b_on) = call(&on.router, "POST", "/api/cardscan/choices", &JSON_CT, body).await;
+    assert!(hd_off.get("x-node").is_none(), "must stay native");
+    assert_eq!(st_off, st_on);
+    assert_eq!(b_off, b_on);
 }
 
 // ---------------------------------------------------------------------------

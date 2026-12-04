@@ -1,14 +1,15 @@
 //! Lane B unit 5c route-level proof: the SPA mount (express.static root +
-//! `app.get('*')` catch-all twins) answers NATIVELY under
-//! `RUST_ROUTES=static_spa` with a build dir, proven with a dead Node
+//! `app.get('*')` catch-all twins) answers NATIVELY with a build dir,
+//! proven with a dead Node
 //! upstream — the twin reply headers
 //! and bodies below can only come from spa.rs. The internal /api proxy leg of
 //! the wildcard (Node's catch-all `req.path.startsWith('/api') => next()`,
 //! which for Rust means the router-level Node upstream) runs against a live
 //! fake Node and must pass Node's stamped reply through UNTOUCHED (the
 //! secheaders `NodeProxied` marker): no twin re-stamping, no duplicate COEP.
-//! Kill-switch arms: group off, or group on without a dist dir, every
-//! non-API path proxies to Node, exactly like a dist-less Node install.
+//! Without a dist dir every non-API path proxies to Node, exactly like a
+//! dist-less Node install. (#196 removed the per-group kill switch: naming
+//! or omitting `static_spa` in `rust_routes` no longer changes routing.)
 #![expect(
     clippy::unwrap_used,
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
@@ -310,34 +311,77 @@ async fn apifoo_prefix_proxies_like_nodes_startswith_gate() {
 }
 
 #[tokio::test]
-async fn trio_paths_proxy_when_static_assets_group_is_off() {
-    // With static_assets OFF the trio lives behind the SPA wildcard and
-    // hands off to Node (which owns those mounts).
+async fn trio_paths_native_whatever_rust_routes_names() {
+    // Before #196 the trio fell behind the SPA wildcard and proxied to Node
+    // while `static_assets` was off. The group now always mounts with the
+    // database, so naming only `static_spa` still answers the trio natively.
+    // Marked fake upstream: a leak would carry `x-node`.
     let node = spawn_fake_node().await;
     let d = spa_tree();
-    let r = router_for(
+    let m = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(m.path().join("client-scan")).unwrap();
+    std::fs::write(
+        m.path().join("client-scan").join("manifest.json"),
+        b"{\"entries\":[]}\n",
+    )
+    .unwrap();
+    std::fs::write(m.path().join("cornelius.onnx"), vec![0u8; 111]).unwrap();
+    let r = router_for_model(
         &["static_spa"],
         Some(d.path().to_path_buf()),
         format!("http://{node}"),
+        Some(m.path().to_path_buf()),
     );
-    for p in [
-        "/scan-assets/manifest.json",
-        "/models/cornelius.onnx",
-        "/scryfall-portal",
-    ] {
-        let res = get(r.clone(), p).await;
-        assert_eq!(res.headers()["x-node"], "1", "{p} must proxy");
+
+    let res = get(r.clone(), "/scan-assets/manifest.json").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get("x-node").is_none());
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"{\"entries\":[]}\n");
+
+    let res = get(r.clone(), "/models/cornelius.onnx").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get("x-node").is_none());
+    assert_eq!(
+        res.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert_eq!(res.headers()[header::CONTENT_LENGTH], "111");
+
+    // The portal routes only exist when LOCAL_WEB_PORTAL_ENABLED is "true"
+    // (src/route_mounts.rs, read when the router is built): enabled, the
+    // native portal 301s the bare prefix; otherwise the SPA wildcard
+    // answers index.html. Native either way.
+    let portal_on = std::env::var("LOCAL_WEB_PORTAL_ENABLED").as_deref() == Ok("true");
+    let res = get(r, "/scryfall-portal").await;
+    assert!(res.headers().get("x-node").is_none());
+    if portal_on {
+        assert_eq!(res.status(), StatusCode::MOVED_PERMANENTLY);
+        assert_eq!(res.headers()[header::LOCATION], "/scryfall-portal/");
+    } else {
+        assert_eq!(res.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"<html>spa-index</html>");
     }
 }
 
 #[tokio::test]
-async fn kill_switch_group_off_proxies_the_spa_to_node() {
-    let node = spawn_fake_node().await;
+async fn empty_rust_routes_still_serves_the_spa_natively() {
+    // #196 removed the per-group kill switch: with an empty `rust_routes`
+    // the SPA wildcard is still native (dead upstream: a leak would 502).
     let d = spa_tree();
-    let r = router_for(&[], Some(d.path().to_path_buf()), format!("http://{node}"));
+    let r = router_for(&[], Some(d.path().to_path_buf()), dead_upstream());
     let res = get(r, "/collection").await;
-    assert_eq!(res.status(), StatusCode::IM_A_TEAPOT);
-    assert_eq!(res.headers()["x-node"], "1");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get("x-node").is_none());
+    let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(&body[..], b"<html>spa-index</html>");
 }
 
 #[tokio::test]

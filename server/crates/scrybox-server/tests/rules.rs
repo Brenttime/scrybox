@@ -460,15 +460,28 @@ async fn mine_reminders_fold() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_off_proxies() {
+async fn empty_rust_routes_still_serves_rules_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` serves
+    // /api/rules from the native cache (zero origin hits), never via Node.
     let f = fixture(&[], &[]).await;
+    seed_cache(&f.cache_path, now_ms(), WithStale::No);
     let (s, h, b) = get_r(&f.router, "/api/rules", &ADMIN).await;
     assert_eq!(s, 200);
-    assert_eq!(h["x-node"], "1");
-    assert_eq!(json_body(&b)["pq"], "/api/rules");
+    assert!(h.get("x-node").is_none(), "/api/rules must stay native");
+    let parsed: Value = serde_json::from_slice(&std::fs::read(&f.cache_path).unwrap()).unwrap();
+    assert_eq!(b, serde_json::to_vec(&parsed).unwrap());
+    assert!(f.origin.hits.lock().unwrap().is_empty());
+
+    let on = fixture(&["rules"], &[]).await;
+    seed_cache(&on.cache_path, now_ms(), WithStale::No);
     let (s, h, _) = get_r(&f.router, "/api/rules/keywords", &ADMIN).await;
-    assert_eq!(s, 200);
-    assert_eq!(h["x-node"], "1");
+    let (s_on, _, _) = get_r(&on.router, "/api/rules/keywords", &ADMIN).await;
+    assert!(
+        h.get("x-node").is_none(),
+        "/api/rules/keywords must stay native"
+    );
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(s, s_on);
 }
 
 #[tokio::test]

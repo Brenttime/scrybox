@@ -338,22 +338,42 @@ fn rank_score_ladder_and_sort() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_off_proxies() {
-    let f = fixture(&["collection"]).await;
-    let (s, h, b) = request(&f.router, "GET", "/api/precons?q=x", &ADMIN, None).await;
+async fn rust_routes_without_precons_still_serves_natively() {
+    // #196 removed the per-group kill switch: a `rust_routes` list that does
+    // not name `precons` must answer exactly like one that does, never via
+    // Node (pre-#196 this proxied).
+    let off = fixture(&["collection"]).await;
+    let on = fixture(&["precons"]).await;
+    for f in [&off, &on] {
+        *f.mtg.deck_list.lock().unwrap() =
+            json!({"meta":{"date":"d"},"data":[idx_deck("Alpha","a","Commander Deck")]});
+        *f.mtg.set_list.lock().unwrap() = json!({"data":[]});
+    }
+    let (s, h, b) = request(&off.router, "GET", "/api/precons?q=alpha", &ADMIN, None).await;
     assert_eq!(s, 200);
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    assert_eq!(json_body(&b)["pq"], "/api/precons?q=x");
-    let (s, h, _) = request(
-        &f.router,
+    assert!(h.get("x-node").is_none(), "search must stay native");
+    assert_eq!(json_body(&b)["results"].as_array().unwrap().len(), 1);
+    let (_, _, b_on) = request(&on.router, "GET", "/api/precons?q=alpha", &ADMIN, None).await;
+    assert_eq!(b, b_on);
+    let (s, h, b) = request(
+        &off.router,
         "POST",
         "/api/precons/import",
         &ADMIN_JSON,
         Some("{}"),
     )
     .await;
-    assert_eq!(s, 200);
-    assert_eq!(h.get("x-node").unwrap(), "1");
+    let (s_on, _, b_on) = request(
+        &on.router,
+        "POST",
+        "/api/precons/import",
+        &ADMIN_JSON,
+        Some("{}"),
+    )
+    .await;
+    assert!(h.get("x-node").is_none(), "import must stay native");
+    assert_eq!(s, s_on);
+    assert_eq!(b, b_on);
 }
 
 #[tokio::test]

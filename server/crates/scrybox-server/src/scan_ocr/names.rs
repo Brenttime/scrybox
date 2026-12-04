@@ -68,6 +68,34 @@ pub struct Oracle {
     pub excluded: HashSet<String>,
     /// Python `ORACLE`: the exact searchable titles.
     pub names: HashSet<String>,
+    /// [`fold_confusions`] form -> every (normalised name, title) folding to
+    /// it. Kept in step with `norm_map` by `from_names`/`push`; exclusion is
+    /// checked at lookup time because loaders edit `excluded` afterwards.
+    /// Public like its siblings; extend it only through `push`.
+    pub fold_map: HashMap<String, Vec<(String, String)>>,
+}
+
+/// Shortest normalised read the confusion rescue considers (issue #177).
+const CONFUSION_MIN_CHARS: usize = 6;
+
+/// Fold ONLY the recognizer's known title-glyph confusions (issue #177):
+/// `l` -> `i` (title-case `I` read as `l`) and `e` -> `c` (`c` read as `e`).
+/// Mirrors `foldConfusions` in `shared/clientScan/text.mjs`.
+fn fold_confusions(q: &str) -> String {
+    q.chars()
+        .map(|c| match c {
+            'l' => 'i',
+            'e' => 'c',
+            other => other,
+        })
+        .collect()
+}
+
+/// Record `(normalized, title)` under the folded form of `normalized`.
+fn fold_insert(fold: &mut HashMap<String, Vec<(String, String)>>, normalized: &str, title: &str) {
+    fold.entry(fold_confusions(normalized))
+        .or_default()
+        .push((normalized.to_string(), title.to_string()));
 }
 
 /// `RapidFuzz` `process.extract(..., scorer=fuzz.ratio, score_cutoff=60)`
@@ -111,10 +139,14 @@ impl Oracle {
     pub fn from_names(names: Vec<String>, excluded: HashSet<String>) -> Oracle {
         let mut norm_list = Vec::with_capacity(names.len());
         let mut norm_map = HashMap::with_capacity(names.len());
+        let mut fold_map = HashMap::with_capacity(names.len());
         let set: HashSet<String> = names.iter().cloned().collect();
         for n in names {
             let k = norm_name(&n);
             norm_list.push(k.clone());
+            // Record fold ownership BEFORE norm_map dedupes: two raw titles
+            // with one normalised form must still read as a collision.
+            fold_insert(&mut fold_map, &k, &n);
             norm_map.insert(k, n);
         }
         let norm_chars = norm_list
@@ -127,6 +159,7 @@ impl Oracle {
             norm_map,
             excluded,
             names: set,
+            fold_map,
         }
     }
 
@@ -134,7 +167,61 @@ impl Oracle {
     pub fn push(&mut self, normalized: String, exact: String) {
         self.norm_chars.push(normalized.chars().collect());
         self.norm_list.push(normalized.clone());
+        fold_insert(&mut self.fold_map, &normalized, &exact);
         self.norm_map.insert(normalized, exact);
+    }
+
+    /// Issue #177: `(title, score)` for the one title whose
+    /// [`fold_confusions`] form equals the read's, or `None` when the read is
+    /// short, matches no title, the folded form is shared (ambiguous /
+    /// excluded), or the folded read occurs anywhere inside the folded form
+    /// of any OTHER title or excluded name (crops: `recali` of Recalibrate
+    /// is not Recall, `rcbound` of Arcbound Bruiser is not Rebound). Only
+    /// consulted after the ordinary fuzzy match abstained, so it never
+    /// changes an accepted title. Mirrors
+    /// `confusionMatch` in `shared/clientScan/text.mjs`.
+    fn confusion_match(&self, q: &str) -> Option<(&str, f64)> {
+        if q.chars().count() < CONFUSION_MIN_CHARS {
+            return None;
+        }
+        let key = fold_confusions(q);
+        let entries = self.fold_map.get(&key)?;
+        let (_, title) = entries.first()?;
+        let unique = entries.iter().all(|(n, t)| {
+            t == title && !self.excluded.contains(n) && self.norm_map.get(n) == Some(t)
+        });
+        if !unique {
+            return None;
+        }
+        // A crop of a longer spelling owned by another title (or excluded)
+        // is ambiguous: 'rcbound' of Arcbound Bruiser is not Rebound.
+        let inside = |f: &str| f.len() > key.len() && f.contains(key.as_str());
+        let other_owner = self.fold_map.iter().any(|(f, owners)| {
+            inside(f)
+                && owners
+                    .iter()
+                    .any(|(n, t)| t != title || self.excluded.contains(n))
+        });
+        if other_owner
+            || self.excluded.iter().any(|e| {
+                let f = fold_confusions(e);
+                f == key || inside(&f)
+            })
+        {
+            return None;
+        }
+        let qc: Vec<char> = q.chars().collect();
+        let score = entries
+            .iter()
+            .map(|(n, _)| ratio(&qc, &n.chars().collect::<Vec<_>>()) * 0.01)
+            .fold(0.0, f64::max);
+        Some((title.as_str(), score))
+    }
+
+    /// The title [`Self::confusion_match`] would name, if any (tests).
+    #[cfg(test)]
+    fn confusion_title(&self, q: &str) -> Option<&str> {
+        self.confusion_match(q).map(|(t, _)| t)
     }
 
     /// Returns (name, score) like Python `(name or None, float)`.
@@ -187,7 +274,10 @@ impl Oracle {
                 && best_margin >= LONG_QUERY_MARGIN);
         match best {
             Some(i) if accepted => (self.norm_map.get(&self.norm_list[i]).cloned(), best_r),
-            _ => (None, best_r),
+            _ => match self.confusion_match(&q) {
+                Some((title, score)) => (Some(title.to_string()), score),
+                None => (None, best_r),
+            },
         }
     }
 
@@ -351,5 +441,137 @@ mod tests {
         let (n, s) = o.find_card_by_ocr("xx Relic Axe", 0.9);
         assert_eq!(n.as_deref(), Some("Relic Axe"));
         assert!((s - 0.99).abs() < 1e-12);
+    }
+
+    fn reception_oracle(extra: &[&str], excluded: &[&str]) -> Oracle {
+        let mut names: Vec<String> = ["Icy Reception", "Deception", "Grief"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        names.extend(extra.iter().map(ToString::to_string));
+        Oracle::from_names(names, excluded.iter().map(ToString::to_string).collect())
+    }
+
+    #[test]
+    fn confusion_rescue_reads_ley_reception_as_icy_reception() {
+        // Issue #177 (telemetry c8jizyck-1568/1571): 'ley Reception' scores
+        // below every fuzzy gate; folding only I/l and c/e names Icy
+        // Reception exactly, never Deception.
+        let o = reception_oracle(&[], &[]);
+        for read in [
+            "ley Reception",
+            "lcy Reception",
+            "Icy Rcccption",
+            "ley Reeeption",
+        ] {
+            let (n, s) = o.find_card_by_ocr(read, NAME_MATCH_MIN);
+            assert_eq!(n.as_deref(), Some("Icy Reception"), "{read}");
+            assert!(s < 1.0, "{read}: a rescue is never an exact score ({s})");
+        }
+        // Other glyph errors are NOT folded: still abstains.
+        assert_eq!(
+            o.find_card_by_ocr("lcy Rcception x", NAME_MATCH_MIN).0,
+            None
+        );
+        assert_eq!(o.find_card_by_ocr("Lley Reception", NAME_MATCH_MIN).0, None);
+        // A normal accepted match is untouched.
+        assert_eq!(
+            o.find_card_by_ocr("Deception", NAME_MATCH_MIN),
+            (Some("Deception".into()), 1.0)
+        );
+    }
+
+    #[test]
+    fn confusion_rescue_abstains_on_collisions_excluded_and_short_reads() {
+        // Two titles with the same folded form: abstain.
+        let o = reception_oracle(&["Alpha Elm", "Alpha Eim"], &[]);
+        assert_eq!(o.find_card_by_ocr("aipha clm", NAME_MATCH_MIN).0, None);
+        assert_eq!(o.confusion_title("aipha cim"), None);
+        // An excluded name sharing the folded form: abstain.
+        let o = reception_oracle(&[], &["icy rcception"]);
+        assert_eq!(o.find_card_by_ocr("ley Reception", NAME_MATCH_MIN).0, None);
+        // An alias pushed later that collides with a different title: abstain.
+        let mut o = reception_oracle(&[], &[]);
+        o.push("icy rcccption".into(), "Grief".into());
+        assert_eq!(o.find_card_by_ocr("ley Reception", NAME_MATCH_MIN).0, None);
+        // An alias of the SAME title stays unambiguous.
+        let mut o = reception_oracle(&[], &[]);
+        o.push("icy reccption".into(), "Icy Reception".into());
+        assert_eq!(
+            o.find_card_by_ocr("ley Reception", NAME_MATCH_MIN)
+                .0
+                .as_deref(),
+            Some("Icy Reception")
+        );
+        // A loader that un-excludes a title later (add_paper_titles) makes it
+        // rescuable again: exclusion is read at lookup time.
+        let mut o = reception_oracle(&[], &["icy reception"]);
+        assert_eq!(o.find_card_by_ocr("ley Reception", NAME_MATCH_MIN).0, None);
+        o.excluded.remove("icy reception");
+        assert_eq!(
+            o.find_card_by_ocr("ley Reception", NAME_MATCH_MIN)
+                .0
+                .as_deref(),
+            Some("Icy Reception")
+        );
+        // Below CONFUSION_MIN_CHARS: never rescued ('clicc' folds to
+        // Elice's key, so only the length floor rejects it).
+        let o = reception_oracle(&["Elice"], &[]);
+        assert_eq!(fold_confusions("clicc"), fold_confusions("elice"));
+        assert_eq!(o.confusion_title("clicc"), None);
+        assert_eq!(o.find_card_by_ocr("clicc", NAME_MATCH_MIN).0, None);
+        // Two raw titles with one normalised form collide (recorded before
+        // norm_map dedupes them).
+        let o = reception_oracle(&["Icy-Reception"], &[]);
+        assert_eq!(o.find_card_by_ocr("ley Reception", NAME_MATCH_MIN).0, None);
+        assert_eq!(fold_confusions("ley reception"), "icy rcccption");
+    }
+
+    #[test]
+    fn confusion_rescue_abstains_on_title_fragments() {
+        // Astra R1: a clean crop of a longer title must not be folded into a
+        // different short title (recali / Recalibrate -> Recall).
+        let o = Oracle::from_names(
+            [
+                "Recall",
+                "Recalibrate",
+                "Recoil",
+                "Recollect",
+                "Castle",
+                "Bashful Beastie",
+                "Rebound",
+                "Arcbound Bruiser",
+            ]
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+            HashSet::new(),
+        );
+        for read in ["recali", "recoll", "eastie", "rcbound"] {
+            assert_eq!(o.find_card_by_ocr(read, NAME_MATCH_MIN).0, None, "{read}");
+        }
+        // The veto reads every recorded owner, not norm_map's last one: an
+        // alias push that re-owns 'arcbound bruiser' to Rebound must not hide
+        // Arcbound Bruiser (Astra R2/R3).
+        let mut o = Oracle::from_names(
+            vec!["Rebound".to_string(), "Arcbound Bruiser".to_string()],
+            HashSet::new(),
+        );
+        o.push("arcbound bruiser".into(), "Rebound".into());
+        assert_eq!(o.find_card_by_ocr("rcbound", NAME_MATCH_MIN).0, None);
+        // An excluded longer name vetoes the same way.
+        let o = Oracle::from_names(
+            vec!["Recall".to_string()],
+            ["recalibrate"].iter().map(ToString::to_string).collect(),
+        );
+        assert_eq!(o.find_card_by_ocr("recali", NAME_MATCH_MIN).0, None);
+        // The score is the rescued title's own ratio, not the losing fuzzy one.
+        let o = reception_oracle(&[], &[]);
+        let (_, s) = o.find_card_by_ocr("ley Reception", NAME_MATCH_MIN);
+        let (qc, tc): (Vec<char>, Vec<char>) = (
+            "ley reception".chars().collect(),
+            "icy reception".chars().collect(),
+        );
+        assert!((s - ratio(&qc, &tc) * 0.01).abs() < 1e-12);
     }
 }

@@ -373,11 +373,21 @@ async fn png_404_unknown_invalid_ids_and_proxies_other_paths() {
         json!({"error": "Internal server error"})
     );
     // Unit 6d: the mutating legs are NATIVE — no token answers Node's 401
-    // shape locally (they only ride the proxy when the group is off, see
-    // write_routes_proxied_when_group_off).
+    // shape locally (since #196 regardless of `rust_routes`, see
+    // write_routes_native_even_with_empty_rust_routes).
     assert_anonymous_writes_denied(&r, "/api/card-art/mtg-abc").await;
-    // The build-control list stays on Node.
-    assert_proxied(&r, get_uri("/api/admin/catalogs", None), "catalog list").await;
+    // #196: the build-control list is native too (catalog_build mounts with
+    // the database); no token answers the admin gate's 401 locally.
+    let res = r
+        .clone()
+        .oneshot(get_uri("/api/admin/catalogs", None))
+        .await
+        .unwrap();
+    assert!(
+        res.headers().get("x-node").is_none(),
+        "catalog list is native"
+    );
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 }
 
 // ---------------------------------------------------------------------------
@@ -1077,14 +1087,15 @@ async fn upload_roundtrip_resize_and_delete_legs() {
 }
 
 #[tokio::test]
-async fn write_routes_proxied_when_group_off() {
+async fn write_routes_native_even_with_empty_rust_routes() {
     let dir = tempfile::tempdir().unwrap();
     let shared = write_shared(dir.path());
     let conn = seeded_db(dir.path(), "db.sqlite");
     card(&conn, "ca-known", "s1", "en", None);
     drop(conn);
     let node = spawn_fake_node().await;
-    // catalog_art NOT owned: both write legs must ride the catch-all proxy.
+    // #196 removed the kill switch: with `catalog_art` NOT named, both write
+    // legs still answer natively (Node is never consulted).
     let app = router_for(
         dir.path().join("db.sqlite"),
         &[],
@@ -1092,12 +1103,15 @@ async fn write_routes_proxied_when_group_off() {
         Some(shared),
         None,
     );
+    assert_anonymous_writes_denied(&app, "/api/card-art/ca-known").await;
     let res = app
         .clone()
         .oneshot(post_json("/api/card-art/ca-known", SESS, "{}"))
         .await
         .unwrap();
-    assert_eq!(res.headers().get("x-node").unwrap(), "1");
+    assert!(res.headers().get("x-node").is_none(), "POST stays native");
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body_val(res).await["error"], "No image supplied");
     let res = app
         .oneshot(
             Request::delete("/api/card-art/ca-known")
@@ -1107,5 +1121,10 @@ async fn write_routes_proxied_when_group_off() {
         )
         .await
         .unwrap();
-    assert_eq!(res.headers().get("x-node").unwrap(), "1");
+    assert!(res.headers().get("x-node").is_none(), "DELETE stays native");
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        body_val(res).await["error"],
+        "No uploaded art for this card"
+    );
 }
