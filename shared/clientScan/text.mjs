@@ -424,16 +424,16 @@ function digitSetCodes(ix) {
   return ix.__digitCodes;
 }
 // Proof-only (#179 R15): the index as the answer filter sees it for one read
-// TITLE. A standalone code field ('c19 en') always counts (setCodeSpans).
-// For codes found inside other tokens, only digit-bearing codes the title is printed under (its printings'
-// sets, their physical sets, and the original code of a reprint-sheet number
-// such as plst 'C17-53') can be set-code digits on that card's footer. A
-// digit code from any other set is an OCR collision with the printed number
-// itself, and withholding on it lost correct reads (saved-frame replay:
-// rarity 'P0228' -> p02 on Herald's Horn FIC 228, 'uQQ06' -> q06 on Hop to It
-// SOA 6, '(c) 2024' -> c20 on Smokestack MB2 232). The real B1 hazard needs
-// the code: 'M21·EN' read as #21 only proves a wrong printing of a title
-// printed in M21. Memoised per title on the base index.
+// TITLE. A standalone code field ('c19 en', 'm21en') is a code for EVERY
+// title: setCodeSpans checks whole runs against the full index (review R15
+// blocker: a clipped title 'purify' + 'c19 en' must not prove ULG #19).
+// Only codes found INSIDE other tokens (separator-free occurrences, the
+// leading footerCodeAt code) are limited to the codes the title is printed
+// under (its printings' sets, their physical sets, and the original code of
+// a reprint-sheet number such as plst 'C17-53'). Those unscoped collisions
+// lost correct reads on the saved frames: rarity 'P0228' -> p02 on Herald's
+// Horn FIC 228, 'uQQ06' -> q06 on Hop to It SOA 6, '(c) 2024' -> c20 on
+// Smokestack MB2 232. Memoised per title on the base index.
 export function scopeDigitCodes(ix, title) {
   if (!ix || !digitSetCodes(ix)) return ix;
   ix = ix.__base || ix;   // always scope the full index

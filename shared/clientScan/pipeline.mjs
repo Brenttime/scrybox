@@ -313,8 +313,9 @@ export function codeDigitFilter(ix, res) {
   const pf = res?.[PROOF];
   if (!pf || res.guess || !(res.ok || res.choices)) return res;
   const t = res.title;
-  // Only the read title's own digit-bearing codes count (text.mjs
-  // scopeDigitCodes, #179 R15).
+  // Title-scoped view (text.mjs scopeDigitCodes, #179 R15): codes found
+  // inside other tokens count only if the read title is printed under them;
+  // a standalone code field ('c19 en') counts for every title.
   ix = scopeDigitCodes(ix, t);
   const proofRaws = pf.kind === 'vote' ? pf.frames.flat() : pf.kind === 'footer' ? pf.raws : (pf.texts || []).map(x => x.text);
   const codes = proofCodes(ix, proofRaws, pf.group);
