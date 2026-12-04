@@ -198,41 +198,32 @@ fn raw_inflate(blob: &[u8]) -> String {
 }
 
 #[tokio::test]
-async fn kill_switch_proxies_everything_untouched() {
+async fn empty_rust_routes_still_serves_both_groups_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` answers
+    // exactly like the named groups and never reaches Node.
     let dir = fixture(tempfile::tempdir());
     let upstream = spawn_fake_node().await;
-    let r = router_for(
+    let off = router_for(
         seeded_db(dir.path(), "ks.db"),
         &[],
         &format!("http://{upstream}"),
     );
-    let (status, headers, body) = request(&r, "GET", "/api/search-history", &AUTH, None).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "kill-switch proxied request must answer 200"
+    let on = router_for(
+        seeded_db(dir.path(), "ks-on.db"),
+        &["search_history", "shared"],
+        &format!("http://{upstream}"),
     );
-    assert_eq!(
-        given(headers.get("x-node").map(|value| fixture(value.to_str()))),
-        "1",
-        "must proxy to Node"
-    );
-    assert_eq!(
-        json_body(&body)["pq"],
-        "/api/search-history",
-        "proxy must forward the exact path"
-    );
-    let (status, headers, _) = request(&r, "GET", "/api/shared/tok-public", &[], None).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "kill-switch proxied request must answer 200"
-    );
-    assert_eq!(
-        given(headers.get("x-node").map(|value| fixture(value.to_str()))),
-        "1",
-        "must proxy to Node"
-    );
+    for (path, headers) in [
+        ("/api/search-history", &AUTH[..]),
+        ("/api/shared/tok-public", &[][..]),
+    ] {
+        let (status, h, body) = request(&off, "GET", path, headers, None).await;
+        let (status_on, _, body_on) = request(&on, "GET", path, headers, None).await;
+        assert!(h.get("x-node").is_none(), "{path} must stay native");
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(status, status_on, "{path}");
+        assert_eq!(body, body_on, "{path}");
+    }
 }
 
 #[tokio::test]

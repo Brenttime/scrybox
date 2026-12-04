@@ -24,7 +24,7 @@ silently.
 |---|---|---|
 | Custom lint | `python3 scripts/rust_lint.py` | SB rules below; ratcheted, runs on the host in about 1 s |
 | Clippy | `scripts/rust-lint.sh` (Docker) | `[workspace.lints]` + `clippy.toml`; ratcheted |
-| Tests | Docker `cargo test --release --locked --workspace` | the host has no libclang; use brain |
+| Tests | `scripts/rust-test.sh --cardscan-data <dir>` (Docker target `rust-test`) | needs the real cardscan indexes; fails without them, never skips |
 | Format | `rustfmt --edition 2021 --check <changed files>` | changed files only, never `cargo fmt --all` |
 
 `python3 scripts/rust_lint.py --update-baseline` rewrites the baseline. It refuses to raise

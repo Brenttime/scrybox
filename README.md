@@ -109,8 +109,7 @@ services:
     ports:
       - "3001:3001"   # HTTP  — point a reverse proxy here
       - "3443:3443"   # HTTPS — use this directly if you have no proxy (scanning needs it)
-    environment: {}
-      # All optional — see the table below.
+    # environment:   # All optional — see the table below. To override, uncomment this line AND the entries you need.
       # - PUBLIC_BASE_URL=
       # - DEFAULT_ADMIN_PASSWORD=
       # - TRUST_PROXY=1
@@ -289,7 +288,7 @@ The Vite dev server proxies `/api` (and `/models`, `/ort`, `/scan-assets`) to
 
 To test scanning from a phone, put it on the same Wi-Fi and open `https://<your-computer-ip>:5173`, then accept the certificate warning (**Advanced → Proceed**).
 
-Tests: `cd server && cargo test` (Rust suites) and `cd frontend && npm test` (frontend util suites). Frontend lint (matches CI, fails on any warning): `cd frontend && npm run lint`. Code layout and conventions: [PROJECT.md](PROJECT.md).
+Tests: `scripts/rust-test.sh --cardscan-data <dir>` (Rust suites in Docker, see [server/README.md](server/README.md)) and `cd frontend && npm test` (frontend util suites). Frontend lint (matches CI, fails on any warning): `cd frontend && npm run lint`. Code layout and conventions: [PROJECT.md](PROJECT.md).
 
 ---
 

@@ -683,12 +683,19 @@ async fn import_bulk_client_error_forwards_whole_request() {
 }
 
 #[tokio::test]
-async fn off_switch_proxies_everything() {
-    let f = fixture(&[]).await;
-    let (st, hd, _) = request(&f.router, "GET", "/api/export", &MEMBER, None).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(hd["x-node"], "1");
-    let (st, hd, _) = request(&f.router, "POST", "/api/import", &MEMBER_JSON, Some("{}")).await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(hd["x-node"], "1");
+async fn empty_rust_routes_still_serves_export_and_import_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` answers
+    // exactly like `export` (separate fixtures), never via Node.
+    let off = fixture(&[]).await;
+    let on = fixture(&["export"]).await;
+    for (m, p, headers, b) in [
+        ("GET", "/api/export", &MEMBER[..], None),
+        ("POST", "/api/import", &MEMBER_JSON[..], Some("{}")),
+    ] {
+        let (st, hd, body) = request(&off.router, m, p, headers, b).await;
+        let (st_on, _, body_on) = request(&on.router, m, p, headers, b).await;
+        assert!(hd.get("x-node").is_none(), "{m} {p} must stay native");
+        assert_eq!(st, st_on, "{m} {p}");
+        assert_eq!(body, body_on, "{m} {p}");
+    }
 }

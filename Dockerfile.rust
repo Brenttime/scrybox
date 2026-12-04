@@ -123,31 +123,71 @@ RUN mkdir -p /out && curl -fsSL -o /out/PP-OCRv6_rec_small.onnx "$OCR_URL" \
 # =========================================
 # scrybox-server (cargo --release inside docker)
 # =========================================
-FROM ${RUST_IMAGE} AS rust-build
+FROM ${RUST_IMAGE} AS rust-base
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends clang libclang-dev \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=opencv /opt/opencv /opt/opencv
 ENV OPENCV_INCLUDE_PATHS=/opt/opencv/include/opencv4 \
     OPENCV_LINK_PATHS=/opt/opencv/lib,/opt/opencv/lib/opencv4/3rdparty
+# OPENCV_LINK_LIBS per arch (IPP is amd64-only), shared by build and test.
+RUN set -eu; \
+    if [ "${TARGETARCH:-amd64}" = amd64 ]; then \
+      libs=static=opencv_imgproc,static=opencv_core,static=ippiw,static=ippicv,static=zlib; \
+    else \
+      libs=static=opencv_imgproc,static=opencv_core,static=zlib; \
+    fi; \
+    echo "export OPENCV_LINK_LIBS=$libs" > /etc/opencv-link-libs.sh
 WORKDIR /src
 # include_str! reaches ../shared; server/ holds both workspace crates.
 COPY shared/ /src/shared/
 COPY server/ /src/server/
 WORKDIR /src/server
+
+FROM rust-base AS rust-build
+ARG TARGETARCH
 # Optional cargo features (TOTORO mem A/B: SCRYBOX_FEATURES=jemalloc).
 ARG SCRYBOX_FEATURES=""
 RUN --mount=type=cache,id=scrybox-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=scrybox-cargo-git,target=/usr/local/cargo/git \
     --mount=type=cache,id=scrybox-target-${TARGETARCH},target=/src/server/target \
     set -eu; \
-    if [ "${TARGETARCH:-amd64}" = amd64 ]; then \
-      export OPENCV_LINK_LIBS=static=opencv_imgproc,static=opencv_core,static=ippiw,static=ippicv,static=zlib; \
-    else \
-      export OPENCV_LINK_LIBS=static=opencv_imgproc,static=opencv_core,static=zlib; \
-    fi; \
+    . /etc/opencv-link-libs.sh; \
     cargo build --release --locked -p scrybox-server ${SCRYBOX_FEATURES:+--features $SCRYBOX_FEATURES}; \
     mkdir -p /out; cp target/release/scrybox-server /out/scrybox-server
+
+# =========================================
+# Full Rust test suite: `scripts/rust-test.sh --cardscan-data <dir>`.
+# The scanner identity tests need the real cardscan indexes, supplied as the
+# named build context `cardscan-data`; this empty default makes a run without
+# them fail instead of skipping.
+# =========================================
+FROM scratch AS cardscan-data
+
+FROM rust-base AS rust-test
+ARG TARGETARCH
+# Read by settings (frontend/package.json) and lsf_inproc (portal files).
+COPY frontend/package.json /src/frontend/package.json
+COPY local-scryfall/static/ /src/local-scryfall/static/
+COPY local-scryfall/data/ /src/local-scryfall/data/
+COPY --from=ort /out/libonnxruntime.so.1 /opt/ort/lib/libonnxruntime.so.1
+COPY --from=scryjpeg /out/libscryjpeg.so /opt/lib/libscryjpeg.so
+COPY --from=ocr /out/ /opt/ocr/
+ENV ORT_DYLIB_PATH=/opt/ort/lib/libonnxruntime.so.1 \
+    SCRYBOX_JPEG_LIB=/opt/lib/libscryjpeg.so \
+    SCRYBOX_OCR_MODEL_DIR=/opt/ocr \
+    SCRYBOX_CARDSCAN_DATA=/test-data
+RUN --mount=type=cache,id=scrybox-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=scrybox-cargo-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=scrybox-target-test-${TARGETARCH},target=/src/server/target \
+    --mount=type=bind,from=cardscan-data,target=/test-data \
+    set -eu; \
+    for f in oracle_titles.json oracle_index.meta.json printing_index.json printing_index.meta.json; do \
+      [ -s "/test-data/$f" ] || { echo "rust-test: missing cardscan index /test-data/$f (pass --cardscan-data)" >&2; exit 1; }; \
+    done; \
+    unset SCRYBOX_ALLOW_EVAL_SKIP; \
+    . /etc/opencv-link-libs.sh; \
+    cargo test --release --locked --workspace --no-fail-fast
 
 # =========================================
 # Stage 1: Build Frontend Assets (build-time Node only)

@@ -245,7 +245,65 @@ export function findCardByOcrUncached(ix, text, threshold = NAME_MATCH_MIN) {
   });
   const accepted = bestR >= threshold || (q.length >= 12 && bestR >= 0.86 && bestMargin >= 0.12);
   if (best >= 0 && accepted) return { name: ix.canonOf(best), score: bestR };
+  const confused = confusionMatch(ix, q);
+  if (confused) return { name: confused.title, score: confused.score };
   return { name: null, score: bestR };
+}
+
+// --- targeted OCR confusions (issue #177) ------------------------------------
+// The recognizer reads a title-case 'I' as 'l' and a small 'c' as 'e'
+// ('Icy Reception' -> 'ley Reception', telemetry c8jizyck-1568). Lowering the
+// global threshold would pick Deception, so instead a read that no fuzzy rule
+// accepts is retried with ONLY those glyph pairs folded (i/l -> i, c/e -> c).
+// It names a title only when the folded read equals the folded form of
+// exactly one title (canonical or printed alias) and no excluded name, and
+// does not occur anywhere inside the folded form of ANY other title or
+// excluded name (crops: 'recali' of Recalibrate must not become Recall,
+// 'rcbound' of Arcbound Bruiser must not become Rebound). Any doubt
+// abstains. It never runs when the ordinary match accepts, so it can only turn an abstention into an
+// exact-modulo-confusion title. Mirrors Oracle::confusion_match (Rust).
+export const CONFUSION_MIN_CHARS = 6;
+export function foldConfusions(q) {
+  return q.replace(/l/g, 'i').replace(/e/g, 'c');
+}
+// folded -> { title, names } or null when two titles / an excluded name share it.
+function confusionIndex(ix) {
+  if (ix.__foldIx) return ix.__foldIx;
+  const fold = new Map();
+  const folded = new Array(ix.names.length);
+  for (let i = 0; i < ix.names.length; i++) {
+    const n = ix.names[i];
+    const k = folded[i] = foldConfusions(n);
+    const title = ix.excluded.has(n) ? null : ix.canonOf(i);
+    const prev = fold.get(k);
+    if (prev === undefined) fold.set(k, title == null ? null : { title, names: [n] });
+    else if (prev && prev.title === title) prev.names.push(n);
+    else fold.set(k, null);
+  }
+  for (const n of ix.excluded) fold.set(foldConfusions(n), null);
+  ix.__foldIx = { fold, folded };
+  return ix.__foldIx;
+}
+export function confusionMatch(ix, q) {
+  if (!q || q.length < CONFUSION_MIN_CHARS) return null;
+  const { fold, folded } = confusionIndex(ix);
+  const key = foldConfusions(q);
+  const hit = fold.get(key);
+  if (!hit) return null;
+  for (let i = 0; i < folded.length; i++) {
+    const f = folded[i];
+    if (f.length > key.length && f.includes(key) && (ix.canonOf(i) !== hit.title || ix.excluded.has(ix.names[i]))) return null;
+  }
+  for (const n of ix.excluded) {
+    const f = foldConfusions(n);
+    if (f.length > key.length && f.includes(key)) return null;
+  }
+  let score = 0;
+  for (const n of hit.names) score = Math.max(score, ratio(q, n));
+  return { title: hit.title, score };
+}
+export function confusionTitle(ix, q) {
+  return confusionMatch(ix, q)?.title ?? null;
 }
 
 // --- title proof (2026-11-20 Zeta round) -------------------------------------

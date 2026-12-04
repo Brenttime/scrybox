@@ -468,10 +468,15 @@ async fn oracle_tags_auth_gate_and_proxy() {
     let rep = get(&router, "/api/cards/tag-stats", SESS).await;
     assert_eq!(rep.headers["x-node"], "1");
 
-    // Kill switch: group not owned -> every path (incl. ours) proxies.
+    // #196: no per-group kill switch. An empty `rust_routes` still serves
+    // the owned path natively with the same answer as the named group.
     let off = router_for(dir.path().join("ct.db"), &[], &format!("http://{node}"));
-    let rep = get(&off, &format!("/api/cards/{C1}/oracle-tags"), SESS).await;
-    assert_eq!(rep.headers["x-node"], "1");
+    let path = format!("/api/cards/{C1}/oracle-tags");
+    let rep_off = get(&off, &path, SESS).await;
+    let rep_on = get(&router, &path, SESS).await;
+    assert!(rep_off.headers.get("x-node").is_none(), "must stay native");
+    assert_eq!(rep_off.status, StatusCode::OK);
+    assert_eq!(rep_off.text(), rep_on.text());
 }
 
 // ---------------------------------------------------------------------------

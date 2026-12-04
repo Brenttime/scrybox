@@ -21,7 +21,8 @@ resolved via `https://api.scryfall.com/bulk-data`) plus `api.scryfall.com/sets`
 for set metadata — see `fetch-data.sh` and `data/gen_sets_meta.py`.
 Card data & images © Scryfall (https://scryfall.com). This indexes Scryfall's
 public bulk data for a single self-hosted install; it is not a redistribution
-service, and the compose stack gives it no published ports.
+service. The bundled Scrybox compose stack runs this engine in-process inside
+the scrybox container and publishes no separate engine port.
 
 ## Layout (TOTORO mono)
 
@@ -45,14 +46,16 @@ SCRYFALL_DATA_DIR=./data ./fetch-data.sh   # first time: pulls bulk files (~86 M
 
 ```sh
 docker build -f local-scryfall/Dockerfile -t scryfall-local .
-docker run -d --name scryfall-local -v scryfall-data:/data -p 8420:8420 scryfall-local
+docker run -d --name scryfall-local -v scryfall-data:/data -p 127.0.0.1:8420:8420 scryfall-local
 ```
 
 The entrypoint runs `fetch-data.sh` first (network-tolerant: warns and
 continues on failure — the image ships the small vendored `data/` files, so it
 boots offline once the bulk files are on the volume) and then `exec`s the
-server. The Scrybox compose stack runs this service with **no published
-ports** (backend talks to it over the compose network) — see docker-compose.yml.
+server. The Scrybox compose stack does NOT run this container: Scrybox serves
+the same engine in-process. Run it standalone only for debugging or to point
+Scrybox's `LOCAL_SCRYFALL_URL` at an external engine — see docker-compose.yml.
+If you do, keep it on a private network (no published ports) where you can.
 
 ## Environment variables
 

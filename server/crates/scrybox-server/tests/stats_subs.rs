@@ -567,10 +567,16 @@ async fn proxied_write_bumps_only_that_users_generation() {
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth2()).await;
     assert_eq!(h["x-stats-cache"], "hit");
 
-    // Authenticated non-GET /api write, proxied → invalidateOnWrite twin.
-    let (s, h, _) = request(&r, "POST", "/api/collection", &auth()).await;
+    // Authenticated non-GET /api write that rides the proxy →
+    // invalidateOnWrite twin (lib.rs `proxy`). Before #196 POST
+    // /api/collection proxied because collection_writes was switched off;
+    // that group now always mounts (and a native write also moves the
+    // GLOBAL collection revision, which would mask the per-user check), so
+    // use a path no native group owns: it still forwards to the upstream
+    // and must bump only the writer's generation.
+    let (s, h, _) = request(&r, "POST", "/api/no-such-native-route", &auth()).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h["x-node"], "1", "write rides the proxy (group off)");
+    assert_eq!(h["x-node"], "1", "unowned write rides the proxy");
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth()).await;
@@ -587,14 +593,18 @@ async fn proxied_write_bumps_only_that_users_generation() {
     // HEAD and unauthenticated writes never bump.
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit");
-    request(
+    // Both negative controls on the same unowned (proxied) URL, so they
+    // exercise the proxy hook's rejection arms, not a native handler.
+    let (_, h, _) = request(
         &r,
         "POST",
-        "/api/collection",
+        "/api/no-such-native-route",
         &[("authorization", "Bearer bogus")],
     )
     .await;
-    request(&r, "HEAD", "/api/collection", &auth()).await;
+    assert_eq!(h["x-node"], "1", "unauth write rides the proxy");
+    let (_, h, _) = request(&r, "HEAD", "/api/no-such-native-route", &auth()).await;
+    assert_eq!(h["x-node"], "1", "HEAD rides the proxy");
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     let (_, h, _) = request(&r, "GET", "/api/stats/top-mover", &auth()).await;
     assert_eq!(h["x-stats-cache"], "hit", "unauth/HEAD writes never bump");
@@ -603,29 +613,67 @@ async fn proxied_write_bumps_only_that_users_generation() {
 // --- routing boundaries -------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_off_proxies_everything() {
+async fn empty_rust_routes_still_serves_subs_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` answers
+    // exactly like `stats_subs`, never via Node.
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(
+    let off = router_for(
         seeded_stats_db(dir.path(), "off.db"),
         &[],
         &format!("http://{upstream}"),
     );
-
+    let on = router_for(
+        seeded_stats_db(dir.path(), "on.db"),
+        &["stats_subs"],
+        &format!("http://{upstream}"),
+    );
     for path in [
         "/api/stats/history",
         "/api/stats/networth",
         "/api/stats/top-mover",
     ] {
-        let (s, h, body) = request(&r, "GET", path, &auth()).await;
+        let (s, h, body) = request(&off, "GET", path, &auth()).await;
+        let (s_on, _, body_on) = request(&on, "GET", path, &auth()).await;
         assert_eq!(s, StatusCode::OK, "{path}");
-        assert_eq!(h["x-node"], "1", "{path} must reach Node untouched");
+        assert!(h.get("x-node").is_none(), "{path} must stay native");
         assert!(
-            h.get("x-stats-cache").is_none(),
-            "{path}: proxied response is Node's own header set"
+            h.get("x-stats-cache").is_some(),
+            "{path}: native cache header"
         );
-        let v: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(v["pq"], path, "{path} echoed to the fake Node");
+        assert_eq!(s, s_on, "{path}");
+        let (body, body_on) = (
+            String::from_utf8(body).unwrap(),
+            String::from_utf8(body_on).unwrap(),
+        );
+        match path {
+            "/api/stats/history" => {
+                // Day-bucketed off the wall clock: pin the default 30-bucket
+                // contract on both routers instead of bytes (a midnight
+                // crossing between the two calls is legitimate).
+                for b in [&body, &body_on] {
+                    let v: Value = serde_json::from_str(b).unwrap();
+                    let arr = v
+                        .as_array()
+                        .unwrap_or_else(|| panic!("{path}: body not an array: {v}"));
+                    assert_eq!(arr.len(), 30, "{path} default bucket count");
+                    assert!(
+                        arr.iter()
+                            .all(|e| e["date"].as_str().is_some_and(|d| !d.is_empty())
+                                && e["value"].is_number()),
+                        "{path}: date/value shape wrong: {arr:?}"
+                    );
+                }
+            }
+            "/api/stats/networth" => {
+                // asOf is stamped per request (Node's cached() onHit): compare
+                // the rest byte-for-byte and check both stamps' shape.
+                let ((rest, asof), (rest_on, asof_on)) = (split_asof(&body), split_asof(&body_on));
+                assert!(is_iso_ms(&asof) && is_iso_ms(&asof_on), "{path}");
+                assert_eq!(rest, rest_on, "{path}");
+            }
+            _ => assert_eq!(body, body_on, "{path}"),
+        }
     }
 }
 
