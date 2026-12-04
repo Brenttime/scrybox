@@ -400,14 +400,222 @@ export function uniqueOcrPrinting(ix, text, title) {
   return aliases[bi][1];
 }
 
-export function footerNumbers(raws) {
+// A footer read that spells a set code with digits in it ('M21·EN',
+// '2X2 • EN', 'J22') is the set code, not a collector number: the digit
+// parser below reads 'M21·EN' as #21 and, with a second strip of the same
+// line or the code itself, proves M21 #21 for any title printed there
+// (#179 B1). With the index passed in, the number parsers skip every number
+// token whose characters lie inside a SET-CODE SPAN of the same read. The
+// text itself is never changed, so tokens keep their boundaries: '21/274'
+// stays one N/T token (its total never becomes a number) and nothing that
+// was apart is joined. A set-code span is
+//   - an alphanumeric run that is a digit-bearing set code, alone or with a
+//     short letter tail (language 'EN', or a clipped 'E': 'm21en', 'm21e'), or
+//   - the exact characters footerCodes reads its code from (separators
+//     ignored: 'M 21 EN' -> code m21, so its '21' is that code).
+// The callers in pipeline.mjs use the skipped tokens only to PROVE less:
+// set-code digits still count where they veto (strongConflict and friends).
+function digitSetCodes(ix) {
+  if (!ix) return null;
+  if (!ix.__digitCodes) {
+    const look = ix.setLookup || new Set(ix.sets || []);
+    ix.__digitCodes = [...look].filter(c => /\d/.test(c) && /[a-z]/.test(c));
+  }
+  return ix.__digitCodes;
+}
+// Proof-only (#179 R15): the index as the answer filter sees it for one read
+// TITLE. A standalone code field ('c19 en', 'm21en') is a code for EVERY
+// title: setCodeSpans checks whole runs against the full index (review R15
+// blocker: a clipped title 'purify' + 'c19 en' must not prove ULG #19).
+// Only codes found INSIDE other tokens (separator-free occurrences, the
+// leading footerCodeAt code) are limited to the codes the title is printed
+// under (its printings' sets, their physical sets, and the original code of
+// a reprint-sheet number such as plst 'C17-53'). Those unscoped collisions
+// lost correct reads on the saved frames: rarity 'P0228' -> p02 on Herald's
+// Horn FIC 228, 'uQQ06' -> q06 on Hop to It SOA 6, '(c) 2024' -> c20 on
+// Smokestack MB2 232. Memoised per title on the base index.
+export function scopeDigitCodes(ix, title) {
+  if (!ix || !digitSetCodes(ix)) return ix;
+  ix = ix.__base || ix;   // always scope the full index
+  const memo = (ix.__scoped ||= new Map());
+  if (memo.has(title)) return memo.get(title);
+  const ph = physOf(ix);
+  const own = new Set();
+  for (const pi of ix.byTitle?.[title] || []) {
+    const p = ix.printings[pi];
+    own.add(String(p[1]).toLowerCase());
+    if (ph[pi]?.set) own.add(String(ph[pi].set).toLowerCase());
+    const orig = /^([a-z0-9]+)-/i.exec(String(p[2]));
+    if (orig) own.add(orig[1].toLowerCase());
+  }
+  const scoped = Object.create(ix);
+  scoped.__digitCodes = digitSetCodes(ix).filter(c => own.has(c));
+  scoped.__base = ix;
+  memo.set(title, scoped);
+  return scoped;
+}
+export function isDigitCode(ix, code) {
+  return !!digitSetCodes(ix)?.includes(code);
+}
+export function isSetCodeRun(ix, run) {
+  const codes = digitSetCodes(ix);
+  if (!codes?.length) return false;
+  const r = String(run).toLowerCase();
+  return codes.some(c => r.startsWith(c) && /^[a-z]{0,2}$/.test(r.slice(c.length)));
+}
+// The code footerCodes reads from one raw string, with its source span in
+// that string ([start, end) of the original characters), or null.
+// Spans and positions are in the coordinates of the LOWERCASED read
+// (String.toLowerCase can change the length, e.g. 'İ'); every caller matches
+// its number patterns on that same lowercased string.
+function footerCodeAt(ix, raw) {
+  const text = String(raw).toLowerCase();
+  const chars = [], at = [];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (/[a-z0-9]/.test(ch)) { chars.push(ch); at.push(i); }
+  }
+  const compact = chars.join('');
+  let best = null, bestPos = 0, bestLen = 0;
+  for (let pos = 0; pos < Math.min(3, compact.length); pos++) {
+    for (const len of ix.setLengths) {
+      const cand = compact.slice(pos, pos + len);
+      if (cand.length === len && ix.setLookup.has(cand)
+        && (best == null || ix.setRank.get(cand) < ix.setRank.get(best))) { best = cand; bestPos = pos; bestLen = len; }
+    }
+  }
+  return best == null ? null : { code: best, start: at[bestPos], end: at[bestPos + bestLen - 1] + 1 };
+}
+export function setCodeSpans(ix, raw) {
+  const text = String(raw).toLowerCase();
+  const spans = [];
+  if (!ix) return spans;
+  // A whole alphanumeric run that IS a digit-bearing code (with at most a
+  // language tail: 'c19', 'c19en', 'm21e') is a code field on any card, so
+  // the FULL index decides it even on a title-scoped view (#179 review R15
+  // blocker: a clipped title 'purify' + 'c19 en' must not prove ULG #19).
+  // Only the separator-free and leading-code spans below are title-scoped.
+  const full = ix.__base || ix;
+  for (const m of text.matchAll(/[a-z0-9]+/gi)) if (isSetCodeRun(full, m[0])) spans.push([m.index, m.index + m[0].length]);
+  if (!digitSetCodes(ix)?.length) return spans;
+  // Proof-only (footerCodes is unchanged): every occurrence of a digit-bearing
+  // code in the read with separators removed ('044m21', '044 m 21 en',
+  // '0442x2'), mapped back to its source characters. Over-marking only
+  // withholds an answer; it never creates one.
+  const chars = [], at = [];
+  for (let i = 0; i < text.length; i++) if (/[a-z0-9]/.test(text[i])) { chars.push(text[i]); at.push(i); }
+  const compact = chars.join('');
+  const look = ix.setLookup || new Set(ix.sets || []);
+  for (const code of digitSetCodes(ix)) {
+    for (let p = compact.indexOf(code); p >= 0; p = compact.indexOf(code, p + 1)) {
+      const s = at[p], e = at[p + code.length - 1] + 1;
+      // Keep set-code and number boundaries: a code never starts inside a
+      // token that is itself a set code ('2xm 21' is not 'm21'; glued OCR
+      // letters are not a code: 'cm21', '004lcm21') or ends inside a number
+      // ('rna 250' is not 'a25').
+      let i = s, j = s;
+      while (i > 0 && /[a-z0-9]/.test(text[i - 1])) i--;
+      while (j < text.length && /[a-z0-9]/.test(text[j])) j++;
+      // A code that starts inside a number and jumps a separator into a word
+      // that is itself a set code is two fields: '044 bbd' is not '4bb'
+      // ('0442x2' and '0442 x 2' still are).
+      let split = false;
+      for (let q = p; q < p + code.length - 1; q++) {
+        if (!/\d/.test(compact[q]) || !/[a-z]/.test(compact[q + 1]) || at[q + 1] === at[q] + 1 || !/\d/.test(text[at[q] - 1] || '')) continue;
+        const word = /^[a-z]+/.exec(text.slice(at[q + 1]))[0];
+        if (look.has(word) || isSetCodeRun(ix, word) || [...look].some(k => k.length > 1 && word.startsWith(k))) split = true;
+      }
+      if (split) continue;
+      if (i < s && look.has(text.slice(i, j))) continue;
+      let a = e - 1, b = e;
+      while (a > 0 && /[a-z0-9]/.test(text[a - 1])) a--;
+      while (b < text.length && /[a-z0-9]/.test(text[b])) b++;
+      if (b > e && /^\d+$/.test(text.slice(a, e)) && look.has(text.slice(a, b))) continue;   // 'c 1 3ed' is not 'c13'
+      if (/\d/.test(code[code.length - 1]) && /\d/.test(text[e] || '')) continue;
+      spans.push([s, e]);
+    }
+  }
+  const c = ix.setLengths && ix.setRank ? footerCodeAt(ix, text) : null;
+  if (c && isDigitCode(ix, c.code)) spans.push([c.start, c.end]);
+  return spans;
+}
+const overlaps = (spans, s, e) => spans.some(([a, b]) => s < b && e > a);
+
+// Proof-only (#179 review R13): `raw` with every occurrence of each code in
+// `codes` blanked (separators ignored, no boundary heuristics), positions
+// kept. The answer filter re-runs the parser that proved a printing on these
+// reads: digits that the evidence's own set codes account for ('044 cm2 1 en'
+// next to 'm21 en') are then no proof, while a separate field ('0l64',
+// '0021/274') is untouched.
+// Proof-only (#179 review R14-B1): the digit-bearing set codes that cover,
+// in `raw` with separators removed, a digit of a BARE number token (not an
+// 'N/T' numerator) whose value is one of `nums`. '044 cm2 1 en' spells m21
+// across 'cm2 1', so its '1' is no proof of #1 even when no strip names m21;
+// 'cm1 1/280 c' (m11) and 'rna 250/259 c' (a25) keep their N/T numbers.
+export function overlapCodes(ix, raw, nums) {
+  const codes = digitSetCodes(ix);
+  if (!codes?.length || !nums?.length) return [];
+  const text = String(raw).toLowerCase();
+  const want = new Set(nums.map(n => normalizeCollector(n)));
+  const hot = new Set();   // source positions of digits of wanted bare tokens
+  for (const m of text.matchAll(/(?<!\d)(\d{1,4})(?!\d)(?!\s*\/\s*\d)/g)) {
+    if (want.has(normalizeCollector(m[1]))) for (let i = m.index; i < m.index + m[1].length; i++) hot.add(i);
+  }
+  for (const m of text.matchAll(/\d{5,}/g)) {
+    if (want.has(normalizeCollector(m[0].slice(-4)))) for (let i = m.index; i < m.index + m[0].length; i++) hot.add(i);
+  }
+  if (!hot.size) return [];
+  // An occurrence that also covers an 'N/T' numerator digit reads into a
+  // real printed number ('cm1 1/280': m11), so it is not counted.
+  const nt = new Set();
+  for (const m of text.matchAll(/(?<!\d)(\d{1,4})\s*\/\s*\d/g)) for (let i = m.index; i < m.index + m[1].length; i++) nt.add(i);
+  const at = [];
+  for (let i = 0; i < text.length; i++) if (/[a-z0-9]/.test(text[i])) at.push(i);
+  const compact = at.map(i => text[i]).join('');
+  const out = [];
+  for (const code of codes) {
+    for (let p = compact.indexOf(code); p >= 0; p = compact.indexOf(code, p + 1)) {
+      let hit = false, real = false;
+      for (let q = p; q < p + code.length; q++) { if (hot.has(at[q])) hit = true; if (nt.has(at[q])) real = true; }
+      if (real) continue;
+      if (hit) { out.push(code); break; }
+    }
+  }
+  return out;
+}
+export function blankCodes(raw, codes) {
+  const text = String(raw).toLowerCase();
+  const a = text.split('');
+  const at = [];
+  for (let i = 0; i < text.length; i++) if (/[a-z0-9]/.test(text[i])) at.push(i);
+  const compact = at.map(i => text[i]).join('');
+  for (const code of codes) {
+    for (let p = compact.indexOf(code); p >= 0; p = compact.indexOf(code, p + 1)) {
+      for (let q = p; q < p + code.length; q++) a[at[q]] = ' ';
+      // A total after a blanked code ('m21/217') is no number read either.
+      const tail = /^\s*\/\s*\d{1,4}/.exec(text.slice(at[p + code.length - 1] + 1));
+      if (tail) for (let q = at[p + code.length - 1] + 1; q <= at[p + code.length - 1] + tail[0].length; q++) a[q] = ' ';
+    }
+  }
+  return a.join('');
+}
+
+export function footerNumbers(raws, ix = null) {
   const numbers = [];
   const add = (n) => { if (n && !numbers.includes(n)) numbers.push(n); };
   for (const raw of raws) {
-    for (const run of raw.match(/\d{5,}/g) || []) add(normalizeCollector(run.slice(-4)));
     const lower = raw.toLowerCase();
-    let tokens = [...lower.matchAll(/(?<!\d)(\d{1,4}[a-z]?)(?:\s*\/\s*\d{1,4})?/g)].map(m => m[1]);
-    if (!tokens.length) {
+    const spans = setCodeSpans(ix, raw);   // lowercase coordinates
+    for (const m of lower.matchAll(/\d{5,}/g)) if (!overlaps(spans, m.index, m.index + m[0].length)) add(normalizeCollector(m[0].slice(-4)));
+    const all = [...lower.matchAll(/(?<!\d)(\d{1,4}[a-z]?)(?:\s*\/\s*\d{1,4})?/dg)];
+    // A token whose digits lie in a set code is dropped; one whose only
+    // overlap is its letter suffix ('44m21': '44m') keeps its digits.
+    let tokens = all.flatMap(m => {
+      const [s0, e0] = m.indices[1], d = m[1].replace(/[a-z]$/, '');
+      if (overlaps(spans, s0, s0 + d.length)) return [];
+      return overlaps(spans, s0, e0) ? [d] : [m[1]];
+    });
+    if (!all.length) {
       const compact = lower.replace(/[^a-z0-9]/g, '');
       tokens = [...compact.matchAll(/(\d{1,4}[a-z]?)/g)].map(m => m[1]);
     }
@@ -421,15 +629,7 @@ export function footerNumbers(raws) {
 export function footerCodes(ix, raws) {
   const codes = [];
   for (const raw of raws) {
-    const compact = raw.toLowerCase().replace(/[^a-z0-9]/g, '');
-    let best = null;
-    for (let pos = 0; pos < Math.min(3, compact.length); pos++) {
-      for (const len of ix.setLengths) {
-        const cand = compact.slice(pos, pos + len);
-        if (cand.length === len && ix.setLookup.has(cand)
-          && (best == null || ix.setRank.get(cand) < ix.setRank.get(best))) best = cand;
-      }
-    }
+    const best = footerCodeAt(ix, raw)?.code;
     if (best && !codes.includes(best)) codes.push(best);
   }
   return codes;
@@ -439,13 +639,23 @@ export function footerCodes(ix, raws) {
 // 2003-2010 frames end the line with 'N/T' ('... Coast LLC 50/249'): the
 // collector number is N, never the set total T.
 export function retroNumber(raw) {
-  const t = String(raw).trim();
-  const nt = /(?<![\d/])(\d{1,4}[a-z]?)\s*\/\s*(\d{2,4})\s*$/i.exec(t);
+  return retroNumberAt(raw)?.n ?? null;
+}
+// The same, with the source span of the selected token in `raw` (#179: a
+// token inside a set code is not a collector number).
+export function retroNumberAt(raw) {
+  const s0 = String(raw), off = s0.length - s0.trimStart().length;
+  const t = s0.trim();
+  const nt = /(?<![\d/])(\d{1,4}[a-z]?)\s*\/\s*(\d{2,4})\s*$/di.exec(t);
   // A (c) year is never a collector number, also not as '2003/2010'.
-  if (nt) return !/^(19|20)\d\d$/.test(nt[1]) && Number.parseInt(nt[1], 10) <= Number(nt[2]) * 2 + 50 ? nt[1].toLowerCase() : null;
-  const m = /(\d{1,4}[a-z]?)\s*$/.exec(t);
+  if (nt) return !/^(19|20)\d\d$/.test(nt[1]) && Number.parseInt(nt[1], 10) <= Number(nt[2]) * 2 + 50 ? { n: nt[1].toLowerCase(), start: off + nt.indices[1][0], end: off + nt.indices[1][1] } : null;
+  const m = /(\d{1,4}[a-z]?)\s*$/d.exec(t);
   if (!m || /^(19|20)\d\d$/.test(m[1])) return null;
-  return m[1];
+  return { n: m[1], start: off + m.indices[1][0], end: off + m.indices[1][1] };
+}
+// Does [start, end) of the LOWERCASED `raw` overlap a set-code span?
+export function inSetCode(ix, raw, start, end) {
+  return overlaps(setCodeSpans(ix, raw), start, end);
 }
 
 // Collector numbers strong enough to name a printing WITHOUT a set code.
@@ -471,10 +681,13 @@ export function retroNumber(raw) {
 // number of the read title, and readings naming two footers resolve nothing.
 const PADDED = /(?:^|[^a-z0-9])[cumrslt]\s*[.,\u00b7\u2022-]?\s*([0o][0-9oqdilz|!sb]{3})(?=$|[^a-z0-9])/g;
 const PADDED_ALTS = { o: ['0'], q: ['0'], d: ['0'], i: ['1'], l: ['1'], '|': ['1'], '!': ['1'], z: ['2'], s: ['5', '3'], b: ['8', '6'] };
-export function paddedNumbers(raws) {
+export function paddedNumbers(raws, ix = null) {
   const out = [];
   for (const raw of raws) {
+    const spans = setCodeSpans(ix, raw);
     for (const m of String(raw).toLowerCase().matchAll(PADDED)) {
+      const st = m.index + m[0].length - m[1].length;
+      if (overlaps(spans, st, st + m[1].length)) continue;
       let reads = [''];
       for (const c of m[1]) {
         const alts = /\d/.test(c) ? [c] : PADDED_ALTS[c];
@@ -489,21 +702,24 @@ export function paddedNumbers(raws) {
   return out;
 }
 
-export function footerNumbersPadded(raws) {
-  const out = footerNumbers(raws);
-  for (const n of paddedNumbers(raws)) if (!out.includes(n)) out.push(n);
+export function footerNumbersPadded(raws, ix = null) {
+  const out = footerNumbers(raws, ix);
+  for (const n of paddedNumbers(raws, ix)) if (!out.includes(n)) out.push(n);
   return out;
 }
 
-export function strongNumbers(raws) {
+export function strongNumbers(raws, ix = null) {
   const seen = new Map();
   const strong = new Map();
   raws.forEach((raw, i) => {
-    for (const m of raw.toLowerCase().matchAll(/(?<![\d/])(\d{1,4})\s*\/\s*(\d{2,4})(?![\d/])/g)) {
+    const spans = setCodeSpans(ix, raw);
+    for (const m of raw.toLowerCase().matchAll(/(?<![\d/])(\d{1,4})\s*\/\s*(\d{2,4})(?![\d/])/dg)) {
+      // Neither the number nor its total may be a set code's digits ('5/40k').
+      if (overlaps(spans, ...m.indices[1]) || overlaps(spans, ...m.indices[2])) continue;
       const n = normalizeCollector(m[1]);
       if (Number(m[1]) <= Number(m[2]) * 2 + 50 && !strong.has(n)) strong.set(n, Number(m[2]));
     }
-    for (const n of [...footerNumbers([raw]), ...paddedNumbers([raw])]) {
+    for (const n of [...footerNumbers([raw], ix), ...paddedNumbers([raw], ix)]) {
       if (!seen.has(n)) seen.set(n, new Set());
       seen.get(n).add(i);
     }
@@ -570,11 +786,18 @@ export function resolveFooter(ix, title, codes, numbers, setless = numbers) {
 // (3+ chars, as modern footers print it) appears in >= 2 distinct frames and
 // no other candidate printing's number appears in ANY frame. Set codes read in
 // the frames narrow the candidates first.
-export function voteFooterGroup(ix, title, frames) {
+// `excludeCodes` (#179 B1): set-code spans of each read are blanked to a
+// token break first, so a code's digits never join a vote ('m21.7' would
+// otherwise read as 'm217' and vote for #217). Used only by pipeline.mjs
+// codeDigitFilter, to check an answer the plain vote gave.
+export function voteFooterGroup(ix, title, frames, excludeCodes = false, codeFrames = frames) {
   let pool = ix.byTitle[title] || [];
   if (pool.length < 2 || frames.length < 2) return null;
   const ph = physOf(ix);
-  const codes = footerCodes(ix, frames.flat());
+  // The pool is narrowed by the set codes of `codeFrames` (review R14-S1:
+  // the answer filter passes the ORIGINAL reads here and blanks only the
+  // text searched for numbers, so a valid 'm21 en' still narrows).
+  const codes = footerCodes(ix, codeFrames.flat());
   if (codes.length) {
     const inSet = pool.filter(pi => codes.includes(ph[pi].set));
     if (inSet.length) pool = inSet;
@@ -584,8 +807,21 @@ export function voteFooterGroup(ix, title, frames) {
   // #303 (or any number hiding in the total) vote for itself.
   // Kept as separate tokens: concatenating reads ("030" + "030") would mint
   // numbers no strip ever printed ("030030" contains "300").
-  const texts = frames.map(raws => raws.flatMap(raw => raw.toLowerCase()
-    .replace(/(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}/g, '$1 ')
+  // excludeCodes: on the ORIGINAL text, blank every set-code span and every
+  // 'N/T' denominator (the total of 'm21/217' is not a read of #217 once its
+  // numerator is gone), then tokenise as below.
+  const blank = (raw) => {
+    if (!excludeCodes) return raw;
+    const low = String(raw).toLowerCase();
+    const a = low.split('');
+    for (const [s0, e0] of setCodeSpans(ix, raw)) for (let i = s0; i < e0; i++) a[i] = ' ';
+    for (const m of low.matchAll(/(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}/dg)) for (let i = m.indices[1][1]; i < m.index + m[0].length; i++) a[i] = ' ';
+    return a.join('');
+  };
+  // (In exclude mode the denominators are already blanked, once, on the
+  // original text: a second pass would match across the blanks.)
+  const texts = frames.map(raws => raws.map(blank).flatMap(raw => (excludeCodes ? raw.toLowerCase() : raw.toLowerCase()
+    .replace(/(\d{1,4}[a-z]?)\s*\/\s*\d{2,4}/g, '$1 '))
     .split(/\s+/).map(tok => tok.replace(/[^a-z0-9]/g, '')).filter(Boolean)));
   const key = (pi) => {
     const n = ph[pi].raw;
