@@ -19,7 +19,7 @@ import {
 } from './imaging.mjs';
 import {
   ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, uniqueOcrPrinting, titleCompatible, clippedAmbiguous,
-  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, blankCodes, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
+  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, blankCodes, overlapCodes, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
 } from './text.mjs';
 import { readListStamp, STAMP_RECT, stampClearAbsent } from './stamp.mjs';
 import { guessPrinting, CONTEXT_PRIMARY } from './guess.mjs';
@@ -298,22 +298,29 @@ export function footerGroup(ix, title, raws) {
 // unresolved result that replaces an answer only set-code digits proved.
 // Guesses are left as they are (labelled, changeable, and guess hints keep
 // main's parse).
+// The digit-bearing codes whose digits are no proof for `group` on `raws`:
+// codes the evidence names (footerCodes), the group's own sets, and any code
+// that overlaps a bare token of the group's own number (overlapCodes,
+// review R14-B1). Shared by the answer filter and the two-frame
+// clear-absent check (R14-S2), so both judge the same evidence alike.
+export function proofCodes(ix, raws, group) {
+  const ph = ix.phys || [];
+  const nums = [...new Set((group || []).flatMap(pi => [ph[pi]?.num, ix.printings[pi]?.[2]]).filter(Boolean))];
+  return [...new Set([...footerCodes(ix, raws), ...(group || []).flatMap(pi => [ph[pi]?.set, ix.printings[pi]?.[1]]), ...raws.flatMap(r => overlapCodes(ix, r, nums))])]
+    .filter(c => c && /\d/.test(c) && /[a-z]/.test(c));
+}
 export function codeDigitFilter(ix, res) {
   const pf = res?.[PROOF];
   if (!pf || res.guess || !(res.ok || res.choices)) return res;
   const t = res.title;
-  // Digit-bearing codes the evidence itself names (footerCodes of the proof
-  // reads) plus the answer's own set: their digits are never the proof
-  // (review R12/R13). Blanking them is a no-op on main-style reads.
-  const ph = ix.phys || [];
   const proofRaws = pf.kind === 'vote' ? pf.frames.flat() : pf.kind === 'footer' ? pf.raws : (pf.texts || []).map(x => x.text);
-  const codes = [...new Set([...footerCodes(ix, proofRaws), ...(pf.group || []).flatMap(pi => [ph[pi]?.set, ix.printings[pi]?.[1]])])].filter(c => c && /\d/.test(c) && /[a-z]/.test(c));
+  const codes = proofCodes(ix, proofRaws, pf.group);
   const bl = (raw) => (codes.length ? blankCodes(raw, codes) : raw);
   let g = null;
   if (pf.kind === 'footer') {
     const raws = pf.raws.map(bl);
     g = resolveFooterGroup(ix, t, footerCodes(ix, pf.raws), footerNumbersPadded(raws, ix), strongNumbers(raws, ix));
-  } else if (pf.kind === 'vote') g = voteFooterGroup(ix, t, pf.frames.map(f => f.map(bl)), true);
+  } else if (pf.kind === 'vote') g = voteFooterGroup(ix, t, pf.frames.map(f => f.map(bl)), true, pf.frames);
   else if (pf.kind === 'retro') {
     const totals = new Map();
     for (const { text, n, total } of pf.texts || []) {
@@ -1149,7 +1156,12 @@ export function createReader(env) {
       const ownProof = (clean = false) => {
         if (!own || orig.length !== 1) return false;
         const p = ix.printings[orig[0]];
-        const nums = new Set([...footerNumbers(footer, clean ? ix : null), ...strongNumbers(footer, clean ? ix : null).keys()].map(normalizeCollector));
+        // clean: the answer filter's own evidence check (proofCodes +
+        // blankCodes, review R14-S2), so frame one's flag is as strict as
+        // the check that governs emission.
+        const codes = clean ? proofCodes(ix, footer, group) : [];
+        const fr = codes.length ? footer.map(r => blankCodes(r, codes)) : footer;
+        const nums = new Set([...footerNumbers(fr, clean ? ix : null), ...strongNumbers(fr, clean ? ix : null).keys()].map(normalizeCollector));
         return footerCodes(ix, footer).includes(p[1]) && nums.has(ph[orig[0]].num);
       };
       if (env.stampAbsentPick === true && autoMode && curFrameId != null && !nearEdge && group.length === 2 && sheet.length === 1 && orig.length === 1 && !titleOwn

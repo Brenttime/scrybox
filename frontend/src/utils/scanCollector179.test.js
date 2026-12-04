@@ -353,13 +353,13 @@ test('#179 review R13: digits of a code the evidence names prove nothing, in any
   // B1: the split m21 leaves '1', which setlessly named PSPL #1.
   for (const glued of ['044 cm2 1 en', '044 cm2.1 en']) {
     const r = (await fake(alt(glued, 'm21 en'), { index: mk(terror) }).reader.read(sharpFrame(), small)).results[0];
-    assert.notEqual(r.ok && r.scryfallId, 'p1', `${glued}: ${JSON.stringify(r)}`);
+    assert.equal(r.ok, false, `${glued}: ${JSON.stringify(r)}`); assert.equal(r.code_digits, true, `${glued}: ${JSON.stringify(r)}`);
   }
   // B2: the retro numerator is m21's last digit.
   for (const line of ['044 cm2 1/274', '044 cm2.1/274']) {
     const { reader } = fake(batches((n, k) => (n === 2 || n === 3 ? 'shock' : n === 4 && k === 2 ? line : 'zz')), { index: mk(ugin) });
     const r = (await reader.read(sharpFrame(), small)).results[0];
-    assert.notEqual(r.ok && r.scryfallId, 'm1', `${line}: ${JSON.stringify(r)}`);
+    assert.equal(r.ok, false, `${line}: ${JSON.stringify(r)}`); assert.equal(r.code_digits, true, `${line}: ${JSON.stringify(r)}`);
   }
   // S1 controls (main's answers): an OCR-padded field and a setless vote.
   const r1 = (await fake(alt('r 0l64', 'm21 en'), { index: mk(terror) }).reader.read(sharpFrame(), small)).results[0];
@@ -480,4 +480,45 @@ test('#179: sameScene tolerates sensor noise but not a card-sized change', () =>
   // 4% of the frame (the outline's minimum card) brighter by 60 levels.
   for (let y = 0; y < 77; y++) for (let x = 0; x < 77; x++) for (let k = 0; k < 3; k++) c[(y * CORN_SIZE + x) * 3 + k] += 60;
   assert.equal(sameScene(sceneFingerprint(a, 3), sceneFingerprint(c, 3)), false);
+});
+
+test('#179 review R14-B1: a code spelled across the winning number proves nothing, also when no strip names it', async () => {
+  const mk = (pool) => loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['cm2', 'm21', 'pspl', 'otj', 'cm1', 'm11', 'rna', 'a25'], printings: [['m164', 'm21', '164'], ['m369', 'm21', '369'], ['p1', 'pspl', '1'], ['o149', 'otj', '149'], ['c1', 'cm1', '1'], ['c2', 'cm1', '2'], ['r250', 'rna', '250'], ['r1', 'rna', '1']], byTitle: { shock: pool }, uniqueAlias: {} });
+  const terror = [0, 1, 2, 3];
+  const alt = (glued, clean) => { let strip = 0; return (c, n) => (n === 2 || n === 3 ? 'shock' : strip++ % 2 ? clean : glued); };
+  for (const [glued, clean] of [['044 cm2 1 en', 'zz'], ['044 cm2.1 en', '044cm21 en'], ['016a cm2 1 en', '016acm21 en']]) {
+    const r = (await fake(alt(glued, clean), { index: mk(terror) }).reader.read(sharpFrame(), small)).results[0];
+    assert.equal(r.ok, false, `${glued}: ${JSON.stringify(r)}`); assert.equal(r.code_digits, true, `${glued}: ${JSON.stringify(r)}`);
+  }
+  // Retro: earlier stages unreadable, the copyright line ends in m21's '1'.
+  const { reader } = fake(batches((n, k) => (n === 2 || n === 3 ? 'shock' : n === 4 && k === 2 ? 'wizards 044 cm2 1' : 'zz')), { index: mk(terror) });
+  const rr = (await reader.read(sharpFrame(), small)).results[0];
+  assert.equal(rr.ok, false, JSON.stringify(rr)); assert.equal(rr.code_digits, true, JSON.stringify(rr));
+  // Positive controls: N/T numbers a code merely overlaps (m11, a25) still prove.
+  for (const [glued, clean, id, pool] of [['cm1 1/280 c', 'cm1 en', 'c1', [4, 5, 2]], ['rna 250/259 c', 'rna en', 'r250', [6, 7, 2]]]) {
+    const r = (await fake(alt(glued, clean), { index: mk(pool) }).reader.read(sharpFrame(), small)).results[0];
+    assert.equal(r.ok && r.scryfallId, id, `${glued}: ${JSON.stringify(r)}`);
+  }
+});
+
+test('#179 review R14-S1: the vote recheck narrows by the original set codes (Ugin 0017280 + m21 en stays M21 #1)', async () => {
+  const x = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['m21', 'frf'], printings: [['m1', 'm21', '1'], ['m279', 'm21', '279'], ['f1', 'frf', '1']], byTitle: { shock: [0, 1, 2] }, uniqueAlias: {} });
+  let strip = 0;
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : strip++ % 2 ? 'm21 en' : '0017280'), { index: x });
+  let r;
+  for (let i = 0; i < 2; i++) r = (await reader.read(sharpFrame(), small)).results[0];
+  assert.equal(r.ok && r.scryfallId, 'm1', JSON.stringify(r));
+  assert.notEqual(r.code_digits, true);
+});
+
+test('#179 review R14-S2: the two-frame clear-absent pick records frame one with the emission evidence check', async () => {
+  const x = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['m21', 'cm2', 'plst'], printings: [['o', 'm21', '1'], ['l', 'plst', 'M21-1'], ['z', 'm21', '279']], byTitle: { shock: [0, 1, 2] }, uniqueAlias: {} });
+  let frame = 1, i = 0;
+  const f = fake((c, n) => (n === 2 || n === 3 ? 'shock' : frame === 1 ? (i++ % 2 ? 'm21 en' : '044 cm2 1 en') : 'm21 001'), { index: x });
+  const absent = { verdict: 'absent', ncc: 0, contrast: 0, sharp: 1000, wide: { ncc: 0, contrast: 0 }, occl: { skin: 0, glare: 0 } };
+  const reader = createReader({ ...f.reader.__env, stampAbsentPick: true, listStamp: true, stampReader: () => absent });
+  const out = [];
+  for (frame = 1; frame <= 2; frame++) out.push((await reader.read(sharpFrame(), small, { requireStill: true, frameId: frame })).results[0]);
+  assert.equal(out[0].stamp_wait, true, JSON.stringify(out[0]));
+  assert.notEqual(out[1].ok && out[1].scryfallId, 'o', JSON.stringify(out[1]));
 });

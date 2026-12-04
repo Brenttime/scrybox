@@ -506,6 +506,42 @@ const overlaps = (spans, s, e) => spans.some(([a, b]) => s < b && e > a);
 // reads: digits that the evidence's own set codes account for ('044 cm2 1 en'
 // next to 'm21 en') are then no proof, while a separate field ('0l64',
 // '0021/274') is untouched.
+// Proof-only (#179 review R14-B1): the digit-bearing set codes that cover,
+// in `raw` with separators removed, a digit of a BARE number token (not an
+// 'N/T' numerator) whose value is one of `nums`. '044 cm2 1 en' spells m21
+// across 'cm2 1', so its '1' is no proof of #1 even when no strip names m21;
+// 'cm1 1/280 c' (m11) and 'rna 250/259 c' (a25) keep their N/T numbers.
+export function overlapCodes(ix, raw, nums) {
+  const codes = digitSetCodes(ix);
+  if (!codes?.length || !nums?.length) return [];
+  const text = String(raw).toLowerCase();
+  const want = new Set(nums.map(n => normalizeCollector(n)));
+  const hot = new Set();   // source positions of digits of wanted bare tokens
+  for (const m of text.matchAll(/(?<!\d)(\d{1,4})(?!\d)(?!\s*\/\s*\d)/g)) {
+    if (want.has(normalizeCollector(m[1]))) for (let i = m.index; i < m.index + m[1].length; i++) hot.add(i);
+  }
+  for (const m of text.matchAll(/\d{5,}/g)) {
+    if (want.has(normalizeCollector(m[0].slice(-4)))) for (let i = m.index; i < m.index + m[0].length; i++) hot.add(i);
+  }
+  if (!hot.size) return [];
+  // An occurrence that also covers an 'N/T' numerator digit reads into a
+  // real printed number ('cm1 1/280': m11), so it is not counted.
+  const nt = new Set();
+  for (const m of text.matchAll(/(?<!\d)(\d{1,4})\s*\/\s*\d/g)) for (let i = m.index; i < m.index + m[1].length; i++) nt.add(i);
+  const at = [];
+  for (let i = 0; i < text.length; i++) if (/[a-z0-9]/.test(text[i])) at.push(i);
+  const compact = at.map(i => text[i]).join('');
+  const out = [];
+  for (const code of codes) {
+    for (let p = compact.indexOf(code); p >= 0; p = compact.indexOf(code, p + 1)) {
+      let hit = false, real = false;
+      for (let q = p; q < p + code.length; q++) { if (hot.has(at[q])) hit = true; if (nt.has(at[q])) real = true; }
+      if (real) continue;
+      if (hit) { out.push(code); break; }
+    }
+  }
+  return out;
+}
 export function blankCodes(raw, codes) {
   const text = String(raw).toLowerCase();
   const a = text.split('');
@@ -713,11 +749,14 @@ export function resolveFooter(ix, title, codes, numbers, setless = numbers) {
 // token break first, so a code's digits never join a vote ('m21.7' would
 // otherwise read as 'm217' and vote for #217). Used only by pipeline.mjs
 // codeDigitFilter, to check an answer the plain vote gave.
-export function voteFooterGroup(ix, title, frames, excludeCodes = false) {
+export function voteFooterGroup(ix, title, frames, excludeCodes = false, codeFrames = frames) {
   let pool = ix.byTitle[title] || [];
   if (pool.length < 2 || frames.length < 2) return null;
   const ph = physOf(ix);
-  const codes = footerCodes(ix, frames.flat());
+  // The pool is narrowed by the set codes of `codeFrames` (review R14-S1:
+  // the answer filter passes the ORIGINAL reads here and blanks only the
+  // text searched for numbers, so a valid 'm21 en' still narrows).
+  const codes = footerCodes(ix, codeFrames.flat());
   if (codes.length) {
     const inSet = pool.filter(pi => codes.includes(ph[pi].set));
     if (inSet.length) pool = inSet;
