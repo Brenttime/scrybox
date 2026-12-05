@@ -873,7 +873,7 @@ fn buffered_portal_reply(
 fn portal_unavailable() -> Response<Body> {
     express_json(
         StatusCode::BAD_GATEWAY,
-        "{\"error\":\"Card portal unavailable\",\"details\":\"The card search engine is not answering. The built-in engine may still be loading its card index or waiting for its first bulk-data download; retry in a moment. If LOCAL_SCRYFALL_URL points at an external engine, check that it is running.\"}",
+        "{\"error\":\"Card portal unavailable\",\"details\":\"The portal could not get a usable response from the card search engine. The built-in engine may still be loading its card index or waiting for its first bulk-data download; retry in a moment. If LOCAL_SCRYFALL_URL points at an external engine, check that the URL is correct and the engine is reachable.\"}",
     )
 }
 
