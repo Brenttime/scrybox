@@ -607,6 +607,11 @@ test('#250 review R1-B1: an excluded code keeps its total out ("c19/21" + "m21 e
   const res = (await reader.read(sharpFrame(), small)).results[0];
   assert.notEqual(res.ok, true, JSON.stringify(res));
   assert.equal(res.scryfallId, undefined);
+  // R2: a suffixed numerator is a number too ('c 19a/21' is not code c19 + '/21').
+  let j = 0;
+  const { reader: sfx } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : j++ % 2 ? 'm21 en' : 'c 19a/21'), { index });
+  const r2 = (await sfx.read(sharpFrame(), small)).results[0];
+  assert.notEqual(r2.ok, true, JSON.stringify(r2));
 });
 test('#250 review R1-B2: the two-frame clear-absent pick does not record "m3 c19" as frame-one proof', async () => {
   const x = loadIndex({ names: ['coram'], canon: {}, excluded: [], sets: ['m3c', 'c19', 'plst'], printings: [['o', 'm3c', '19'], ['l', 'plst', 'M3C-19'], ['z', 'm3c', '279']], byTitle: { coram: [0, 1, 2] }, uniqueAlias: {} });
