@@ -33,7 +33,7 @@ pub(super) fn eval_compare_field(
     let o = op;
     // parity w5 §6: pow/tou/loyalty/defense comparisons satisfy on the
     // top-level value OR any card_faces[] value (packed), '*'
-    // satisfies every inequality; pt: keeps "either" semantics.
+    // compares as 0 (#246); pt: keeps "either" semantics.
     match field {
         NumField::Pt => scan(ix, move |i| {
             let c = &ix.cards[i as usize];

@@ -133,16 +133,60 @@ pub fn norm_name_text(name: &str, flavor_name: &str) -> String {
 }
 
 /// Sentinel for a P/T/loyalty box printed as '*' (distinct from NAN=absent).
-/// Upstream treats '*' as a WILDCARD in inequalities: pow<=3 also matches
-/// 0/* creatures (golden pow<1 1064 vs numeric-only 807), but pow=3 does not.
+/// Upstream compares it as 0 (#246): pow<=3, pow=0 and pow>=0 match a `*` power,
+/// pow=3, pow>0 and pow<0 do not (golden pow<1 1064 vs numeric-only 807).
 pub const STAR: f32 = -3.0;
 
 pub(crate) fn pt_num(v: Option<&Value>) -> f32 {
     match v {
         None => f32::NAN,
-        Some(x) => match x.as_str() {
-            Some(s) if s.trim() == "*" || s.trim() == "?" => STAR,
+        Some(x) => match x.as_str().map(str::trim) {
+            Some("*" | "?") => STAR,
+            Some(s) if s.contains('*') => star_expr_num(s),
             _ => num_of(x),
         },
+    }
+}
+
+/// Comparison value of a `*` expression (`1+*`, `*+1`, `7-*`, `*²`): upstream
+/// takes `*` as 0 (#246, probed: `!Tarmogoyf tou=1` matches its `1+*`), which
+/// leaves the printed constant, or 0 when there is none.
+pub(crate) fn star_expr_num(s: &str) -> f32 {
+    let rest = s.replace(['*', '²'], "");
+    let rest = rest.trim().trim_matches(['+', '-']).trim();
+    if rest.is_empty() {
+        0.0
+    } else {
+        rest.parse::<f32>().unwrap_or(f32::NAN)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::types::pack_face_nums;
+    use super::{pt_num, STAR};
+    use serde_json::json;
+
+    fn pt(s: &str) -> u32 {
+        pt_num(Some(&json!(s))).to_bits()
+    }
+
+    /// #246: upstream compares `*` as 0, so `1+*` (Tarmogoyf) is 1.
+    #[test]
+    fn star_expressions_take_star_as_zero() {
+        assert_eq!(pt("1+*"), 1.0_f32.to_bits());
+        assert_eq!(pt("*+1"), 1.0_f32.to_bits());
+        assert_eq!(pt("7-*"), 7.0_f32.to_bits());
+        assert_eq!(pt("*²"), 0.0_f32.to_bits());
+        assert_eq!(pt("*"), STAR.to_bits());
+        assert_eq!(pt("3"), 3.0_f32.to_bits());
+        assert!(pt_num(None).is_nan());
+    }
+
+    #[test]
+    fn face_pack_keeps_star_expressions() {
+        let (pow, tou, _, _) = pack_face_nums(&[json!({"power": "*", "toughness": "1+*"})]);
+        assert_eq!(pow, 255, "bare * keeps its own code");
+        assert_eq!(tou, 2, "1+* packs as value 1 (code = value + 1)");
     }
 }
