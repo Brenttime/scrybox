@@ -205,6 +205,7 @@ impl<'a> CodeScope<'a> {
             }
             let word: String = low[at[q + 1]..]
                 .iter()
+                .copied()
                 .take_while(char::is_ascii_lowercase)
                 .collect();
             look.contains(&word)
@@ -511,7 +512,7 @@ mod tests {
     use crate::scan_ocr::names::Oracle;
 
     fn v(xs: &[&str]) -> Vec<String> {
-        xs.iter().map(|s| s.to_string()).collect()
+        xs.iter().map(ToString::to_string).collect()
     }
 
     /// The client's #179 fixture (`scanCollector179.test.js` `ix()`).
