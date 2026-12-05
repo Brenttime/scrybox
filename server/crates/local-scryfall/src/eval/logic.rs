@@ -46,14 +46,6 @@ pub(super) fn eval_oracle_tag(v: &str, ix: &Index, w: &mut Vec<String>) -> Roari
     ix.otag_bitmap(v, w)
 }
 
-pub(super) fn eval_card_tag(v: &str, w: &mut Vec<String>) -> RoaringBitmap {
-    // card-level tags live in the online tagger DB only.
-    w.push(format!(
-        "card-level tags (tag:{v}) require the live tagger API — not supported offline; use otag: for oracle tags"
-    ));
-    RoaringBitmap::new()
-}
-
 pub(super) fn eval_art_tag(v: &str, w: &mut Vec<String>) -> RoaringBitmap {
     // art:/atag:/arttag: are Tagger *illustration* tags (art:squirrel =
     // art that contains a squirrel). Not artist aliases (probed upstream:

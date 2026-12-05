@@ -63,3 +63,55 @@ fn scryfall_dialect_tokens_unchanged() {
     assert_eq!(spans.len(), 4);
     assert_eq!(parse("(a").0.len(), 1);
 }
+
+/// #247: upstream (probed api.scryfall.com) drops these as invalid
+/// expressions: alone they 400 "All of your terms were ignored.", beside a
+/// real term the rest of the query answers (`has:bogus !"Lightning Bolt"`
+/// -> 200/2). The engine must emit the all-ignored sentinel only when
+/// nothing else survives.
+#[test]
+fn unsupported_values_are_dropped_terms() {
+    const ALL_IGNORED: &str = "\u{1}All of your terms were ignored.";
+    for q in [
+        "has:bogus",
+        "f:custom",
+        "banned:vk",
+        "restricted:vk",
+        "new:bogus",
+        "tag:burn",
+    ] {
+        let (nodes, warnings) = parse(q);
+        assert!(nodes.is_empty(), "{q}: {nodes:?}");
+        assert!(
+            warnings.iter().any(|w| w == ALL_IGNORED),
+            "{q}: {warnings:?}"
+        );
+        let with_name = format!("{q} t:instant");
+        let (nodes, warnings) = parse(&with_name);
+        assert!(
+            matches!(nodes.as_slice(), [Node::Filter(Filter::Type(_))]),
+            "{with_name}: {nodes:?}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.starts_with('\u{1}')),
+            "{with_name}: {warnings:?}"
+        );
+    }
+}
+
+/// Real formats we hold no legality bits for stay a 200 + warning
+/// (probed: `f:historicbrawl` / `f:duelcommander` answer 200 upstream).
+#[test]
+fn known_formats_without_data_are_not_dropped() {
+    for q in ["f:historicbrawl", "f:duelcommander"] {
+        let (nodes, warnings) = parse(q);
+        assert!(
+            matches!(nodes.as_slice(), [Node::Filter(Filter::Warn0(_))]),
+            "{q}: {nodes:?}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.starts_with('\u{1}')),
+            "{q}: {warnings:?}"
+        );
+    }
+}

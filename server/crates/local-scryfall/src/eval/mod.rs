@@ -658,7 +658,6 @@ fn eval_filter(f: &Filter, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
         Filter::Fatal400(msg) => logic::eval_fatal_400(msg, w),
         Filter::Ignored(msg) => logic::eval_ignored(msg, ix, w),
         Filter::OracleTag(v) => logic::eval_oracle_tag(v, ix, w),
-        Filter::CardTag(v) => logic::eval_card_tag(v, w),
         Filter::ArtTag(v) => logic::eval_art_tag(v, w),
         Filter::Name(v) => text::eval_filter_name(v, ix, w),
         Filter::NameExact(v) => text::eval_filter_name_exact(v, ix, w),
