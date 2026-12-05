@@ -263,10 +263,11 @@ async fn sidecar_failure_falls_through_to_live_merge() {
     assert_eq!(h.get("x-source").unwrap(), "scryfall");
 }
 
-/// With `search_sidecar` off the kill switch the walk is skipped, but the
-/// merge leg (iter-10) still answers natively — the sidecar stays untouched.
+/// #196 removed the per-group kill switch: a `rust_routes` that names only
+/// `search` (not `search_sidecar`) no longer skips the sidecar walk. With a
+/// sidecar configured the request is walked natively and Node is never asked.
 #[tokio::test]
-async fn sidecar_kill_switch_proxies() {
+async fn sidecar_walk_not_switchable_by_rust_routes() {
     let dir = tempfile::tempdir().unwrap();
     let path = seeded_db(dir.path());
     let upstream = format!("http://{}", spawn_fake_node().await);
@@ -297,16 +298,16 @@ async fn sidecar_kill_switch_proxies() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node"), None, "merge leg answers without Node");
-    let body: Value = serde_json::from_slice(&b).unwrap();
-    assert_eq!(
-        body.as_array().unwrap().len(),
-        1,
-        "merge leg answers the search"
-    );
+    assert_eq!(h.get("x-node"), None, "answered without Node");
+    // The sidecar walk's answer (7 printings, x-source scryfall), not the
+    // one-card mock-Scryfall merge leg the pre-#196 kill switch fell back to.
+    assert_eq!(h.get("x-source").unwrap(), "scryfall");
+    assert_eq!(h.get("x-total-count").unwrap(), "7");
+    let body: Vec<Value> = serde_json::from_slice(&b).unwrap();
+    assert_eq!(body.len(), 7);
     assert!(
-        seen.lock().unwrap().is_empty(),
-        "sidecar must not be touched"
+        !seen.lock().unwrap().is_empty(),
+        "the sidecar walk runs whatever rust_routes names"
     );
 }
 

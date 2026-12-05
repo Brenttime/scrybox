@@ -145,46 +145,49 @@ fn open(db: &PathBuf) -> Connection {
 }
 
 #[tokio::test]
-async fn kill_switch_proxies_everything_untouched() {
+async fn empty_rust_routes_still_serves_every_write_natively() {
+    // #196 removed the per-group kill switch: with an empty `rust_routes`
+    // every write leg answers exactly like `decks_writes` (each router on
+    // its own identical DB), and Node is never consulted.
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(
+    let off = router_for(
         seeded_db(dir.path(), "ks.db"),
         &[],
         &format!("http://{upstream}"),
     );
-    let (s, h, b) = request(
-        &r,
-        "PUT",
-        "/api/decks/931001",
-        &JSON_CT,
-        Some("{\"name\":\"x\"}"),
-    )
-    .await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    assert_eq!(json_body(&b)["pq"], "/api/decks/931001");
-    let (_s, h, _) = request(&r, "DELETE", "/api/decks/931001", &AUTH, None).await;
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    let (_s, h, _) = request(&r, "DELETE", "/api/decks/931001/cards/c-sol-a", &AUTH, None).await;
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    // iter-30 legs: with the group OFF everything still proxies untouched.
-    for (m, p) in [
-        ("POST", "/api/decks"),
-        ("POST", "/api/decks/931004/cards"),
-        ("POST", "/api/decks/931001/register-collection"),
-        ("PUT", "/api/decks/931001/checkout"),
-        ("PUT", "/api/decks/931001/return"),
+    let on = router_for(
+        seeded_db(dir.path(), "ks-on.db"),
+        &["decks_writes"],
+        &format!("http://{upstream}"),
+    );
+    for (m, p, b) in [
+        ("PUT", "/api/decks/931001", Some("{\"name\":\"x\"}")),
+        ("DELETE", "/api/decks/931001", None),
+        ("DELETE", "/api/decks/931001/cards/c-sol-a", None),
+        ("POST", "/api/decks", Some("{}")),
+        ("POST", "/api/decks/931004/cards", Some("{}")),
+        ("POST", "/api/decks/931001/register-collection", Some("{}")),
+        ("PUT", "/api/decks/931001/checkout", Some("{}")),
+        ("PUT", "/api/decks/931001/return", Some("{}")),
     ] {
-        let (_s, h, _) = request(&r, m, p, &JSON_CT, Some("{}")).await;
-        assert_eq!(h.get("x-node").unwrap(), "1", "{m} {p}");
+        let (s_off, h, b_off) = request(&off, m, p, &JSON_CT, b).await;
+        let (s_on, _, b_on) = request(&on, m, p, &JSON_CT, b).await;
+        assert!(h.get("x-node").is_none(), "{m} {p} must stay native");
+        assert_ne!(s_off, StatusCode::METHOD_NOT_ALLOWED, "{m} {p}");
+        assert_eq!(s_off, s_on, "{m} {p}");
+        assert_eq!(b_off, b_on, "{m} {p}");
     }
 }
 
 #[tokio::test]
 async fn shape_guards_proxy_untouched_never_405() {
-    // The 405-router guard from iter-27: every shape/method the port does
-    // not own must reach Node, including shapes under /api/decks.
+    // The 405-router guard from iter-27: every method the native groups do
+    // not own on a /api/decks shape must reach the upstream, never 405/404
+    // from this router. Since #196 the read/combos groups mount alongside
+    // decks_writes whatever `rust_routes` names, so the read shapes are
+    // native rather than proxied. (GET /:id/combos is decks_combos' and
+    // would hit the real provider here; tests/decks_combos.rs covers it.)
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(
@@ -192,10 +195,12 @@ async fn shape_guards_proxy_untouched_never_405() {
         &["decks_writes"],
         &format!("http://{upstream}"),
     );
+    for (m, p) in [("GET", "/api/decks"), ("GET", "/api/decks/931001")] {
+        let (s, h, _) = request(&r, m, p, &JSON_CT, Some("{}")).await;
+        assert!(h.get("x-node").is_none(), "{m} {p} is native");
+        assert_eq!(s, StatusCode::OK, "{m} {p}");
+    }
     for (m, p) in [
-        ("GET", "/api/decks"),
-        ("GET", "/api/decks/931001"),
-        ("GET", "/api/decks/931001/combos"),
         ("PUT", "/api/decks/931001/combos"),
         ("POST", "/api/decks/931001"),
         ("GET", "/api/decks/931001/"), // trailing slash: Express loose match stays proxied

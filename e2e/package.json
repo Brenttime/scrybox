@@ -1,0 +1,12 @@
+{
+  "name": "scrybox-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:guard": "node --test --test-reporter=dot target.test.mjs cleanup.test.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

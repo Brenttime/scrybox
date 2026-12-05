@@ -94,9 +94,9 @@ test('guess: a fallback over several regular printings is not sure (first look k
 });
 
 // Pipeline with a fake recognizer (same harness as scanCascade.test.js).
-function reader(textFor, extra = {}) {
+function reader(textFor, { corners = () => [0.2, 0.1, 0.8, 0.1, 0.8, 0.9, 0.2, 0.9], ...extra } = {}) {
   const ort = { Tensor: class { constructor(t, d, s) { this.data = d; this.dims = s; } } };
-  const cornelius = { run: async () => ({ corners: { data: [0.2, 0.1, 0.8, 0.1, 0.8, 0.9, 0.2, 0.9] }, sharpness: { data: [0.9] } }) };
+  const cornelius = { run: async () => ({ corners: { data: corners() }, sharpness: { data: [0.9] } }) };
   const chars = ['', ...'abcdefghijklmnopqrstuvwxyz0123456789/ ©'];
   let calls = 0;
   const rec = {
@@ -149,21 +149,89 @@ test('pipeline: a weak fallback on the first look still defers, then the full ca
 
 test('pipeline: after a first-look guess the next frame runs every stage once, so a deeper footer proof still wins (review R1-B2)', async () => {
   // Calls: frame 1 title + first batch (guess SOM 50); frame 2 title, first
-  // batch, tall (proves A25 75); frame 3 is carried (no OCR).
+  // batch, tall (proves A25 75); frame 3 is read fresh (#179 B3: a guess is
+  // never carried) but does not repeat the verify cascade.
   const { r, calls } = reader((c) => (c === 1 || c === 3 ? 'twisted image' : c === 5 ? 'a25 075/249' : 'zz'));
   const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
   const r1 = (await r.read(sharpFrame(), small, opts(1))).results[0];
   assert.equal(r1.scryfallId, 'ti-som'); assert.equal(r1.guess, 'context');
   const r2 = (await r.read(sharpFrame(), small, opts(2))).results[0];
   assert.equal(r2.scryfallId, 'ti-a25', JSON.stringify(r2)); assert.equal(r2.guess, undefined);
-  const { r: q, calls: qc } = reader((c) => (c === 1 || c === 3 ? 'twisted image' : 'zz'));
+  // Title batches (2 strips) read the title; everything else is unreadable.
+  const { r: q, calls: qc } = reader((c, n) => (n === 2 ? 'twisted image' : 'zz'));
   await q.read(sharpFrame(), small, opts(1));
   const v = (await q.read(sharpFrame(), small, opts(2))).results[0];
   assert.equal(v.guess, 'context', 'nothing deeper: the guess stands');
   const before = qc();
   const c3 = (await q.read(sharpFrame(), small, opts(3))).results[0];
-  assert.equal(c3.cached, true); assert.equal(qc(), before, 'verified once, then carried without OCR');
+  assert.notEqual(c3.cached, true, 'a guess is never carried (#179 B3)');
+  assert.equal(c3.guess, 'context'); assert.equal(c3.scryfallId, 'ti-som');
+  assert.equal(qc(), before + 2, 'verified once: later frames read title + first footer batch only');
   assert.ok(calls() >= 5);
+});
+
+test('#179 B3: a verified guess is never carried: this frame\'s footer proof wins', async () => {
+  let footer = 'zz';
+  const { r } = reader((c, n) => (n === 2 ? 'twisted image' : footer));
+  const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
+  assert.equal((await r.read(sharpFrame(), small, opts(1))).results[0].scryfallId, 'ti-som');
+  const v = (await r.read(sharpFrame(), small, opts(2))).results[0];
+  assert.equal(v.guess, 'context');
+  const third = await r.read(sharpFrame(), small, opts(3));
+  assert.notEqual(third.results[0].cached, true, 'never carried');
+  assert.equal(third.timings.guess_verify, undefined, 'no second verify cascade');
+  footer = 'a25 075/249';
+  const c = (await r.read(sharpFrame(), small, opts(4))).results[0];
+  assert.notEqual(c.cached, true, 'the current footer is never hidden behind the guess');
+  // Exact-only mode (no opts.guess) never returns the earlier guess either.
+  footer = 'zz';
+  const e = (await r.read(sharpFrame(), small, { requireStill: true, frameId: 5 })).results[0];
+  assert.notEqual(e.ok, true, JSON.stringify(e));
+  assert.equal(c.scryfallId, 'ti-a25', JSON.stringify(c));
+  assert.equal(c.guess, undefined);
+});
+
+test('#179 review R3: with a verified guess, an exact-only read still finds a tall-stage proof, and a present List stamp still wins', async () => {
+  // Footer text per recognizer batch: batch 3 of a frame (the tall stage)
+  // reads the A25 footer only when `deep` is set.
+  let deep = false, batch = 0, last = -1, stampOn = false;
+  const { r } = reader((c, n) => { if (c !== last) { last = c; batch++; } return n === 2 ? 'twisted image' : deep && batch === 3 ? 'a25 075/249' : 'zz'; },
+    { listStamp: true, stampReader: () => (stampOn ? { verdict: 'present', ncc: 1, contrast: 100, sharp: 500 } : { verdict: 'absent', ncc: 0, contrast: 0, sharp: 500 }) });
+  const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
+  for (const id of [1, 2]) { batch = 0; await r.read(sharpFrame(), small, opts(id)); }
+  batch = 0; deep = true;
+  const exact = (await r.read(sharpFrame(), small, {})).results[0];   // exact-only, full read
+  assert.equal(exact.scryfallId, 'ti-a25', JSON.stringify(exact));
+  assert.equal(exact.guess, undefined);
+  // A fresh guessed card, verified, then its List stamp shows.
+  const { r: q } = reader((c, n) => (n === 2 ? 'twisted image' : 'zz'),
+    { listStamp: true, stampReader: () => (stampOn ? { verdict: 'present', ncc: 1, contrast: 100, sharp: 500 } : { verdict: 'absent', ncc: 0, contrast: 0, sharp: 500 }) });
+  for (const id of [1, 2]) await q.read(sharpFrame(), small, opts(id));
+  stampOn = true;
+  const st = (await q.read(sharpFrame(), small, opts(3))).results[0];
+  assert.equal(st.scryfallId, 'ti-plst', JSON.stringify(st));
+});
+
+test('#179 R15: off-frame stage skips exist only on near-edge cards, which never run a verify pass', async () => {
+  // Bottom edge .987 of a 280 px frame is inside the 1% band: its padded
+  // footer strips read as on any interior card (the all-quads skip of
+  // 9b2714e5 is reverted), so the verify pass runs whole. At .991 the card is
+  // near-edge: no verify pass, so a skipped stage can never verify a guess.
+  let bottom = 0.986, top = 0.1;
+  const { r } = reader((c, n) => (n === 2 || n === 3 ? 'twisted image' : 'zz'),
+    { corners: () => [0.2, top, 0.8, top, 0.8, bottom, 0.2, bottom] });
+  const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
+  const g = (await r.read(sharpFrame(), small, opts(1))).results[0];
+  assert.equal(g.guess, 'context', JSON.stringify(g));
+  bottom = 0.987;
+  const p = await r.read(sharpFrame(), small, opts(2));
+  assert.equal(p.timings.guess_verify, 1);
+  assert.equal(p.results[0].near_edge_partial, undefined, JSON.stringify(p.results[0]));
+  assert.equal(p.timings.pad_fit, undefined);
+  bottom = 0.991; top = 0.394;   // card-shaped, so the near-edge rule admits it
+  const e = await r.read(sharpFrame(), small, opts(3));
+  assert.equal(e.candidates[0].near_edge, true, 'premise: near-edge');
+  assert.equal(e.timings.guess_verify, undefined);
 });
 
 test('pipeline: a footer-proven printing is never overridden by context', async () => {

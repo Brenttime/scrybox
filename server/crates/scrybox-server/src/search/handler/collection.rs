@@ -166,7 +166,7 @@ fn snapshot_conflict(
     cq: &collq::CollectionQ,
     entry: &collq::QEntry,
 ) -> Option<Response> {
-    let exp = cq.expected_snapshot.as_deref()?;
+    let exp = cq.window.expected_snapshot.as_deref()?;
     let actual = collq::check_remote_snapshot(pool, &entry.names, exp).err()?;
     tracing::debug!(expected = %exp, actual = %actual, "catalog snapshot mismatch");
     Some(json_error(StatusCode::CONFLICT, "CATALOG_SNAPSHOT_CHANGED"))
@@ -276,14 +276,10 @@ pub(super) async fn standalone_walk_failed(
     tracing::error!("sidecar collection walk failed; answering from local SQL");
     let lq = collq::LocalQ {
         user_id: cq.user_id,
-        tag_leg: false,
-        has_window: cq.has_window,
-        page: cq.page,
-        limit: cq.limit,
-        include_total: cq.include_total,
-        expected_snapshot: cq.expected_snapshot.clone(),
+        leg: collq::LocalLegKind::Rows,
+        window: cq.window.clone(),
         ast,
-        outage_fallback: true,
+        origin: collq::LocalOrigin::OutageFallback,
     };
     let outcome = match tokio::task::spawn_blocking(move || collq::build_local(&pool, &lq)).await {
         Ok(o) => o,
@@ -381,7 +377,7 @@ pub(super) async fn serve_local(leg: LocalLeg) -> Response {
 /// readCatalogSnapshot throw → route 409 twin (Node logs the
 /// expected/actual pair on the error object, not the body).
 fn local_mismatch(lq: &collq::LocalQ, actual: &str) -> Response {
-    tracing::debug!(expected = %lq.expected_snapshot.as_deref().unwrap_or(""), actual = %actual, "catalog snapshot mismatch");
+    tracing::debug!(expected = %lq.window.expected_snapshot.as_deref().unwrap_or(""), actual = %actual, "catalog snapshot mismatch");
     json_error(StatusCode::CONFLICT, "CATALOG_SNAPSHOT_CHANGED")
 }
 
@@ -407,7 +403,7 @@ fn local_answer(
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Search failed");
         }
     };
-    let label: &'static str = if lq.outage_fallback {
+    let label: &'static str = if lq.is_outage_fallback() {
         "local-fallback"
     } else {
         "local"
@@ -420,7 +416,7 @@ fn local_answer(
         snapshot: parts.snapshot,
     };
     let entry = Arc::new(SearchEntry {
-        x_source: lq.outage_fallback,
+        x_source: lq.is_outage_fallback(),
         catalog: Some(catalog),
         ..plain_entry(raw, 0, label)
     });

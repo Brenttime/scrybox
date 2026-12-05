@@ -78,6 +78,24 @@ pub struct CollectionQ {
     /// `languages.resolve(lang).scryfall` — the ` lang:xx` keyword scope
     /// (langSearch) and the parenthesisation rule (resolveCollectionQuery).
     pub scry_code: String,
+    /// Route-level page/limit/count/snapshot parameters. The walk leg
+    /// verifies `window.expected_snapshot` against the fresh
+    /// `remote:{membershipVersion}:{revision}` token per request
+    /// (`check_remote_snapshot`).
+    pub window: QueryWindow,
+    /// `analyze(q).printing` — printing-level terms walk `unique:prints`
+    /// and intersect by exact card id (ownedByCardIds). Standalone only.
+    pub by_printing: bool,
+    /// Standalone sidecar mode: the parsed AST when `analyze().mode` is
+    /// 'local' — answerLocally's input for the engine-outage fallback.
+    pub fallback_ast: Option<crate::scryq::Node>,
+}
+
+/// The route's page/limit/count/snapshot parameters, shared by the walk
+/// leg ([`CollectionQ`]) and the local legs ([`LocalQ`]) so neither plan
+/// carries its own copy of the pagination flags.
+#[derive(Clone, Debug)]
+pub struct QueryWindow {
     /// `query.page != null || query.limit != null` — explicit pagination
     /// opts into the bounded row window; otherwise the complete owned list.
     pub has_window: bool,
@@ -87,16 +105,16 @@ pub struct CollectionQ {
     pub include_total: bool,
     /// Route line 140: `typeof query.snapshot === 'string' ? query.snapshot
     /// : null` — a duplicated key is an array, so no check happens anywhere
-    /// in Node (`plan_collection_q` passes None). The walk leg verifies it
-    /// against the fresh `remote:{membershipVersion}:{revision}` token per
-    /// request (`check_remote_snapshot`).
+    /// in Node (the caller passes None).
     pub expected_snapshot: Option<String>,
-    /// `analyze(q).printing` — printing-level terms walk `unique:prints`
-    /// and intersect by exact card id (ownedByCardIds). Standalone only.
-    pub by_printing: bool,
-    /// Standalone sidecar mode: the parsed AST when `analyze().mode` is
-    /// 'local' — answerLocally's input for the engine-outage fallback.
-    pub fallback_ast: Option<crate::scryq::Node>,
+}
+
+impl QueryWindow {
+    /// `(limit, offset)` of the bounded row window, or None for the
+    /// complete owned list (no explicit page/limit).
+    pub fn row_window(&self) -> Option<(i64, i64)> {
+        self.has_window.then(|| row_window(self.page, self.limit))
+    }
 }
 
 /// How the owned-rows predicate matches the walk answer: by canonical
@@ -118,10 +136,10 @@ impl CollectionQ {
             self.user_id,
             self.walk_base,
             self.lang_code,
-            self.page,
-            self.limit,
-            self.has_window,
-            self.include_total
+            self.window.page,
+            self.window.limit,
+            self.window.has_window,
+            self.window.include_total
         )
     }
     /// `fetchCollectionNames` key: `${q}\u{0}${langCode}` where q is the
@@ -152,7 +170,7 @@ impl CollectionQ {
     }
     /// (limit, offset) when the caller asked for a window; None = unbounded.
     pub fn row_window(&self) -> Option<(i64, i64)> {
-        self.has_window.then(|| row_window(self.page, self.limit))
+        self.window.row_window()
     }
     /// The membership predicate matching this plan's `by_printing` mode.
     fn owned_match(&self) -> OwnedMatch {
@@ -769,11 +787,11 @@ fn rows_and_total(
     clean: &[String],
 ) -> Result<(Vec<Value>, Option<String>), String> {
     if clean.is_empty() {
-        return Ok((Vec::new(), cq.include_total.then(|| "0".to_string())));
+        return Ok((Vec::new(), cq.window.include_total.then(|| "0".to_string())));
     }
     let membership = serde_json::to_string(clean).map_err(|e| format!("membership: {e}"))?;
     let cards = owned_rows(conn, cq, &membership)?;
-    let total_header = if cq.include_total {
+    let total_header = if cq.window.include_total {
         Some(owned_count(conn, cq.user_id, &membership, cq.owned_match())?.to_string())
     } else {
         None
@@ -949,30 +967,45 @@ fn shape_q_row(raw: &[Value]) -> Result<Map<String, Value>, String> {
 // mv, set, number, lang, quoted terms, …) stays on the walk/proxy contract.
 // ---------------------------------------------------------------------------
 
-// Reviewer note: these flags mirror query-string options and the two leg
-// kinds; the field set is struct-literal-initialized by search.rs (outside
-// this lane's files), so the shape is pinned there.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "field set is pinned by search.rs struct-literal call sites outside this lane; collapsing flags needs a coordinated cross-file redesign (tracked in scrybox#197)"
-)]
+/// Which leaf set a local leg answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalLegKind {
+    /// `answerLocally` (snapshot mode 'rows':0).
+    Rows,
+    /// The Oracle Tags leg (eligibleOnly:true, isReady gate, snapshot mode
+    /// 'local':{genId}).
+    Tags,
+}
+
+/// How a local plan was reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalOrigin {
+    /// Chosen by the planner.
+    Planned,
+    /// `answerLocally` reached through the engine-outage catch: Node relabels
+    /// it cacheStatus/source 'local-fallback' (X-Source emitted).
+    OutageFallback,
+}
+
 #[derive(Clone, Debug)]
 pub struct LocalQ {
     pub user_id: i64,
-    /// true = the Oracle Tags leg (eligibleOnly:true, isReady gate,
-    /// snapshot mode 'local':{genId}); false = answerLocally ('rows':0).
-    pub tag_leg: bool,
-    pub has_window: bool,
-    pub page: i64,
-    pub limit: i64,
-    pub include_total: bool,
-    pub expected_snapshot: Option<String>,
+    pub leg: LocalLegKind,
+    pub window: QueryWindow,
     /// The query AST (local-scryfall's parse, lowered by scryq);
     /// compileWhere runs over it.
     pub ast: crate::scryq::Node,
-    /// answerLocally reached through the engine-outage catch: Node relabels
-    /// it cacheStatus/source 'local-fallback' (X-Source emitted).
-    pub outage_fallback: bool,
+    pub origin: LocalOrigin,
+}
+
+impl LocalQ {
+    fn is_tag_leg(&self) -> bool {
+        self.leg == LocalLegKind::Tags
+    }
+    /// True when `answerLocally` was reached through the engine-outage catch.
+    pub fn is_outage_fallback(&self) -> bool {
+        self.origin == LocalOrigin::OutageFallback
+    }
 }
 
 /// Leaf kinds the hybrid local legs admit (decided on the parsed AST).
@@ -1008,31 +1041,17 @@ fn local_kind(n: &crate::scryq::Node) -> Option<LocalKind> {
 
 /// Gate for both local legs, on local-scryfall's parse. The caller
 /// (`search::plan`) owns the mode gate: rows leg only when `!LOCAL_SCRYFALL`;
-/// tag leg in both modes. `tag_leg` restricts leaves to
+/// tag leg in both modes. [`LocalLegKind::Tags`] restricts leaves to
 /// `LOCAL_COLLECTION_OPERATORS` (otag + color family + directives) with at
 /// least one otag leaf; the rows leg must have none (an otag leaf makes
 /// `analyze()` return 'catalog').
-// Reviewer note: the signature is pinned by search.rs's call sites (outside
-// this lane's files), so the bool/arity lints are suppressed rather than
-// fixed here.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "signature pinned by search.rs call sites outside this lane; redesign needs a coordinated cross-file parameter struct (tracked in scrybox#197)"
-)]
-#[expect(
-    clippy::fn_params_excessive_bools,
-    reason = "has_window/tag_leg flags mirror the query string and search.rs's mode gate; the public signature is pinned outside this lane (tracked in scrybox#197)"
-)]
 pub fn local_plan(
     user_id: i64,
     qraw: &str,
-    has_window: bool,
-    page: i64,
-    limit: i64,
-    include_total: bool,
-    expected_snapshot: Option<String>,
-    tag_leg: bool,
+    window: QueryWindow,
+    leg: LocalLegKind,
 ) -> Option<LocalQ> {
+    let tag_leg = leg == LocalLegKind::Tags;
     let (ast, leaves) = subset_leaves(qraw)?;
     let mut has_otag = false;
     for l in &leaves {
@@ -1047,14 +1066,10 @@ pub fn local_plan(
     }
     Some(LocalQ {
         user_id,
-        tag_leg,
-        has_window,
-        page,
-        limit,
-        include_total,
-        expected_snapshot,
+        leg,
+        window,
         ast,
-        outage_fallback: false,
+        origin: LocalOrigin::Planned,
     })
 }
 
@@ -1144,7 +1159,7 @@ pub fn build_local(pool: &DbPool, lq: &LocalQ) -> LocalOutcome {
     };
 
     let mut gen_id: i64 = 0;
-    if lq.tag_leg {
+    if lq.is_tag_leg() {
         // oracleTags.supportsLocalCollectionQuery fired at plan time; here
         // isReady(database, userId) decides, exactly like Node: active
         // generation + no owned mtg-% row missing oracle_id /
@@ -1163,9 +1178,9 @@ pub fn build_local(pool: &DbPool, lq: &LocalQ) -> LocalOutcome {
     };
     // readCatalogSnapshot(client, mode, sourceVersion, expected):
     // `${mode}:${sourceVersion}:${Number(row?.revision) || 0}`.
-    let mode = if lq.tag_leg { "local" } else { "rows" };
-    let token = format!("{mode}:{}:{rev}", if lq.tag_leg { gen_id } else { 0 });
-    if let Some(exp) = &lq.expected_snapshot {
+    let mode = if lq.is_tag_leg() { "local" } else { "rows" };
+    let token = format!("{mode}:{}:{rev}", if lq.is_tag_leg() { gen_id } else { 0 });
+    if let Some(exp) = &lq.window.expected_snapshot {
         if !exp.is_empty() && exp != &token {
             return LocalOutcome::Mismatch { actual: token };
         }
@@ -1176,7 +1191,7 @@ pub fn build_local(pool: &DbPool, lq: &LocalQ) -> LocalOutcome {
         Ok(s) => s,
         Err(e) => return LocalOutcome::Failed(e),
     };
-    let eligible = if lq.tag_leg {
+    let eligible = if lq.is_tag_leg() {
         "\n      AND cc.scryfall_search_eligible = 1"
     } else {
         ""
@@ -1187,7 +1202,7 @@ pub fn build_local(pool: &DbPool, lq: &LocalQ) -> LocalOutcome {
         Ok(v) => v,
         Err(e) => return LocalOutcome::Failed(e),
     };
-    let total = if lq.include_total {
+    let total = if lq.window.include_total {
         match local_total(&conn, &base, &where_sql, &params) {
             Ok(n) => Some(n.to_string()),
             Err(e) => return LocalOutcome::Failed(format!("count: {e}")),
@@ -1254,14 +1269,14 @@ fn local_rows(
 ) -> Result<Vec<Value>, String> {
     let rows_sql = format!(
         "SELECT {PROJECTION} {base} {where_sql}\n      ORDER BY c.added_at DESC, c.id DESC{}",
-        if lq.has_window {
+        if lq.window.has_window {
             " LIMIT ? OFFSET ?"
         } else {
             ""
         }
     );
     let mut row_params = params.to_vec();
-    if let Some((limit, offset)) = lq.row_window() {
+    if let Some((limit, offset)) = lq.window.row_window() {
         row_params.push(Sql::Integer(limit));
         row_params.push(Sql::Integer(offset));
     }
@@ -1284,12 +1299,6 @@ fn local_total(
         .unwrap_or(0);
     // `Number(count && count.n) || 0`
     Ok(n)
-}
-
-impl LocalQ {
-    fn row_window(&self) -> Option<(i64, i64)> {
-        self.has_window.then(|| row_window(self.page, self.limit))
-    }
 }
 
 #[cfg(test)]

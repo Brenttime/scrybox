@@ -25,6 +25,7 @@ mod mock_scryfall;
 
 mod collection_scope;
 mod collq;
+mod collq_cross_user;
 mod limiter;
 mod live_merge;
 mod name_index_leg;

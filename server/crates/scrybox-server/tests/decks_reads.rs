@@ -161,18 +161,28 @@ fn open(db: &PathBuf) -> Connection {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn kill_switch_proxies_all_three_reads() {
+async fn empty_rust_routes_still_serves_all_three_reads_natively() {
+    // #196 removed the per-group kill switch: an empty `rust_routes` must
+    // answer exactly like `decks_reads`, never via Node.
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
-    let r = router_for(
+    let off = router_for(
         seeded_db(dir.path(), "ks.db"),
         &[],
         &format!("http://{upstream}"),
     );
+    let on = router_for(
+        seeded_db(dir.path(), "ks-on.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
     for path in ["/api/decks", "/api/decks/101", "/api/decks/101/locations"] {
-        let (s, h, _) = request(&r, "GET", path, &AUTH, None).await;
+        let (s, h, b_off) = request(&off, "GET", path, &AUTH, None).await;
+        let (s_on, _, b_on) = request(&on, "GET", path, &AUTH, None).await;
         assert_eq!(s, StatusCode::OK, "{path}");
-        assert_eq!(h.get("x-node").unwrap(), "1", "{path}");
+        assert!(h.get("x-node").is_none(), "{path} must stay native");
+        assert_eq!(s, s_on, "{path}");
+        assert_eq!(b_off, b_on, "{path}");
     }
 }
 
@@ -472,8 +482,8 @@ async fn detail_404_foreign_and_422_unresolved() {
 
 #[tokio::test]
 async fn detail_never_405s_shared_shape_to_writes() {
-    // With decks_writes on and decks_reads off, GET on the shared shape must
-    // proxy (the write group only owns PUT/DELETE); never 405/404-from-us.
+    // Since #196 `rust_routes` is inert: naming only decks_writes still
+    // serves GET on the shared shape natively (never 405, never Node).
     let dir = tempfile::tempdir().unwrap();
     let upstream = spawn_fake_node().await;
     let r = router_for(
@@ -481,23 +491,24 @@ async fn detail_never_405s_shared_shape_to_writes() {
         &["decks_writes"],
         &format!("http://{upstream}"),
     );
-    let (s, h, _) = request(&r, "GET", "/api/decks/101", &AUTH, None).await;
+    let (s, h, b_writes_only) = request(&r, "GET", "/api/decks/101", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(h.get("x-node").unwrap(), "1");
-    // And a shape neither group owns still proxies with both on.
+    assert!(h.get("x-node").is_none());
+    // A shape no native group owns still reaches the upstream.
     let dir2 = tempfile::tempdir().unwrap();
     let r2 = router_for(
         seeded_db(dir2.path(), "shared2.db"),
         &["decks_reads", "decks_writes"],
         &format!("http://{upstream}"),
     );
-    let (s, h, _) = request(&r2, "GET", "/api/decks/101/combos", &AUTH, None).await;
+    let (s, h, _) = request(&r2, "GET", "/api/decks/101/no-such-leg", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(h.get("x-node").unwrap(), "1");
-    // GET on the shared shape with both on -> native reads.
-    let (s, h, _) = request(&r2, "GET", "/api/decks/101", &AUTH, None).await;
+    // GET on the shared shape with both named -> the same native read.
+    let (s, h, b_both) = request(&r2, "GET", "/api/decks/101", &AUTH, None).await;
     assert_eq!(s, StatusCode::OK);
     assert!(h.get("x-node").is_none());
+    assert_eq!(b_writes_only, b_both);
 }
 
 // ---------------------------------------------------------------------------
@@ -589,4 +600,117 @@ async fn locations_ignores_other_users_locked_decks() {
     // available math -> missing 4).
     assert_eq!(plains["in_use"], json!(3));
     assert_eq!(plains["missing"], json!(4));
+}
+
+// ---------------------------------------------------------------------------
+// GET /api/decks/card-matches (deck twin of /api/lists/card-matches)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn deck_card_matches_requires_auth() {
+    let dir = tempfile::tempdir().unwrap();
+    let upstream = spawn_fake_node().await;
+    let r = router_for(
+        seeded_db(dir.path(), "cm-auth.db"),
+        &["decks_reads"],
+        &format!("http://{upstream}"),
+    );
+    let (s, h, b) = request(&r, "GET", "/api/decks/card-matches?q=vial", &[], None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    assert!(h.get("x-node").is_none());
+    assert_eq!(
+        json_body(&b),
+        json!({ "error": "Access denied. No token provided." })
+    );
+}
+
+#[tokio::test]
+async fn deck_card_matches_groups_by_deck_and_isolates_users() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded_db(dir.path(), "cm.db");
+    // The other user's deck holds the same card; it must never leak.
+    open(&db)
+        .execute_batch(
+            "INSERT INTO deck_cards (deck_id,card_id,quantity,is_commander) VALUES (105,'a-vial',1,0);
+             INSERT INTO decks (id,user_id,name,description,checked_out,created_at) VALUES (9,1,'Nine','n',0,'2026-01-01 00:00:06');
+             INSERT INTO deck_cards (deck_id,card_id,quantity,is_commander) VALUES (9,'a-vial',1,0);",
+        )
+        .unwrap();
+    let r_db = db.clone();
+    let upstream = spawn_fake_node().await;
+    let r = router_for(db, &["decks_reads"], &format!("http://{upstream}"));
+    let (s, h, b) = request(&r, "GET", "/api/decks/card-matches?q=vial", &AUTH, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(h.get("x-node").is_none(), "handled natively");
+    // Keys ascend numerically (9 before 101, unlike a lexical sort); decks
+    // without the card are absent.
+    assert_eq!(
+        String::from_utf8(b).unwrap(),
+        r#"{"9":["Aether Vial"],"101":["Aether Vial"],"102":["Aether Vial"]}"#
+    );
+    // Case-insensitive substring; names are per deck, maybeboard excluded.
+    let (s, _, b) = request(&r, "GET", "/api/decks/card-matches?q=ETALI", &AUTH, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(json_body(&b), json!({ "101": ["Etali, Primal Storm"] }));
+    // Several matching names in one deck: each name once (DISTINCT across
+    // printings of the same name), ordered by name.
+    open(&r_db)
+        .execute_batch(
+            "INSERT INTO card_cache (id,name,types,set_id,set_name,number) VALUES
+               ('vt-1','Vial Smasher','[]','dmu','Dominaria','7'),
+               ('vt-2','Vial Smasher','[]','who','Doctor Who','8');
+             INSERT INTO deck_cards (deck_id,card_id,quantity,is_commander) VALUES
+               (101,'vt-1',1,0),(101,'vt-2',1,0);",
+        )
+        .unwrap();
+    let (s, _, b) = request(&r, "GET", "/api/decks/card-matches?q=vial", &AUTH, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        String::from_utf8(b).unwrap(),
+        r#"{"9":["Aether Vial"],"101":["Aether Vial","Vial Smasher"],"102":["Aether Vial"]}"#
+    );
+    // The query is trimmed before matching.
+    let (s, _, b) = request(
+        &r,
+        "GET",
+        "/api/decks/card-matches?q=%20plains%20",
+        &AUTH,
+        None,
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        json_body(&b),
+        json!({ "102": ["Plains"], "103": ["Plains"] })
+    );
+}
+
+#[tokio::test]
+async fn deck_card_matches_short_query_zero_qty_and_like_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded_db(dir.path(), "cm-edge.db");
+    open(&db)
+        .execute_batch(
+            "INSERT INTO deck_cards (deck_id,card_id,quantity,is_commander) VALUES (102,'eur-card',0,0);",
+        )
+        .unwrap();
+    let upstream = spawn_fake_node().await;
+    let r = router_for(db, &["decks_reads"], &format!("http://{upstream}"));
+    for path in [
+        "/api/decks/card-matches",
+        "/api/decks/card-matches?q=",
+        "/api/decks/card-matches?q=a",
+        "/api/decks/card-matches?q=%20a%20",
+        // quantity 0 rows never match
+        "/api/decks/card-matches?q=euro",
+        // LIKE metacharacters are literal: no card name holds '%' or '_'
+        "/api/decks/card-matches?q=%25%25",
+        "/api/decks/card-matches?q=__",
+        // no such card
+        "/api/decks/card-matches?q=nonexistent",
+    ] {
+        let (s, _, b) = request(&r, "GET", path, &AUTH, None).await;
+        assert_eq!(s, StatusCode::OK, "{path}");
+        assert_eq!(json_body(&b), json!({}), "{path}");
+    }
 }

@@ -928,8 +928,13 @@ async fn kill_switch_and_shape_guards() {
     let db_path = seeded_db(&dir, "lb-kill.db");
     let upstream = spawn_fake_node().await;
 
-    // Group OFF: every card-body shape goes to Node — never a bare 405.
+    // #196 removed the per-group kill switch: naming only `lists_reads`
+    // no longer turns the card-body writes off. Every shape answers natively
+    // and exactly like the named group (each router on its own identical
+    // DB) — never a bare 405, never Node.
     let off = router_for(db_path.clone(), &["lists_reads"], &url_of(&upstream));
+    let on_db = seeded_db(&dir, "lb-kill-on.db");
+    let on_twin = router_for(on_db, &["lists_writes", "lists_reads"], &url_of(&upstream));
     let shapes: [(&str, &str, Option<Value>); 7] = [
         (
             "POST",
@@ -962,15 +967,14 @@ async fn kill_switch_and_shape_guards() {
     for (method, path, body) in shapes {
         let raw = body.as_ref().map(|b| serde_json::to_string(b).unwrap());
         let (s, h, bytes) = request(&off, method, path, &JSON_CT, raw.as_deref()).await;
-        let echoed = json_body(&bytes);
-        assert_eq!(s, 200, "{method} {path}: {echoed}");
-        assert_eq!(
-            h.get("x-node").map(|v| v.to_str().unwrap()),
-            Some("1"),
-            "{method} {path} must proxy"
+        let (s_on, _, bytes_on) = request(&on_twin, method, path, &JSON_CT, raw.as_deref()).await;
+        assert!(
+            h.get("x-node").is_none(),
+            "{method} {path} must stay native"
         );
-        assert_eq!(echoed["method"], method);
-        assert_eq!(echoed["pq"], path);
+        assert_ne!(s, 405, "{method} {path}");
+        assert_eq!(s, s_on, "{method} {path}");
+        assert_eq!(bytes, bytes_on, "{method} {path}");
     }
 
     // Group ON but a method Node's router also lacks on the path
@@ -983,4 +987,97 @@ async fn kill_switch_and_shape_guards() {
     let (s, h, bytes) = request(&on, "GET", "/api/lists/201/cards", &AUTH, None).await;
     assert_eq!(h.get("x-node").map(|v| v.to_str().unwrap()), Some("1"));
     assert_eq!(s, 200, "{:?}", String::from_utf8_lossy(&bytes));
+}
+
+// ---------------------------------------------------------------------------
+// Coverage gaps: bulk-add cap boundary + foreign-list isolation on bulk add
+// and printing change.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn bulk_add_accepts_exactly_250_entries() {
+    let c = ctx("lb-bulk-250.db", &["lists_writes"]).await;
+    let full: Vec<Value> = (0..250)
+        .map(|_| json!({"card_id": "z-beta", "quantity": 1}))
+        .collect();
+    let (s, h, body) = c
+        .call(
+            "POST",
+            "/api/lists/201/cards/bulk",
+            &JSON_CT,
+            Some(json!({"cards": full})),
+        )
+        .await;
+    assert_eq!(s, 200, "{body}");
+    assert!(h.get("x-node").is_none());
+    assert_eq!(body["added"], 250);
+    assert_eq!(body["failed"], json!([]));
+    let got = lc(&c.conn(), 201);
+    assert!(
+        got.iter().any(|(card, q)| card == "z-beta" && *q == 252),
+        "2 seeded + 250 added {got:?}"
+    );
+}
+
+#[tokio::test]
+async fn bulk_add_to_foreign_list_404s_and_writes_nothing() {
+    let c = ctx("lb-bulk-foreign.db", &["lists_writes"]).await;
+    let (s, h, body) = c
+        .call(
+            "POST",
+            "/api/lists/204/cards/bulk",
+            &JSON_CT,
+            Some(json!({"cards": [{"card_id": "z-beta", "quantity": 2}]})),
+        )
+        .await;
+    assert_eq!(s, 404);
+    assert!(h.get("x-node").is_none());
+    assert_eq!(body["error"], "List not found or unauthorized");
+    assert!(lc(&c.conn(), 204).is_empty(), "foreign list untouched");
+    let (s, _, body) = c
+        .call(
+            "POST",
+            "/api/lists/999999/cards/bulk",
+            &JSON_CT,
+            Some(json!({"cards": [{"card_id": "z-beta"}]})),
+        )
+        .await;
+    assert_eq!(s, 404);
+    assert_eq!(body["error"], "List not found or unauthorized");
+}
+
+#[tokio::test]
+async fn printing_change_on_foreign_list_404s_and_writes_nothing() {
+    let c = ctx("lb-print-foreign.db", &["lists_writes"]).await;
+    c.conn()
+        .execute(
+            "INSERT INTO list_cards (list_id,card_id,quantity) VALUES (204,'z-alpha',1)",
+            [],
+        )
+        .unwrap();
+    let (s, h, body) = c
+        .call(
+            "PUT",
+            "/api/lists/204/cards/z-alpha/printing",
+            &JSON_CT,
+            Some(json!({"card_id": "z-alpha2"})),
+        )
+        .await;
+    assert_eq!(s, 404);
+    assert!(h.get("x-node").is_none());
+    assert_eq!(body["error"], "List not found or unauthorized");
+    assert_eq!(
+        lc(&c.conn(), 204),
+        vec![("z-alpha".to_string(), 1)],
+        "foreign row unchanged"
+    );
+    let (s, _, _) = c
+        .call(
+            "PUT",
+            "/api/lists/204/cards/z-alpha/printing",
+            &JSON_ONLY,
+            Some(json!({"card_id": "z-alpha2"})),
+        )
+        .await;
+    assert_eq!(s, 401, "auth precedes ownership");
 }
