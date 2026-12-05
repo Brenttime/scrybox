@@ -121,12 +121,9 @@ impl IdentityCache {
         }
     }
 
-    fn lookup(
-        &self,
-        sig: &[i64],
-        strips: &[Vec<i64>; 2],
-        bx: &Value,
-    ) -> Option<Map<String, Value>> {
+    fn lookup(&self, sig: &[i64], card: &Rgb, bx: &Value) -> Option<Map<String, Value>> {
+        // Strips are only needed once art + box match an entry.
+        let mut strips: Option<[Vec<i64>; 2]> = None;
         for e in self.entries.iter().rev() {
             if sig_sim(sig, &e.signature) < 0.97 {
                 continue;
@@ -136,7 +133,10 @@ impl IdentityCache {
             }
             // #214: same art, same box but a different title/footer is a
             // swapped card; read it instead of returning the old identity.
-            if !strips_match(strips, &e.strips) {
+            if !strips_match(
+                strips.get_or_insert_with(|| strip_signature(card)),
+                &e.strips,
+            ) {
                 continue;
             }
             return Some(e.result.clone());
@@ -325,10 +325,7 @@ fn split_candidate_cache(
             continue;
         }
         let num = c.get("number").and_then(Value::as_i64).unwrap_or(0);
-        let strips = strip_signature(img);
-        if let Some(mut hit) =
-            cache.lookup(&sig_of(c), &strips, c.get("box").unwrap_or(&Value::Null))
-        {
+        if let Some(mut hit) = cache.lookup(&sig_of(c), img, c.get("box").unwrap_or(&Value::Null)) {
             hit.insert("scene_number".into(), json!(num));
             hit.insert("cached".into(), json!(true));
             cached.insert(num, Value::Object(hit));
@@ -443,9 +440,27 @@ mod tests {
         assert!(sig_sim(&swapped_sig, &sig_of(&cand)) >= 0.97);
         // ... so only the strip check keeps B from inheriting A's identity.
         let cache = cache_with(&cand, &first);
-        assert!(cache
-            .lookup(&swapped_sig, &strip_signature(&swapped), &cand["box"])
-            .is_none());
+        assert!(cache.lookup(&swapped_sig, &swapped, &cand["box"]).is_none());
+    }
+
+    #[test]
+    fn footer_only_change_is_not_served_from_cache() {
+        let (cand, first) = card("zeta_cathartic_black.jpg");
+        let (_, other) = card("zeta_cathartic_cmyk.jpg");
+        // Same title rows, only the footer rows (bottom 13%) of the other
+        // printing: each strip must match on its own.
+        let other = other.resize_lanczos(first.w, first.h);
+        let mut swapped = first.clone();
+        let row = first.w * 3;
+        let y0 = first.h * 87 / 100;
+        swapped.px[y0 * row..].copy_from_slice(&other.px[y0 * row..]);
+        let cache = cache_with(&cand, &first);
+        let hit = cache.lookup(
+            &super::super::scene_signature(&swapped),
+            &swapped,
+            &cand["box"],
+        );
+        assert!(hit.is_none());
     }
 
     #[test]
@@ -457,11 +472,7 @@ mod tests {
             for p in &mut jit.px {
                 *p = (i16::from(*p) + delta).clamp(0, 255) as u8;
             }
-            let hit = cache.lookup(
-                &super::super::scene_signature(&jit),
-                &strip_signature(&jit),
-                &cand["box"],
-            );
+            let hit = cache.lookup(&super::super::scene_signature(&jit), &jit, &cand["box"]);
             assert_eq!(
                 hit.and_then(|m| m.get("card").cloned()),
                 Some(json!("first")),
@@ -477,11 +488,7 @@ mod tests {
         let (w, h) = (first.w as i64, first.h as i64);
         for (dx, dy) in [(-3i64, 0i64), (3, 0), (0, -3), (0, 3), (2, 2)] {
             let jit = first.crop(dx, dy, w + dx, h + dy);
-            let hit = cache.lookup(
-                &super::super::scene_signature(&jit),
-                &strip_signature(&jit),
-                &cand["box"],
-            );
+            let hit = cache.lookup(&super::super::scene_signature(&jit), &jit, &cand["box"]);
             assert_eq!(
                 hit.and_then(|m| m.get("card").cloned()),
                 Some(json!("first")),

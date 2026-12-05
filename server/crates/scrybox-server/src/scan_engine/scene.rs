@@ -115,8 +115,9 @@ pub fn scene_signature(card: &Rgb) -> Vec<i64> {
 
 /// Title/footer fingerprint of a warped card (#214): the title band and the
 /// footer band as two 32x4 LANCZOS grids, each normalised like
-/// `scene_signature`. Empty halves (flat strips) are kept empty, so a
-/// comparison against them never proves a match.
+/// `scene_signature`. A band with zero variance across its RGB samples
+/// yields an empty half, which never proves a match. A visual fingerprint,
+/// not proof that text was readable.
 pub fn strip_signature(card: &Rgb) -> [Vec<i64>; 2] {
     let (w, h) = (card.w as f64, card.h as f64);
     let band = |x0: f64, y0: f64, x1: f64, y1: f64| {
