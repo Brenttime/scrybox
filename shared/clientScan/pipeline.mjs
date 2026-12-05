@@ -19,7 +19,7 @@ import {
 } from './imaging.mjs';
 import {
   ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, uniqueOcrPrinting, titleCompatible, clippedAmbiguous,
-  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, blankCodes, overlapCodes, scopeDigitCodes, isDigitCode, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
+  footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, blankCodes, overlapCodes, scopeDigitCodes, isDigitCode, strongNumbers, retroNumberAt, inSetCode, setCodeSpans, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
 } from './text.mjs';
 import { readListStamp, STAMP_RECT, stampClearAbsent } from './stamp.mjs';
 import { guessPrinting, CONTEXT_PRIMARY } from './guess.mjs';
@@ -319,7 +319,15 @@ export function codeDigitFilter(ix, res) {
   ix = scopeDigitCodes(ix, t);
   const proofRaws = pf.kind === 'vote' ? pf.frames.flat() : pf.kind === 'footer' ? pf.raws : (pf.texts || []).map(x => x.text);
   const codes = proofCodes(ix, proofRaws, pf.group);
-  const bl = (raw) => (codes.length ? blankCodes(raw, codes) : raw);
+  // Blanking one code can cut an overlapping code out of its run ('m3 c19':
+  // m3c takes the 'c' of c19, leaving a bare '19'), so the original read's
+  // code spans stay blanked too (#250).
+  const bl = (raw) => {
+    if (!codes.length) return raw;
+    const a = blankCodes(raw, codes).split('');
+    for (const [s0, e0] of setCodeSpans(ix, raw)) for (let i = s0; i < e0; i++) a[i] = ' ';
+    return a.join('');
+  };
   let g = null;
   if (pf.kind === 'footer') {
     const raws = pf.raws.map(bl);

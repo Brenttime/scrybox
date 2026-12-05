@@ -497,6 +497,13 @@ export function setCodeSpans(ix, raw) {
   // Only the separator-free and leading-code spans below are title-scoped.
   const full = ix.__base || ix;
   for (const m of text.matchAll(/[a-z0-9]+/gi)) if (isSetCodeRun(full, m[0])) spans.push([m.index, m.index + m[0].length]);
+  // The same field split by OCR at its letter/digit seam ('c 19 en', #250):
+  // a letters-only run, one separator, then a digit run that together spell
+  // a whole digit code of the full index (a padded 'c 0019' never does).
+  for (const m of text.matchAll(/(?<![a-z0-9])([a-z]{1,3})[^a-z0-9]{1,2}(\d{1,2})(?![0-9])/g)) {
+    const code = m[1] + m[2];
+    if (digitSetCodes(full)?.includes(code)) spans.push([m.index, m.index + m[0].length]);
+  }
   if (!digitSetCodes(ix)?.length) return spans;
   // Proof-only (footerCodes is unchanged): every occurrence of a digit-bearing
   // code in the read with separators removed ('044m21', '044 m 21 en',

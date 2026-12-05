@@ -569,3 +569,30 @@ test('#179 review R14-S2: the two-frame clear-absent pick records frame one with
   assert.equal(out[0].stamp_wait, true, JSON.stringify(out[0]));
   assert.notEqual(out[1].ok && out[1].scryfallId, 'o', JSON.stringify(out[1]));
 });
+
+// --- #250: set-code digit edge cases left after #179 -------------------------
+test('#250: blanking one code keeps an overlapping code\'s digits out ("m3 c19" is not M3C #19)', async () => {
+  const index = loadIndex({ names: ['coram the undertaker', 'other'], canon: {}, excluded: [], sets: ['m3c', 'c19', 'ema'],
+    printings: [['coram-m3c', 'm3c', '19'], ['coram-m3c-x', 'm3c', '230'], ['other-c19', 'c19', '5']],
+    byTitle: { 'coram the undertaker': [0, 1], other: [2] }, uniqueAlias: {} });
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'coram the undertaker' : 'm3 c19'), { index });
+  const res = (await reader.read(sharpFrame(), small)).results[0];
+  assert.notEqual(res.ok, true, JSON.stringify(res));
+  assert.equal(res.scryfallId, undefined);
+  // A real number next to the same code line still proves.
+  const { reader: real } = fake((c, n) => (n === 2 || n === 3 ? 'coram the undertaker' : c % 2 ? 'm3 c19' : '0019/300 r'), { index });
+  assert.equal((await real.read(sharpFrame(), small)).results[0].scryfallId, 'coram-m3c');
+});
+test('#250: a code field split at its letter/digit seam ("purify" + "c 19 en") is not ULG #19', async () => {
+  const index = loadIndex({ names: ['purify', 'purify the grave'], canon: {}, excluded: [], sets: ['c19', 'ulg', 'ema'],
+    printings: [['purify-ulg', 'ulg', '19'], ['purify-ema', 'ema', '30'], ['ptg-c19', 'c19', '71']], byTitle: { purify: [0, 1], 'purify the grave': [2] }, uniqueAlias: {} });
+  const x = scopeDigitCodes(index, 'purify');
+  assert.deepEqual(footerNumbers(['c 19 en'], x), []);
+  // Not the split code: a padded number after a rarity letter, a 3-digit number.
+  assert.deepEqual(footerNumbers(['c 0019'], x), ['19']);
+  assert.deepEqual(footerNumbers(['c 190'], x), ['190']);
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'purify' : 'c 19 en'), { index });
+  const res = (await reader.read(sharpFrame(), small)).results[0];
+  assert.notEqual(res.ok, true, JSON.stringify(res));
+  assert.equal(res.scryfallId, undefined);
+});
