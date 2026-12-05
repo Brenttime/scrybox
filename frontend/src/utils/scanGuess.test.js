@@ -311,6 +311,27 @@ test('pipeline: a verify read that misses the title verifies nothing (review R2-
   assert.ok(calls() > n, 'the next frame reads again'); assert.ok(!third?.cached);
 });
 
+test('#211: a verify read of a different title does not verify the old guess', async () => {
+  // Same coarse art every frame. Frame 1 guesses Twisted Image; the verify
+  // read on frame 2 names another (unresolvable) title; Twisted Image on the
+  // next frames must be verified again, not ride on that read.
+  const x = ix();
+  x.prefixOfLonger.add('monstrous rage');
+  let title = 'twisted image';
+  const { r } = reader((c, n) => (n === 2 ? title : 'zz'), { index: x });
+  const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
+  assert.equal((await r.read(sharpFrame(), small, opts(1))).results[0].guess, 'context');
+  title = 'monstrous rage';
+  const b = await r.read(sharpFrame(), small, opts(2));
+  assert.equal(b.timings.guess_verify, 1, 'premise: frame 2 is the verify pass');
+  assert.equal(b.results[0].title, 'monstrous rage', JSON.stringify(b.results[0]));
+  assert.notEqual(b.results[0].ok, true, 'premise: an unresolved read');
+  title = 'twisted image';
+  await r.read(sharpFrame(), small, opts(3));
+  const d = await r.read(sharpFrame(), small, opts(4));
+  assert.equal(d.timings.guess_verify, 1, 'the Twisted Image guess is verified by a Twisted Image read');
+});
+
 test('pipeline: resetCache keeps a pending verify, drops a verified guess (review R3)', async () => {
   const { r } = reader((c) => (c === 1 || c === 3 ? 'twisted image' : c === 5 ? 'a25 075/249' : 'zz'));
   const opts = (frameId) => ({ requireStill: true, frameId, guess: { sets: ['som', 'som', 'som'] } });
