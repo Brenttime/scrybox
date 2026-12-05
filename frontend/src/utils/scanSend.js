@@ -5,7 +5,8 @@
 // and a thrown fetch is handled the same way as an HTTP error, so rows that
 // earlier chunks already sent are still reported. The caller then removes
 // them from the tray and keeps an Undo record. Without this, a retry would
-// post them again. Rows in the failed chunk and later chunks stay unsent.
+// post them again. Rows in the failed chunk and later chunks stay in the
+// tray (the failed chunk may still have committed on the server).
 export async function sendInChunks(parts, sendChunk) {
   const sentRows = [], entries = [];
   let error = null;
