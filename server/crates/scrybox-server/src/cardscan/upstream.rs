@@ -193,11 +193,7 @@ pub(super) async fn call_json(
     let Ok(req) = builder.body(body) else {
         return Up::Failed;
     };
-    match tokio::time::timeout(timeout, json_client().request(req)).await {
-        Ok(Ok(res)) => finish(res).await,
-        Ok(Err(e)) => map_err(&e),
-        Err(_) => Up::Failed, // axios timeout → 'timeout of 20000ms exceeded'
-    }
+    exchange(timeout, json_client().request(req)).await
 }
 
 pub(super) async fn call_bytes(
@@ -227,11 +223,7 @@ pub(super) async fn call_bytes(
     let Ok(req) = builder.body(http_body_util::Full::from(axum::body::Bytes::from(body))) else {
         return Up::Failed;
     };
-    match tokio::time::timeout(TIMEOUT, bytes_client().request(req)).await {
-        Ok(Ok(res)) => finish(res).await,
-        Ok(Err(e)) => map_err(&e),
-        Err(_) => Up::Failed,
-    }
+    exchange(TIMEOUT, bytes_client().request(req)).await
 }
 
 pub(super) async fn call_get(path: &str, timeout: Duration) -> Up {
@@ -249,22 +241,40 @@ pub(super) async fn call_get(path: &str, timeout: Duration) -> Up {
     let Ok(req) = hyper::Request::get(format!("{}{}", base_url(), path)).body(String::new()) else {
         return Up::Failed;
     };
-    match tokio::time::timeout(timeout, json_client().request(req)).await {
-        Ok(Ok(res)) => finish(res).await,
-        Ok(Err(e)) => map_err(&e),
-        Err(_) => Up::Failed,
-    }
+    exchange(timeout, json_client().request(req)).await
+}
+
+/// One deadline over the whole exchange: headers AND body (#218). axios's
+/// `timeout` covers the full response, so a sidecar that sends headers and
+/// then stalls mid-body must still fail at `timeout` (→ 502 arm).
+async fn exchange<F>(timeout: Duration, request: F) -> Up
+where
+    F: std::future::Future<
+        Output = Result<hyper::Response<hyper::body::Incoming>, hyper_util::client::legacy::Error>,
+    >,
+{
+    let call = async {
+        match request.await {
+            Ok(res) => finish(res).await,
+            Err(e) => map_err(&e),
+        }
+    };
+    // Timeout → axios 'timeout of 20000ms exceeded'.
+    tokio::time::timeout(timeout, call)
+        .await
+        .unwrap_or(Up::Failed)
 }
 
 async fn finish(res: hyper::Response<hyper::body::Incoming>) -> Up {
     let status = res.status().as_u16();
-    let Ok(raw) = BodyExt::collect(res.into_body()).await else {
+    // `Limited` errors as soon as the running total passes the cap, so an
+    // oversize body is rejected while streaming, not after buffering it all
+    // (axios maxContentLength, #218).
+    let limited = http_body_util::Limited::new(res.into_body(), MAX_UPSTREAM_BODY);
+    let Ok(raw) = BodyExt::collect(limited).await else {
         return Up::Failed;
     };
-    let raw = raw.to_bytes().to_vec();
-    if raw.len() > MAX_UPSTREAM_BODY {
-        return Up::Failed; // maxContentLength
-    }
+    let raw = raw.to_bytes();
     // axios tryParse() attempts JSON.parse on ANY stringy body (content-type
     // is not consulted); a parse throw surfaces as an axios error → 502 arm.
     match serde_json::from_slice::<Value>(&raw) {
