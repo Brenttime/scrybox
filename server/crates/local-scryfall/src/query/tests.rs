@@ -100,14 +100,21 @@ fn scryfall_dialect_regex_keeps_spaces_and_parens() {
     // a closed regex ends the atom (upstream `name:/black/lotus` = name
     // regex AND "lotus"); any `word:` prefix counts, so a URL scheme closes
     // an empty literal (`https://`) while `o:https://` stays one word
-    assert_eq!(scryfall_words("name:/black/lotus"), ["name:/black/", "lotus"]);
-    assert_eq!(scryfall_words("https://host/path"), ["https://", "host/path"]);
-    assert_eq!(scryfall_words("o:https://host/path"), ["o:https://host/path"]);
-    // the regex reaches the parser whole, as a type-line regex filter
-    let (nodes, _) = parse_with::<std::collections::hash_map::RandomState>(
-        "t:/^creature — (elf|bear)/",
-        None,
+    assert_eq!(
+        scryfall_words("name:/black/lotus"),
+        ["name:/black/", "lotus"]
     );
+    assert_eq!(
+        scryfall_words("https://host/path"),
+        ["https://", "host/path"]
+    );
+    assert_eq!(
+        scryfall_words("o:https://host/path"),
+        ["o:https://host/path"]
+    );
+    // the regex reaches the parser whole, as a type-line regex filter
+    let (nodes, _) =
+        parse_with::<std::collections::hash_map::RandomState>("t:/^creature — (elf|bear)/", None);
     assert!(
         matches!(
             nodes.as_slice(),
