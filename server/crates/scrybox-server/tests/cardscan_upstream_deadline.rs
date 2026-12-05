@@ -1,36 +1,24 @@
-//! #218 (server half) — sidecar replies that stall or overflow MID-BODY.
-//! `CARDSCAN_URL` is snapshotted once per process, so this binary owns one
-//! raw-TCP mock sidecar whose behaviour is switched per scenario; the
-//! scenarios run sequentially inside ONE test for that reason.
-//!
-//! - stall: headers + part of a `Content-Length` body, then silence. The
-//!   2.5 s status-probe deadline must cover the body read (→ 502), not
-//!   only the headers (old code: hung forever).
-//! - oversize: an endless chunked body. The 40 MB cap must trip while
-//!   streaming, so the mock sees the connection close after ~40 MB, not
-//!   after the deadline has buffered gigabytes.
+//! #218 (server half) — a sidecar reply that stalls MID-BODY. The
+//! `/api/cardscan/status` probe deadline (2.5 s) must cover the body read,
+//! not only the headers: old code returned headers in time and then waited
+//! on the body forever. `CARDSCAN_URL` is snapshotted once per process, so
+//! this scenario owns its test binary. The 40 MB streaming cap is pinned by
+//! the `body_cap_tests` unit tests in `src/cardscan/upstream.rs`.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::StatusCode;
-use axum::routing::any;
 use axum::Router;
 use rusqlite::Connection;
 use scrybox_server::{app, AppState, Config};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
-
-const MODE_STALL: u8 = 0;
-const MODE_ENDLESS: u8 = 1;
-/// `MAX_UPSTREAM_BODY` (40 MB) plus generous room for loopback socket
-/// buffers; a deadline-only fix would stream for the full 2.5 s instead.
-const OVERSIZE_SENT_CEILING: u64 = 40 * 1024 * 1024 + 16 * 1024 * 1024;
 
 /// A failed `Result` here means the harness built a broken fixture.
 #[track_caller]
@@ -52,18 +40,15 @@ fn seeded_db(dir: &std::path::Path) -> PathBuf {
     path
 }
 
-/// Raw HTTP/1.1 mock: reads the request head, then misbehaves per `mode`.
-/// `sent` counts body bytes written on the endless leg.
-async fn mock_sidecar(mode: Arc<AtomicU8>, sent: Arc<AtomicU64>) -> String {
+/// Raw HTTP/1.1 mock: reads the request head, sends headers announcing a
+/// 100-byte body plus 6 bytes of it, then holds the socket open silently.
+/// `delivered` is set once that partial reply was written successfully.
+async fn stalling_sidecar(delivered: Arc<AtomicBool>) -> String {
     let l = fixture(tokio::net::TcpListener::bind("127.0.0.1:0").await);
     let addr = fixture(l.local_addr());
     tokio::spawn(async move {
-        loop {
-            let Ok((mut sock, _)) = l.accept().await else {
-                return;
-            };
-            let mode = mode.load(Ordering::SeqCst);
-            let sent = sent.clone();
+        while let Ok((mut sock, _)) = l.accept().await {
+            let delivered = delivered.clone();
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut buf = [0u8; 1024];
@@ -73,27 +58,11 @@ async fn mock_sidecar(mode: Arc<AtomicU8>, sent: Arc<AtomicU64>) -> String {
                         Ok(n) => head.extend_from_slice(&buf[..n]),
                     }
                 }
-                if mode == MODE_STALL {
-                    let _ = sock
-                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"ok\":")
-                        .await;
-                    tokio::time::sleep(Duration::from_secs(60)).await;
-                    return;
+                let reply = b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{\"ok\":";
+                if sock.write_all(reply).await.is_ok() && sock.flush().await.is_ok() {
+                    delivered.store(true, Ordering::SeqCst);
                 }
-                if sock
-                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ntransfer-encoding: chunked\r\n\r\n")
-                    .await
-                    .is_err()
-                {
-                    return;
-                }
-                let payload = vec![b' '; 64 * 1024];
-                let mut chunk = format!("{:x}\r\n", payload.len()).into_bytes();
-                chunk.extend_from_slice(&payload);
-                chunk.extend_from_slice(b"\r\n");
-                while sock.write_all(&chunk).await.is_ok() {
-                    sent.fetch_add(payload.len() as u64, Ordering::SeqCst);
-                }
+                tokio::time::sleep(Duration::from_secs(60)).await;
             });
         }
     });
@@ -115,43 +84,30 @@ fn router(db: PathBuf) -> Router {
     }))
 }
 
-/// GET /api/cardscan/status (sidecar `/api/health`, 2.5 s probe deadline),
-/// bounded by an outer watchdog so a regression fails instead of hanging.
-async fn status(r: &Router) -> Option<StatusCode> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_probe_deadline_covers_a_body_stalled_after_headers() {
+    let delivered = Arc::new(AtomicBool::new(false));
+    let url = stalling_sidecar(delivered.clone()).await;
+    std::env::set_var("CARDSCAN_URL", &url);
+    let dir = fixture(tempfile::tempdir());
+    let r = router(seeded_db(dir.path()));
+
     let req = fixture(
         Request::builder()
             .uri("/api/cardscan/status")
             .header("authorization", "Bearer sess-1")
             .body(Body::empty()),
     );
-    let resp = tokio::time::timeout(Duration::from_secs(15), r.clone().oneshot(req)).await;
-    resp.ok().map(|r| fixture(r).status())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn deadline_covers_body_and_cap_trips_while_streaming() {
-    let mode = Arc::new(AtomicU8::new(MODE_STALL));
-    let sent = Arc::new(AtomicU64::new(0));
-    let url = mock_sidecar(mode.clone(), sent.clone()).await;
-    std::env::set_var("CARDSCAN_URL", &url);
-    let dir = fixture(tempfile::tempdir());
-    let r = router(seeded_db(dir.path()));
-
-    // Stall after headers: the probe deadline must end the body read.
-    assert_eq!(
-        status(&r).await,
-        Some(StatusCode::BAD_GATEWAY),
-        "a body stalled after headers must fail at the deadline, not hang"
-    );
-
-    // Endless body: the cap must end the read while streaming.
-    mode.store(MODE_ENDLESS, Ordering::SeqCst);
-    assert_eq!(status(&r).await, Some(StatusCode::BAD_GATEWAY));
-    // Let the mock observe the closed socket, then check it stopped early.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let total = sent.load(Ordering::SeqCst);
+    // Watchdog well past the 2.5 s probe deadline: old code never returns.
+    let resp = tokio::time::timeout(Duration::from_secs(15), r.oneshot(req)).await;
     assert!(
-        total < OVERSIZE_SENT_CEILING,
-        "oversize body must be cut at the 40 MB cap while streaming; mock sent {total} bytes"
+        delivered.load(Ordering::SeqCst),
+        "mock must have sent headers + a partial body"
+    );
+    let status = resp.ok().map(|r| fixture(r).status());
+    assert_eq!(
+        status,
+        Some(StatusCode::BAD_GATEWAY),
+        "a body stalled after headers must fail at the probe deadline, not hang"
     );
 }

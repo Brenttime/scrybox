@@ -259,13 +259,17 @@ where
             Err(e) => map_err(&e),
         }
     };
-    // Timeout → axios 'timeout of 20000ms exceeded'.
+    // Deadline hit (axios 'timeout of <n>ms exceeded') → the 502 arm.
     tokio::time::timeout(timeout, call)
         .await
         .unwrap_or(Up::Failed)
 }
 
-async fn finish(res: hyper::Response<hyper::body::Incoming>) -> Up {
+async fn finish<B>(res: hyper::Response<B>) -> Up
+where
+    B: hyper::body::Body,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let status = res.status().as_u16();
     // `Limited` errors as soon as the running total passes the cap, so an
     // oversize body is rejected while streaming, not after buffering it all
@@ -687,5 +691,74 @@ mod cancel_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn hyper_http1_connected_client_is_not_cancelled() {
         connected_client_gets_full_result(Listener::Hyper).await;
+    }
+}
+
+#[cfg(test)]
+mod body_cap_tests {
+    //! #218: the 40 MB cap must trip while streaming. Each body ends in a
+    //! stream that never completes, so a collect-then-check `finish` hangs
+    //! (the watchdog fails the test) instead of returning `Up::Failed`.
+    use super::{finish, Up, MAX_UPSTREAM_BODY};
+    use axum::body::Bytes;
+    use futures_util::StreamExt;
+    use http_body_util::StreamBody;
+    use hyper::body::Frame;
+    use std::convert::Infallible;
+    use std::time::Duration;
+
+    const CHUNK: usize = 1024 * 1024;
+
+    fn response(
+        chunks: Vec<Bytes>,
+        then_pending: bool,
+    ) -> hyper::Response<
+        StreamBody<futures_util::stream::BoxStream<'static, Result<Frame<Bytes>, Infallible>>>,
+    > {
+        let head = futures_util::stream::iter(chunks).map(|c| Ok(Frame::data(c)));
+        let stream = if then_pending {
+            head.chain(futures_util::stream::pending()).boxed()
+        } else {
+            head.boxed()
+        };
+        hyper::Response::new(StreamBody::new(stream))
+    }
+
+    async fn run(chunks: Vec<Bytes>, then_pending: bool) -> Option<Up> {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            finish(response(chunks, then_pending)),
+        )
+        .await
+        .ok()
+    }
+
+    #[tokio::test]
+    async fn body_past_the_cap_fails_without_waiting_for_the_end() {
+        let chunks = vec![Bytes::from(vec![b' '; CHUNK]); MAX_UPSTREAM_BODY / CHUNK + 1];
+        let up = run(chunks, true).await;
+        assert!(
+            matches!(up, Some(Up::Failed)),
+            "an over-cap body must fail as soon as it crosses the cap"
+        );
+    }
+
+    #[tokio::test]
+    async fn body_of_exactly_the_cap_is_accepted() {
+        let mut json = vec![b' '; MAX_UPSTREAM_BODY];
+        json[0] = b'1';
+        let chunks = json.chunks(CHUNK).map(Bytes::copy_from_slice).collect();
+        let up = run(chunks, false).await;
+        assert!(
+            matches!(
+                up,
+                Some(Up::Resp {
+                    status: 200,
+                    json: Some(_),
+                    ..
+                })
+            ),
+            "a body of exactly MAX_UPSTREAM_BODY bytes is within the cap"
+        );
     }
 }
