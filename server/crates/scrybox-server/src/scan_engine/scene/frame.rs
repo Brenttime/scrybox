@@ -471,7 +471,29 @@ mod tests {
     }
 
     #[test]
-    fn strip_similarity_separates_cards_and_keeps_recaptures() {
+    fn stationary_card_with_framing_jitter_stays_cached() {
+        let (c, a) = card("zeta_oboro.jpg");
+        let cache = cache_with(&c, &a);
+        let (w, h) = (a.w as i64, a.h as i64);
+        for (dx, dy) in [(-3i64, 0i64), (3, 0), (0, -3), (0, 3), (2, 2)] {
+            let j = a.crop(dx, dy, w + dx, h + dy);
+            let hit = cache.lookup(
+                &super::super::scene_signature(&j),
+                &strip_signature(&j),
+                &c["box"],
+            );
+            assert_eq!(
+                hit.and_then(|m| m.get("card").cloned()),
+                Some(json!("first")),
+                "shift {dx},{dy}"
+            );
+        }
+    }
+
+    #[test]
+    fn strips_of_different_cards_and_printings_never_match() {
+        // Seven distinct frames: six cards, two of them (Cathartic Reunion
+        // black / CMYK) different printings of one card.
         let names = [
             "zeta_animate_dead_light_left.jpg",
             "zeta_cathartic_black.jpg",
@@ -484,19 +506,8 @@ mod tests {
         let strips: Vec<_> = names.iter().map(|n| strip_signature(&card(n).1)).collect();
         for i in 0..names.len() {
             for j in i + 1..names.len() {
-                let sims = [
-                    sig_sim(&strips[i][0], &strips[j][0]),
-                    sig_sim(&strips[i][1], &strips[j][1]),
-                ];
-                eprintln!(
-                    "{} vs {}: title {:.3} footer {:.3}",
-                    names[i], names[j], sims[0], sims[1]
-                );
-                let same_card = names[i].starts_with("zeta_cathartic")
-                    && names[j].starts_with("zeta_cathartic");
-                assert_eq!(
-                    strips_match(&strips[i], &strips[j]),
-                    same_card,
+                assert!(
+                    !strips_match(&strips[i], &strips[j]),
                     "{} vs {}",
                     names[i],
                     names[j]
