@@ -45,6 +45,16 @@ fn parse_syntax_structure_and_errors() {
 }
 
 #[test]
+fn split_card_separator_is_not_a_regex() {
+    // #206: " // " in a split-card name is ignored, like Scryfall does.
+    let parsed = |q: &str| format!("{:?}", parse_syntax(q).expect("query must parse"));
+    assert_eq!(parsed("Fire // Ice"), parsed("Fire Ice"));
+    assert_eq!(parsed("Fire //Ice"), parsed("Fire Ice"));
+    assert_ne!(parsed("fire -//"), parsed("fire"), "a negated `//` is kept");
+    assert!(atom("/^fire/").regex, "a real bare regex still opens");
+}
+
+#[test]
 fn scryfall_dialect_tokens_unchanged() {
     // the search grammar keeps its lenient tokenizer: quotes toggle
     // anywhere, `\` is literal, `/` never opens a literal, no errors.
