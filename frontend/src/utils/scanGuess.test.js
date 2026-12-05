@@ -327,9 +327,11 @@ test('#211: a verify read of a different title does not verify the old guess', a
   assert.equal(b.results[0].title, 'monstrous rage', JSON.stringify(b.results[0]));
   assert.notEqual(b.results[0].ok, true, 'premise: an unresolved read');
   title = 'twisted image';
-  await r.read(sharpFrame(), small, opts(3));
+  const c = await r.read(sharpFrame(), small, opts(3));
+  assert.equal(c.results[0].guess, 'context', 'a fresh first-look guess');
+  assert.equal(c.timings.guess_verify, undefined);
   const d = await r.read(sharpFrame(), small, opts(4));
-  assert.equal(d.timings.guess_verify, 1, 'the Twisted Image guess is verified by a Twisted Image read');
+  assert.equal(d.timings.guess_verify, 1, 'the new guess gets its own verify pass (the B read did not verify it)');
 });
 
 test('pipeline: resetCache keeps a pending verify, drops a verified guess (review R3)', async () => {
