@@ -16,7 +16,9 @@ use scrybox_server::scan_ocr::names::Oracle;
 use scrybox_server::scan_ocr::pil::Rgb;
 use scrybox_server::scan_ocr::Title;
 use serde_json::{Map, Value};
+use std::cell::Cell;
 use std::sync::Mutex;
+use std::time::Instant;
 
 fn printings(idx: &str) -> (tempfile::TempDir, Oracle, Printings) {
     let d = tempfile::tempdir().unwrap();
@@ -97,4 +99,56 @@ fn a_set_code_line_never_offers_choices_from_its_digits() {
         "main offered choices here: {ev:?}"
     );
     assert_eq!(ev.get("code_digits"), Some(&Value::Bool(true)), "{ev:?}");
+}
+
+/// A card image whose top half is white (title strips) and bottom half
+/// black (footer strips), so the fake recognizer can tell them apart.
+fn two_tone_card() -> Rgb {
+    let mut img = Rgb::new(488, 680);
+    let half = img.px.len() / 2;
+    img.px[..half].fill(255);
+    img
+}
+
+fn bright(s: &Rgb) -> bool {
+    let sum: u64 = s.px.iter().map(|&b| u64::from(b)).sum();
+    sum > 127 * s.px.len() as u64
+}
+
+#[test]
+fn a_code_digit_stop_skips_the_per_card_fallback() {
+    // The per-card fallback (`identify_exact_printing`, CARDSCAN_SCENE_FALLBACK
+    // on by default) would read '044/281' and answer STA #44: a printing main
+    // never answered from these reads. A code-digit stop is final.
+    let (_d, oracle, p) = printings(
+        r#"{"m21:21":{"id":"m21-21","name":"Shock","set":"m21","num":"21"},
+            "sta:44":{"id":"sta-44","name":"Shock","set":"sta","num":"44"}}"#,
+    );
+    let rec = |s: &[Rgb]| -> Result<Vec<(String, f64)>, String> {
+        Ok(s.iter()
+            .map(|x| (if bright(x) { "Shock" } else { "M21·EN" }.to_string(), 0.99))
+            .collect())
+    };
+    let fallback_reads = Cell::new(0);
+    let call = |_: &Rgb| -> Result<(String, f64), String> {
+        fallback_reads.set(fallback_reads.get() + 1);
+        Ok(("044/281 C STA·EN".to_string(), 0.99))
+    };
+    let history = Mutex::new(scene::History::default());
+    let cancel = CancelFlag::new();
+    let ctx = scene::Ctx {
+        oracle: &oracle,
+        printings: &p,
+        rec: &rec,
+        rec_call: &call,
+        history: &history,
+        cancel: &cancel,
+    };
+    let out =
+        scene::scan_prepared_scene(&ctx, vec![two_tone_card()], &[1], Instant::now()).unwrap();
+    let r = &out["results"][0];
+    assert_eq!(r["title"], Value::from("Shock"), "premise: title read: {r}");
+    assert_ne!(r["ok"], Value::Bool(true), "{r}");
+    assert_eq!(fallback_reads.get(), 0, "no fallback re-read: {r}");
+    assert_eq!(r["footer_ocr"]["code_digits"], Value::Bool(true), "{r}");
 }

@@ -31,6 +31,20 @@ fn overlaps(spans: &[Span], s: usize, e: usize) -> bool {
     spans.iter().any(|&(a, b)| s < b && e > a)
 }
 
+/// `raw` lowercased, with the whitespace that JavaScript `\s` and Rust
+/// regex `\s` disagree on mapped to the client's reading (U+FEFF is a
+/// space, U+0085 is not). Char positions are unchanged.
+fn js_lower(raw: &str) -> String {
+    raw.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            '\u{feff}' => ' ',
+            '\u{85}' => '\u{1}',
+            c => c,
+        })
+        .collect()
+}
+
 /// Char index of byte offset `b` in `s`.
 fn ci(s: &str, b: usize) -> usize {
     s[..b].chars().count()
@@ -224,7 +238,6 @@ impl<'a> CodeScope<'a> {
         p: usize,
         len: usize,
     ) -> bool {
-        let mut look = self.p.set_lookup.iter().chain(self.sheet);
         (p..p + len - 1).any(|q| {
             let glued = at[q + 1] == at[q] + 1;
             let after_digit = at[q] > 0 && low[at[q] - 1].is_ascii_digit();
@@ -242,24 +255,43 @@ impl<'a> CodeScope<'a> {
                 .collect();
             self.known(&word)
                 || is_set_code_run(&self.scoped, &word)
-                || look.any(|k| k.len() > 1 && word.starts_with(k.as_str()))
+                || (self.p.set_lookup.iter().chain(self.sheet))
+                    .any(|k| k.len() > 1 && word.starts_with(k.as_str()))
         })
     }
 
-    /// The span `footer_codes` reads its code from, when that code is one of
-    /// the title's digit-bearing codes (`M 21 EN` -> m21).
-    fn leading_code_span(&self, compact: &[char], at: &[usize]) -> Option<Span> {
+    /// `footerCodeAt`: the code the client's footer reader takes from the
+    /// first 3 compact positions, sheet-only codes ranked after every set,
+    /// with its compact position and length.
+    fn leading_code(&self, compact: &[char]) -> Option<(String, usize, usize)> {
         let p = self.p;
-        let (code, pos, l) = (0..compact.len().min(3))
-            .flat_map(|pos| p.set_lengths.iter().map(move |&l| (pos, l)))
+        let rank = |c: &str| {
+            p.set_rank.get(c).copied().or_else(|| {
+                let i = self.sheet.iter().position(|x| x == c)?;
+                Some(p.set_codes.len() + i)
+            })
+        };
+        let mut lens: Vec<usize> = p.set_lengths.clone();
+        lens.extend(self.sheet.iter().map(String::len));
+        lens.sort_unstable_by(|a, b| b.cmp(a));
+        lens.dedup();
+        (0..compact.len().min(3))
+            .flat_map(|pos| lens.iter().map(move |&l| (pos, l)))
             .filter(|&(pos, l)| pos + l <= compact.len())
             .filter_map(|(pos, l)| {
-                let code = p.set_lookup.get(&text_of(&compact[pos..pos + l]))?;
-                Some((code, pos, l))
+                let code = text_of(&compact[pos..pos + l]);
+                Some((rank(&code)?, code, pos, l))
             })
-            .min_by_key(|&(code, _, _)| p.set_rank[code])?;
+            .min_by_key(|(r, _, _, _)| *r)
+            .map(|(_, code, pos, l)| (code, pos, l))
+    }
+
+    /// The span `leading_code` reads, when it is one of the title's
+    /// digit-bearing codes (`M 21 EN` -> m21, `ME40/165` -> me4).
+    fn leading_code_span(&self, compact: &[char], at: &[usize]) -> Option<Span> {
+        let (code, pos, l) = self.leading_code(compact)?;
         self.scoped
-            .contains(code)
+            .contains(&code)
             .then(|| (at[pos], at[pos + l - 1] + 1))
     }
 
@@ -274,7 +306,7 @@ impl<'a> CodeScope<'a> {
             }
         };
         for raw in raws {
-            let lows = raw.to_lowercase();
+            let lows = js_lower(raw);
             let spans = self.spans(&lows.chars().collect::<Vec<_>>());
             for m in RUN5.find_iter(&lows) {
                 if !overlaps(&spans, ci(&lows, m.start()), ci(&lows, m.end())) {
@@ -323,7 +355,7 @@ impl<'a> CodeScope<'a> {
     pub fn footer_numbers_padded(&self, raws: &[String]) -> Vec<String> {
         let mut out = self.footer_numbers(raws);
         for raw in raws {
-            let lows = raw.to_lowercase();
+            let lows = js_lower(raw);
             let spans = self.spans(&lows.chars().collect::<Vec<_>>());
             let readings = PADDED
                 .captures_iter(&lows)
@@ -405,8 +437,10 @@ impl<'a> CodeScope<'a> {
             codes.extend(pr.set.clone());
         }
         for raw in raws {
-            codes
-                .extend(self.overlap_codes(&raw.to_lowercase().chars().collect::<Vec<_>>(), &want));
+            let low: Vec<char> = raw.to_lowercase().chars().collect();
+            let (compact, _) = compact_of(&low);
+            codes.extend(self.leading_code(&compact).map(|(c, _, _)| c));
+            codes.extend(self.overlap_codes(&low, &want));
         }
         let mut out: Vec<String> = vec![];
         for c in codes {
@@ -710,9 +744,12 @@ mod tests {
         // Review R1: blanking 2x2 first must not expose '44' as m21's total.
         assert_eq!(blank_codes("m21/2x2 44", &v(&["2x2", "m21"])).trim(), "44");
         // JS \s includes U+FEFF: the total after a code is blanked too.
-        assert!(blank_codes("m21/\u{feff}274", &v(&["m21"]))
-            .trim()
-            .is_empty());
+        assert!(
+            blank_codes("m21/\u{feff}274", &v(&["m21"]))
+                .trim()
+                .is_empty(),
+            "the total after a code is blanked"
+        );
     }
 
     #[test]
@@ -730,6 +767,54 @@ mod tests {
             footer_numbers(&v(&["ME4·EN"])).contains(&"4".into()),
             "premise"
         );
-        assert!(sc.footer_numbers(&v(&["ME4·EN"])).is_empty());
+        assert!(
+            sc.footer_numbers(&v(&["ME4·EN"])).is_empty(),
+            "ME4 is a code field"
+        );
+    }
+
+    #[test]
+    fn a_leading_sheet_only_code_is_no_number() {
+        // Review R2: False Summoning plst 'ME4-49' + P02 #40. 'ME40/165' is
+        // the code me4 glued to a misread; with 'P02·EN' main proved P02 #40.
+        let (_d, p) = index(
+            r#"{"plst:ME4-49":{"id":"l49","name":"Grief","set":"plst","num":"ME4-49"},
+                "p02:40":{"id":"p40","name":"Grief","set":"p02","num":"40"}}"#,
+            &["plst", "p02"],
+        );
+        let raws = v(&["ME40/165", "P02·EN"]);
+        let g = p
+            .resolve_footer_group(
+                "grief",
+                &p.footer_codes(&raws),
+                &footer_numbers_padded(&raws),
+            )
+            .expect("premise: main proves P02 #40");
+        assert!(
+            !p.footer_proved_without_code_digits("grief", &raws, &g),
+            "me4's digit is no proof"
+        );
+    }
+
+    #[test]
+    fn a_js_space_after_the_slash_keeps_the_total_a_total() {
+        // Review R2: no M21 printing; 'M21/<U+FEFF>274' must not prove #274.
+        let (_d, p) = index(
+            r#"{"sta:274":{"id":"s274","name":"Shock","set":"sta","num":"274"},
+                "sta:44":{"id":"s44","name":"Shock","set":"sta","num":"44"}}"#,
+            &["m21", "sta"],
+        );
+        let raws = v(&["M21/\u{feff}274"]);
+        let g = p
+            .resolve_footer_group(
+                "shock",
+                &p.footer_codes(&raws),
+                &footer_numbers_padded(&raws),
+            )
+            .expect("premise: main proves STA #274");
+        assert!(
+            !p.footer_proved_without_code_digits("shock", &raws, &g),
+            "a set total is no number"
+        );
     }
 }
