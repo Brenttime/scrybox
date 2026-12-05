@@ -297,10 +297,69 @@ pub(super) fn fetch_ids_of(result: &Value) -> Vec<String> {
     out
 }
 
+/// Standalone fetch lane ahead of `hydrate()`: only ids `card_cache` does
+/// not hold go to `fetch_card_by_id` (scryGet + cacheCards), each distinct
+/// id once. Warm ids cost one batched primary-key probe instead of a full
+/// `SELECT *` + row parse that `hydrate()` repeats anyway (#223).
 pub(crate) async fn prefetch_ids(st: &AppState, ids: &[String]) {
     let Some(pool) = st.db.as_ref() else { return };
-    for id in ids {
-        // Fire-and-forget: Node's prefetch leg ignores each fetch outcome too.
-        let _fetched = crate::cvscan::fetch_card_by_id(&st.scry, pool, &format!("mtg-{id}")).await;
+    let distinct = distinct_keys(ids);
+    if distinct.is_empty() {
+        return;
     }
+    let cached = probe_cached(pool, distinct.clone()).await;
+    for key in distinct.iter().filter(|k| !cached.contains(*k)) {
+        // Fire-and-forget: Node's prefetch leg ignores each fetch outcome too.
+        let _fetched = crate::cvscan::fetch_card_by_id(&st.scry, pool, key).await;
+    }
+}
+
+/// `mtg-<id>` cache keys, first occurrence order, duplicates dropped.
+fn distinct_keys(ids: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(ids.len());
+    for id in ids {
+        let key = format!("mtg-{id}");
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    out
+}
+
+/// `cached_ids` on the blocking pool (M5: no live-cap park on a worker).
+/// A failed probe yields the empty set: the fetch lane then re-reads each
+/// key itself, exactly the pre-#223 behaviour.
+async fn probe_cached(
+    pool: &std::sync::Arc<crate::db::DbPool>,
+    keys: Vec<String>,
+) -> std::collections::HashSet<String> {
+    let pool = std::sync::Arc::clone(pool);
+    match tokio::task::spawn_blocking(move || cached_ids(&pool, &keys)).await {
+        Ok(Ok(set)) => set,
+        Ok(Err(e)) => {
+            tracing::debug!(error = %e, "cardscan prefetch cache probe failed");
+            std::collections::HashSet::new()
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, "cardscan prefetch probe join failed");
+            std::collections::HashSet::new()
+        }
+    }
+}
+
+/// The subset of `keys` already in `card_cache` (one PK-index query, no row parse).
+fn cached_ids(
+    pool: &crate::db::DbPool,
+    keys: &[String],
+) -> Result<std::collections::HashSet<String>, String> {
+    let conn = pool.get().map_err(|e| e.to_string())?;
+    let marks = vec!["?"; keys.len()].join(",");
+    let sql = format!("SELECT id FROM card_cache WHERE id IN ({marks})");
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(keys.iter()), |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
