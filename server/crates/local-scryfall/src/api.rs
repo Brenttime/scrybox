@@ -561,14 +561,82 @@ pub async fn search(
     RawQuery(raw_q): RawQuery,
     Query(p): Query<HashMap<String, String>>,
 ) -> Response {
+    run_search(&st, &headers, raw_q.as_deref(), &p, EmptyPage::List)
+}
+
+/// `/cards/search`, the Scryfall-compatible alias: same engine as
+/// [`search`], but an empty page answers like api.scryfall.com (probed):
+/// no matches → 404 `not_found`, a page past the last → 422
+/// `validation_error`. The portal JSON API (`/api/search`,
+/// `/api/cards/search`) keeps answering 200 with an empty list.
+pub async fn search_scryfall(
+    State(st): State<SharedState>,
+    headers: HeaderMap,
+    RawQuery(raw_q): RawQuery,
+    Query(p): Query<HashMap<String, String>>,
+) -> Response {
+    run_search(
+        &st,
+        &headers,
+        raw_q.as_deref(),
+        &p,
+        EmptyPage::ScryfallError,
+    )
+}
+
+/// How a search route answers a page with no cards on it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmptyPage {
+    /// 200 with an empty `data` list (portal JSON API).
+    List,
+    /// Scryfall's 404 (no matches) / 422 (past the last page).
+    ScryfallError,
+}
+
+/// Scryfall's error answer for an empty /cards/search page: 404 when the
+/// query matched nothing, 422 when the page is past the last one. Details
+/// text is upstream's (probed).
+fn empty_page_error(total: u64) -> Response {
+    let (status, code, details) = if total == 0 {
+        (
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "Your query didn’t match any cards. Adjust your search terms or refer to the syntax guide at https://scryfall.com/docs/reference",
+        )
+    } else {
+        (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+            "You have paginated beyond the end of these results, reduce your `page` parameter or refer to the syntax guide at https://scryfall.com/docs/reference",
+        )
+    };
+    json_response(
+        format!(
+            "{{\"object\":\"error\",\"code\":\"{code}\",\"details\":{},\"status_code\":{}}}",
+            json_str(details),
+            status.as_u16()
+        ),
+        status,
+    )
+}
+
+/// One search request through the engine; `empty` picks how a page with
+/// no cards answers.
+fn run_search(
+    st: &AppState,
+    headers: &HeaderMap,
+    raw_q: Option<&str>,
+    p: &HashMap<String, String>,
+    empty: EmptyPage,
+) -> Response {
     let t0 = Instant::now();
-    let param_keys = param_order(raw_q.as_deref(), &p);
+    let param_keys = param_order(raw_q, p);
     let q = p.get("q").cloned().unwrap_or_default();
     let req = SearchRequest {
-        headers: &headers,
-        params: &p,
+        headers,
+        params: p,
         param_keys: &param_keys,
-        paging: parse_search_paging(&p),
+        paging: parse_search_paging(p),
     };
 
     let ix = &st.ix;
@@ -588,6 +656,9 @@ pub async fn search(
     apply_pool_gate(ix, &nodes, mode, &mut bm);
 
     let page = build_search_page(ix, &req, mode, &bm);
+    if empty == EmptyPage::ScryfallError && page.joined.is_empty() {
+        return empty_page_error(page.total);
+    }
     let body = search_body(
         &req,
         &page,

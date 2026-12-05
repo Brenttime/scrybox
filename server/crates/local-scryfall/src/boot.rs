@@ -382,7 +382,7 @@ pub fn router(state: SharedState, static_dir: &str) -> Router {
         // Scryfall-compatible API aliases: one baseURL swap in the backend
         // (https://api.scryfall.com → this server) has to make the two paths
         // Scrybox actually calls work verbatim.
-        .route("/cards/search", get(api::search))
+        .route("/cards/search", get(api::search_scryfall))
         // ...and the card/collection lookups the backend's price refresh and
         // limited mode use. Static routes win over the {id} wildcard.
         .route("/cards/collection", post(api::collection))
