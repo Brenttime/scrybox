@@ -163,6 +163,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
   const sheetRunRef = useRef(0);     // consecutive unproven reprint-sheet (List/MB2) reads
 
   const [service, setService] = useState(null);
+  const serviceRef = useRef(null);
+  serviceRef.current = service;
   const [devices, setDevices] = useState([]);
   const [deviceId, setDeviceId] = useState(() => localStorage.getItem('fastscan.device') || '');
   const [cameraOn, setCameraOn] = useState(false);
@@ -565,6 +567,12 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         // user what would help instead.
         if (!stale()) setHint(t('fastscan.hintFooter'));
         tel.end({ outcome: 'held' });
+        return { held: true };
+      } else if (autoPass && serviceRef.current === false) {
+        // Server engine down (#216): Auto keeps reading on-device but does not
+        // post frames until the status re-probe says the engine is back.
+        if (!stale()) setHint(t('fastscan.unavailable'));
+        tel.end({ outcome: 'held', why: 'service-down' });
         return { held: true };
       } else { noTitleRunRef.current = 0; sheetRunRef.current = 0; titledRunRef.current = 0; edgeRunRef.current = null; out = await serverRead((async () => (onDeviceRef.current && await Promise.resolve(lastFrameJpeg()).catch(() => null)) || grabJpeg(source, sw, sh, canvasRef))()); }
       // Stopped or navigated away while this was in flight: drop it on the floor.

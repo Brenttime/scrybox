@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { watchScanService, SERVICE_RETRY_MS } from './scanService.js';
+import { watchScanService } from './scanService.js';
 
 const flush = () => new Promise(r => setImmediate(r));
 function harness(replies) {
@@ -24,7 +24,7 @@ test('warm-up 503 then healthy: retries with backoff and recovers without remoun
   h.fire(); await flush();
   h.fire(); await flush();
   assert.deepEqual(h.states, [false, false, true]);
-  assert.deepEqual(h.waits, SERVICE_RETRY_MS.slice(0, 2), 'no timer after healthy');
+  assert.deepEqual(h.waits, [2000, 4000], 'no timer after healthy');
   assert.deepEqual(h.calls, Array(3).fill('/api/cardscan/status'));
 });
 
@@ -33,8 +33,7 @@ test('backoff caps at the last delay', async () => {
   watchScanService({ ...h, clearTimer: () => {} });
   for (let i = 0; i < 7; i++) { await flush(); h.fire(); }
   await flush();
-  assert.equal(h.waits.at(-1), SERVICE_RETRY_MS.at(-1));
-  assert.equal(h.waits.length, 8);
+  assert.deepEqual(h.waits, [2000, 4000, 8000, 15000, 30000, 30000, 30000, 30000]);
 });
 
 test('401 is not an engine outage: no state, no retry', async () => {
