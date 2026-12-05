@@ -160,27 +160,27 @@ impl<'a> CodeScope<'a> {
         code: &str,
     ) -> Option<Span> {
         let len = code.chars().count();
-        let (s, e) = (at[p], at[p + len - 1] + 1);
+        let (start, end) = (at[p], at[p + len - 1] + 1);
         let look = &self.p.set_lookup;
         if self.splits_field(low, (compact, at), p, len) {
             return None;
         }
-        let (i, j) = (run_start(low, s), run_end(low, s));
-        if i < s && look.contains(&text_of(&low[i..j])) {
+        // The code starts inside a token that is itself a set code.
+        let host = run_start(low, start)..run_end(low, start);
+        if host.start < start && look.contains(&text_of(&low[host])) {
             return None;
         }
-        let (a, b) = (run_start(low, e - 1), run_end(low, e));
-        if b > e
-            && low[a..e].iter().all(char::is_ascii_digit)
-            && look.contains(&text_of(&low[a..b]))
-        {
+        // Number digits running into a set code after it ('c 1 3ed').
+        let tail = run_start(low, end - 1)..run_end(low, end);
+        let digits_before = low[tail.start..end].iter().all(char::is_ascii_digit);
+        if tail.end > end && digits_before && look.contains(&text_of(&low[tail])) {
             return None;
         }
         let ends_digit = code.chars().next_back().is_some_and(|c| c.is_ascii_digit());
-        if ends_digit && low.get(e).is_some_and(char::is_ascii_digit) {
+        if ends_digit && low.get(end).is_some_and(char::is_ascii_digit) {
             return None;
         }
-        Some((s, e))
+        Some((start, end))
     }
 
     /// A code starting inside a number that jumps a separator into a word
@@ -205,7 +205,7 @@ impl<'a> CodeScope<'a> {
             }
             let word: String = low[at[q + 1]..]
                 .iter()
-                .take_while(|c| c.is_ascii_lowercase())
+                .take_while(char::is_ascii_lowercase)
                 .collect();
             look.contains(&word)
                 || is_set_code_run(&self.scoped, &word)
@@ -219,21 +219,14 @@ impl<'a> CodeScope<'a> {
     /// the title's digit-bearing codes (`M 21 EN` -> m21).
     fn leading_code_span(&self, compact: &[char], at: &[usize]) -> Option<Span> {
         let p = self.p;
-        let mut best: Option<(&String, usize, usize)> = None;
-        for pos in 0..compact.len().min(3) {
-            for &l in &p.set_lengths {
-                if pos + l > compact.len() {
-                    continue;
-                }
-                let Some(code) = p.set_lookup.get(&text_of(&compact[pos..pos + l])) else {
-                    continue;
-                };
-                if best.map_or(true, |(b, _, _)| p.set_rank[code] < p.set_rank[b]) {
-                    best = Some((code, pos, l));
-                }
-            }
-        }
-        let (code, pos, l) = best?;
+        let (code, pos, l) = (0..compact.len().min(3))
+            .flat_map(|pos| p.set_lengths.iter().map(move |&l| (pos, l)))
+            .filter(|&(pos, l)| pos + l <= compact.len())
+            .filter_map(|(pos, l)| {
+                let code = p.set_lookup.get(&text_of(&compact[pos..pos + l]))?;
+                Some((code, pos, l))
+            })
+            .min_by_key(|&(code, _, _)| p.set_rank[code])?;
         self.scoped
             .contains(code)
             .then(|| (at[pos], at[pos + l - 1] + 1))
@@ -258,7 +251,7 @@ impl<'a> CodeScope<'a> {
                     push(normalize_collector(&text_of(&cs[cs.len() - 4..])));
                 }
             }
-            for token in self.tokens(&lows, &spans) {
+            for token in Self::tokens(&lows, &spans) {
                 let digits: String = token.chars().filter(char::is_ascii_digit).collect();
                 push(normalize_collector(&token));
                 push(normalize_collector(&digits));
@@ -267,7 +260,7 @@ impl<'a> CodeScope<'a> {
         out
     }
 
-    fn tokens(&self, lows: &str, spans: &[Span]) -> Vec<String> {
+    fn tokens(lows: &str, spans: &[Span]) -> Vec<String> {
         let all = finditer_not_after(&NUM_SLASH, lows, &is_digit);
         if all.is_empty() {
             let compact: String = lows.chars().filter(|&c| alnum(c)).collect();
@@ -495,10 +488,10 @@ impl Printings {
             let b = blank_codes(line, &codes);
             let orig = retro_line_number(line).map(|n| normalize_collector(&n));
             let now = retro_line_number(&b).map(|n| normalize_collector(&n));
-            if let Some(n) = now.filter(|n| Some(n) == orig.as_ref()) {
-                if sc.retro_provable(&b) && !numbers.contains(&n) {
-                    numbers.push(n);
-                }
+            let same = now.filter(|n| Some(n) == orig.as_ref() && sc.retro_provable(&b));
+            let Some(n) = same else { continue };
+            if !numbers.contains(&n) {
+                numbers.push(n);
             }
         }
         if numbers.is_empty() {
