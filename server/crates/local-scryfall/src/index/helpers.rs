@@ -152,6 +152,8 @@ pub(crate) fn pt_num(v: Option<&Value>) -> f32 {
 /// Comparison value of a `*` expression (`1+*`, `7-*`, `*+1`, `*²`): upstream
 /// takes `*` as 0 (#246, probed: `!Tarmogoyf tou=1` matches its `1+*`,
 /// Shapeshifter `7-*` matches tou=7). Unknown shapes stay NaN (never match).
+/// `*-N` (none printed today) is only partly representable: top-level `*-3`
+/// collides with STAR and face packs drop negatives.
 pub(crate) fn star_expr_num(s: &str) -> f32 {
     let s = s.trim();
     if s == "*²" {
