@@ -39,9 +39,8 @@ fn known_printing_reports_skew_unmeasured_without_footer_ocr() {
     let no_ocr = |_: &[Rgb]| -> Result<Vec<(String, f64)>, String> {
         panic!("no footer OCR for a known printing")
     };
-    let no_call = |_: &Rgb| -> Result<(String, f64), String> {
-        panic!("no footer OCR for a known printing")
-    };
+    let no_call =
+        |_: &Rgb| -> Result<(String, f64), String> { panic!("no footer OCR for a known printing") };
     let history = std::sync::Mutex::new(History::default());
     let cancel = CancelFlag::new();
     let ctx = Ctx {
