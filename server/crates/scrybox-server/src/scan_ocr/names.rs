@@ -251,7 +251,7 @@ impl Oracle {
             }
         }
         let (mut best, mut best_r, mut best_margin): (Option<usize>, f64, f64) = (None, 0.0, 0.0);
-        let mut best_query = 0usize;
+        let (mut best_query, mut best_tied) = (0usize, false);
         for (qi, query) in queries.iter().enumerate() {
             let found = self.extract2(query, FUZZ_CUTOFF);
             let Some((cand, score)) = found[0] else {
@@ -268,16 +268,19 @@ impl Oracle {
                 best = Some(cand);
                 best_margin = ratio - runner;
                 best_query = qi;
+                best_tied = found[1].is_some_and(|(_, s)| s >= score);
             }
         }
         let accepted = best_r >= threshold
             || (q.chars().count() >= LONG_QUERY_MIN_CHARS
                 && best_r >= LONG_QUERY_ACCEPT
                 && best_margin >= LONG_QUERY_MARGIN);
-        // Issue #210: a read tying a DIFFERENT canonical title names neither
-        // (catalog order must not pick); aliases of one title are not rivals.
-        let accepted =
-            accepted && best.is_some_and(|i| !self.has_tied_rival(&queries[best_query], i));
+        // Issue #210: a read tying a DIFFERENT title within the winning
+        // query names neither (catalog order must not pick); aliases of one
+        // title are not rivals. Only a tied runner-up needs the full scan.
+        // Ties ACROSS the drop-lead queries are out of scope (query order).
+        let accepted = accepted
+            && !(best_tied && best.is_some_and(|i| self.has_tied_rival(&queries[best_query], i)));
         match best {
             Some(i) if accepted => (self.norm_map.get(&self.norm_list[i]).cloned(), best_r),
             _ => match self.confusion_match(&q) {
@@ -287,26 +290,44 @@ impl Oracle {
         }
     }
 
-    /// Whether a name of another canonical title scores exactly what
-    /// `norm_list[best]` scores against `query`. Mirrors `hasTiedRival` in
-    /// `shared/clientScan/text.mjs`.
+    /// Every title owning the normalised spelling `n` (two raw titles can
+    /// share one, e.g. `Rampant Growth` / `Rampant, Growth`; `norm_map`
+    /// keeps only the last).
+    fn owners<'a>(&'a self, n: &'a str) -> impl Iterator<Item = &'a String> + 'a {
+        self.fold_map
+            .get(&fold_confusions(n))
+            .into_iter()
+            .flatten()
+            .filter(move |(k, _)| k == n)
+            .map(|(_, t)| t)
+    }
+
+    /// Whether the entries scoring exactly what `norm_list[best]` scores
+    /// against `query` belong to more than one title. Mirrors `hasTiedRival`
+    /// in `shared/clientScan/text.mjs`.
     fn has_tied_rival(&self, query: &str, best: usize) -> bool {
         let qb: Vec<char> = query.chars().collect();
-        let Some(best_chars) = self.norm_chars.get(best) else {
+        let (Some(best_chars), Some(best_norm)) =
+            (self.norm_chars.get(best), self.norm_list.get(best))
+        else {
             return false;
         };
         let top = ratio(&qb, best_chars);
-        let title = self.norm_list.get(best).and_then(|n| self.norm_map.get(n));
-        self.norm_chars.iter().enumerate().any(|(i, cand)| {
-            if i == best {
-                return false;
+        let mut titles: HashSet<&String> = self.owners(best_norm).collect();
+        if titles.len() > 1 {
+            return true;
+        }
+        for (i, cand) in self.norm_chars.iter().enumerate() {
+            if i == best || ratio_upper_bound(qb.len(), cand.len()) < top || ratio(&qb, cand) < top
+            {
+                continue;
             }
-            let lensum = qb.len() + cand.len();
-            if lensum == 0 || 200.0 * qb.len().min(cand.len()) as f64 / (lensum as f64) < top {
-                return false;
+            titles.extend(self.owners(&self.norm_list[i]));
+            if titles.len() > 1 {
+                return true;
             }
-            ratio(&qb, cand) >= top && self.norm_map.get(&self.norm_list[i]) != title
-        })
+        }
+        false
     }
 
     /// Top-2 by `fuzz.ratio` >= cutoff; ties keep list order (`RapidFuzz`).
@@ -314,14 +335,8 @@ impl Oracle {
         let qb: Vec<char> = query.chars().collect();
         let mut top: [Option<(usize, f64)>; 2] = [None, None];
         for (i, cand) in self.norm_chars.iter().enumerate() {
-            let cl = cand.len();
-            let lensum = qb.len() + cl;
             // Upper bound: ratio <= 2*min/lensum; skip hopeless ones fast.
-            let ub = if lensum == 0 {
-                100.0
-            } else {
-                200.0 * qb.len().min(cl) as f64 / lensum as f64
-            };
+            let ub = ratio_upper_bound(qb.len(), cand.len());
             if ub < cutoff || top[1].is_some_and(|(_, s)| ub < s) {
                 continue;
             }
@@ -346,11 +361,20 @@ impl Oracle {
 
 /// `RapidFuzz` `fuzz.ratio` (normalized Indel similarity * 100).
 pub fn ratio(a: &[char], b: &[char]) -> f64 {
-    let lensum = a.len() + b.len();
+    ratio_from_lcs(lcs_len(a, b), a.len() + b.len())
+}
+
+/// The highest [`ratio`] two strings of these lengths can reach, computed
+/// with `ratio`'s own arithmetic so a tie is never pruned by rounding
+/// (issue #210: `ust elemental` vs Dust/Rust Elemental).
+fn ratio_upper_bound(a: usize, b: usize) -> f64 {
+    ratio_from_lcs(a.min(b), a + b)
+}
+
+fn ratio_from_lcs(lcs: usize, lensum: usize) -> f64 {
     if lensum == 0 {
         return 100.0;
     }
-    let lcs = lcs_len(a, b);
     let dist = lensum - 2 * lcs;
     let nd = dist as f64 / lensum as f64;
     (1.0 - nd) * 100.0
@@ -433,6 +457,49 @@ mod tests {
             );
             names.reverse();
         }
+    }
+
+    #[test]
+    fn fuzzy_tie_survives_bound_rounding_and_shared_spelling() {
+        for names in [
+            ["Dust Elemental", "Rust Elemental"],
+            ["Rust Elemental", "Dust Elemental"],
+        ] {
+            let o = Oracle::from_names(
+                names.iter().map(ToString::to_string).collect(),
+                HashSet::new(),
+            );
+            assert_eq!(o.find_card_by_ocr("ust elemental", 0.88).0, None);
+        }
+        for names in [
+            ["Rampant Growth", "Rampant, Growth"],
+            ["Rampant, Growth", "Rampant Growth"],
+        ] {
+            let o = Oracle::from_names(
+                names.iter().map(ToString::to_string).collect(),
+                HashSet::new(),
+            );
+            assert_eq!(o.find_card_by_ocr("rampant growtx", 0.88).0, None);
+        }
+    }
+
+    #[test]
+    fn fuzzy_tie_hidden_behind_an_alias_runner_up_abstains() {
+        let mut o = Oracle::from_names(
+            vec!["Mulldrifter".to_string(), "Mulldriftey".to_string()],
+            HashSet::new(),
+        );
+        // Alias of Mulldrifter listed first: the top two are both
+        // Mulldrifter and the tied third title only a full scan finds.
+        o.norm_list.insert(0, "mulldriftex".to_string());
+        o.norm_chars.insert(0, "mulldriftex".chars().collect());
+        o.fold_map
+            .entry(fold_confusions("mulldriftex"))
+            .or_default()
+            .push(("mulldriftex".to_string(), "Mulldrifter".to_string()));
+        o.norm_map
+            .insert("mulldriftex".to_string(), "Mulldrifter".to_string());
+        assert_eq!(o.find_card_by_ocr("mulldriftez", 0.88).0, None);
     }
 
     #[test]

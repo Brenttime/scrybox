@@ -214,3 +214,11 @@ test('fuzzy tie between aliases of one canonical title still matches', () => {
   });
   assert.equal(findCardByOcr(x, 'mulldriftez').name, 'mulldrifter');
 });
+
+test('a third tied title hidden behind an alias runner-up still abstains', () => {
+  const x = loadIndex({
+    names: ['mulldriftex', 'mulldrifter', 'mulldriftey'], canon: { 0: 'mulldrifter' }, excluded: [],
+    sets: [], printings: [], byTitle: {}, uniqueAlias: {},
+  });
+  assert.equal(findCardByOcr(x, 'mulldriftez').name, null);
+});

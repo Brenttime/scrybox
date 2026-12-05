@@ -234,20 +234,22 @@ export function findCardByOcrUncached(ix, text, threshold = NAME_MATCH_MIN) {
       if (dropped.length <= maxNoise && tail.length >= 4 && !queries.includes(tail)) queries.push(tail);
     }
   }
-  let best = -1, bestR = 0, bestMargin = 0, bestQuery = q;
+  let best = -1, bestR = 0, bestMargin = 0, bestQuery = q, bestTied = false;
   queries.forEach((query, qi) => {
     const found = extractTop2(query, ix.names, 0.60);
     if (!found.length) return;
     const penalty = qi === 0 ? 1 : 0.99;
     const r = found[0][1] * penalty;
     const runner = found.length > 1 ? found[1][1] * penalty : 0;
-    if (r > bestR) { bestR = r; best = found[0][0]; bestMargin = r - runner; bestQuery = query; }
+    if (r > bestR) { bestR = r; best = found[0][0]; bestMargin = r - runner; bestQuery = query; bestTied = found.length > 1 && found[1][1] >= found[0][1]; }
   });
   const accepted = bestR >= threshold || (q.length >= 12 && bestR >= 0.86 && bestMargin >= 0.12);
-  // Issue #210: a fuzzy read that ties a DIFFERENT canonical title (aliases
-  // of one title are not rivals) names neither: index order must not pick
-  // ('bulldrifter' = Hulldrifter / Mulldrifter / Nulldrifter).
-  if (best >= 0 && accepted && !hasTiedRival(ix, bestQuery, best)) return { name: ix.canonOf(best), score: bestR };
+  // Issue #210: a fuzzy read that ties a DIFFERENT canonical title within
+  // the winning query (aliases of one title are not rivals) names neither:
+  // index order must not pick ('bulldrifter' = Hulldrifter / Mulldrifter /
+  // Nulldrifter). Only a tied runner-up needs the full scan. Ties ACROSS the
+  // drop-lead queries are out of scope (query order, not index order).
+  if (best >= 0 && accepted && !(bestTied && hasTiedRival(ix, bestQuery, best))) return { name: ix.canonOf(best), score: bestR };
   const confused = confusionMatch(ix, q);
   if (confused) return { name: confused.title, score: confused.score };
   return { name: null, score: bestR };
