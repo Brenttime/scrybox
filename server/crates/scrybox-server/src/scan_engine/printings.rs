@@ -298,6 +298,8 @@ fn assign_physical(p: &mut Printings) {
     }
 }
 
+/// `resolved_by` of a footer match proven by read set code AND number.
+pub const EXACT_FOOTER_LABEL: &str = "title+set+collector";
 impl Printings {
     /// `load_printings()` — also extends `oracle` with paper titles and
     /// unambiguous printed/flavor aliases exactly like the Python globals.
@@ -536,10 +538,35 @@ impl Printings {
             }
         }
         let global = self.global_footer_hits(t, numbers);
-        if !global.is_empty() {
-            return self.group_of(t, &global);
+        let group = self.group_of(t, &global)?;
+        if self.read_set_contradicts(t, group[0], codes) {
+            return None;
         }
-        None
+        Some(group)
+    }
+
+    /// A number-only hit `id` is contradicted when a credible read set (one
+    /// title `t` is printed in) was read and `id`'s set is not among the
+    /// read codes (#213). Codes the title was never printed in are noise.
+    pub fn read_set_contradicts(&self, t: &str, id: Pid, codes: &[String]) -> bool {
+        !codes.contains(&self.phys(id).0) && codes.iter().any(|c| self.title_has_set(t, c))
+    }
+
+    /// Whether title `t` has any printing whose physical set is `code`.
+    fn title_has_set(&self, t: &str, code: &str) -> bool {
+        self.title_prints(t).iter().any(|&p| self.phys(p).0 == code)
+    }
+
+    /// `resolved_by` label of a footer resolution to printing `id`:
+    /// `title+set+collector` only when its set is among the read `codes`;
+    /// a number-only match is `title+collector` (#213).
+    pub fn footer_label(&self, id: Pid, codes: &[String]) -> &'static str {
+        let set = self.phys(id).0;
+        if codes.contains(&set) {
+            EXACT_FOOTER_LABEL
+        } else {
+            "title+collector"
+        }
     }
 
     /// Printings of `t` whose physical (set, collector) equals one of the
@@ -1185,5 +1212,39 @@ mod tests {
             p.set_only_group("lightning strike", &codes).is_some(),
             "kept as a tentative hint"
         );
+    }
+
+    /// #213: a number-only (global) hit must not be labelled exact, and a
+    /// credible read set that contradicts it abstains.
+    #[test]
+    fn number_only_hit_respects_read_set() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("oracle_titles.json"), r#"["Anger"]"#).unwrap();
+        let idx = r#"{"ddi:17":{"id":"a1","name":"Anger","set":"ddi","num":"17"},
+            "slz:42":{"id":"b1","name":"Anger","set":"slz","num":"42"},
+            "m19:9":{"id":"x1","name":"Other","set":"m19","num":"9"}}"#;
+        std::fs::write(d.path().join("printing_index.json"), idx).unwrap();
+        let mut oracle = Oracle::load(d.path()).unwrap();
+        let p = Printings::load(d.path(), &mut oracle).unwrap();
+        let n42 = vec!["42".to_string()];
+        let id_of = |g: Vec<Pid>| p.list[g[0] as usize].id.clone();
+        // set A (title is printed there) + number of B: contradiction.
+        assert_eq!(p.resolve_footer_group("anger", &["ddi".into()], &n42), None);
+        // number alone: B, but only as title+collector.
+        let g = p.resolve_footer_group("anger", &[], &n42).unwrap();
+        assert_eq!(p.footer_label(g[0], &[]), "title+collector");
+        assert_eq!(id_of(g.clone()).as_deref(), Some("b1"));
+        // the retro pass vetoes the same hit with the earlier read set.
+        assert!(p.read_set_contradicts("anger", g[0], &["ddi".into()]));
+        assert!(!p.read_set_contradicts("anger", g[0], &["m19".into()]));
+        // a set the title was never printed in is noise, not contradiction.
+        let noise = vec!["m19".to_string()];
+        let g = p.resolve_footer_group("anger", &noise, &n42).unwrap();
+        assert_eq!(p.footer_label(g[0], &noise), "title+collector");
+        // B + 42: exact.
+        let b = vec!["slz".to_string()];
+        let g = p.resolve_footer_group("anger", &b, &n42).unwrap();
+        assert_eq!(p.footer_label(g[0], &b), EXACT_FOOTER_LABEL);
+        assert_eq!(id_of(g).as_deref(), Some("b1"));
     }
 }
