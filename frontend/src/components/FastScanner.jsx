@@ -5,6 +5,7 @@ import { priceText, cardPriceText, estPrefix, isEstimated } from '../utils/forma
 import { displayName } from '../utils/languages';
 import { useT } from '../utils/i18n';
 import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, dedupeFresh, notePresence, edgeDirection, choiceHits, choiceLabel, SHEET_ESCAPE, recentSets, guessChoiceHit, presenceDecision, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
+import { sendInChunks } from '../utils/scanSend';
 import { loadClientScan, readOnDevice, resetOnDevice, lastFrameJpeg, hydrateResults, needsServer, takeHydrateMs, isHydrated, frameClock, newFrameAfter, lastCapturedFrame, fetchChoices } from '../utils/clientScan';
 import { scanTelemetry } from '../utils/scanTelemetry';
 
@@ -778,9 +779,9 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     setSending(true); sendingRef.current = true;
     try {
       // Chunks go one at a time; a failed chunk stays in the tray for retry.
-      const sentRows = [], entries = [], entryIds = new Map();
-      let chunkError = null;
-      for (const part of chunks(rows)) {
+      // A network error (thrown fetch) ends the loop like an HTTP error, so
+      // chunks sent before it still leave the tray (#219).
+      const { sentRows, entries, error: chunkError } = await sendInChunks(chunks(rows), async (part) => {
         let r;
         if (dest === 'collection') {
           r = await fetch('/api/collection/bulk-add', {
@@ -797,22 +798,17 @@ export default function FastScanner({ onAddSuccess, showToast }) {
           });
         }
         const j = await r.json().catch(() => ({}));
-        if (!r.ok) { chunkError = new Error(j.error || 'send failed'); break; }
+        if (!r.ok) throw new Error(j.error || 'send failed');
         const got = j.entries || [];
-        let okRows;
         if (dest === 'collection') {
           // Each added entry names its request index (review R1-S5/R2): a
           // failed copy of a card never lends another row its entry ids.
           const sent = sentEntryIds(part, got);
-          okRows = part.filter(row => sent.has(row.key));
-          for (const [key, ids] of sent) entryIds.set(key, ids);
-        } else {
-          const failed = new Set((j.failed || []).map(f => (typeof f === 'object' ? f.card_id : f)));
-          okRows = part.filter(row => !failed.has(row.card.id));
+          return { okRows: part.filter(row => sent.has(row.key)), entries: got };
         }
-        sentRows.push(...okRows);
-        entries.push(...got);
-      }
+        const failed = new Set((j.failed || []).map(f => (typeof f === 'object' ? f.card_id : f)));
+        return { okRows: part.filter(row => !failed.has(row.card.id)), entries: got };
+      });
       if (chunkError && !sentRows.length) throw chunkError;
       const keys = new Set(sentRows.map(row => row.key));
       // Sent cards leave the tray; Undo (kept until the next Send) puts them
