@@ -22,14 +22,14 @@ fn router() -> Router {
         .join("../../..")
         .canonicalize()
         .unwrap();
-    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tempfile::tempdir().unwrap();
     std::fs::copy(
         root.join("server/crates/scrybox-server/tests/fixtures/lsf/default-cards.jsonl.gz"),
-        tmp.path().join("default-cards.jsonl.gz"),
+        data_dir.path().join("default-cards.jsonl.gz"),
     )
     .unwrap();
     let opts = local_scryfall::BootOpts {
-        data_dir: Some(tmp.path().to_path_buf()),
+        data_dir: Some(data_dir.path().to_path_buf()),
         vendored_dir: Some(root.join("local-scryfall/data")),
         dev_fallbacks: false,
         file_envs: false,
