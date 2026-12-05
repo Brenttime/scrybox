@@ -60,7 +60,7 @@ function gray(strip) {
 // apart on real stamps (saved frame 20261007-195338-478, plst SOM-50: NCC
 // peak at (3,8), contrast peak at (2,7)).
 const JOINT_TOL = 1;
-export function stampScores(g, W, H, shift = SHIFT) {
+export function stampScores(g, W, H, shift = SHIFT, tol = JOINT_TOL) {
   let ncc = -1, contrast = -Infinity;
   const side = 2 * shift + 1, nG = new Float64Array(side * side).fill(NaN), cG = new Float64Array(side * side).fill(NaN);
   for (let dy = -shift; dy <= shift; dy++) {
@@ -92,12 +92,12 @@ export function stampScores(g, W, H, shift = SHIFT) {
       cG[(dy + shift) * side + dx + shift] = ct;
     }
   }
-  // Each offset with both measures: the best of each within +-JOINT_TOL px.
+  // Each offset with both measures: the best of each within +-tol px.
   const pairs = [];
   const near = (G, i, j) => {
     let m = -Infinity;
-    for (let a = Math.max(0, i - JOINT_TOL); a <= Math.min(side - 1, i + JOINT_TOL); a++)
-      for (let b = Math.max(0, j - JOINT_TOL); b <= Math.min(side - 1, j + JOINT_TOL); b++) { const v = G[a * side + b]; if (v > m) m = v; }
+    for (let a = Math.max(0, i - tol); a <= Math.min(side - 1, i + tol); a++)
+      for (let b = Math.max(0, j - tol); b <= Math.min(side - 1, j + tol); b++) { const v = G[a * side + b]; if (v > m) m = v; }
     return m;
   };
   for (let i = 0; i < side; i++) for (let j = 0; j < side; j++) {

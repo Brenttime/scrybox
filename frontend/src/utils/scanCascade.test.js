@@ -242,7 +242,7 @@ test('list stamp: real webcam corners read present / absent, a blurred one never
   assert.equal(stampVerdict({ ...stampScores(new Float32Array(8000).fill(40), 80, 100), sharp: 0 }), 'unknown');
 });
 
-test('list stamp (#215): present needs NCC and contrast at ONE offset, not maxima from two', () => {
+test('list stamp (#215): present needs NCC and contrast in one 3x3 neighbourhood, not maxima from two places', () => {
   // Template peak at one offset, contrast peak at another: no location supports a stamp.
   const split = { ncc: 0.8, contrast: 1.5, joint: [[0.8, 0.3], [0.2, 1.5]], sharp: 90 };
   assert.equal(stampVerdict(split), 'unknown');
@@ -256,6 +256,11 @@ test('list stamp (#215): present needs NCC and contrast at ONE offset, not maxim
     for (let i = 1; i < s.joint.length; i++) assert.ok(s.joint[i][0] < s.joint[i - 1][0] && s.joint[i][1] > s.joint[i - 1][1]);
     assert.ok(stampJointAtLeast(s, { ncc: 0.66, contrast: 1.10 }), key);
   }
+  // Saved frame 20261007-195338-478 (plst SOM-50): the NCC and contrast peaks
+  // sit 1 px apart. Strict same-offset pairing (tol 0) loses this real stamp.
+  const tw = CROPS.present_twisted_1px, tg = Float32Array.from(tw.g);
+  assert.ok(stampJointAtLeast(stampScores(tg, tw.w, tw.h), { ncc: 0.66, contrast: 1.10 }));
+  assert.ok(!stampJointAtLeast(stampScores(tg, tw.w, tw.h, 12, 0), { ncc: 0.66, contrast: 1.10 }));
 });
 
 const stampAs = (verdict, ncc = 0.78, contrast = 1.4) => () => ({ verdict, ncc, contrast, sharp: 90 });
