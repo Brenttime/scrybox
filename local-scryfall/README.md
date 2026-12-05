@@ -93,8 +93,8 @@ markers and `self`/`next_page` links let a client switch its baseURL from
 
 Empty pages: on the standalone `scryfall-api` server, `/cards/search`
 answers like api.scryfall.com: zero matches →
-`404 {"object":"error","code":"not_found",…}`, a page past the last →
-`422 {"object":"error","code":"validation_error",…}`. `/api/search` and
+`404 {"object":"error","code":"not_found","status":404,…}`, a page past the last →
+`422 {"object":"error","code":"validation_error","status":422,…}`. `/api/search` and
 `/api/cards/search` (the portal API), and every search path of the router
 Scrybox serves in-process, answer both with 200 and an empty `data` list.
 

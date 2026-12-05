@@ -615,9 +615,9 @@ fn empty_page_error(total: u64) -> Response {
     };
     json_response(
         format!(
-            "{{\"object\":\"error\",\"code\":\"{code}\",\"details\":{},\"status_code\":{}}}",
-            json_str(details),
-            status.as_u16()
+            "{{\"object\":\"error\",\"code\":\"{code}\",\"status\":{},\"details\":{}}}",
+            status.as_u16(),
+            json_str(details)
         ),
         status,
     )

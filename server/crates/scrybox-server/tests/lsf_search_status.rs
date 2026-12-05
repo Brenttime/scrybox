@@ -67,11 +67,13 @@ async fn standalone_cards_search_answers_empty_pages_like_scryfall() {
     assert_eq!(st, 404, "{v}");
     assert_eq!(v["object"], "error");
     assert_eq!(v["code"], "not_found");
+    assert_eq!(v["status"], 404);
 
     let (st, v) = get(&r, &format!("/cards/search?{PAST_END}")).await;
     assert_eq!(st, 422, "{v}");
     assert_eq!(v["object"], "error");
     assert_eq!(v["code"], "validation_error");
+    assert_eq!(v["status"], 422);
 
     // A page with cards on it is untouched.
     let (st, v) = get(&r, "/cards/search?q=t%3Aland").await;
