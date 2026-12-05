@@ -85,9 +85,15 @@ fn scryfall_dialect_regex_keeps_spaces_and_parens() {
         scryfall_words("t:/^creature — (elf|bear)/ c=g"),
         ["t:/^creature — (elf|bear)/", "c=g"]
     );
-    assert_eq!(scryfall_words(r"-o:/add \{[bc]\}/ s:3ed"), [r"-o:/add \{[bc]\}/", "s:3ed"]);
+    assert_eq!(
+        scryfall_words(r"-o:/add \{[bc]\}/ s:3ed"),
+        [r"-o:/add \{[bc]\}/", "s:3ed"]
+    );
     assert_eq!(scryfall_words(r"o:/a\/ b/ x"), [r"o:/a\/ b/", "x"]);
-    assert_eq!(scryfall_words("t:/^creature\\s(elf|bear)/"), ["t:/^creature\\s(elf|bear)/"]);
+    assert_eq!(
+        scryfall_words("t:/^creature\\s(elf|bear)/"),
+        ["t:/^creature\\s(elf|bear)/"]
+    );
     // unterminated regex and bare slashes keep the old whitespace split
     assert_eq!(scryfall_words("o:/add mana"), ["o:/add", "mana"]);
     assert_eq!(scryfall_words("fire // ice"), ["fire", "//", "ice"]);
