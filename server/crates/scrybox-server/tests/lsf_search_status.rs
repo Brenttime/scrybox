@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use axum::{body::Body, http::Request, Router};
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 const NO_MATCH: &str = "q=%21%22no+such+card+zz%22";
@@ -24,14 +24,14 @@ fn router() -> (Router, tempfile::TempDir) {
         .join("../../..")
         .canonicalize()
         .unwrap();
-    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tempfile::tempdir().unwrap();
     std::fs::copy(
         root.join("server/crates/scrybox-server/tests/fixtures/lsf/default-cards.jsonl.gz"),
-        tmp.path().join("default-cards.jsonl.gz"),
+        data_dir.path().join("default-cards.jsonl.gz"),
     )
     .unwrap();
     let opts = local_scryfall::BootOpts {
-        data_dir: Some(tmp.path().to_path_buf()),
+        data_dir: Some(data_dir.path().to_path_buf()),
         vendored_dir: Some(root.join("local-scryfall/data")),
         dev_fallbacks: false,
         file_envs: false,
@@ -39,7 +39,7 @@ fn router() -> (Router, tempfile::TempDir) {
     let ix = local_scryfall::load_index(&opts).unwrap();
     let static_dir = root.join("local-scryfall/static");
     let r = local_scryfall::router(local_scryfall::state(ix), static_dir.to_str().unwrap());
-    (r, tmp)
+    (r, data_dir)
 }
 
 async fn get(r: &Router, uri: &str) -> (u16, Value) {
@@ -55,7 +55,7 @@ async fn get(r: &Router, uri: &str) -> (u16, Value) {
 
 #[tokio::test]
 async fn scryfall_alias_answers_empty_pages_like_scryfall() {
-    let (r, _tmp) = router();
+    let (r, _data_dir) = router();
 
     let (st, v) = get(&r, &format!("/cards/search?{NO_MATCH}")).await;
     assert_eq!(st, 404, "{v}");
@@ -70,20 +70,20 @@ async fn scryfall_alias_answers_empty_pages_like_scryfall() {
     // A page with cards on it is untouched.
     let (st, v) = get(&r, "/cards/search?q=t%3Aland").await;
     assert_eq!(st, 200, "{v}");
-    assert!(!v["data"].as_array().unwrap().is_empty());
+    assert_ne!(v["data"], json!([]), "{v}");
 }
 
 #[tokio::test]
 async fn portal_api_keeps_200_empty_list() {
-    let (r, _tmp) = router();
+    let (r, _data_dir) = router();
     for path in ["/api/search", "/api/cards/search"] {
         let (st, v) = get(&r, &format!("{path}?{NO_MATCH}")).await;
         assert_eq!(st, 200, "{path} no match: {v}");
         assert_eq!(v["total_cards"], 0, "{path}");
-        assert!(v["data"].as_array().unwrap().is_empty(), "{path}");
+        assert_eq!(v["data"], json!([]), "{path}");
 
         let (st, v) = get(&r, &format!("{path}?{PAST_END}")).await;
         assert_eq!(st, 200, "{path} past end: {v}");
-        assert!(v["data"].as_array().unwrap().is_empty(), "{path}");
+        assert_eq!(v["data"], json!([]), "{path}");
     }
 }
