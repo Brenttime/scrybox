@@ -318,6 +318,13 @@ function tokenize(query) {
       continue;
     }
 
+    // A bare "//" is the split-card name separator ("Fire // Ice"); Scryfall
+    // ignores it, so it is not an (empty) regex.
+    if (s.startsWith('//', i)) {
+      i += 2;
+      continue;
+    }
+
     // Bare regex name: /^goblin/
     if (s[i] === '/') {
       const r = readRegex(s, i);

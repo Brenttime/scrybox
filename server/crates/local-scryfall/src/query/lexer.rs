@@ -205,6 +205,15 @@ impl<'a> Lexer<'a> {
     }
 
     fn flush_at(&mut self, end: usize) {
+        // Strict dialect: a bare `//` (optionally negated) is the split-card
+        // name separator ("Fire // Ice"), which Scryfall ignores; it is not an
+        // empty regex (Node scryfallQuery.js tokenize skips it too).
+        if self.strict && matches!(self.cur.as_str(), "//" | "-//") {
+            self.cur.clear();
+            self.first_quoted = false;
+            self.started = false;
+            return;
+        }
         if self.started {
             self.spans.push((self.start, end));
             self.toks.push(Tok::Word(WordTok {

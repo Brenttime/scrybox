@@ -1,7 +1,7 @@
 // One box speaks two languages: a plain card name/number/set, or Scryfall
 // syntax. It looks like syntax when it carries an operator token (set:lea,
-// cmc>=3, c!=g, otag:ramp), a quoted phrase, an exact-name "!", a /regex/,
-// a parenthesized group, a bare "or"/"and", or a leading "-". Real card names
+// cmc>=3, c!=g, otag:ramp), a quoted phrase, an exact-name "!", a /regex/
+// (but not the " // " split-card separator), a parenthesized group, a bare "or"/"and", or a leading "-". Real card names
 // never contain those shapes, so detection cannot misfire on a name. A string
 // that LOOKS like syntax but does not parse is reported by the shared parser.
 //

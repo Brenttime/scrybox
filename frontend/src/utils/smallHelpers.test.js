@@ -23,8 +23,9 @@ test('looksLikeSyntax: operators, quotes, negation, groups and or/and are syntax
   }
 });
 
-test.skip('looksLikeSyntax: a split-card full name is a name, not a regex (bug #206)', () => {
+test('looksLikeSyntax: a split-card full name is a name, not a regex (bug #206)', () => {
   assert.equal(looksLikeSyntax('Fire // Ice'), false);
+  assert.equal(looksLikeSyntax('/^fire/'), true);
 });
 
 test('shuffleArray returns a new permutation and leaves the input alone', () => {
