@@ -228,7 +228,7 @@ test('R3-S1: held numbers expire with their frame (evidence window), not before'
 // Brent's Windows session: two stamped List cards, two unstamped cards, and
 // a hand-blurred stamped frame that must NOT be called absent.
 import fs from 'node:fs';
-import { stampScores, stampVerdict, cropSharpness } from '../../../shared/clientScan/stamp.mjs';
+import { stampScores, stampVerdict, stampJointAtLeast, cropSharpness } from '../../../shared/clientScan/stamp.mjs';
 const CROPS = JSON.parse(fs.readFileSync(new URL('./fixtures/list-stamp-crops.json', import.meta.url), 'utf8'));
 const verdictOf = (c) => { const g = Float32Array.from(c.g); return stampVerdict({ ...stampScores(g, c.w, c.h), sharp: cropSharpness(g, c.w, c.h) }); };
 
@@ -242,12 +242,32 @@ test('list stamp: real webcam corners read present / absent, a blurred one never
   assert.equal(stampVerdict({ ...stampScores(new Float32Array(8000).fill(40), 80, 100), sharp: 0 }), 'unknown');
 });
 
+test('list stamp (#215): present needs NCC and contrast at ONE offset, not maxima from two', () => {
+  // Template peak at one offset, contrast peak at another: no location supports a stamp.
+  const split = { ncc: 0.8, contrast: 1.5, joint: [[0.8, 0.3], [0.2, 1.5]], sharp: 90 };
+  assert.equal(stampVerdict(split), 'unknown');
+  assert.equal(stampVerdict({ ...split, joint: [[0.8, 0.3], [0.62, 0.95], [0.2, 1.5]] }), 'present');
+  // Real stamped crops: both measures peak together, and the joint list is the
+  // Pareto frontier of per-offset pairs bounded by the independent maxima.
+  for (const key of ['present_hatchet', 'present_smog']) {
+    const c = CROPS[key], s = stampScores(Float32Array.from(c.g), c.w, c.h);
+    assert.ok(s.joint.length > 0);
+    for (const [n, k] of s.joint) assert.ok(n <= s.ncc && k <= s.contrast);
+    for (let i = 1; i < s.joint.length; i++) assert.ok(s.joint[i][0] < s.joint[i - 1][0] && s.joint[i][1] > s.joint[i - 1][1]);
+    assert.ok(stampJointAtLeast(s, { ncc: 0.66, contrast: 1.10 }), key);
+  }
+});
+
 const stampAs = (verdict, ncc = 0.78, contrast = 1.4) => () => ({ verdict, ncc, contrast, sharp: 90 });
 
 test('pipeline: footer twins + a strong present stamp -> the List printing; absent or weak keeps the picker', async () => {
   const p = reader((c) => (c === 1 ? 'diabolic tutor' : '129/350 c'), { listStamp: true, stampReader: stampAs('present') });
   const rp = (await p.r.read(sharpFrame(), small)).results[0];
   assert.equal(rp.ok, true, JSON.stringify(rp)); assert.equal(rp.scryfallId, 'id-plst-ody');
+  // #215: strong maxima from two different offsets are not a strong stamp.
+  const split = () => ({ verdict: 'present', ncc: 0.78, contrast: 1.4, joint: [[0.78, 0.95], [0.62, 1.4]], sharp: 90 });
+  const sp = reader((c) => (c === 1 ? 'diabolic tutor' : '129/350 c'), { listStamp: true, stampReader: split });
+  assert.equal((await sp.r.read(sharpFrame(), small)).results[0].error, 'printing needs a choice');
   // R1-B1: a stamp that is not seen (covered, glare, cropped) is no proof
   // of the original: absent never selects.
   for (const st of [stampAs('absent', 0.2, 0.3), stampAs('unknown', 0.55, 0.7), stampAs('present', 0.62, 0.95)]) {

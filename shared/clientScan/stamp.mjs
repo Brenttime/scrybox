@@ -52,11 +52,18 @@ function gray(strip) {
 }
 
 // Pure scoring of the gray corner crop (exported for tests).
+// ncc / contrast are independent maxima over the shift search (used for
+// 'absent' and diagnostics). joint lists the non-dominated (ncc, contrast)
+// pairs measured at ONE offset: a 'present' claim must hold at a single
+// location, not combine a template peak here with a contrast peak there
+// (issue #215).
 export function stampScores(g, W, H, shift = SHIFT) {
   let ncc = -1, contrast = -Infinity;
+  const pairs = [];
   for (let dy = -shift; dy <= shift; dy++) {
     for (let dx = -shift; dx <= shift; dx++) {
       const y = T_ROW + dy, x = T_COL + dx;
+      let at = null;
       if (y >= 0 && x >= 0 && y + TH <= H && x + TW <= W) {
         let s = 0, s2 = 0;
         for (let r = 0; r < TH; r++) for (let c = 0; c < TW; c++) { const v = g[(y + r) * W + x + c]; s += v; s2 += v * v; }
@@ -64,7 +71,8 @@ export function stampScores(g, W, H, shift = SHIFT) {
         if (sd >= 4) {
           let acc = 0;
           for (let r = 0; r < TH; r++) for (let c = 0; c < TW; c++) acc += (g[(y + r) * W + x + c] - mean) / sd * TFLAT[r * TW + c];
-          ncc = Math.max(ncc, acc / n);
+          at = acc / n;
+          ncc = Math.max(ncc, at);
         }
       }
       let ok = true, a = 0, a2 = 0, b = 0, b2 = 0;
@@ -75,10 +83,22 @@ export function stampScores(g, W, H, shift = SHIFT) {
       const na = MASK_PTS.length, nb = BAND_PTS.length;
       const ma = a / na, mb = b / nb;
       const sa = Math.sqrt(Math.max(0, a2 / na - ma * ma)), sb = Math.sqrt(Math.max(0, b2 / nb - mb * mb));
-      contrast = Math.max(contrast, (ma - mb) / (sa + sb + 8));
+      const ct = (ma - mb) / (sa + sb + 8);
+      contrast = Math.max(contrast, ct);
+      if (at !== null) pairs.push([at, ct]);
     }
   }
-  return { ncc, contrast };
+  pairs.sort((p, q) => q[0] - p[0] || q[1] - p[1]);
+  const joint = [];
+  for (const p of pairs) if (!joint.length || p[1] > joint[joint.length - 1][1]) joint.push(p);
+  return { ncc, contrast, joint };
+}
+
+// Do ncc >= th.ncc AND contrast >= th.contrast hold at one offset? Scores
+// without a joint list (injected readers, hand-built tests) are one location.
+export function stampJointAtLeast(s, th) {
+  if (!Array.isArray(s.joint)) return s.ncc >= th.ncc && s.contrast >= th.contrast;
+  return s.joint.some(([n, c]) => n >= th.ncc && c >= th.contrast);
 }
 
 // 'absent' is only claimed on a crop with real edge detail: on a blurred
@@ -86,8 +106,9 @@ export function stampScores(g, W, H, shift = SHIFT) {
 // below the absent thresholds; with this floor none did (blur 0-6 sweep).
 // 'present' never fired on an unstamped reference at any blur.
 export const STAMP_SHARP_MIN = 25;
-export function stampVerdict({ ncc, contrast, sharp = Infinity }) {
-  if (ncc >= STAMP_PRESENT.ncc && contrast >= STAMP_PRESENT.contrast) return 'present';
+export function stampVerdict(s) {
+  const { ncc, contrast, sharp = Infinity } = s;
+  if (stampJointAtLeast(s, STAMP_PRESENT)) return 'present';
   if (ncc < STAMP_ABSENT.ncc && contrast < STAMP_ABSENT.contrast && sharp >= STAMP_SHARP_MIN) return 'absent';
   return 'unknown';
 }
