@@ -54,16 +54,19 @@ function gray(strip) {
 // Pure scoring of the gray corner crop (exported for tests).
 // ncc / contrast are independent maxima over the shift search (used for
 // 'absent' and diagnostics). joint lists the non-dominated (ncc, contrast)
-// pairs measured at ONE offset: a 'present' claim must hold at a single
-// location, not combine a template peak here with a contrast peak there
-// (issue #215).
+// pairs of ONE location: a 'present' claim must not combine a template peak
+// here with a contrast peak elsewhere (issue #215). A location is an offset
+// plus its +-JOINT_TOL px neighbours, because the two measures peak a pixel
+// apart on real stamps (saved frame 20261007-195338-478, plst SOM-50: NCC
+// peak at (3,8), contrast peak at (2,7)).
+const JOINT_TOL = 1;
 export function stampScores(g, W, H, shift = SHIFT) {
   let ncc = -1, contrast = -Infinity;
-  const pairs = [];
+  const side = 2 * shift + 1, nG = new Float64Array(side * side).fill(NaN), cG = new Float64Array(side * side).fill(NaN);
   for (let dy = -shift; dy <= shift; dy++) {
     for (let dx = -shift; dx <= shift; dx++) {
       const y = T_ROW + dy, x = T_COL + dx;
-      let at = null;
+      let at;
       if (y >= 0 && x >= 0 && y + TH <= H && x + TW <= W) {
         let s = 0, s2 = 0;
         for (let r = 0; r < TH; r++) for (let c = 0; c < TW; c++) { const v = g[(y + r) * W + x + c]; s += v; s2 += v * v; }
@@ -73,6 +76,7 @@ export function stampScores(g, W, H, shift = SHIFT) {
           for (let r = 0; r < TH; r++) for (let c = 0; c < TW; c++) acc += (g[(y + r) * W + x + c] - mean) / sd * TFLAT[r * TW + c];
           at = acc / n;
           ncc = Math.max(ncc, at);
+          nG[(dy + shift) * side + dx + shift] = at;
         }
       }
       let ok = true, a = 0, a2 = 0, b = 0, b2 = 0;
@@ -85,8 +89,20 @@ export function stampScores(g, W, H, shift = SHIFT) {
       const sa = Math.sqrt(Math.max(0, a2 / na - ma * ma)), sb = Math.sqrt(Math.max(0, b2 / nb - mb * mb));
       const ct = (ma - mb) / (sa + sb + 8);
       contrast = Math.max(contrast, ct);
-      if (at !== null) pairs.push([at, ct]);
+      cG[(dy + shift) * side + dx + shift] = ct;
     }
+  }
+  // Each offset with both measures: the best of each within +-JOINT_TOL px.
+  const pairs = [];
+  const near = (G, i, j) => {
+    let m = -Infinity;
+    for (let a = Math.max(0, i - JOINT_TOL); a <= Math.min(side - 1, i + JOINT_TOL); a++)
+      for (let b = Math.max(0, j - JOINT_TOL); b <= Math.min(side - 1, j + JOINT_TOL); b++) { const v = G[a * side + b]; if (v > m) m = v; }
+    return m;
+  };
+  for (let i = 0; i < side; i++) for (let j = 0; j < side; j++) {
+    if (Number.isNaN(nG[i * side + j]) || Number.isNaN(cG[i * side + j])) continue;
+    pairs.push([near(nG, i, j), near(cG, i, j)]);
   }
   pairs.sort((p, q) => q[0] - p[0] || q[1] - p[1]);
   const joint = [];
@@ -94,7 +110,7 @@ export function stampScores(g, W, H, shift = SHIFT) {
   return { ncc, contrast, joint };
 }
 
-// Do ncc >= th.ncc AND contrast >= th.contrast hold at one offset? Scores
+// Do ncc >= th.ncc AND contrast >= th.contrast hold at one location? Scores
 // without a joint list (injected readers, hand-built tests) are one location.
 export function stampJointAtLeast(s, th) {
   if (!Array.isArray(s.joint)) return s.ncc >= th.ncc && s.contrast >= th.contrast;
