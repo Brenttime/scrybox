@@ -21,7 +21,7 @@ import {
   ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, uniqueOcrPrinting, titleCompatible, clippedAmbiguous,
   footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, blankCodes, overlapCodes, scopeDigitCodes, isDigitCode, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
 } from './text.mjs';
-import { readListStamp, STAMP_RECT, stampClearAbsent } from './stamp.mjs';
+import { readListStamp, STAMP_RECT, stampClearAbsent, stampJointAtLeast } from './stamp.mjs';
 import { guessPrinting, CONTEXT_PRIMARY } from './guess.mjs';
 import { paperOutline, quadArea, pointInQuad } from './outline.mjs';
 
@@ -1120,7 +1120,7 @@ export function createReader(env) {
       if (!stripInFrame(mq, STAMP_RECT, w, h)) return stamp;
       const ts = now();
       const st = (env.stampReader || readListStamp)(rgba, w, h, mq, { wide: env.stampAbsentPick === true });
-      const strong = st.verdict === 'present' && st.ncc >= STAMP_SOLO.ncc && st.contrast >= STAMP_SOLO.contrast;
+      const strong = st.verdict === 'present' && stampJointAtLeast(st, STAMP_SOLO);
       const clearAbsent = !strong && stampClearAbsent(st);
       stamp = { ...st, present: strong, clearAbsent };
       stampObs = clearAbsent ? 'ca' : 'x';

@@ -52,11 +52,21 @@ function gray(strip) {
 }
 
 // Pure scoring of the gray corner crop (exported for tests).
-export function stampScores(g, W, H, shift = SHIFT) {
+// ncc / contrast are independent maxima over the shift search (used for
+// 'absent' and diagnostics). joint lists the non-dominated (ncc, contrast)
+// pairs of ONE location: a 'present' claim must not combine a template peak
+// here with a contrast peak elsewhere (issue #215). A location is an offset
+// plus its +-JOINT_TOL px neighbours, because the two measures peak a pixel
+// apart on real stamps (saved frame 20261007-195338-478, plst SOM-50: NCC
+// peak at (3,8), contrast peak at (2,7)).
+const JOINT_TOL = 1;
+export function stampScores(g, W, H, shift = SHIFT, tol = JOINT_TOL) {
   let ncc = -1, contrast = -Infinity;
+  const side = 2 * shift + 1, nG = new Float64Array(side * side).fill(NaN), cG = new Float64Array(side * side).fill(NaN);
   for (let dy = -shift; dy <= shift; dy++) {
     for (let dx = -shift; dx <= shift; dx++) {
       const y = T_ROW + dy, x = T_COL + dx;
+      let at;
       if (y >= 0 && x >= 0 && y + TH <= H && x + TW <= W) {
         let s = 0, s2 = 0;
         for (let r = 0; r < TH; r++) for (let c = 0; c < TW; c++) { const v = g[(y + r) * W + x + c]; s += v; s2 += v * v; }
@@ -64,7 +74,9 @@ export function stampScores(g, W, H, shift = SHIFT) {
         if (sd >= 4) {
           let acc = 0;
           for (let r = 0; r < TH; r++) for (let c = 0; c < TW; c++) acc += (g[(y + r) * W + x + c] - mean) / sd * TFLAT[r * TW + c];
-          ncc = Math.max(ncc, acc / n);
+          at = acc / n;
+          ncc = Math.max(ncc, at);
+          nG[(dy + shift) * side + dx + shift] = at;
         }
       }
       let ok = true, a = 0, a2 = 0, b = 0, b2 = 0;
@@ -75,10 +87,34 @@ export function stampScores(g, W, H, shift = SHIFT) {
       const na = MASK_PTS.length, nb = BAND_PTS.length;
       const ma = a / na, mb = b / nb;
       const sa = Math.sqrt(Math.max(0, a2 / na - ma * ma)), sb = Math.sqrt(Math.max(0, b2 / nb - mb * mb));
-      contrast = Math.max(contrast, (ma - mb) / (sa + sb + 8));
+      const ct = (ma - mb) / (sa + sb + 8);
+      contrast = Math.max(contrast, ct);
+      cG[(dy + shift) * side + dx + shift] = ct;
     }
   }
-  return { ncc, contrast };
+  // Each offset with both measures: the best of each within +-tol px.
+  const pairs = [];
+  const near = (G, i, j) => {
+    let m = -Infinity;
+    for (let a = Math.max(0, i - tol); a <= Math.min(side - 1, i + tol); a++)
+      for (let b = Math.max(0, j - tol); b <= Math.min(side - 1, j + tol); b++) { const v = G[a * side + b]; if (v > m) m = v; }
+    return m;
+  };
+  for (let i = 0; i < side; i++) for (let j = 0; j < side; j++) {
+    if (Number.isNaN(nG[i * side + j]) || Number.isNaN(cG[i * side + j])) continue;
+    pairs.push([near(nG, i, j), near(cG, i, j)]);
+  }
+  pairs.sort((p, q) => q[0] - p[0] || q[1] - p[1]);
+  const joint = [];
+  for (const p of pairs) if (!joint.length || p[1] > joint[joint.length - 1][1]) joint.push(p);
+  return { ncc, contrast, joint };
+}
+
+// Do ncc >= th.ncc AND contrast >= th.contrast hold at one location? Scores
+// without a joint list (injected readers, hand-built tests) are one location.
+export function stampJointAtLeast(s, th) {
+  if (!Array.isArray(s.joint)) return s.ncc >= th.ncc && s.contrast >= th.contrast;
+  return s.joint.some(([n, c]) => n >= th.ncc && c >= th.contrast);
 }
 
 // 'absent' is only claimed on a crop with real edge detail: on a blurred
@@ -86,8 +122,9 @@ export function stampScores(g, W, H, shift = SHIFT) {
 // below the absent thresholds; with this floor none did (blur 0-6 sweep).
 // 'present' never fired on an unstamped reference at any blur.
 export const STAMP_SHARP_MIN = 25;
-export function stampVerdict({ ncc, contrast, sharp = Infinity }) {
-  if (ncc >= STAMP_PRESENT.ncc && contrast >= STAMP_PRESENT.contrast) return 'present';
+export function stampVerdict(s) {
+  const { ncc, contrast, sharp = Infinity } = s;
+  if (stampJointAtLeast(s, STAMP_PRESENT)) return 'present';
   if (ncc < STAMP_ABSENT.ncc && contrast < STAMP_ABSENT.contrast && sharp >= STAMP_SHARP_MIN) return 'absent';
   return 'unknown';
 }
