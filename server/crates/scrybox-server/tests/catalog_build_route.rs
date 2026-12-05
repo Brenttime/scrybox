@@ -220,8 +220,10 @@ async fn build_unknown_game_is_409_and_stop_idle_is_false() {
         .oneshot(get_uri("/api/admin/catalogs/progress", SESS))
         .await
         .unwrap();
-    assert!(
-        body_val(res).await["progress"].is_null(),
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        body_val(res).await.get("progress"),
+        Some(&Value::Null),
         "a build is still running under the job-slot lock"
     );
 
