@@ -603,7 +603,11 @@ fn sweep_footer_stages(
                     held,
                 },
             )?;
-            pending.retain(|&o| hints[o].is_none() && !evidence[o].contains_key("choices"));
+            pending.retain(|&o| {
+                hints[o].is_none()
+                    && !evidence[o].contains_key("choices")
+                    && !evidence[o].contains_key("code_digits")
+            });
             if pending.is_empty() {
                 break;
             }
@@ -727,6 +731,14 @@ impl FooterStage<'_> {
                 group = None;
             }
         }
+        // #230: an answer only set-code digits prove stops unresolved.
+        if group
+            .as_ref()
+            .is_some_and(|g| !printings.footer_proved_without_code_digits(&tn, &raws[o], g))
+        {
+            evidence[o].insert("code_digits".into(), json!(true));
+            return true;
+        }
         if let Some(g) = &group {
             if g.len() > 1 {
                 evidence[o].insert("choices".into(), printings.choice_evidence(g));
@@ -782,6 +794,7 @@ fn retro_footer_pass(
             let r = reads.get_mut(&o).expect("owner seeded");
             let cur = *r.totals.get(&num).unwrap_or(&0);
             r.totals.insert(num.clone(), cur.max(retro_total(&raw)));
+            r.lines.push(raw.clone());
             let kept = pass.held.entry(o).or_default();
             if !kept.contains(&num) {
                 kept.push(num);
@@ -806,6 +819,8 @@ fn retro_footer_pass(
 struct RetroReads {
     totals: indexmap::IndexMap<String, i64>,
     extra: Vec<String>,
+    /// The reads that yielded a number (#230 proof check).
+    lines: Vec<String>,
 }
 
 /// Evidence rebuild + group resolution for one pending owner after the retro
@@ -846,6 +861,14 @@ fn finalize_retro_owner(
         if p.strong_conflict(&tn, g[0], &pass.raws[o], &kept) {
             group = None;
         }
+    }
+    // #230: copyright-line numbers inside a set code still veto, never prove.
+    if group
+        .as_ref()
+        .is_some_and(|g| !p.retro_proved_without_code_digits(&tn, &reads[&o].lines, g))
+    {
+        pass.evidence[o].insert("code_digits".into(), json!(true));
+        return;
     }
     if let Some(g) = &group {
         if g.len() > 1 {
@@ -952,6 +975,12 @@ fn identify_exact_printing(
         let codes = p.footer_codes(&all);
         let group = p.resolve_footer_group(&tn, &codes, &footer_numbers_padded(&all));
         if let Some(g) = group {
+            // #230: an answer only set-code digits prove stops unresolved.
+            if !p.footer_proved_without_code_digits(&tn, &all, &g) {
+                let mut e = ev(&col, &set);
+                e.insert("code_digits".into(), json!(true));
+                return Ok((None, e));
+            }
             if g.len() > 1 {
                 let mut e = ev(&col, &set);
                 e.insert("choices".into(), p.choice_evidence(&g));

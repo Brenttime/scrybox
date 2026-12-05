@@ -12,6 +12,7 @@
 //! `SCRYBOX_OCR_MODEL_DIR`.
 
 pub mod cancel;
+pub mod code_digits;
 pub mod detect;
 pub mod jobs;
 pub mod nightly;
