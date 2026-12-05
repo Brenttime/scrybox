@@ -465,8 +465,8 @@ fn blank_codes(raw: &str, codes: &[String]) -> String {
     text_of(&a)
 }
 
-/// JavaScript `\s` (the client's patterns): Unicode White_Space without
-/// U+0085, plus U+FEFF.
+/// JavaScript `\s` (the client's patterns): Unicode `White_Space` without
+/// `U+0085`, plus `U+FEFF`.
 fn js_space(c: char) -> bool {
     (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
 }
@@ -710,7 +710,9 @@ mod tests {
         // Review R1: blanking 2x2 first must not expose '44' as m21's total.
         assert_eq!(blank_codes("m21/2x2 44", &v(&["2x2", "m21"])).trim(), "44");
         // JS \s includes U+FEFF: the total after a code is blanked too.
-        assert_eq!(blank_codes("m21/\u{feff}274", &v(&["m21"])).trim(), "");
+        assert!(blank_codes("m21/\u{feff}274", &v(&["m21"]))
+            .trim()
+            .is_empty());
     }
 
     #[test]
