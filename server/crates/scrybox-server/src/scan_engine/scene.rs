@@ -7,6 +7,7 @@ use super::detect::{self, Cand, Gray};
 use super::num::{py_round, Hist};
 use super::printings::{
     footer_numbers_padded, normalize_collector, retro_line_number, retro_total, Printings,
+    EXACT_FOOTER_LABEL,
 };
 use crate::poison::LockExt;
 use crate::scan_ocr::names::{norm_name, Oracle};
@@ -746,7 +747,10 @@ impl FooterStage<'_> {
                         card.get("num").unwrap_or(&Value::Null)
                     ))),
                 );
-                evidence[o].insert("resolved_by".into(), json!("title+set+collector"));
+                evidence[o].insert(
+                    "resolved_by".into(),
+                    json!(printings.footer_label(g[0], &codes)),
+                );
                 hints[o] = Some(card);
                 true
             }
@@ -959,6 +963,12 @@ fn identify_exact_printing(
             }
             let card = p.printing_face(g[0], title);
             let mut e = ev(&col, &set);
+            // Only a number-only match differs from `matched_via_of`'s
+            // title+set+collector default (#213).
+            let label = p.footer_label(g[0], &codes);
+            if label != EXACT_FOOTER_LABEL {
+                e.insert("resolved_by".into(), json!(label));
+            }
             let raw = p.dict(g[0]);
             e.insert(
                 "set_code".into(),
