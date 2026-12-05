@@ -122,6 +122,21 @@ impl<T> HotSlot<T> {
             None
         }
     }
+    /// Forget a cached load error so the next `init_with` retries; a live
+    /// value (or an empty slot) is left untouched. Returns whether an error
+    /// was dropped.
+    pub fn clear_err(&self) -> bool {
+        let mut guard = self
+            .inner
+            .write()
+            .unwrap_or_else(|e| recover_poisoned("engine slot", e));
+        if matches!(guard.as_ref(), Some(Err(_))) {
+            *guard = None;
+            true
+        } else {
+            false
+        }
+    }
     /// First-load result (only when nothing was attempted yet).
     pub fn init_with(&self, f: impl FnOnce() -> Result<T, String>) -> Result<Arc<T>, String> {
         if let Some(r) = self.get() {
@@ -384,6 +399,19 @@ pub fn boot() {
     let warm = std::env::var("SCRYBOX_CARDSCAN_WARM").is_ok_and(|v| v == "1");
     tokio::spawn(async move {
         jobs::ensure_indexes(dir).await;
+        // #217: a status probe or scan during the first-boot build may have
+        // cached "index missing"; drop that error once, now that the build
+        // finished, so the next probe reloads. Taken under LOAD so an
+        // in-flight load stores its result first. Persistent corruption
+        // still caches after this single retry.
+        let _ = with_load("engine error reset", || {
+            if ENGINE.clear_err() {
+                tracing::info!(
+                    "cardscan in-process: cleared engine error cached during index build"
+                );
+            }
+            Ok(())
+        });
         // TOTORO nightly: daily cardscan + client-scan index refresh.
         nightly::spawn_scheduler();
         if warm {
@@ -673,5 +701,32 @@ mod idle_tests {
             "CARDSCAN_IDLE_SECS=0 disables"
         );
         assert!(!idle_due(0, 5, ttl, yes), "clock skew never underflows");
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::HotSlot;
+
+    #[test]
+    fn cached_load_error_clears_and_next_load_retries() {
+        // #217: a load before the boot index build caches Err; after the
+        // build the error is cleared once and the next load succeeds.
+        let slot: HotSlot<String> = HotSlot::new();
+        assert!(slot
+            .init_with(|| Err("oracle_titles.json missing".into()))
+            .is_err());
+        assert!(
+            slot.init_with(|| Ok("v1".into())).is_err(),
+            "error is cached"
+        );
+        assert!(slot.clear_err());
+        assert!(slot.get().is_none());
+        let live = slot.init_with(|| Ok("v1".into()));
+        assert_eq!(live.as_deref().map(String::as_str), Ok("v1"));
+        // A live engine (or an empty slot) is never dropped.
+        assert!(!slot.clear_err());
+        assert_eq!(slot.live().as_deref().map(String::as_str), Some("v1"));
+        assert!(!HotSlot::<String>::new().clear_err());
     }
 }
