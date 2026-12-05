@@ -569,6 +569,10 @@ pub async fn search(
 /// no matches → 404 `not_found`, a page past the last → 422
 /// `validation_error`. The portal JSON API (`/api/search`,
 /// `/api/cards/search`) keeps answering 200 with an empty list.
+#[expect(
+    clippy::implicit_hasher,
+    reason = "axum's Query extractor requires a concrete HashMap in the handler signature"
+)]
 pub async fn search_scryfall(
     State(st): State<SharedState>,
     headers: HeaderMap,
