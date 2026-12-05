@@ -30,5 +30,9 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "s
 # sidecar's own, not a re-implementation on the server's tower-http 0.6.
 tower-http = { version = "0.7.1", features = ["fs", "compression-gzip", "compression-br"] }
 
+# In-memory router calls in tests (tower::ServiceExt::oneshot).
+[dev-dependencies]
+tower.workspace = true
+
 [lints]
 workspace = true
