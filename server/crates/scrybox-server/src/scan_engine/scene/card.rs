@@ -132,6 +132,14 @@ struct ScenePrintingResolution<'a> {
     evidence: Evidence,
 }
 
+/// The resolved printing, its footer evidence and, when a footer was read
+/// here, the card's skew.
+struct ScenePrinting {
+    exact: Option<Map<String, Value>>,
+    footer: Evidence,
+    skew: Option<SceneSkew>,
+}
+
 /// Resolve the card's exact printing: the batch-provided hint/evidence when
 /// the footer pass already checked it, otherwise the unique-title /
 /// unique-OCR / exact-footer path (the `checked` branch of the Python
@@ -143,9 +151,13 @@ struct ScenePrintingResolution<'a> {
 fn resolve_scene_printing(
     ctx: &Ctx<'_>,
     req: ScenePrintingResolution<'_>,
-) -> Result<(Option<Map<String, Value>>, Evidence, Option<SceneSkew>), String> {
+) -> Result<ScenePrinting, String> {
     if req.checked == PrintingChecked::ByBatch {
-        return Ok((req.hint, req.evidence, None));
+        return Ok(ScenePrinting {
+            exact: req.hint,
+            footer: req.evidence,
+            skew: None,
+        });
     }
     let p = ctx.printings;
     let mut ex = None;
@@ -161,7 +173,7 @@ fn resolve_scene_printing(
             by = "unique printed title";
         }
     }
-    let resolved = match ex {
+    let (exact, footer, skew) = match ex {
         Some(card) => {
             let e = ev_resolved(
                 card.get("set").cloned().unwrap_or(Value::Null),
@@ -185,7 +197,11 @@ fn resolve_scene_printing(
         }
         None => (None, Map::new(), None),
     };
-    Ok(resolved)
+    Ok(ScenePrinting {
+        exact,
+        footer,
+        skew,
+    })
 }
 
 /// Why a card failed to match, feeding the retry error ladder.
@@ -468,7 +484,11 @@ fn scan_image_scene(
     let bx = geo.bx;
     let t_ocr_start = t0.elapsed();
     let oracle_card = !name.is_empty() && ctx.oracle.names.contains(name);
-    let (exact, mut footer, skew) = resolve_scene_printing(
+    let ScenePrinting {
+        exact,
+        mut footer,
+        skew,
+    } = resolve_scene_printing(
         ctx,
         ScenePrintingResolution {
             checked,
