@@ -564,11 +564,10 @@ pub async fn search(
     run_search(&st, &headers, raw_q.as_deref(), &p, EmptyPage::List)
 }
 
-/// `/cards/search`, the Scryfall-compatible alias: same engine as
-/// [`search`], but an empty page answers like api.scryfall.com (probed):
-/// no matches → 404 `not_found`, a page past the last → 422
-/// `validation_error`. The portal JSON API (`/api/search`,
-/// `/api/cards/search`) keeps answering 200 with an empty list.
+/// `/cards/search` on the standalone server ([`crate::boot::scryfall_router`]):
+/// same engine as [`search`], but an empty page answers like
+/// api.scryfall.com (probed): no matches → 404 `not_found`, a page past the
+/// last → 422 `validation_error`.
 #[expect(
     clippy::implicit_hasher,
     reason = "axum's Query extractor requires a concrete HashMap in the handler signature"

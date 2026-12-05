@@ -91,11 +91,12 @@ markers and `self`/`next_page` links let a client switch its baseURL from
   "next_page": "http://host/cards/search?…page=2", "took_ms": 1.2, "warnings": [] }
 ```
 
-Empty pages differ by path. `/cards/search` answers like api.scryfall.com:
-zero matches → `404 {"object":"error","code":"not_found",…}`, a page past
-the last → `422 {"object":"error","code":"validation_error",…}`.
-`/api/search` and `/api/cards/search` (the portal API) answer both with 200
-and an empty `data` list.
+Empty pages: on the standalone `scryfall-api` server, `/cards/search`
+answers like api.scryfall.com: zero matches →
+`404 {"object":"error","code":"not_found",…}`, a page past the last →
+`422 {"object":"error","code":"validation_error",…}`. `/api/search` and
+`/api/cards/search` (the portal API), and every search path of the router
+Scrybox serves in-process, answer both with 200 and an empty `data` list.
 
 Card object fields (flat, stable): `id, oracle_id, name, set, set_name,
 collector_number, type_line, mana_cost, cmc, colors[], color_identity[],
