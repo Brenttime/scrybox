@@ -247,8 +247,8 @@ test('list stamp (#215): present needs NCC and contrast at ONE offset, not maxim
   const split = { ncc: 0.8, contrast: 1.5, joint: [[0.8, 0.3], [0.2, 1.5]], sharp: 90 };
   assert.equal(stampVerdict(split), 'unknown');
   assert.equal(stampVerdict({ ...split, joint: [[0.8, 0.3], [0.62, 0.95], [0.2, 1.5]] }), 'present');
-  // Real stamped crops: both measures peak together, and the joint list is the
-  // Pareto frontier of per-offset pairs bounded by the independent maxima.
+  // Real stamped crops: one offset clears both strong thresholds, and the joint
+  // list is the Pareto frontier of per-offset pairs bounded by the independent maxima.
   for (const key of ['present_hatchet', 'present_smog']) {
     const c = CROPS[key], s = stampScores(Float32Array.from(c.g), c.w, c.h);
     assert.ok(s.joint.length > 0);
