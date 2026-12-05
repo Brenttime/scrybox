@@ -295,14 +295,14 @@ impl<'a> CodeScope<'a> {
         for raw in raws {
             let lows = raw.to_lowercase();
             let spans = self.spans(&lows.chars().collect::<Vec<_>>());
-            for g in PADDED.captures_iter(&lows).filter_map(|c| c.get(1)) {
-                if overlaps(&spans, ci(&lows, g.start()), ci(&lows, g.end())) {
-                    continue;
-                }
-                for n in padded_readings(g.as_str()) {
-                    if n != "0" && !out.contains(&n) {
-                        out.push(n);
-                    }
+            let readings = PADDED
+                .captures_iter(&lows)
+                .filter_map(|c| c.get(1))
+                .filter(|g| !overlaps(&spans, ci(&lows, g.start()), ci(&lows, g.end())))
+                .flat_map(|g| padded_readings(g.as_str()));
+            for n in readings {
+                if n != "0" && !out.contains(&n) {
+                    out.push(n);
                 }
             }
         }
