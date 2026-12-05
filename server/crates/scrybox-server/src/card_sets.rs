@@ -258,11 +258,14 @@ pub async fn fetch_mtg_set_with_ex(
     let mut cards: Vec<FetchedCard> = Vec::new();
     let scry_opts = ScryOpts::default();
     loop {
-        let r = scry
-            .get_retried(&url, &scry_opts, 4)
-            .await
-            .map_err(|e: ScryError| e.to_string())?
-            .ok_or_else(|| "non-json scryfall response".to_string())?;
+        let r = match scry.get_retried(&url, &scry_opts, 4).await {
+            // Scryfall answers a query with zero matches with 404 `not_found`:
+            // the set has no cards (the caller's `absent`), not a failure.
+            Err(e) if e.is_status(404) && cards.is_empty() => break,
+            r => r
+                .map_err(|e: ScryError| e.to_string())?
+                .ok_or_else(|| "non-json scryfall response".to_string())?,
+        };
         if let Some(page) = r.get("data").and_then(Value::as_array) {
             for c in page {
                 for img in mtg_card_images(c) {

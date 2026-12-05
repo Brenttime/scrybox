@@ -154,7 +154,7 @@ fn highlight_shape_reject(q: &str, names: &[String]) -> Option<Response> {
 /// Chunked `fetchWindow` walk: for each `HIGHLIGHT_CHUNK` of names, ask the
 /// sidecar for `(<q>) (<exact names or-joined>)` and collect the
 /// lowercased full + front-side names it matched. Errors become the
-/// route's ready-to-send response (400 / 404-shape / 502).
+/// route's ready-to-send response (400 / 502); a 404 chunk matched nothing.
 async fn matched_name_set(
     st: &AppState,
     base: &str,
@@ -193,12 +193,9 @@ async fn matched_name_set(
                     &format!("Request failed with status code {s}"),
                 )))
             }
-            Err(WinErr::Status(404)) => {
-                return Err(Box::new(res_json(
-                    &obj(&[("names", Value::Array(vec![]))]),
-                    &Cond::Post,
-                )))
-            }
+            // Scryfall answers zero matches with 404 `not_found`: this chunk
+            // matched nothing, the other chunks still count.
+            Err(WinErr::Status(404)) => continue,
             Err(_) => {
                 return Err(Box::new(err_json(
                     StatusCode::BAD_GATEWAY,

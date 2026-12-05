@@ -7,13 +7,19 @@
     reason = "integration test crate: unwrap/panic is the assertion (RUST-STANDARDS tests policy; clippy allow-*-in-tests does not reach helpers)"
 )]
 
-use std::{collections::BTreeSet, net::SocketAddr};
+mod mock_scryfall;
+
+use std::{collections::BTreeSet, net::SocketAddr, sync::Arc};
 
 use axum::{body::Body, extract::Request, http::StatusCode, Router};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-use scrybox_server::{app, AppState, Config};
+use scrybox_server::{
+    app,
+    scryfall::{Scry, ScryEnv},
+    AppState, Config,
+};
 
 const SESS: Option<&str> = Some("Bearer tok-session");
 
@@ -71,6 +77,10 @@ fn write_shared(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 fn router_for(dir: &std::path::Path, routes: &[&str], upstream: &str) -> Router {
+    app(state_for(dir, routes, upstream))
+}
+
+fn state_for(dir: &std::path::Path, routes: &[&str], upstream: &str) -> AppState {
     let cfg = Config {
         bind: "127.0.0.1:0".parse().unwrap(),
         node_upstream: upstream.to_string(),
@@ -87,7 +97,7 @@ fn router_for(dir: &std::path::Path, routes: &[&str], upstream: &str) -> Router 
     let model = dir.join("models");
     std::fs::create_dir_all(&model).unwrap();
     st.model_dir = Some(model);
-    app(st)
+    st
 }
 
 fn get_uri(uri: &str, auth: Option<&str>) -> Request {
@@ -328,6 +338,86 @@ async fn build_smoke_runs_to_done_and_last() {
         "0 cards embedded (0 new, 0 reused, 0 failed)"
     );
     assert_eq!(last["cancelled"], false);
+}
+
+/// Start a build on the process-global job slot (waiting for it to free)
+/// and poll until the job lands in `last` (`Null` if it never does).
+async fn run_build_to_last(r: &Router, body: &str) -> Value {
+    loop {
+        let res = r
+            .clone()
+            .oneshot(get_uri("/api/admin/catalogs/progress", SESS))
+            .await
+            .unwrap();
+        if body_val(res).await["progress"].is_null() {
+            let res = r
+                .clone()
+                .oneshot(post_json("/api/admin/catalogs/build", SESS, body))
+                .await
+                .unwrap();
+            if res.status() == StatusCode::OK {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    for _ in 0..200 {
+        let res = r
+            .clone()
+            .oneshot(get_uri("/api/admin/catalogs/progress", SESS))
+            .await
+            .unwrap();
+        let v = body_val(res).await;
+        if !v["last"].is_null() && v["progress"].is_null() {
+            return v["last"].clone();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Value::Null
+}
+
+/// #262: Scryfall answers a set query with zero matches with 404
+/// `not_found`; the cache phase records that set as an absent gap, not a
+/// fetch failure.
+#[tokio::test]
+async fn build_cache_404_search_records_absent_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    seeded_db(dir.path());
+    let node = spawn_fake_node().await;
+    let (scry_addr, scry) = mock_scryfall::spawn_mock().await;
+    scry.statuses
+        .lock()
+        .unwrap()
+        .insert("GET /cards/search".into(), vec![404]);
+    let mut st = state_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
+    st.scry = Arc::new(Scry::new(ScryEnv {
+        local: true,
+        local_url: format!("http://{scry_addr}"),
+        base_url: format!("http://{scry_addr}"),
+        gap_scale: 0.0,
+    }));
+    let r = app(st);
+
+    let last = run_build_to_last(&r, r#"{"game":"mtg","sets":["zzz"]}"#).await;
+    assert!(!last.is_null(), "job never reached done");
+    assert_eq!(last["phase"], "done");
+    assert_eq!(
+        last["message"],
+        "0 cards embedded (0 new, 0 reused, 0 failed), 1 set(s) skipped — no card data upstream"
+    );
+    assert_eq!(scry.hits_for("GET /cards/search").len(), 1);
+    let conn = rusqlite::Connection::open(dir.path().join("db.sqlite")).unwrap();
+    let gaps: Vec<(String, String)> = conn
+        .prepare("SELECT set_id, reason FROM set_data_gaps")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        gaps,
+        [("zzz".to_string(), "no cards for set zzz".to_string())]
+    );
 }
 
 #[tokio::test]

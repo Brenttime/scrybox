@@ -3,7 +3,7 @@
 //! Pinned: the decks CROSS-JOIN logical match (all printings, basic-land
 //! target exclusion, `checked_out` gate, `Number()||0` quantity), price-history
 //! collapse/500/windowDays quirks, highlight validation + analyze-gate
-//! replay + engine error ladder (404 → {names:[]}, 400 → axios message,
+//! replay + engine error ladder (404 chunk → no matches, 400 → axios message,
 //! 429-retry), suggest dedup/cap/empty paths, cotd determinism (day-hash
 //! pick, show flag, payload shape, per-day cache) — plus the whole-request
 //! replays (fake Node answers with x-node: 1).
@@ -571,7 +571,7 @@ async fn highlight_native_match_and_engine_error_ladder() {
     assert!(hits[0].0.contains("&page=1"));
     assert!(hits[0].0.contains("&order=name"));
 
-    // 404 on any page → {names: []}.
+    // 404 (zero matches) → no names.
     f.scry
         .statuses
         .lock()
@@ -589,6 +589,35 @@ async fn highlight_native_match_and_engine_error_ladder() {
     assert_eq!(json_body(&b), json!({"names": []}));
 
     highlight_engine_error_ladder(&f).await;
+}
+
+/// #262: Scryfall answers a zero-match chunk with 404 `not_found`; that
+/// chunk contributes nothing, but the other chunks' matches still count.
+#[tokio::test]
+async fn highlight_404_chunk_keeps_other_chunks_matches() {
+    let f = fixture(&["cards_meta"]).await;
+    *f.scry.search.lock().unwrap() =
+        json!({"data": [{"name": "Goblin Racketeer"}], "has_more": false});
+    f.scry
+        .statuses
+        .lock()
+        .unwrap()
+        .insert("GET /cards/search".into(), vec![404, 200]);
+    // 100 names fill the first chunk (HIGHLIGHT_CHUNK); the match is in the second.
+    let mut names: Vec<String> = (0..100).map(|i| format!("Filler {i}")).collect();
+    names.push("Goblin Racketeer".into());
+    let body = json!({"q": "goblin", "names": names}).to_string();
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some(&body),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(json_body(&b), json!({"names": ["Goblin Racketeer"]}));
+    assert_eq!(f.scry.hits_for("GET /cards/search").len(), 2);
 }
 
 /// Second half of `highlight_native_match_and_engine_error_ladder`: the engine error ladder.
