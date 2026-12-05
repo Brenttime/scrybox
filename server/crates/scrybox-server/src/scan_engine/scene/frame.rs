@@ -2,7 +2,7 @@
 
 use super::{
     detect_uploaded_scene, env, json, ms, ms_of, scan_prepared_scene, strip_signature, truthy, Ctx,
-    HashMap, Instant, Map, Rgb, Value,
+    Detection, HashMap, Instant, Map, Rgb, Value,
 };
 
 /// Minimum title AND footer strip similarity for a cached identity to be
@@ -291,14 +291,7 @@ pub fn scan_frame(
         }
     };
     let by_number = results_by_number(&batch);
-    cache_proven_results(
-        &mut next,
-        &det.candidates,
-        &det.images,
-        &by_number,
-        session.as_deref(),
-        detected,
-    );
+    cache_proven_results(&mut next, &det, &by_number, session.as_deref(), detected);
     *cache = next;
     let mut results: Vec<Value> = by_number.into_values().collect();
     results.extend(cached.values().cloned());
@@ -353,13 +346,12 @@ fn split_candidate_cache(
 /// active (the `scan_frame` result walk; the cached key list mirrors Python).
 fn cache_proven_results(
     cache: &mut IdentityCache,
-    candidates: &[Map<String, Value>],
-    images: &[Rgb],
+    det: &Detection,
     by_number: &indexmap::IndexMap<Value, Value>,
     session: Option<&str>,
     seen: f64,
 ) {
-    for (c, img) in candidates.iter().zip(images) {
+    for (c, img) in det.candidates.iter().zip(&det.images) {
         let Some(r) = by_number.get(&c["number"]) else {
             continue;
         };
