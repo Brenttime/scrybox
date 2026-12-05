@@ -702,6 +702,7 @@ mod body_cap_tests {
     //! `Up::Failed`; the exact-cap body ends normally and must parse.
     use super::{finish, Up, MAX_UPSTREAM_BODY};
     use axum::body::Bytes;
+    use futures_util::stream::BoxStream;
     use futures_util::StreamExt;
     use http_body_util::StreamBody;
     use hyper::body::Frame;
@@ -710,34 +711,28 @@ mod body_cap_tests {
 
     const CHUNK: usize = 1024 * 1024;
 
-    fn response(
-        chunks: Vec<Bytes>,
-        then_pending: bool,
-    ) -> hyper::Response<
-        StreamBody<futures_util::stream::BoxStream<'static, Result<Frame<Bytes>, Infallible>>>,
-    > {
-        let head = futures_util::stream::iter(chunks).map(|c| Ok(Frame::data(c)));
-        let stream = if then_pending {
-            head.chain(futures_util::stream::pending()).boxed()
-        } else {
-            head.boxed()
-        };
-        hyper::Response::new(StreamBody::new(stream))
+    type Frames = BoxStream<'static, Result<Frame<Bytes>, Infallible>>;
+
+    fn frames(chunks: Vec<Bytes>) -> Frames {
+        futures_util::stream::iter(chunks)
+            .map(|c| Ok(Frame::data(c)))
+            .boxed()
     }
 
-    async fn run(chunks: Vec<Bytes>, then_pending: bool) -> Option<Up> {
-        tokio::time::timeout(
-            Duration::from_secs(10),
-            finish(response(chunks, then_pending)),
-        )
-        .await
-        .ok()
+    async fn run(body: Frames) -> Option<Up> {
+        let res = hyper::Response::new(StreamBody::new(body));
+        tokio::time::timeout(Duration::from_secs(10), finish(res))
+            .await
+            .ok()
     }
 
     #[tokio::test]
     async fn body_past_the_cap_fails_without_waiting_for_the_end() {
         let chunks = vec![Bytes::from(vec![b' '; CHUNK]); MAX_UPSTREAM_BODY / CHUNK + 1];
-        let up = run(chunks, true).await;
+        let up = run(frames(chunks)
+            .chain(futures_util::stream::pending())
+            .boxed())
+        .await;
         assert!(
             matches!(up, Some(Up::Failed)),
             "an over-cap body must fail as soon as it crosses the cap"
@@ -749,7 +744,7 @@ mod body_cap_tests {
         let mut json = vec![b' '; MAX_UPSTREAM_BODY];
         json[0] = b'1';
         let chunks = json.chunks(CHUNK).map(Bytes::copy_from_slice).collect();
-        let up = run(chunks, false).await;
+        let up = run(frames(chunks)).await;
         assert!(
             matches!(
                 up,

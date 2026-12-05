@@ -48,7 +48,7 @@ async fn stalling_sidecar(delivered: Arc<AtomicBool>) -> String {
     let addr = fixture(l.local_addr());
     tokio::spawn(async move {
         while let Ok((mut sock, _)) = l.accept().await {
-            let delivered = delivered.clone();
+            let delivered = Arc::clone(&delivered);
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut buf = [0u8; 1024];
@@ -87,7 +87,7 @@ fn router(db: PathBuf) -> Router {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn status_probe_deadline_covers_a_body_stalled_after_headers() {
     let delivered = Arc::new(AtomicBool::new(false));
-    let url = stalling_sidecar(delivered.clone()).await;
+    let url = stalling_sidecar(Arc::clone(&delivered)).await;
     std::env::set_var("CARDSCAN_URL", &url);
     let dir = fixture(tempfile::tempdir());
     let r = router(seeded_db(dir.path()));
