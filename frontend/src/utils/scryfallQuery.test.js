@@ -38,6 +38,7 @@ assert.strictEqual(classifyQuery('Fire // Ice').mode, 'local');
 assert.ok(matches(split, 'Fire // Ice'), 'split-card full name matches its card');
 assert.ok(!matches(rows[1], 'Fire // Ice'));
 assert.strictEqual(toScryfall('Fire // Ice'), 'fire ice');
+assert.strictEqual(classifyQuery('fire -//').mode, 'catalog', 'a negated "//" is not dropped');
 assert.strictEqual(classifyQuery('/^fire/').mode, 'catalog', 'a real bare regex still parses as one');
 
 console.log('scryfallQuery.test.js: all assertions passed');

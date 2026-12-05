@@ -205,10 +205,11 @@ impl<'a> Lexer<'a> {
     }
 
     fn flush_at(&mut self, end: usize) {
-        // Strict dialect: a bare `//` (optionally negated) is the split-card
-        // name separator ("Fire // Ice"), which Scryfall ignores; it is not an
-        // empty regex (Node scryfallQuery.js tokenize skips it too).
-        if self.strict && matches!(self.cur.as_str(), "//" | "-//") {
+        // Strict dialect: an unnegated `//` is the split-card name separator
+        // ("Fire // Ice"), which Scryfall ignores; it is not an empty regex
+        // (Node scryfallQuery.js tokenize skips it too). `-//` stays a
+        // negated regex: dropping it would silently broaden the query.
+        if self.strict && self.cur == "//" {
             self.cur.clear();
             self.first_quoted = false;
             self.started = false;
