@@ -234,20 +234,41 @@ export function findCardByOcrUncached(ix, text, threshold = NAME_MATCH_MIN) {
       if (dropped.length <= maxNoise && tail.length >= 4 && !queries.includes(tail)) queries.push(tail);
     }
   }
-  let best = -1, bestR = 0, bestMargin = 0;
+  let best = -1, bestR = 0, bestMargin = 0, bestQuery = q;
   queries.forEach((query, qi) => {
     const found = extractTop2(query, ix.names, 0.60);
     if (!found.length) return;
     const penalty = qi === 0 ? 1 : 0.99;
     const r = found[0][1] * penalty;
     const runner = found.length > 1 ? found[1][1] * penalty : 0;
-    if (r > bestR) { bestR = r; best = found[0][0]; bestMargin = r - runner; }
+    if (r > bestR) { bestR = r; best = found[0][0]; bestMargin = r - runner; bestQuery = query; }
   });
   const accepted = bestR >= threshold || (q.length >= 12 && bestR >= 0.86 && bestMargin >= 0.12);
-  if (best >= 0 && accepted) return { name: ix.canonOf(best), score: bestR };
+  // Issue #210: a fuzzy read that ties a DIFFERENT canonical title (aliases
+  // of one title are not rivals) names neither: index order must not pick
+  // ('bulldrifter' = Hulldrifter / Mulldrifter / Nulldrifter).
+  if (best >= 0 && accepted && !hasTiedRival(ix, bestQuery, best)) return { name: ix.canonOf(best), score: bestR };
   const confused = confusionMatch(ix, q);
   if (confused) return { name: confused.title, score: confused.score };
   return { name: null, score: bestR };
+}
+
+// True when a name of another canonical title scores exactly what names[best]
+// scores against `query` (mirrors Oracle::has_tied_rival in Rust).
+export function hasTiedRival(ix, query, best) {
+  const pm = patternMasks(query);
+  const V = new Int32Array(pm.words);
+  const la = query.length;
+  const top = lcs(pm, ix.names[best], V);
+  const s = (2 * top) / (la + ix.names[best].length);
+  const title = ix.canonOf(best);
+  for (let i = 0; i < ix.names.length; i++) {
+    if (i === best) continue;
+    const lb = ix.names[i].length;
+    if ((2 * Math.min(la, lb)) / (la + lb) < s) continue;
+    if ((2 * lcs(pm, ix.names[i], V)) / (la + lb) >= s && ix.canonOf(i) !== title) return true;
+  }
+  return false;
 }
 
 // --- targeted OCR confusions (issue #177) ------------------------------------

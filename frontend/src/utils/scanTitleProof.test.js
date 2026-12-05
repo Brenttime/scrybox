@@ -190,3 +190,25 @@ test('a confident TYPE line in a title strip is not a conflicting title (sc3zv9p
     : c === 2 ? pick(['instantClaim', "Nature's Claim C", ''], b) : 'slz en c 0082'));
   assert.equal(nc.title, 'nature s claim', JSON.stringify(nc));
 });
+
+// Issue #210: a fuzzy read tying two DIFFERENT titles must abstain, whatever
+// the index order; exact names and alias-only ties still match.
+test('fuzzy title tie between distinct titles abstains in either index order', () => {
+  const rev = JSON.parse(JSON.stringify(raw));
+  const order = rev.names.map((_, i) => i).reverse();
+  rev.names = order.map(i => raw.names[i]);
+  rev.canon = order.map(i => raw.canon[i] ?? null);
+  for (const x of [ix(), loadIndex(rev)]) {
+    assert.equal(findCardByOcr(x, 'bulldrifter').name, null);
+    assert.equal(findCardByOcr(x, 'Mulldrifter').name, 'mulldrifter');
+    assert.equal(findCardByOcr(x, 'Hulldrifter').name, 'hulldrifter');
+  }
+});
+
+test('fuzzy tie between aliases of one canonical title still matches', () => {
+  const x = loadIndex({
+    names: ['mulldrifter', 'mulldriftex'], canon: [null, 'mulldrifter'], excluded: [],
+    sets: [], printings: [], byTitle: {}, uniqueAlias: {},
+  });
+  assert.equal(findCardByOcr(x, 'mulldriftez').name, 'mulldrifter');
+});

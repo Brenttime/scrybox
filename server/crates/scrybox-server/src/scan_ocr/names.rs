@@ -251,6 +251,7 @@ impl Oracle {
             }
         }
         let (mut best, mut best_r, mut best_margin): (Option<usize>, f64, f64) = (None, 0.0, 0.0);
+        let mut best_query = 0usize;
         for (qi, query) in queries.iter().enumerate() {
             let found = self.extract2(query, FUZZ_CUTOFF);
             let Some((cand, score)) = found[0] else {
@@ -266,12 +267,17 @@ impl Oracle {
                 best_r = ratio;
                 best = Some(cand);
                 best_margin = ratio - runner;
+                best_query = qi;
             }
         }
         let accepted = best_r >= threshold
             || (q.chars().count() >= LONG_QUERY_MIN_CHARS
                 && best_r >= LONG_QUERY_ACCEPT
                 && best_margin >= LONG_QUERY_MARGIN);
+        // Issue #210: a read tying a DIFFERENT canonical title names neither
+        // (catalog order must not pick); aliases of one title are not rivals.
+        let accepted =
+            accepted && best.is_some_and(|i| !self.has_tied_rival(&queries[best_query], i));
         match best {
             Some(i) if accepted => (self.norm_map.get(&self.norm_list[i]).cloned(), best_r),
             _ => match self.confusion_match(&q) {
@@ -279,6 +285,28 @@ impl Oracle {
                 None => (None, best_r),
             },
         }
+    }
+
+    /// Whether a name of another canonical title scores exactly what
+    /// `norm_list[best]` scores against `query`. Mirrors `hasTiedRival` in
+    /// `shared/clientScan/text.mjs`.
+    fn has_tied_rival(&self, query: &str, best: usize) -> bool {
+        let qb: Vec<char> = query.chars().collect();
+        let Some(best_chars) = self.norm_chars.get(best) else {
+            return false;
+        };
+        let top = ratio(&qb, best_chars);
+        let title = self.norm_list.get(best).and_then(|n| self.norm_map.get(n));
+        self.norm_chars.iter().enumerate().any(|(i, cand)| {
+            if i == best {
+                return false;
+            }
+            let lensum = qb.len() + cand.len();
+            if lensum == 0 || 200.0 * qb.len().min(cand.len()) as f64 / (lensum as f64) < top {
+                return false;
+            }
+            ratio(&qb, cand) >= top && self.norm_map.get(&self.norm_list[i]) != title
+        })
     }
 
     /// Top-2 by `fuzz.ratio` >= cutoff; ties keep list order (`RapidFuzz`).
@@ -387,6 +415,34 @@ mod tests {
             names,
             ["goblin token"].iter().map(ToString::to_string).collect(),
         )
+    }
+
+    #[test]
+    fn fuzzy_tie_between_distinct_titles_abstains_in_any_order() {
+        let mut names = vec![
+            "Hulldrifter".to_string(),
+            "Mulldrifter".to_string(),
+            "Nulldrifter".to_string(),
+        ];
+        for _ in 0..2 {
+            let o = Oracle::from_names(names.clone(), HashSet::new());
+            assert_eq!(o.find_card_by_ocr("bulldrifter", 0.88).0, None);
+            assert_eq!(
+                o.find_card_by_ocr("Mulldrifter", 0.88).0.as_deref(),
+                Some("Mulldrifter")
+            );
+            names.reverse();
+        }
+    }
+
+    #[test]
+    fn fuzzy_tie_between_aliases_of_one_title_still_matches() {
+        let mut o = Oracle::from_names(vec!["Mulldrifter".to_string()], HashSet::new());
+        o.push("mulldriftex".to_string(), "Mulldrifter".to_string());
+        assert_eq!(
+            o.find_card_by_ocr("mulldriftez", 0.88).0.as_deref(),
+            Some("Mulldrifter")
+        );
     }
 
     #[test]
