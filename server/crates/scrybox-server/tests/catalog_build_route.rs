@@ -17,6 +17,11 @@ use scrybox_server::{app, AppState, Config};
 
 const SESS: Option<&str> = Some("Bearer tok-session");
 
+/// The catalog build job is a process-global slot (`catalog_build::CURRENT`)
+/// shared by every test in this binary. Tests that start a job, or assert on
+/// the idle slot, hold this lock so the outcome never depends on scheduling.
+static JOB_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn spawn_fake_node() -> SocketAddr {
     let echo = axum::routing::any(|req: Request| async move {
         let parts = req.into_parts().0;
@@ -209,18 +214,18 @@ async fn build_unknown_game_is_409_and_stop_idle_is_false() {
     let node = spawn_fake_node().await;
     let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
 
-    // Wait out any job another test may have left running (process-global).
-    for _ in 0..100 {
-        let res = r
-            .clone()
-            .oneshot(get_uri("/api/admin/catalogs/progress", SESS))
-            .await
-            .unwrap();
-        if body_val(res).await["progress"].is_null() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
+    let _slot = JOB_SLOT.lock().await;
+    let res = r
+        .clone()
+        .oneshot(get_uri("/api/admin/catalogs/progress", SESS))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        body_val(res).await.get("progress"),
+        Some(&Value::Null),
+        "a build is still running under the job-slot lock"
+    );
 
     let res = r
         .clone()
@@ -254,33 +259,23 @@ async fn build_smoke_runs_to_done_and_last() {
     let node = spawn_fake_node().await;
     let r = router_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
 
-    // Serialize on the process-global job slot.
-    let started = loop {
-        let res = r
-            .clone()
-            .oneshot(get_uri("/api/admin/catalogs/progress", SESS))
-            .await
-            .unwrap();
-        if body_val(res).await["progress"].is_null() {
-            let res = r
-                .clone()
-                .oneshot(post_json(
-                    "/api/admin/catalogs/build",
-                    SESS,
-                    r#"{"game":"mtg","skipCache":true,"sets":["zzz"]}"#,
-                ))
-                .await
-                .unwrap();
-            assert_eq!(res.status(), StatusCode::OK);
-            let v = body_val(res).await;
-            assert_eq!(
-                v.as_object().unwrap().keys().collect::<Vec<_>>(),
-                ["progress"]
-            );
-            break v["progress"].clone();
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    };
+    let _slot = JOB_SLOT.lock().await;
+    let res = r
+        .clone()
+        .oneshot(post_json(
+            "/api/admin/catalogs/build",
+            SESS,
+            r#"{"game":"mtg","skipCache":true,"sets":["zzz"]}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = body_val(res).await;
+    assert_eq!(
+        v.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["progress"]
+    );
+    let started = v["progress"].clone();
     let keys: Vec<&str> = started
         .as_object()
         .unwrap()
