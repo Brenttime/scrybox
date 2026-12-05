@@ -68,6 +68,9 @@ pub struct Printings {
     pub set_lengths: Vec<usize>,
     pub set_rank: HashMap<String, usize>,
     pub set_max: HashMap<String, i64>,
+    /// Reprint-sheet original codes missing from `set_lookup` (see
+    /// `code_digits`); computed on first use.
+    pub(super) sheet_only: std::sync::OnceLock<Vec<String>>,
 }
 
 fn s_opt(v: Option<&Value>) -> Option<String> {

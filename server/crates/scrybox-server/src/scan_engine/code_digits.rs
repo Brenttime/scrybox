@@ -91,15 +91,38 @@ fn same_group(a: Option<&[Pid]>, b: &[Pid]) -> bool {
 /// found INSIDE other tokens count only if the title is printed under them.
 pub struct CodeScope<'a> {
     p: &'a Printings,
+    /// Reprint-sheet original codes the index does not hold as sets
+    /// (plst `ME4-102`); the client adds them to its footer lookup.
+    sheet: &'a [String],
     full: Vec<String>,
     scoped: Vec<String>,
 }
 
+/// `text.mjs` `sheetOnly`: plst numbers `<CODE>-<n>` whose code is not a set.
+fn sheet_only_codes(p: &Printings) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for pr in p.list.iter().filter(|pr| pr.set.as_deref() == Some("plst")) {
+        let Some((code, rest)) = pr.num.as_deref().and_then(|n| n.split_once('-')) else {
+            continue;
+        };
+        let code = code.to_lowercase();
+        let first_letter = code.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+        let shaped = (2..=6).contains(&code.len()) && code.chars().all(alnum) && first_letter;
+        let numbered = rest.chars().next().is_some_and(|c| c.is_ascii_digit());
+        if shaped && numbered && !p.set_lookup.contains(&code) && !out.contains(&code) {
+            out.push(code);
+        }
+    }
+    out
+}
+
 impl<'a> CodeScope<'a> {
     pub fn new(p: &'a Printings, t: &str) -> Self {
+        let sheet = p.sheet_only.get_or_init(|| sheet_only_codes(p)).as_slice();
         let full: Vec<String> = p
             .set_codes
             .iter()
+            .chain(sheet)
             .filter(|c| {
                 c.chars().any(|x| x.is_ascii_digit()) && c.chars().any(|x| x.is_ascii_lowercase())
             })
@@ -118,7 +141,17 @@ impl<'a> CodeScope<'a> {
             }
         }
         let scoped = full.iter().filter(|c| own.contains(*c)).cloned().collect();
-        CodeScope { p, full, scoped }
+        CodeScope {
+            p,
+            sheet,
+            full,
+            scoped,
+        }
+    }
+
+    /// A code of the client's footer lookup (sets plus sheet-only codes).
+    fn known(&self, s: &str) -> bool {
+        self.p.set_lookup.contains(s) || self.sheet.iter().any(|c| c == s)
     }
 
     /// `setCodeSpans(ix, raw)` on the lowercased read.
@@ -161,19 +194,18 @@ impl<'a> CodeScope<'a> {
     ) -> Option<Span> {
         let len = code.chars().count();
         let (start, end) = (at[p], at[p + len - 1] + 1);
-        let look = &self.p.set_lookup;
         if self.splits_field(low, (compact, at), p, len) {
             return None;
         }
         // The code starts inside a token that is itself a set code.
         let host = run_start(low, start)..run_end(low, start);
-        if host.start < start && look.contains(&text_of(&low[host])) {
+        if host.start < start && self.known(&text_of(&low[host])) {
             return None;
         }
         // Number digits running into a set code after it ('c 1 3ed').
         let tail = run_start(low, end - 1)..run_end(low, end);
         let digits_before = low[tail.start..end].iter().all(char::is_ascii_digit);
-        if tail.end > end && digits_before && look.contains(&text_of(&low[tail])) {
+        if tail.end > end && digits_before && self.known(&text_of(&low[tail])) {
             return None;
         }
         let ends_digit = code.chars().next_back().is_some_and(|c| c.is_ascii_digit());
@@ -192,7 +224,7 @@ impl<'a> CodeScope<'a> {
         p: usize,
         len: usize,
     ) -> bool {
-        let look = &self.p.set_lookup;
+        let mut look = self.p.set_lookup.iter().chain(self.sheet);
         (p..p + len - 1).any(|q| {
             let glued = at[q + 1] == at[q] + 1;
             let after_digit = at[q] > 0 && low[at[q] - 1].is_ascii_digit();
@@ -208,11 +240,9 @@ impl<'a> CodeScope<'a> {
                 .copied()
                 .take_while(char::is_ascii_lowercase)
                 .collect();
-            look.contains(&word)
+            self.known(&word)
                 || is_set_code_run(&self.scoped, &word)
-                || look
-                    .iter()
-                    .any(|k| k.len() > 1 && word.starts_with(k.as_str()))
+                || look.any(|k| k.len() > 1 && word.starts_with(k.as_str()))
         })
     }
 
@@ -401,31 +431,33 @@ impl<'a> CodeScope<'a> {
 
 /// `\s*/\s*\d` right after position `j`.
 fn followed_by_total(low: &[char], mut j: usize) -> bool {
-    while j < low.len() && low[j].is_whitespace() {
+    while j < low.len() && js_space(low[j]) {
         j += 1;
     }
     if low.get(j) != Some(&'/') {
         return false;
     }
     j += 1;
-    while j < low.len() && low[j].is_whitespace() {
+    while j < low.len() && js_space(low[j]) {
         j += 1;
     }
     low.get(j).is_some_and(char::is_ascii_digit)
 }
 
 /// `blankCodes`: `raw` lowercased with every occurrence of each of `codes`
-/// blanked (separators ignored), plus a `/T` total right after one.
+/// blanked (separators ignored), plus a `/T` total right after one, read
+/// from the unblanked text.
 fn blank_codes(raw: &str, codes: &[String]) -> String {
-    let mut a: Vec<char> = raw.to_lowercase().chars().collect();
-    let (compact, at) = compact_of(&a);
+    let src: Vec<char> = raw.to_lowercase().chars().collect();
+    let mut a = src.clone();
+    let (compact, at) = compact_of(&src);
     for code in codes {
         for p in occurrences(&compact, code) {
             let last = at[p + code.chars().count() - 1];
             for &q in &at[p..p + code.chars().count()] {
                 a[q] = ' ';
             }
-            if let Some(end) = total_tail(&a, last + 1) {
+            if let Some(end) = total_tail(&src, last + 1) {
                 a[last + 1..end].fill(' ');
             }
         }
@@ -433,16 +465,22 @@ fn blank_codes(raw: &str, codes: &[String]) -> String {
     text_of(&a)
 }
 
+/// JavaScript `\s` (the client's patterns): Unicode White_Space without
+/// U+0085, plus U+FEFF.
+fn js_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}'
+}
+
 /// End of `^\s*/\s*\d{1,4}` at `k`, if present.
 fn total_tail(a: &[char], mut k: usize) -> Option<usize> {
-    while k < a.len() && a[k].is_whitespace() {
+    while k < a.len() && js_space(a[k]) {
         k += 1;
     }
     if a.get(k) != Some(&'/') {
         return None;
     }
     k += 1;
-    while k < a.len() && a[k].is_whitespace() {
+    while k < a.len() && js_space(a[k]) {
         k += 1;
     }
     let s = k;
@@ -634,8 +672,9 @@ mod tests {
         assert!(sc.retro_provable("  Wizards of the Coast 274"));
         for line in ["m21/274", "2020 Wizards M21", "wizards m21/21"] {
             let n = retro_line_number(line).expect("premise: main reads a number");
-            let g = p.resolve_footer_group("shock", &[], &[normalize_collector(&n)]);
-            let Some(g) = g else { continue };
+            let g = p
+                .resolve_footer_group("shock", &[], &[normalize_collector(&n)])
+                .expect("premise: main proves a printing from it");
             assert!(
                 !p.retro_proved_without_code_digits("shock", &v(&[line]), &g),
                 "{line}"
@@ -664,5 +703,31 @@ mod tests {
             sc.footer_numbers(&v(&["0c19"])),
             footer_numbers(&v(&["0c19"]))
         );
+    }
+
+    #[test]
+    fn blanking_reads_the_total_from_the_original_text() {
+        // Review R1: blanking 2x2 first must not expose '44' as m21's total.
+        assert_eq!(blank_codes("m21/2x2 44", &v(&["2x2", "m21"])).trim(), "44");
+        // JS \s includes U+FEFF: the total after a code is blanked too.
+        assert_eq!(blank_codes("m21/\u{feff}274", &v(&["m21"])).trim(), "");
+    }
+
+    #[test]
+    fn sheet_only_codes_are_code_fields() {
+        // plst 'ME4-102' names a set the index does not hold; 'ME4·EN' is
+        // still that code (the client adds it to its footer lookup).
+        let (_d, p) = index(
+            r#"{"plst:ME4-102":{"id":"l","name":"Grief","set":"plst","num":"ME4-102"},
+                "sta:4":{"id":"s4","name":"Shock","set":"sta","num":"4"},
+                "sta:44":{"id":"s44","name":"Shock","set":"sta","num":"44"}}"#,
+            &["plst", "sta"],
+        );
+        let sc = CodeScope::new(&p, "shock");
+        assert!(
+            footer_numbers(&v(&["ME4·EN"])).contains(&"4".into()),
+            "premise"
+        );
+        assert!(sc.footer_numbers(&v(&["ME4·EN"])).is_empty());
     }
 }
