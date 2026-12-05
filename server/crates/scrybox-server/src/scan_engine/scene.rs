@@ -847,7 +847,10 @@ fn finalize_retro_owner(
         }
     }
     if let Some(g) = &group {
-        if p.strong_conflict(&tn, g[0], &pass.raws[o], &kept) {
+        // The first footer stage's credible set read still vetoes (#213).
+        if p.strong_conflict(&tn, g[0], &pass.raws[o], &kept)
+            || p.read_set_contradicts(&tn, g[0], &p.footer_codes(&pass.raws[o]))
+        {
             group = None;
         }
     }

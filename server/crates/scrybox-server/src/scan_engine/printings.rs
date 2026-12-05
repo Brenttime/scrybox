@@ -539,13 +539,17 @@ impl Printings {
         }
         let global = self.global_footer_hits(t, numbers);
         let group = self.group_of(t, &global)?;
-        // A credible read set (one this title is printed in) that the
-        // number-only hit is not in contradicts it: abstain (#213).
-        let credible = codes.iter().any(|c| self.title_has_set(t, c));
-        if credible && self.footer_label(group[0], codes) != EXACT_FOOTER_LABEL {
+        if self.read_set_contradicts(t, group[0], codes) {
             return None;
         }
         Some(group)
+    }
+
+    /// A number-only hit `id` is contradicted when a credible read set (one
+    /// title `t` is printed in) was read and `id`'s set is not among the
+    /// read codes (#213). Codes the title was never printed in are noise.
+    pub fn read_set_contradicts(&self, t: &str, id: Pid, codes: &[String]) -> bool {
+        !codes.contains(&self.phys(id).0) && codes.iter().any(|c| self.title_has_set(t, c))
     }
 
     /// Whether title `t` has any printing whose physical set is `code`.
@@ -1229,7 +1233,10 @@ mod tests {
         // number alone: B, but only as title+collector.
         let g = p.resolve_footer_group("anger", &[], &n42).unwrap();
         assert_eq!(p.footer_label(g[0], &[]), "title+collector");
-        assert_eq!(id_of(g).as_deref(), Some("b1"));
+        assert_eq!(id_of(g.clone()).as_deref(), Some("b1"));
+        // the retro pass vetoes the same hit with the earlier read set.
+        assert!(p.read_set_contradicts("anger", g[0], &["ddi".into()]));
+        assert!(!p.read_set_contradicts("anger", g[0], &["m19".into()]));
         // a set the title was never printed in is noise, not contradiction.
         let noise = vec!["m19".to_string()];
         let g = p.resolve_footer_group("anger", &noise, &n42).unwrap();

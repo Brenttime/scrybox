@@ -4,7 +4,8 @@
 use super::{
     batch_scene_printings, crop, decode, detect, env, ev_resolved, identify_exact_printing, json,
     ms, ms_between, ms_of, norm_name, py_round, scan_ocr, truthy, AcceptedCard, Ctx, Duration,
-    Evidence, Gray, History, Instant, LockExt, Map, Rgb, Value, OCR_BACKEND, SCAN_DEADLINE_S,
+    Evidence, Gray, History, Instant, LockExt, Map, Rgb, Value, EXACT_FOOTER_LABEL, OCR_BACKEND,
+    SCAN_DEADLINE_S,
 };
 
 /// An accepted card's history write, staged until the batch commit point
@@ -406,7 +407,7 @@ fn matched_via_of(exact: Option<&Map<String, Value>>, footer: &Evidence) -> Valu
     if exact.is_some() {
         match footer.get("resolved_by").filter(|v| truthy(v)) {
             Some(v) => v.clone(),
-            None => json!("title+set+collector"),
+            None => json!(EXACT_FOOTER_LABEL),
         }
     } else {
         Value::Null
