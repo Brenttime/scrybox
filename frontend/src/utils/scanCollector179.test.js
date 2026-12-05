@@ -612,6 +612,13 @@ test('#250 review R1-B1: an excluded code keeps its total out ("c19/21" + "m21 e
   const { reader: sfx } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : j++ % 2 ? 'm21 en' : 'c 19a/21'), { index });
   const r2 = (await sfx.read(sharpFrame(), small)).results[0];
   assert.notEqual(r2.ok, true, JSON.stringify(r2));
+  // R3: the whole total ('c19/999921') and a split code's language tail ('c 19en/21').
+  for (const strip of ['c19/999921', 'c 19en/21']) {
+    let q = 0;
+    const { reader: r } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : q++ % 2 ? 'm21 en' : strip), { index });
+    const out = (await r.read(sharpFrame(), small)).results[0];
+    assert.notEqual(out.ok, true, `${strip}: ${JSON.stringify(out)}`);
+  }
 });
 test('#250 review R1-B2: the two-frame clear-absent pick does not record "m3 c19" as frame-one proof', async () => {
   const x = loadIndex({ names: ['coram'], canon: {}, excluded: [], sets: ['m3c', 'c19', 'plst'], printings: [['o', 'm3c', '19'], ['l', 'plst', 'M3C-19'], ['z', 'm3c', '279']], byTitle: { coram: [0, 1, 2] }, uniqueAlias: {} });

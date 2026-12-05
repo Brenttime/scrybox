@@ -502,7 +502,8 @@ export function setCodeSpans(ix, raw) {
   // that together spell a whole digit code of the full index. A padded
   // 'c 0019' never does, and an 'N/T' numerator ('c 19/300', 'c 19a/21') is a rarity
   // and a printed number, not a code.
-  for (const m of text.matchAll(/(?<![a-z0-9])([a-z]{1,3})[^a-z0-9]{1,2}(\d{1,2})(?![0-9])(?![a-z]?\s*\/\s*\d)/g)) {
+  // Like the whole-run rule, the span takes a language tail ('c 19en').
+  for (const m of text.matchAll(/(?<![a-z0-9])([a-z]{1,3})[^a-z0-9]{1,2}(\d{1,2})(?![0-9])(?![a-z]?\s*\/\s*\d)(?:[a-z]{2}(?![a-z0-9]))?/g)) {
     const code = m[1] + m[2];
     if (digitSetCodes(full)?.includes(code)) spans.push([m.index, m.index + m[0].length]);
   }
@@ -618,7 +619,7 @@ export function blankProofCodes(ix, raw, codes) {
   const text = String(raw).toLowerCase();
   const a = blankCodes(raw, codes).split('');
   for (const [s0, e0] of setCodeSpans(ix, raw)) {
-    const tail = /^[a-z]?\s*\/\s*\d{1,4}/.exec(text.slice(e0));
+    const tail = /^[a-z]?\s*\/\s*\d+/.exec(text.slice(e0));
     for (let i = s0; i < e0 + (tail ? tail[0].length : 0); i++) a[i] = ' ';
   }
   return a.join('');
