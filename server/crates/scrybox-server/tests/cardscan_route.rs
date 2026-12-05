@@ -1128,7 +1128,12 @@ fn scry_hits() -> &'static Mutex<std::collections::HashMap<String, usize>> {
 
 fn scry_hit_count(id: &str) -> usize {
     // INFALLIBLE: the critical sections only insert/read a counter.
-    scry_hits().lock().expect("scry hits lock").get(id).copied().unwrap_or(0)
+    scry_hits()
+        .lock()
+        .expect("scry hits lock")
+        .get(id)
+        .copied()
+        .unwrap_or(0)
 }
 
 async fn mock_scryfall() -> String {
@@ -1305,13 +1310,24 @@ async fn standalone_cards_prefetch_fetches_each_distinct_miss_once() {
     let body = format!(
         r#"{{"results":[{{"scryfallId":"{gone}","number":1}},{{"scryfallId":"{warm}","number":2}},{{"scryfallId":"{gone}","number":3}},{{"scryfallId":"{warm}","number":4}}]}}"#
     );
-    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/cards", &JSON_CT, Some(&body)).await;
+    let (st, _, b) = call(
+        &h.router,
+        "POST",
+        "/api/cardscan/cards",
+        &JSON_CT,
+        Some(&body),
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
     let v = json_body(&b);
     let rows: Vec<(Value, Value, Value)> = (0..4)
         .map(|i| {
             let r = &v["results"][i];
-            (r["number"].clone(), r["ok"].clone(), r["card"]["name"].clone())
+            (
+                r["number"].clone(),
+                r["ok"].clone(),
+                r["card"]["name"].clone(),
+            )
         })
         .collect();
     assert_eq!(

@@ -345,7 +345,9 @@ fn cached_ids(
     let sql = format!("SELECT id FROM card_cache WHERE id IN ({marks})");
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(rusqlite::params_from_iter(keys.iter()), |r| r.get::<_, String>(0))
+        .query_map(rusqlite::params_from_iter(keys.iter()), |r| {
+            r.get::<_, String>(0)
+        })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
