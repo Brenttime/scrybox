@@ -137,7 +137,6 @@ fn apply_sort_knobs<'p>(nodes: &'p [crate::query::Node], paging: &mut SearchPagi
     for n in nodes {
         match n {
             Node::And(v) | Node::Or(v) => apply_sort_knobs(v, paging),
-            Node::Not(b) => apply_sort_knobs(std::slice::from_ref(b.as_ref()), paging),
             Node::Filter(Filter::Order(o)) => paging.order = o,
             Node::Filter(Filter::Direction(d)) => paging.desc = *d,
             _ => {}

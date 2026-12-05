@@ -2,7 +2,8 @@
 //!
 //! Scryfall docs/syntax (Display Keywords): "Change how results are sorted
 //! with order:cmc, ...". Probed upstream: `order:cmc` / `dir:desc` in `q`
-//! sort, and an in-query `order:cmc` beats a URL `order=name`. Only the
+//! sort, in-query knobs beat the URL `order`/`dir`, a bad in-query value is
+//! ignored, and `-order:cmc` still sorts without filtering. Only the
 //! primary sort key is asserted, never tie order.
 #![expect(
     clippy::unwrap_used,
@@ -61,7 +62,7 @@ async fn search(r: &Router, query: &str) -> Vec<(String, f64)> {
         .map(|c| {
             (
                 c["name"].as_str().unwrap().to_string(),
-                c["cmc"].as_f64().unwrap_or(0.0),
+                c["cmc"].as_f64().unwrap(),
             )
         })
         .collect()
@@ -92,6 +93,11 @@ async fn order_and_direction_inside_q_sort_by_primary_key() {
         "q=t%3Acreature%20sort%3Acmc",
         // in-query knob overrides the URL param (probed upstream)
         "q=t%3Acreature%20order%3Acmc&order=name",
+        "q=t%3Acreature%20order%3Acmc%20dir%3Aasc&dir=desc",
+        // negated knob still sorts and filters nothing (probed upstream)
+        "q=t%3Acreature%20-order%3Acmc",
+        // a bad in-query value is ignored; the URL setting stays
+        "q=t%3Acreature%20order%3Abogus&order=cmc",
     ] {
         let rows = search(&r, q).await;
         assert_eq!(
@@ -105,6 +111,7 @@ async fn order_and_direction_inside_q_sort_by_primary_key() {
     for q in [
         "q=t%3Acreature%20order%3Acmc%20direction%3Adesc",
         "q=t%3Acreature%20order%3Acmc%20dir%3Adesc",
+        "q=t%3Acreature%20order%3Acmc%20dir%3Abogus&dir=desc",
     ] {
         let rows = search(&r, q).await;
         assert_eq!(
