@@ -674,16 +674,7 @@ impl Parser {
 fn is_display_only_key(k: &str) -> bool {
     matches!(
         k,
-        "order"
-            | "sort"
-            | "dir"
-            | "direction"
-            | "display"
-            | "view"
-            | "prefer"
-            | "formatdisplay"
-            | "framefx"
-            | "doublefaced"
+        "display" | "view" | "prefer" | "formatdisplay" | "framefx" | "doublefaced"
     )
 }
 
@@ -903,6 +894,12 @@ fn meta_key_filter(k: &str, value: &str) -> Option<Node> {
         "tag" | "card-tag" | "card_tag" => Node::Filter(Filter::CardTag(value.to_lowercase())),
         // ---- parity keys (Oct 2026) ----
         "unique" | "uniqueness" => unique_key_filter(&v),
+        "order" | "sort" => sort_order_knob(v),
+        "dir" | "direction" => match v.as_str() {
+            "asc" | "auto" => Node::Filter(Filter::Direction(false)),
+            "desc" => Node::Filter(Filter::Direction(true)),
+            _ => Node::All, // upstream ignores a bad value and keeps the URL one
+        },
         "in" | "inside" => Node::Filter(Filter::InVal(v)),
         "st" | "settype" | "set-type" | "stype" | "set_type" => Node::Filter(Filter::SetType(v)),
         "game" | "games" => Node::Filter(Filter::Games(v)),
@@ -947,6 +944,18 @@ fn unique_key_filter(v: &str) -> Node {
         "prints" | "printings" => Node::Filter(Filter::Unique(1)),
         "art" | "artwork" | "illustrations" => Node::Filter(Filter::Unique(2)),
         _ => Node::Filter(Filter::Unique(0)),
+    }
+}
+
+/// `order:`/`sort:` — a recognised Scryfall sort key (docs/syntax plus the
+/// engine's `mana`/`mv`/`date` aliases) becomes a knob; upstream ignores a bad
+/// value and keeps the URL `order`, so that matches everything and sets nothing.
+fn sort_order_knob(v: String) -> Node {
+    match v.as_str() {
+        "artist" | "cmc" | "mana" | "mv" | "color" | "edhrec" | "eur" | "name" | "penny"
+        | "power" | "rarity" | "released" | "date" | "review" | "set" | "spoilers" | "tix"
+        | "toughness" | "usd" => Node::Filter(Filter::Order(v)),
+        _ => Node::All,
     }
 }
 
@@ -1204,7 +1213,11 @@ fn prune_ignored(n: Node) -> Option<Node> {
                 _ => Some(Node::Or(kept)),
             }
         }
-        Node::Not(inner) => prune_ignored(*inner).map(|x| Node::Not(Box::new(x))),
+        Node::Not(inner) => match *inner {
+            // `-order:cmc` still sorts and keeps every match (probed upstream).
+            knob @ Node::Filter(Filter::Order(_) | Filter::Direction(_)) => Some(knob),
+            inner => prune_ignored(inner).map(|x| Node::Not(Box::new(x))),
+        },
         other => Some(other),
     }
 }
