@@ -187,7 +187,10 @@ mod tests {
         assert_eq!(pt("7-*"), 7.0_f32.to_bits());
         assert_eq!(pt("*-1"), (-1.0_f32).to_bits());
         assert_eq!(pt("*²"), 0.0_f32.to_bits());
-        assert!(f32::from_bits(pt("1+*+*")).is_nan(), "unknown shapes never match");
+        assert!(
+            f32::from_bits(pt("1+*+*")).is_nan(),
+            "unknown shapes never match"
+        );
         assert_eq!(pt("*"), STAR.to_bits());
         assert_eq!(pt("3"), 3.0_f32.to_bits());
         assert!(pt_num(None).is_nan());
