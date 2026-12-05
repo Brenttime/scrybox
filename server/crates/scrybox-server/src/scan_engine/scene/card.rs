@@ -484,11 +484,7 @@ fn scan_image_scene(
     let bx = geo.bx;
     let t_ocr_start = t0.elapsed();
     let oracle_card = !name.is_empty() && ctx.oracle.names.contains(name);
-    let ScenePrinting {
-        exact,
-        mut footer,
-        skew,
-    } = resolve_scene_printing(
+    let resolved = resolve_scene_printing(
         ctx,
         ScenePrintingResolution {
             checked,
@@ -501,6 +497,7 @@ fn scan_image_scene(
             evidence,
         },
     )?;
+    let (exact, mut footer, skew) = (resolved.exact, resolved.footer, resolved.skew);
     let unresolved = oracle_card && exact.is_none();
     let t_ocr = t0.elapsed();
     let marks = StageMarks {
