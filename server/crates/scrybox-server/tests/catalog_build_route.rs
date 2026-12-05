@@ -23,6 +23,10 @@ use scrybox_server::{
 
 const SESS: Option<&str> = Some("Bearer tok-session");
 
+/// The build job slot is process-global: tests that run a build to `last`
+/// hold this so one never reads the other's finished job.
+static BUILD_JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn spawn_fake_node() -> SocketAddr {
     let echo = axum::routing::any(|req: Request| async move {
         let parts = req.into_parts().0;
@@ -259,6 +263,7 @@ async fn build_unknown_game_is_409_and_stop_idle_is_false() {
 
 #[tokio::test]
 async fn build_smoke_runs_to_done_and_last() {
+    let _job = BUILD_JOB.lock().await;
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
@@ -381,6 +386,7 @@ async fn run_build_to_last(r: &Router, body: &str) -> Value {
 /// fetch failure.
 #[tokio::test]
 async fn build_cache_404_search_records_absent_gap() {
+    let _job = BUILD_JOB.lock().await;
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
