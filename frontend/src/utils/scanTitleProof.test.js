@@ -197,7 +197,7 @@ test('fuzzy title tie between distinct titles abstains in either index order', (
   const rev = JSON.parse(JSON.stringify(raw));
   const order = rev.names.map((_, i) => i).reverse();
   rev.names = order.map(i => raw.names[i]);
-  rev.canon = order.map(i => raw.canon[i] ?? null);
+  rev.canon = Object.fromEntries(order.flatMap((i, j) => (raw.canon[i] != null ? [[j, raw.canon[i]]] : [])));
   for (const x of [ix(), loadIndex(rev)]) {
     assert.equal(findCardByOcr(x, 'bulldrifter').name, null);
     assert.equal(findCardByOcr(x, 'Mulldrifter').name, 'mulldrifter');
@@ -207,7 +207,7 @@ test('fuzzy title tie between distinct titles abstains in either index order', (
 
 test('fuzzy tie between aliases of one canonical title still matches', () => {
   const x = loadIndex({
-    names: ['mulldrifter', 'mulldriftex'], canon: [null, 'mulldrifter'], excluded: [],
+    names: ['mulldrifter', 'mulldriftex'], canon: { 1: 'mulldrifter' }, excluded: [],
     sets: [], printings: [], byTitle: {}, uniqueAlias: {},
   });
   assert.equal(findCardByOcr(x, 'mulldriftez').name, 'mulldrifter');
