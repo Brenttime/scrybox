@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert';
 import { fetchFrame, FrameTimeoutError } from './frameDeadline.js';
 
-const readJson = async (r) => { try { return await r.json(); } catch { return { ok: false, error: `HTTP ${r.status}` }; } };
+// Same contract as FastScanner's readJson.
+const readJson = async (r) => { try { return await r.json(); } catch (e) { if (e?.name === 'AbortError') throw e; return { ok: false, error: `HTTP ${r.status}` }; } };
 
 // A body that sends nothing after the headers: never closes on its own.
 const stalledBody = (onCancel) => new ReadableStream({ start() {}, cancel: onCancel });
@@ -42,6 +43,17 @@ test('caller abort is an AbortError, not a timeout, and reaches fetch', async ()
   ctl.abort();
   await assert.rejects(p, (e) => e.name === 'AbortError');
   assert.strictEqual(seen.aborted, true);
+});
+
+test('caller abort after headers (body stalled) is an AbortError', async () => {
+  const ctl = new AbortController();
+  const p = fetchFrame('/f', {}, { ms: 5000, signal: ctl.signal, readBody: readJson,
+    fetchImpl: async (_, init) => {
+      const body = new ReadableStream({ start(c) { init.signal.addEventListener('abort', () => c.error(new DOMException('aborted', 'AbortError'))); } });
+      setTimeout(() => ctl.abort(), 20);
+      return new Response(body, { status: 200 });
+    } });
+  await assert.rejects(p, (e) => e.name === 'AbortError');
 });
 
 test('429 resolves without reading the body', async () => {

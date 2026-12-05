@@ -34,7 +34,6 @@ export async function fetchFrame(url, init, { signal, readBody, ms = FRAME_DEADL
     if (r.status === 429) return { r, j: null };
     return { r, j: await readBody(r) };
   })();
-  work.catch(() => {});
   try {
     return await Promise.race([work, deadline]);
   } finally {

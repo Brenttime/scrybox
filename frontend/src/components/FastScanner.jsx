@@ -55,8 +55,9 @@ const SEND_CHUNK = 250;
 const chunks = (a, n = SEND_CHUNK) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 
 // JSON body or a readable error, never a SyntaxError from a proxy's HTML page.
+// A cancelled read stays an AbortError so the caller can tell it apart.
 async function readJson(r) {
-  try { return await r.json(); } catch { return { ok: false, error: `HTTP ${r.status}` }; }
+  try { return await r.json(); } catch (e) { if (e?.name === 'AbortError') throw e; return { ok: false, error: `HTTP ${r.status}` }; }
 }
 
 async function grabJpeg(source, sw, sh, canvasRef) {
