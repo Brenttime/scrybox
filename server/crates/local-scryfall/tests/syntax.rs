@@ -149,12 +149,17 @@ async fn colour_and_identity_operators() {
 /// docs/syntax: "c=2 is:bear — 'Bears' that are exactly two colors".
 /// No `ci=0` row: it would also pass the buggy colour-mask reading.
 #[tokio::test]
-#[ignore = "bug #240: c=N / ci=N are read as a colour mask, not a colour count"]
 async fn exact_colour_count_with_equals() {
     check_table(&[
         ("c=2", &[CHARM]),
         ("ci=2", &[CHARM]),
         ("c=1 t:instant", &[BOLT, COUNTER, RITUAL]),
+        // ci counts identity colours: Island is colourless with identity U
+        // (upstream: `ci=1 !Island` and `ci:1 !Island` match, `c=1` does not)
+        ("ci=1 t:land", &[ISLAND]),
+        ("ci:1 t:land", &[ISLAND]),
+        ("ci:2", &[CHARM]),
+        ("c=1 t:land", &[]),
     ])
     .await;
 }

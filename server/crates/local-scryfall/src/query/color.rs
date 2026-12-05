@@ -1,7 +1,7 @@
 //! Colour-value resolution: `c:`/`ci:` operator values, specials, colleges
 //! and nicknames.
 
-use crate::query::ast::{Cmp, Filter, Node, NumField, SubOp};
+use crate::query::ast::{Filter, Node, SubOp};
 
 /// Which colour space a `c:`/`ci:` filter compares against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +66,32 @@ fn color_filter_eq_node(v: &str, op: SubOp, space: ColorSpace, prefix: EqPrefix)
         let msg = format!("invalid color value '{v}'");
         return Node::Filter(Filter::Ignored(msg));
     }
-    color_filter_node(t.strip_prefix('=').unwrap_or(t), op, space)
+    let t = t.strip_prefix('=').unwrap_or(t);
+    // bare ci:2 is a count like ci=2 (upstream: ci:2 is:bear == ci=2 is:bear
+    // == 281), not the ci: subset of an empty mask (#240)
+    if prefix == EqPrefix::Reject && space == ColorSpace::Identity {
+        if let Some(node) = color_count_node(t.trim(), space) {
+            return node;
+        }
+    }
+    color_filter_node(t, op, space)
+}
+
+/// Single-digit colour count `N` as the union of the exact-colour buckets
+/// whose mask has N bits, in face-colour or identity space. None if `t` is
+/// not one digit.
+fn color_count_node(t: &str, space: ColorSpace) -> Option<Node> {
+    let &[d] = t.as_bytes() else { return None };
+    let n = u32::from(d.checked_sub(b'0').filter(|n| *n <= 9)?);
+    let identity = space == ColorSpace::Identity;
+    let exact = (0u8..32).filter(|m| m.count_ones() == n).map(|mask| {
+        Node::Filter(Filter::Colors {
+            mask,
+            op: SubOp::Exact,
+            identity,
+        })
+    });
+    Some(Node::Or(exact.collect()))
 }
 
 /// Strixhaven college nicknames in the `ci:` subset space: the mask keeps
@@ -183,14 +208,12 @@ fn color_filter_node(v: &str, op: SubOp, space: ColorSpace) -> Node {
             });
         }
     }
-    // exact digit count: c:2 (plain) == c=2
-    if op == SubOp::Include && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() {
-        let n = t.as_bytes()[0] - b'0';
-        return Node::Filter(Filter::Cmp {
-            field: NumField::Colors,
-            op: Cmp::Eq,
-            val: f32::from(n),
-        });
+    // exact digit count: c:2 (plain) == c=2, ci=2 counts identity colours
+    // (docs/syntax: `c=2 is:bear` = exactly two colours; #240)
+    if matches!(op, SubOp::Include | SubOp::Exact) {
+        if let Some(node) = color_count_node(t, space) {
+            return node;
+        }
     }
     if let Some(mask) = color_nickname(t) {
         return Node::Filter(Filter::Colors { mask, op, identity });
