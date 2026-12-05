@@ -6,7 +6,7 @@ const rows = n => Array.from({ length: n }, (_, i) => ({ key: `k${i}` }));
 const ok = part => ({ okRows: part, entries: part.map(r => ({ id: r.key })) });
 
 test('network error on a later chunk still reports the acknowledged rows (#219)', async () => {
-  const parts = [rows(250), rows(1).map(r => ({ key: 'late' }))];
+  const parts = [rows(250), [{ key: 'late' }]];
   const calls = [];
   const out = await sendInChunks(parts, async (part) => {
     calls.push(part.length);
