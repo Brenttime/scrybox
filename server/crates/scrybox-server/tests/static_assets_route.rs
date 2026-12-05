@@ -715,6 +715,11 @@ async fn portal_suite_all_arms_against_mock_sidecar() {
     let (_, body) = text(res).await;
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(v["error"], "Card portal unavailable");
+    // #207: the default engine is in-process, so the hint must name index
+    // loading and must not send users to a sidecar container.
+    let details = v["details"].as_str().unwrap();
+    assert!(details.contains("loading its card index"), "{details}");
+    assert!(!details.contains("scryfall-local container"), "{details}");
     std::env::remove_var("LOCAL_SCRYFALL_URL");
     std::env::remove_var("LOCAL_WEB_PORTAL_ENABLED");
 }
