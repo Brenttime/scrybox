@@ -19,7 +19,8 @@ pub(super) enum EqPrefix {
     /// word (upstream: `c:=w` -> 400, dropped term).
     Reject,
     /// Operator-suffixed forms (`c>`, `ci>`): the `'='` is an operator-split
-    /// artifact and is just stripped (tests.sh `ci>=gw` include-all contract).
+    /// artifact. Colour words just strip it (tests.sh `ci>=gw` include-all
+    /// contract); digit counts read it as `>=` vs strict `>` (#263).
     Strip,
 }
 
@@ -114,7 +115,13 @@ fn color_count_node(t: &str, space: ColorSpace, cmp: Cmp) -> Option<Node> {
             identity,
         })
     });
-    Some(Node::Or(exact.collect()))
+    let buckets: Vec<Node> = exact.collect();
+    if buckets.is_empty() {
+        // c>5 / c<0: valid but empty range; an empty Or would be pruned
+        // like an ignored term and match everything
+        return Some(Node::Not(Box::new(Node::All)));
+    }
+    Some(Node::Or(buckets))
 }
 
 /// Strixhaven college nicknames in the `ci:` subset space: the mask keeps

@@ -182,6 +182,11 @@ async fn colour_count_comparisons() {
         ("ci>=2 t:instant", &[CHARM]),
         ("ci<2 t:instant", &[BOLT, COUNTER, RITUAL]),
         ("ci<=1 t:instant", &[BOLT, COUNTER, RITUAL]),
+        // empty ranges match nothing (upstream c>5 / c<0 is:bear: 404)...
+        ("c>5 t:instant", &[]),
+        ("ci<0 t:land", &[]),
+        // ...unlike 6-9, an unknown colour that is dropped (c>6 is:bear = all)
+        ("c>6 t:instant", &[BOLT, COUNTER, RITUAL, CHARM]),
     ])
     .await;
 }
