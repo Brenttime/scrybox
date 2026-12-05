@@ -303,22 +303,38 @@ pub(super) fn fetch_ids_of(result: &Value) -> Vec<String> {
 /// `SELECT *` + row parse that `hydrate()` repeats anyway (#223).
 pub(crate) async fn prefetch_ids(st: &AppState, ids: &[String]) {
     let Some(pool) = st.db.as_ref() else { return };
-    let mut distinct: Vec<String> = Vec::with_capacity(ids.len());
-    for id in ids {
-        let key = format!("mtg-{id}");
-        if !distinct.contains(&key) {
-            distinct.push(key);
-        }
-    }
+    let distinct = distinct_keys(ids);
     if distinct.is_empty() {
         return;
     }
-    let probe_pool = std::sync::Arc::clone(pool);
-    let probe_ids = distinct.clone();
-    // M5: checkout + probe on the blocking pool (cardscan_park pins).
-    let cached = tokio::task::spawn_blocking(move || cached_ids(&probe_pool, &probe_ids)).await;
-    // A failed probe only costs the old per-id cache reads in the fetch lane.
-    let cached = match cached {
+    let cached = probe_cached(pool, distinct.clone()).await;
+    for key in distinct.iter().filter(|k| !cached.contains(*k)) {
+        // Fire-and-forget: Node's prefetch leg ignores each fetch outcome too.
+        let _fetched = crate::cvscan::fetch_card_by_id(&st.scry, pool, key).await;
+    }
+}
+
+/// `mtg-<id>` cache keys, first occurrence order, duplicates dropped.
+fn distinct_keys(ids: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(ids.len());
+    for id in ids {
+        let key = format!("mtg-{id}");
+        if !out.contains(&key) {
+            out.push(key);
+        }
+    }
+    out
+}
+
+/// `cached_ids` on the blocking pool (M5: no live-cap park on a worker).
+/// A failed probe yields the empty set: the fetch lane then re-reads each
+/// key itself, exactly the pre-#223 behaviour.
+async fn probe_cached(
+    pool: &std::sync::Arc<crate::db::DbPool>,
+    keys: Vec<String>,
+) -> std::collections::HashSet<String> {
+    let pool = std::sync::Arc::clone(pool);
+    match tokio::task::spawn_blocking(move || cached_ids(&pool, &keys)).await {
         Ok(Ok(set)) => set,
         Ok(Err(e)) => {
             tracing::debug!(error = %e, "cardscan prefetch cache probe failed");
@@ -328,10 +344,6 @@ pub(crate) async fn prefetch_ids(st: &AppState, ids: &[String]) {
             tracing::debug!(error = %e, "cardscan prefetch probe join failed");
             std::collections::HashSet::new()
         }
-    };
-    for key in distinct.iter().filter(|k| !cached.contains(*k)) {
-        // Fire-and-forget: Node's prefetch leg ignores each fetch outcome too.
-        let _fetched = crate::cvscan::fetch_card_by_id(&st.scry, pool, key).await;
     }
 }
 

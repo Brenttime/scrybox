@@ -1300,7 +1300,7 @@ async fn standalone_scan_miss_fetches_instead_of_502() {
     assert!(v.to_string().contains("Scene Card"), "{v}");
 }
 
-/// #223: the standalone prefetch sends only card_cache misses upstream, each
+/// #223: the standalone prefetch sends only `card_cache` misses upstream, each
 /// distinct id once; duplicate positions still hydrate in request order.
 #[tokio::test]
 async fn standalone_cards_prefetch_fetches_each_distinct_miss_once() {
