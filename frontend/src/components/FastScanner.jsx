@@ -7,6 +7,7 @@ import { useT } from '../utils/i18n';
 import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, dedupeFresh, notePresence, edgeDirection, choiceHits, choiceLabel, SHEET_ESCAPE, recentSets, guessChoiceHit, presenceDecision, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
 import { loadClientScan, readOnDevice, resetOnDevice, lastFrameJpeg, hydrateResults, needsServer, takeHydrateMs, isHydrated, frameClock, newFrameAfter, lastCapturedFrame, fetchChoices } from '../utils/clientScan';
 import { scanTelemetry } from '../utils/scanTelemetry';
+import { fetchFrame } from '../utils/frameDeadline';
 
 // Fast scan. One request per scan: the frame goes up once, the cardscan
 // sidecar detects, warps and OCRs every card from the same decoded pixels, and
@@ -485,9 +486,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         tel.mark('jpeg_ms', performance.now() - ts);
         tel.set({ upload_bytes: body?.size, why });
         const tr = performance.now();
-        const r = await fetch('/api/cardscan/frame', { method: 'POST', headers, body, signal: abort.signal });
+        const { r, j } = await fetchFrame('/api/cardscan/frame', { method: 'POST', headers, body }, { signal: abort.signal, readBody: readJson });
         if (r.status === 429) { tel.set({ server_status: 429 }); return { busy: true, backoff: true }; }
-        const j = await readJson(r);
         serverDoneAt = performance.now();
         tel.mark('server_rtt_ms', serverDoneAt - tr);
         tel.server(j);
@@ -676,8 +676,10 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       }
       return { matched: fresh.length, none: !out.candidates.length, gated: out.candidates.length > 0 && !eligible && tel.get('answered_by') === 'client' };
     } catch (e) {
-      tel.end({ outcome: e?.name === 'AbortError' ? 'aborted' : 'error', error: e?.message || String(e) });
+      tel.end({ outcome: e?.name === 'AbortError' ? 'aborted' : e?.name === 'FrameTimeoutError' ? 'timeout' : 'error', error: e?.message || String(e) });
       if (e?.name === 'AbortError' || stale()) return { busy: true };
+      // Stalled server read (#218): release the pass; Auto backs off like a 429.
+      if (e?.name === 'FrameTimeoutError' && autoPass) return { busy: true, backoff: true };
       setError(e.message || String(e));
       return { error: true };
     } finally {
