@@ -873,7 +873,7 @@ fn buffered_portal_reply(
 fn portal_unavailable() -> Response<Body> {
     express_json(
         StatusCode::BAD_GATEWAY,
-        "{\"error\":\"Card portal unavailable\",\"details\":\"The local Scryfall service (LOCAL_SCRYFALL_URL) is not reachable. Start the scryfall-local container or unset LOCAL_WEB_PORTAL_ENABLED.\"}",
+        "{\"error\":\"Card portal unavailable\",\"details\":\"The card search engine is not answering. The built-in engine may still be loading its card index or waiting for its first bulk-data download; retry in a moment. If LOCAL_SCRYFALL_URL points at an external engine, check that it is running.\"}",
     )
 }
 
