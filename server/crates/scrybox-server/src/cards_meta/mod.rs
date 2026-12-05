@@ -308,12 +308,20 @@ struct WindowRequest<'a> {
 /// (langSearch with no lang adds nothing).
 async fn fetch_window(st: &AppState, req: &WindowRequest<'_>) -> Result<Win, WinErr> {
     let mut page = req.offset.div_euclid(SCRY_PAGE_SIZE) + 1;
+    let first_page = page;
     let mut skip = req.offset.rem_euclid(SCRY_PAGE_SIZE) as usize;
     let mut out: Vec<Value> = Vec::new();
     let mut total: Option<f64> = None;
     let mut has_more = false;
     while (out.len() as i64) < req.limit {
-        let (page_cards, hm, ptotal) = scry_page(st, req.base, req.q, page, req.order).await?;
+        let (page_cards, hm, ptotal) = scry_page(st, req.base, req.q, page, req.order)
+            .await
+            // Only a first-page 404 means "no matches" (Scryfall's `not_found`);
+            // on a continuation page it would truncate the window, so it fails.
+            .map_err(|e| match e {
+                WinErr::Status(404) if page > first_page => WinErr::Transport,
+                e => e,
+            })?;
         if ptotal.is_some() {
             total = ptotal;
         }

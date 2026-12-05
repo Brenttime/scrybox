@@ -257,11 +257,13 @@ pub async fn fetch_mtg_set_with_ex(
     let mut url = mtg_search_path(&q, lang, "&order=set", opts.langs);
     let mut cards: Vec<FetchedCard> = Vec::new();
     let scry_opts = ScryOpts::default();
+    let mut first_page = true;
     loop {
         let r = match scry.get_retried(&url, &scry_opts, 4).await {
-            // Scryfall answers a query with zero matches with 404 `not_found`:
-            // the set has no cards (the caller's `absent`), not a failure.
-            Err(e) if e.is_status(404) && cards.is_empty() => break,
+            // Scryfall answers a query with zero matches with 404 `not_found`
+            // on the first page: the set has no cards (the caller's `absent`).
+            // A 404 on a `next_page` stays a failure.
+            Err(e) if first_page && e.is_status(404) => break,
             r => r
                 .map_err(|e: ScryError| e.to_string())?
                 .ok_or_else(|| "non-json scryfall response".to_string())?,
@@ -283,6 +285,7 @@ pub async fn fetch_mtg_set_with_ex(
             break;
         }
         url = next;
+        first_page = false;
         tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     }
     Ok(cards)

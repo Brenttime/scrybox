@@ -620,6 +620,33 @@ async fn highlight_404_chunk_keeps_other_chunks_matches() {
     assert_eq!(f.scry.hits_for("GET /cards/search").len(), 2);
 }
 
+/// #262: a 404 on a continuation page is not "no matches" (it would drop
+/// the cards already collected), so the request fails instead.
+#[tokio::test]
+async fn highlight_404_on_next_page_is_engine_failure() {
+    let f = fixture(&["cards_meta"]).await;
+    *f.scry.search.lock().unwrap() =
+        json!({"data": [{"name": "Goblin Racketeer"}], "has_more": true});
+    f.scry
+        .statuses
+        .lock()
+        .unwrap()
+        .insert("GET /cards/search".into(), vec![200, 404]);
+    let (s, _, b) = request(
+        &f.router,
+        "POST",
+        "/api/cards/highlight",
+        &MEMBER_JSON,
+        Some("{\"q\":\"goblin\",\"names\":[\"Goblin Racketeer\"]}"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY);
+    assert_eq!(json_body(&b), json!({"error": "Search engine unavailable"}));
+    let hits = f.scry.hits_for("GET /cards/search");
+    assert_eq!(hits.len(), 2);
+    assert!(hits[1].0.contains("&page=2"), "{}", hits[1].0);
+}
+
 /// Second half of `highlight_native_match_and_engine_error_ladder`: the engine error ladder.
 #[expect(
     clippy::missing_assert_message,

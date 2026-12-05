@@ -23,8 +23,8 @@ use scrybox_server::{
 
 const SESS: Option<&str> = Some("Bearer tok-session");
 
-/// The build job slot is process-global: tests that run a build to `last`
-/// hold this so one never reads the other's finished job.
+/// The build job slot is process-global: every test that starts, stops or
+/// reads a build holds this so none sees (or cancels) another test's job.
 static BUILD_JOB: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn spawn_fake_node() -> SocketAddr {
@@ -218,6 +218,7 @@ async fn catalogs_auth_ladder_and_list_shape() {
 
 #[tokio::test]
 async fn build_unknown_game_is_409_and_stop_idle_is_false() {
+    let _job = BUILD_JOB.lock().await;
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
@@ -345,27 +346,29 @@ async fn build_smoke_runs_to_done_and_last() {
     assert_eq!(last["cancelled"], false);
 }
 
-/// Start a build on the process-global job slot (waiting for it to free)
-/// and poll until the job lands in `last` (`Null` if it never does).
+/// Start one build (the caller holds `BUILD_JOB`, so the slot is free once
+/// an earlier test's job finishes) and poll until it lands in `last`
+/// (`Null` if it never does).
 async fn run_build_to_last(r: &Router, body: &str) -> Value {
-    loop {
+    for _ in 0..200 {
         let res = r
             .clone()
             .oneshot(get_uri("/api/admin/catalogs/progress", SESS))
             .await
             .unwrap();
         if body_val(res).await["progress"].is_null() {
-            let res = r
-                .clone()
-                .oneshot(post_json("/api/admin/catalogs/build", SESS, body))
-                .await
-                .unwrap();
-            if res.status() == StatusCode::OK {
-                break;
-            }
+            break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
+    let res = r
+        .clone()
+        .oneshot(post_json("/api/admin/catalogs/build", SESS, body))
+        .await
+        .unwrap();
+    let status = res.status();
+    let started = body_val(res).await;
+    assert_eq!(status, StatusCode::OK, "build start: {started}");
     for _ in 0..200 {
         let res = r
             .clone()
@@ -381,6 +384,45 @@ async fn run_build_to_last(r: &Router, body: &str) -> Value {
     Value::Null
 }
 
+/// A catalog app whose Scryfall calls go to a scripted mock: `/cards/search`
+/// answers `search` with the status script `statuses`.
+async fn mock_catalog_app(
+    dir: &std::path::Path,
+    search: Value,
+    statuses: Vec<u16>,
+) -> (Router, Arc<mock_scryfall::MockState>) {
+    seeded_db(dir);
+    let node = spawn_fake_node().await;
+    let (scry_addr, scry) = mock_scryfall::spawn_mock().await;
+    *scry.search.lock().unwrap() = search;
+    scry.statuses
+        .lock()
+        .unwrap()
+        .insert("GET /cards/search".into(), statuses);
+    let mut st = state_for(dir, &["catalog_build"], &format!("http://{node}"));
+    st.scry = Arc::new(Scry::new(ScryEnv {
+        local: true,
+        local_url: format!("http://{scry_addr}"),
+        base_url: format!("http://{scry_addr}"),
+        gap_scale: 0.0,
+    }));
+    (app(st), scry)
+}
+
+/// The `(set_id, reason)` rows of `set_data_gaps`.
+fn gap_rows(dir: &std::path::Path) -> Vec<(String, String)> {
+    let conn = rusqlite::Connection::open(dir.join("db.sqlite")).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT set_id, reason FROM set_data_gaps")
+        .unwrap();
+    let rows = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    rows
+}
+
 /// #262: Scryfall answers a set query with zero matches with 404
 /// `not_found`; the cache phase records that set as an absent gap, not a
 /// fetch failure.
@@ -388,21 +430,12 @@ async fn run_build_to_last(r: &Router, body: &str) -> Value {
 async fn build_cache_404_search_records_absent_gap() {
     let _job = BUILD_JOB.lock().await;
     let dir = tempfile::tempdir().unwrap();
-    seeded_db(dir.path());
-    let node = spawn_fake_node().await;
-    let (scry_addr, scry) = mock_scryfall::spawn_mock().await;
-    scry.statuses
-        .lock()
-        .unwrap()
-        .insert("GET /cards/search".into(), vec![404]);
-    let mut st = state_for(dir.path(), &["catalog_build"], &format!("http://{node}"));
-    st.scry = Arc::new(Scry::new(ScryEnv {
-        local: true,
-        local_url: format!("http://{scry_addr}"),
-        base_url: format!("http://{scry_addr}"),
-        gap_scale: 0.0,
-    }));
-    let r = app(st);
+    let (r, scry) = mock_catalog_app(
+        dir.path(),
+        json!({"data": [], "has_more": false}),
+        vec![404],
+    )
+    .await;
 
     let last = run_build_to_last(&r, r#"{"game":"mtg","sets":["zzz"]}"#).await;
     assert!(!last.is_null(), "job never reached done");
@@ -412,18 +445,38 @@ async fn build_cache_404_search_records_absent_gap() {
         "0 cards embedded (0 new, 0 reused, 0 failed), 1 set(s) skipped — no card data upstream"
     );
     assert_eq!(scry.hits_for("GET /cards/search").len(), 1);
-    let conn = rusqlite::Connection::open(dir.path().join("db.sqlite")).unwrap();
-    let gaps: Vec<(String, String)> = conn
-        .prepare("SELECT set_id, reason FROM set_data_gaps")
-        .unwrap()
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
     assert_eq!(
-        gaps,
+        gap_rows(dir.path()),
         [("zzz".to_string(), "no cards for set zzz".to_string())]
     );
+}
+
+/// #262: only the first page's 404 means "no cards". A 404 on a `next_page`
+/// is a failed fetch even when the first page held no scannable images.
+#[tokio::test]
+async fn build_cache_404_on_next_page_is_a_failure() {
+    let _job = BUILD_JOB.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (r, scry) = mock_catalog_app(
+        dir.path(),
+        json!({
+            "data": [{"id": "no-image", "name": "Imageless", "set": "zzz"}],
+            "has_more": true,
+            "next_page": "https://api.scryfall.com/cards/search?q=set%3Azzz&page=2"
+        }),
+        vec![200, 404],
+    )
+    .await;
+
+    let last = run_build_to_last(&r, r#"{"game":"mtg","sets":["zzz"]}"#).await;
+    assert!(!last.is_null(), "job never reached done");
+    assert_eq!(last["phase"], "done");
+    assert_eq!(
+        last["message"],
+        "0 cards embedded (0 new, 0 reused, 0 failed)"
+    );
+    assert_eq!(scry.hits_for("GET /cards/search").len(), 2);
+    assert_eq!(gap_rows(dir.path()), Vec::<(String, String)>::new());
 }
 
 #[tokio::test]
@@ -510,6 +563,7 @@ async fn models_status_shape_and_download_409() {
 
 #[tokio::test]
 async fn database_owns_catalog_routes_even_when_legacy_route_set_is_empty() {
+    let _job = BUILD_JOB.lock().await;
     let dir = tempfile::tempdir().unwrap();
     seeded_db(dir.path());
     let node = spawn_fake_node().await;
