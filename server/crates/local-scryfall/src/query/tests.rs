@@ -105,7 +105,10 @@ fn unsupported_values_are_dropped_terms() {
 fn known_formats_without_data_are_not_dropped() {
     for q in ["f:historicbrawl", "f:duelcommander"] {
         let (nodes, warnings) = parse(q);
-        assert!(!nodes.is_empty(), "{q}");
+        assert!(
+            matches!(nodes.as_slice(), [Node::Filter(Filter::Warn0(_))]),
+            "{q}: {nodes:?}"
+        );
         assert!(
             !warnings.iter().any(|w| w.starts_with('\u{1}')),
             "{q}: {warnings:?}"
