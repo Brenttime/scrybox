@@ -1119,10 +1119,24 @@ async fn nested_bodies_are_compact_stringify() {
 // run getCardById's fetch lane (scryGet + cacheCards) natively.
 // ---------------------------------------------------------------------------
 
+/// Per-id request count the mock Scryfall served (tests in this binary run
+/// in parallel, so each counting test uses ids no other test sends).
+fn scry_hits() -> &'static Mutex<std::collections::HashMap<String, usize>> {
+    static H: OnceLock<Mutex<std::collections::HashMap<String, usize>>> = OnceLock::new();
+    H.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn scry_hit_count(id: &str) -> usize {
+    // INFALLIBLE: the critical sections only insert/read a counter.
+    scry_hits().lock().expect("scry hits lock").get(id).copied().unwrap_or(0)
+}
+
 async fn mock_scryfall() -> String {
     let r = Router::new().route(
         "/cards/{id}",
         axum::routing::get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+            // INFALLIBLE: the critical sections only insert/read a counter.
+            *scry_hits().lock().expect("scry hits lock").entry(id.clone()).or_insert(0) += 1;
             let (name, num) = match id.as_str() {
                 "eeeeeeee-5555-5555-5555-555555555555" => ("Fetched E", "15"),
                 "dddddddd-4444-4444-4444-444444444444" => ("Scene Card", "11"),
@@ -1279,4 +1293,37 @@ async fn standalone_scan_miss_fetches_instead_of_502() {
     assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
     let v = json_body(&b);
     assert!(v.to_string().contains("Scene Card"), "{v}");
+}
+
+/// #223: the standalone prefetch sends only card_cache misses upstream, each
+/// distinct id once; duplicate positions still hydrate in request order.
+#[tokio::test]
+async fn standalone_cards_prefetch_fetches_each_distinct_miss_once() {
+    let h = harness_standalone().await;
+    let warm = "cccccccc-3333-3333-3333-333333333333";
+    let gone = "abababab-7777-7777-7777-777777777777";
+    let body = format!(
+        r#"{{"results":[{{"scryfallId":"{gone}","number":1}},{{"scryfallId":"{warm}","number":2}},{{"scryfallId":"{gone}","number":3}},{{"scryfallId":"{warm}","number":4}}]}}"#
+    );
+    let (st, _, b) = call(&h.router, "POST", "/api/cardscan/cards", &JSON_CT, Some(&body)).await;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+    let v = json_body(&b);
+    let rows: Vec<(Value, Value, Value)> = (0..4)
+        .map(|i| {
+            let r = &v["results"][i];
+            (r["number"].clone(), r["ok"].clone(), r["card"]["name"].clone())
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (json!(1), json!(false), Value::Null),
+            (json!(2), json!(true), json!("Twin C")),
+            (json!(3), json!(false), Value::Null),
+            (json!(4), json!(true), json!("Twin C")),
+        ],
+        "{v}"
+    );
+    assert_eq!(scry_hit_count(gone), 1, "repeated miss fetched once");
+    assert_eq!(scry_hit_count(warm), 0, "warm row never goes upstream");
 }
