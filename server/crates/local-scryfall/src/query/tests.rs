@@ -47,7 +47,7 @@ fn parse_syntax_structure_and_errors() {
 #[test]
 fn scryfall_dialect_tokens_unchanged() {
     // the search grammar keeps its lenient tokenizer: quotes toggle
-    // anywhere, `\` is literal, `/` never opens a literal, no errors.
+    // anywhere, `\` is literal, a bare `/` never opens a literal, no errors.
     // INFALLIBLE: the Scryfall dialect is non-strict, so tokenize_dialect's
     // only Err paths (unterminated quote/regex, gated on strict) never fire.
     let (toks, spans) = tokenize_dialect("a\"b c\" /x y/ \"open", Dialect::Scryfall)
@@ -62,4 +62,40 @@ fn scryfall_dialect_tokens_unchanged() {
     assert_eq!(words, vec!["a\"b c\"", "/x", "y/", "\"open"]);
     assert_eq!(spans.len(), 4);
     assert_eq!(parse("(a").0.len(), 1);
+}
+
+/// Words of a Scryfall-dialect tokenization (`(`/`)` shown as themselves).
+fn scryfall_words(q: &str) -> Vec<String> {
+    // INFALLIBLE: the Scryfall dialect tokenizer has no Err path.
+    let (toks, _) = tokenize_dialect(q, Dialect::Scryfall).expect("never errors");
+    toks.iter()
+        .map(|t| match t {
+            Tok::Word(w) => w.text.clone(),
+            Tok::LParen => "(".into(),
+            Tok::RParen => ")".into(),
+        })
+        .collect()
+}
+
+#[test]
+fn scryfall_dialect_regex_keeps_spaces_and_parens() {
+    // #241: upstream matches whitespace and groups inside /regex/ values
+    // (`t:/^creature — (elf|bear)/ c=g cmc=1 s:dom` -> Llanowar Elves).
+    assert_eq!(
+        scryfall_words("t:/^creature — (elf|bear)/ c=g"),
+        ["t:/^creature — (elf|bear)/", "c=g"]
+    );
+    assert_eq!(scryfall_words(r"-o:/add \{[bc]\}/ s:3ed"), [r"-o:/add \{[bc]\}/", "s:3ed"]);
+    assert_eq!(scryfall_words(r"o:/a\/ b/ x"), [r"o:/a\/ b/", "x"]);
+    assert_eq!(scryfall_words("t:/^creature\\s(elf|bear)/"), ["t:/^creature\\s(elf|bear)/"]);
+    // unterminated regex and bare slashes keep the old whitespace split
+    assert_eq!(scryfall_words("o:/add mana"), ["o:/add", "mana"]);
+    assert_eq!(scryfall_words("fire // ice"), ["fire", "//", "ice"]);
+    // the regex reaches the parser whole
+    let (nodes, _) = parse_with::<std::collections::hash_map::RandomState>(
+        "t:/^creature — (elf|bear)/ c=g",
+        None,
+    );
+    let dbg = format!("{nodes:?}");
+    assert!(dbg.contains("^creature — (elf|bear)"), "{dbg}");
 }
