@@ -435,32 +435,32 @@ mod tests {
 
     #[test]
     fn same_position_swap_with_same_art_is_not_served_from_cache() {
-        let (c, a) = card("zeta_oboro.jpg");
+        let (cand, first) = card("zeta_oboro.jpg");
         let (_, other) = card("zeta_thought_scour.jpg");
-        let b = swap_text(&a, &other);
-        let sig_b = super::super::scene_signature(&b);
+        let swapped = swap_text(&first, &other);
+        let swapped_sig = super::super::scene_signature(&swapped);
         // The pre-#214 key (art grid + box) cannot tell A and B apart ...
-        assert!(sig_sim(&sig_b, &sig_of(&c)) >= 0.97);
+        assert!(sig_sim(&swapped_sig, &sig_of(&cand)) >= 0.97);
         // ... so only the strip check keeps B from inheriting A's identity.
-        let cache = cache_with(&c, &a);
+        let cache = cache_with(&cand, &first);
         assert!(cache
-            .lookup(&sig_b, &strip_signature(&b), &c["box"])
+            .lookup(&swapped_sig, &strip_signature(&swapped), &cand["box"])
             .is_none());
     }
 
     #[test]
     fn stationary_card_with_exposure_jitter_stays_cached() {
-        let (c, a) = card("zeta_oboro.jpg");
-        let cache = cache_with(&c, &a);
+        let (cand, first) = card("zeta_oboro.jpg");
+        let cache = cache_with(&cand, &first);
         for delta in [-12i16, -6, 6, 12] {
-            let mut j = a.clone();
-            for p in &mut j.px {
+            let mut jit = first.clone();
+            for p in &mut jit.px {
                 *p = (i16::from(*p) + delta).clamp(0, 255) as u8;
             }
             let hit = cache.lookup(
-                &super::super::scene_signature(&j),
-                &strip_signature(&j),
-                &c["box"],
+                &super::super::scene_signature(&jit),
+                &strip_signature(&jit),
+                &cand["box"],
             );
             assert_eq!(
                 hit.and_then(|m| m.get("card").cloned()),
@@ -472,15 +472,15 @@ mod tests {
 
     #[test]
     fn stationary_card_with_framing_jitter_stays_cached() {
-        let (c, a) = card("zeta_oboro.jpg");
-        let cache = cache_with(&c, &a);
-        let (w, h) = (a.w as i64, a.h as i64);
+        let (cand, first) = card("zeta_oboro.jpg");
+        let cache = cache_with(&cand, &first);
+        let (w, h) = (first.w as i64, first.h as i64);
         for (dx, dy) in [(-3i64, 0i64), (3, 0), (0, -3), (0, 3), (2, 2)] {
-            let j = a.crop(dx, dy, w + dx, h + dy);
+            let jit = first.crop(dx, dy, w + dx, h + dy);
             let hit = cache.lookup(
-                &super::super::scene_signature(&j),
-                &strip_signature(&j),
-                &c["box"],
+                &super::super::scene_signature(&jit),
+                &strip_signature(&jit),
+                &cand["box"],
             );
             assert_eq!(
                 hit.and_then(|m| m.get("card").cloned()),
