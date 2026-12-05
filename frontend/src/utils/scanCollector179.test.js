@@ -591,8 +591,31 @@ test('#250: a code field split at its letter/digit seam ("purify" + "c 19 en") i
   // Not the split code: a padded number after a rarity letter, a 3-digit number.
   assert.deepEqual(footerNumbers(['c 0019'], x), ['19']);
   assert.deepEqual(footerNumbers(['c 190'], x), ['190']);
+  // An 'N/T' numerator after a rarity letter is a printed number (review R1).
+  assert.deepEqual(setCodeSpans(x, 'c 19/300'), []);
+  assert.deepEqual(footerNumbers(['c 19/300'], x), ['19']);
   const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'purify' : 'c 19 en'), { index });
   const res = (await reader.read(sharpFrame(), small)).results[0];
   assert.notEqual(res.ok, true, JSON.stringify(res));
   assert.equal(res.scryfallId, undefined);
+});
+test('#250 review R1-B1: an excluded code keeps its total out ("c19/21" + "m21 en" is not M21 #21)', async () => {
+  const index = loadIndex({ names: ['shock'], canon: {}, excluded: [], sets: ['m21', 'sta', 'c19'],
+    printings: [['shock-m21', 'm21', '21'], ['shock-sta', 'sta', '44']], byTitle: { shock: [0, 1] }, uniqueAlias: {} });
+  let k = 0;
+  const { reader } = fake((c, n) => (n === 2 || n === 3 ? 'shock' : k++ % 2 ? 'm21 en' : 'c19/21'), { index });
+  const res = (await reader.read(sharpFrame(), small)).results[0];
+  assert.notEqual(res.ok, true, JSON.stringify(res));
+  assert.equal(res.scryfallId, undefined);
+});
+test('#250 review R1-B2: the two-frame clear-absent pick does not record "m3 c19" as frame-one proof', async () => {
+  const x = loadIndex({ names: ['coram'], canon: {}, excluded: [], sets: ['m3c', 'c19', 'plst'], printings: [['o', 'm3c', '19'], ['l', 'plst', 'M3C-19'], ['z', 'm3c', '279']], byTitle: { coram: [0, 1, 2] }, uniqueAlias: {} });
+  let frame = 1;
+  const f = fake((c, n) => (n === 2 || n === 3 ? 'coram' : frame === 1 ? 'm3 c19' : 'm3c 0019'), { index: x });
+  const absent = { verdict: 'absent', ncc: 0, contrast: 0, sharp: 1000, wide: { ncc: 0, contrast: 0 }, occl: { skin: 0, glare: 0 } };
+  const reader = createReader({ ...f.reader.__env, stampAbsentPick: true, listStamp: true, stampReader: () => absent });
+  const out = [];
+  for (frame = 1; frame <= 2; frame++) out.push((await reader.read(sharpFrame(), small, { requireStill: true, frameId: frame })).results[0]);
+  assert.equal(out[0].stamp_wait, true, JSON.stringify(out[0]));
+  assert.notEqual(out[1].ok && out[1].scryfallId, 'o', JSON.stringify(out[1]));
 });

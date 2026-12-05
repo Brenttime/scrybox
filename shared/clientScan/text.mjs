@@ -498,9 +498,11 @@ export function setCodeSpans(ix, raw) {
   const full = ix.__base || ix;
   for (const m of text.matchAll(/[a-z0-9]+/gi)) if (isSetCodeRun(full, m[0])) spans.push([m.index, m.index + m[0].length]);
   // The same field split by OCR at its letter/digit seam ('c 19 en', #250):
-  // a letters-only run, one separator, then a digit run that together spell
-  // a whole digit code of the full index (a padded 'c 0019' never does).
-  for (const m of text.matchAll(/(?<![a-z0-9])([a-z]{1,3})[^a-z0-9]{1,2}(\d{1,2})(?![0-9])/g)) {
+  // a letters-only run, one or two separator characters, then a digit run
+  // that together spell a whole digit code of the full index. A padded
+  // 'c 0019' never does, and an 'N/T' numerator ('c 19/300') is a rarity
+  // and a printed number, not a code.
+  for (const m of text.matchAll(/(?<![a-z0-9])([a-z]{1,3})[^a-z0-9]{1,2}(\d{1,2})(?![0-9])(?!\s*\/\s*\d)/g)) {
     const code = m[1] + m[2];
     if (digitSetCodes(full)?.includes(code)) spans.push([m.index, m.index + m[0].length]);
   }
@@ -603,6 +605,21 @@ export function blankCodes(raw, codes) {
       const tail = /^\s*\/\s*\d{1,4}/.exec(text.slice(at[p + code.length - 1] + 1));
       if (tail) for (let q = at[p + code.length - 1] + 1; q <= at[p + code.length - 1] + tail[0].length; q++) a[q] = ' ';
     }
+  }
+  return a.join('');
+}
+
+// blankCodes, plus every set-code span of the ORIGINAL read (with a total
+// after it: 'c19/21' leaves no '/21'). Blanking one code can cut an
+// overlapping code out of its run ('m3 c19': m3c takes the 'c' of c19 and
+// leaves a bare '19'), so the original read's exclusions must survive (#250).
+export function blankProofCodes(ix, raw, codes) {
+  if (!codes.length) return raw;
+  const text = String(raw).toLowerCase();
+  const a = blankCodes(raw, codes).split('');
+  for (const [s0, e0] of setCodeSpans(ix, raw)) {
+    const tail = /^\s*\/\s*\d{1,4}/.exec(text.slice(e0));
+    for (let i = s0; i < e0 + (tail ? tail[0].length : 0); i++) a[i] = ' ';
   }
   return a.join('');
 }
