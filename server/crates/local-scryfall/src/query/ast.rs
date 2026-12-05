@@ -141,6 +141,10 @@ pub enum Filter {
     // ---- parity additions (Oct 2026 syntax-parity work) ----
     /// `unique:cards|prints|art` — dedup mode for `total_cards`/data
     Unique(u8), // 0=cards 1=prints 2=art
+    /// `order:`/`sort:` inside `q` — result sort key (matches everything)
+    Order(String),
+    /// `direction:`/`dir:` inside `q` — true = descending (matches everything)
+    Direction(bool),
     NameExact(String),
     /// regex name/oracle/type search (/.../ values): field 0=name 1=oracle 2=type
     Regex {

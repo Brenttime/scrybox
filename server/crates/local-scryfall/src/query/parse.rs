@@ -674,16 +674,7 @@ impl Parser {
 fn is_display_only_key(k: &str) -> bool {
     matches!(
         k,
-        "order"
-            | "sort"
-            | "dir"
-            | "direction"
-            | "display"
-            | "view"
-            | "prefer"
-            | "formatdisplay"
-            | "framefx"
-            | "doublefaced"
+        "display" | "view" | "prefer" | "formatdisplay" | "framefx" | "doublefaced"
     )
 }
 
@@ -903,6 +894,8 @@ fn meta_key_filter(k: &str, value: &str) -> Option<Node> {
         "tag" | "card-tag" | "card_tag" => Node::Filter(Filter::CardTag(value.to_lowercase())),
         // ---- parity keys (Oct 2026) ----
         "unique" | "uniqueness" => unique_key_filter(&v),
+        "order" | "sort" => Node::Filter(Filter::Order(v)),
+        "dir" | "direction" => Node::Filter(Filter::Direction(v == "desc")),
         "in" | "inside" => Node::Filter(Filter::InVal(v)),
         "st" | "settype" | "set-type" | "stype" | "set_type" => Node::Filter(Filter::SetType(v)),
         "game" | "games" => Node::Filter(Filter::Games(v)),
