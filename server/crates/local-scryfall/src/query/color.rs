@@ -79,10 +79,14 @@ fn color_filter_eq_node(v: &str, op: SubOp, space: ColorSpace, prefix: EqPrefix)
 
 /// Single-digit colour count `N` as the union of the exact-colour buckets
 /// whose mask has N bits, in face-colour or identity space. None if `t` is
-/// not one digit.
+/// not one digit; 6-9 are dropped like upstream ("unknown color").
 fn color_count_node(t: &str, space: ColorSpace) -> Option<Node> {
     let &[d] = t.as_bytes() else { return None };
     let n = u32::from(d.checked_sub(b'0').filter(|n| *n <= 9)?);
+    if n > 5 {
+        let msg = format!("invalid color value '{t}'");
+        return Some(Node::Filter(Filter::Ignored(msg)));
+    }
     let identity = space == ColorSpace::Identity;
     let exact = (0u8..32).filter(|m| m.count_ones() == n).map(|mask| {
         Node::Filter(Filter::Colors {
@@ -209,7 +213,9 @@ fn color_filter_node(v: &str, op: SubOp, space: ColorSpace) -> Node {
         }
     }
     // exact digit count: c:2 (plain) == c=2, ci=2 counts identity colours
-    // (docs/syntax: `c=2 is:bear` = exactly two colours; #240)
+    // (docs/syntax: `c=2 is:bear` = exactly two colours; #240). c>N / ci>=N
+    // also land here as Include and still mean ==N (the parser has already
+    // folded > into >=); ranges are out of scope.
     if matches!(op, SubOp::Include | SubOp::Exact) {
         if let Some(node) = color_count_node(t, space) {
             return node;
