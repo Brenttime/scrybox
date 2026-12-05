@@ -22,7 +22,9 @@ test('fixture reproduces the production false matches (sanity)', () => {
   const a = findCardByOcr(x, 'the Cloudse in');
   assert.equal(a.name, 'nyxbloom ancient');
   assert.ok(a.score > 0.87 && a.score < 0.88);
-  assert.equal(findCardByOcr(x, 'ulldriter').name, 'hulldrifter');
+  // Since #210 this clipped read abstains: it ties Hulldrifter, Mulldrifter
+  // and Nulldrifter (0.900 each), so index order no longer picks Hulldrifter.
+  assert.equal(findCardByOcr(x, 'ulldriter').name, null);
 });
 
 test('titleCompatible: a confident line of another card is incompatible; noisy lines of the right card are not', () => {
