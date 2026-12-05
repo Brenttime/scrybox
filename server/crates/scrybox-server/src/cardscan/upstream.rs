@@ -696,9 +696,10 @@ mod cancel_tests {
 
 #[cfg(test)]
 mod body_cap_tests {
-    //! #218: the 40 MB cap must trip while streaming. Each body ends in a
-    //! stream that never completes, so a collect-then-check `finish` hangs
-    //! (the watchdog fails the test) instead of returning `Up::Failed`.
+    //! #218: the 40 MB cap must trip while streaming. The over-cap body is
+    //! followed by a stream that never completes, so a collect-then-check
+    //! `finish` hangs (the watchdog fails the test) instead of returning
+    //! `Up::Failed`; the exact-cap body ends normally and must parse.
     use super::{finish, Up, MAX_UPSTREAM_BODY};
     use axum::body::Bytes;
     use futures_util::StreamExt;
