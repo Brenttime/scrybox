@@ -56,6 +56,9 @@ pub(crate) struct RawC {
     pub(crate) cmc: f32,
     pub(crate) power: f32,
     pub(crate) toughness: f32,
+    /// printed power/toughness text, served verbatim when it holds a `*`.
+    pub(crate) power_txt: String,
+    pub(crate) toughness_txt: String,
     pub(crate) loyalty: f32,
     pub(crate) def: f32,
     pub(crate) legal: u64,
@@ -268,6 +271,8 @@ fn assemble_raw_c(
         cmc: v.get("cmc").map_or(f32::NAN, num_of),
         power: pt_num(v.get("power")),
         toughness: pt_num(v.get("toughness")),
+        power_txt: str_of(v, "power").to_string(),
+        toughness_txt: str_of(v, "toughness").to_string(),
         loyalty: pt_num(v.get("loyalty")),
         def: face_defense(v),
         legal: p.legal,

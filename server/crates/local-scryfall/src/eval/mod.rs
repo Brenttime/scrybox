@@ -601,16 +601,14 @@ fn face_pack_any(pack: u64, op: Cmp, v: f32) -> bool {
         if code == 0 {
             continue;
         }
-        if code == 255 {
-            // '*' sorts above every number: it satisfies upper bounds
-            // (pow<=3 golden 14450 vs 14431) but NEVER lower bounds —
-            // battery-confirmed: pow>1 14,833 vs 14,515 when star matched.
-            if matches!(op, Cmp::Lt | Cmp::Le) {
-                return true;
-            }
-            continue;
-        }
-        if cmp_f(f32::from(code - 1), op, v) {
+        // bare '*' compares as 0 (#246): satisfies pow<=3 (golden 14450 vs
+        // 14431), never pow>1 (battery: 14,833 vs 14,515 when it matched).
+        let x = if code == 255 {
+            0.0
+        } else {
+            f32::from(code - 1)
+        };
+        if cmp_f(x, op, v) {
             return true;
         }
     }
@@ -618,14 +616,10 @@ fn face_pack_any(pack: u64, op: Cmp, v: f32) -> bool {
 }
 
 fn num_any(top: f32, pack: u64, op: Cmp, v: f32) -> bool {
-    if !top.is_nan() {
-        if top == STAR {
-            if matches!(op, Cmp::Lt | Cmp::Le) {
-                return true;
-            }
-        } else if cmp_f(top, op, v) {
-            return true;
-        }
+    // bare '*' compares as 0 (#246; `1+*` is already stored as 1).
+    let x = if top == STAR { 0.0 } else { top };
+    if !x.is_nan() && cmp_f(x, op, v) {
+        return true;
     }
     face_pack_any(pack, op, v)
 }
@@ -711,5 +705,37 @@ fn eval_filter(f: &Filter, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
         Filter::Released(op, v) => sets::eval_released(*op, v, ix, w),
         Filter::InField { kind, value } => sets::eval_in_field(*kind, value, ix, w),
         Filter::Is(tag) => is_tags::eval_is(tag, ix, w),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{face_pack_any, num_any, STAR};
+    use crate::query::Cmp;
+
+    /// #246: bare `*` compares as 0 on the top-level value and in face packs.
+    #[test]
+    fn bare_star_compares_as_zero() {
+        for (op, v, want) in [
+            (Cmp::Eq, 0.0, true),
+            (Cmp::Ge, 0.0, true),
+            (Cmp::Le, 0.0, true),
+            (Cmp::Lt, 1.0, true),
+            (Cmp::Lt, 0.0, false),
+            (Cmp::Gt, 0.0, false),
+            (Cmp::Ne, 0.0, false),
+            (Cmp::Eq, 3.0, false),
+        ] {
+            assert_eq!(num_any(STAR, 0, op, v), want, "top * {op:?} {v}");
+            assert_eq!(face_pack_any(255, op, v), want, "face * {op:?} {v}");
+        }
+    }
+
+    /// `1+*` is stored as 1 (top) / code 2 (face), so `tou<2` and `tou=1` match.
+    #[test]
+    fn star_expression_value_compares_numerically() {
+        assert!(num_any(1.0, 0, Cmp::Lt, 2.0));
+        assert!(face_pack_any(2, Cmp::Eq, 1.0));
+        assert!(!face_pack_any(2, Cmp::Gt, 1.0));
     }
 }
