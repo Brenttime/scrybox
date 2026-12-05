@@ -4,7 +4,7 @@ import { resolveCardPrice, usdPrice } from '../utils/resolveCardPrice';
 import { priceText, cardPriceText, estPrefix, isEstimated } from '../utils/formatPrice';
 import { displayName } from '../utils/languages';
 import { useT } from '../utils/i18n';
-import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, dedupeFresh, notePresence, edgeDirection, choiceHits, choiceLabel, SHEET_ESCAPE, recentSets, guessChoiceHit, presenceDecision, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
+import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, dedupeFresh, notePresence, edgeDirection, choiceHits, choiceLabel, sheetEscapeRow, SHEET_ESCAPE, recentSets, guessChoiceHit, presenceDecision, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
 import { loadClientScan, readOnDevice, resetOnDevice, lastFrameJpeg, hydrateResults, needsServer, takeHydrateMs, isHydrated, frameClock, newFrameAfter, lastCapturedFrame, fetchChoices } from '../utils/clientScan';
 import { scanTelemetry } from '../utils/scanTelemetry';
 
@@ -526,7 +526,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         // the server has never split these (2026-10-08/09 telemetry, 0 of
         // ~120 tries), so offer the title's printings as a one-tap picker.
         if (autoPass && r0 && !r0.ok && r0.sheet_like && r0.title_choices?.length > 1 && sheetRunRef.current >= SHEET_ESCAPE) {
-          local = { ...local, results: local.results.map((x, i) => (i === 0 ? { ...x, retry: false, stamp_wait: undefined, error: 'printing needs a choice', choices: x.title_choices, via: 'title (printing picker)' } : x)) };
+          local = { ...local, results: local.results.map((x, i) => (i === 0 ? sheetEscapeRow(x) : x)) };
           tel.set({ sheet_picker: true });
         }
         if (!needsServer(local, { autoPass, noTitleRun: noTitleRunRef.current, edgeRun: edgeRunRef.current?.count || 0, sheetRun: sheetRunRef.current, titledRun: titledRunRef.current })) {
