@@ -53,7 +53,7 @@ async fn run() -> Result<(), String> {
         "serving frontend from ./{static_dir} (dir may be empty until the frontend lands)"
     ));
 
-    let app = boot::router(boot::state(ix), &static_dir);
+    let app = boot::scryfall_router(boot::state(ix), &static_dir);
 
     // BIND wins if set; otherwise PORT env (default 8420) on all interfaces.
     let addr = std::env::var("BIND").unwrap_or_else(|_| {
