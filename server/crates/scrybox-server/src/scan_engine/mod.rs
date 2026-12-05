@@ -404,14 +404,15 @@ pub fn boot() {
         // finished, so the next probe reloads. Taken under LOAD so an
         // in-flight load stores its result first. Persistent corruption
         // still caches after this single retry.
-        let _ = with_load("engine error reset", || {
-            if ENGINE.clear_err() {
-                tracing::info!(
-                    "cardscan in-process: cleared engine error cached during index build"
-                );
-            }
-            Ok(())
-        });
+        // spawn_blocking: LOAD is a sync mutex an in-flight load holds for
+        // seconds; never wait on it from a runtime worker.
+        let reset = tokio::task::spawn_blocking(|| {
+            with_load("engine error reset", || Ok(ENGINE.clear_err()))
+        })
+        .await;
+        if matches!(reset, Ok(Ok(true))) {
+            tracing::info!("cardscan in-process: cleared engine error cached during index build");
+        }
         // TOTORO nightly: daily cardscan + client-scan index refresh.
         nightly::spawn_scheduler();
         if warm {
