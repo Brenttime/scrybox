@@ -3,8 +3,8 @@
 // Every start() and stop() bumps the generation. A start whose generation is
 // no longer current after an await is stale: it stops the stream it acquired
 // (never a newer one) and reports { stale: true } instead of an error.
-//   acquire()      -> Promise<MediaStream>
-//   attach(stream) -> Promise (srcObject + play(); rejects if it cannot play)
+//   acquire(isCurrent) -> Promise<MediaStream> (isCurrent() gates any retry)
+//   attach(stream)     -> Promise (srcObject + play(); rejects if it cannot play)
 const stopTracks = s => s?.getTracks().forEach(tr => tr.stop());
 
 export function createCameraSession() {
@@ -19,7 +19,7 @@ export function createCameraSession() {
     stop();
     const mine = gen;
     let s;
-    try { s = await acquire(); } catch (e) {
+    try { s = await acquire(() => mine === gen); } catch (e) {
       if (mine !== gen) return { stale: true };
       throw e;
     }

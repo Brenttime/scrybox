@@ -60,9 +60,9 @@ test('play() rejection surfaces the error and stops the stream', async () => {
 test('stop during attach: stale result, no error, stream stopped once owned', async () => {
   const cam = createCameraSession();
   const s = fakeStream('cam');
-  const play = deferred();
-  const p = cam.start({ acquire: async () => s, attach: () => play.promise });
-  await Promise.resolve(); await Promise.resolve();
+  const play = deferred(), entered = deferred();
+  const p = cam.start({ acquire: async () => s, attach: () => { entered.resolve(); return play.promise; } });
+  await entered.promise;
   cam.stop();
   play.reject(new Error('AbortError'));
   assert.deepEqual(await p, { stale: true });
@@ -87,4 +87,24 @@ test('a new start stops the previous live stream', async () => {
   assert.equal(a.stopped, true);
   assert.equal(b.stopped, false);
   assert.equal(cam.stream, b);
+});
+
+test('isCurrent() lets acquire skip a fallback request once superseded', async () => {
+  const cam = createCameraSession();
+  const first = deferred();
+  let calls = 0;
+  const p = cam.start({
+    acquire: async isCurrent => {
+      calls++;
+      try { return await first.promise; } catch (e) {
+        if (!isCurrent()) throw e;
+        calls++; return fakeStream('fallback');
+      }
+    },
+    attach: async () => {},
+  });
+  cam.stop();
+  first.reject(new Error('OverconstrainedError'));
+  assert.deepEqual(await p, { stale: true });
+  assert.equal(calls, 1);
 });

@@ -247,9 +247,9 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     if (id) video.deviceId = { exact: id }; else video.facingMode = { ideal: 'environment' };
     try {
       const r = await cam.start({
-        acquire: async () => {
+        acquire: async isCurrent => {
           try { return await navigator.mediaDevices.getUserMedia({ video, audio: false }); }
-          catch (e) { if (!id) throw e; return navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }); }
+          catch (e) { if (!id || !isCurrent()) throw e; return navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }); }
         },
         attach: async stream => {
           const v = videoRef.current;
@@ -265,8 +265,9 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       setTorchOk(!!caps.torch);
       if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
       setCameraOn(true);
-      const all = await navigator.mediaDevices.enumerateDevices().catch(() => []);
-      setDevices(all.filter(d => d.kind === 'videoinput'));
+      const all = await navigator.mediaDevices.enumerateDevices().catch(() => null);
+      // A superseded start must not overwrite a newer start's device list.
+      if (all && cam.stream === stream) setDevices(all.filter(d => d.kind === 'videoinput'));
     } catch (e) {
       console.error('camera', e);
       setError(t('fastscan.cameraDenied'));
