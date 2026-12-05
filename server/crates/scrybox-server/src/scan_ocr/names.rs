@@ -485,20 +485,11 @@ mod tests {
 
     #[test]
     fn fuzzy_tie_hidden_behind_an_alias_runner_up_abstains() {
-        let mut o = Oracle::from_names(
-            vec!["Mulldrifter".to_string(), "Mulldriftey".to_string()],
-            HashSet::new(),
-        );
-        // Alias of Mulldrifter listed first: the top two are both
-        // Mulldrifter and the tied third title only a full scan finds.
-        o.norm_list.insert(0, "mulldriftex".to_string());
-        o.norm_chars.insert(0, "mulldriftex".chars().collect());
-        o.fold_map
-            .entry(fold_confusions("mulldriftex"))
-            .or_default()
-            .push(("mulldriftex".to_string(), "Mulldrifter".to_string()));
-        o.norm_map
-            .insert("mulldriftex".to_string(), "Mulldrifter".to_string());
+        // Top two are Mulldrifter and its alias; the tied third title only
+        // the full scan finds.
+        let mut o = Oracle::from_names(vec!["Mulldrifter".to_string()], HashSet::new());
+        o.push("mulldriftex".to_string(), "Mulldrifter".to_string());
+        o.push("mulldriftey".to_string(), "Mulldriftey".to_string());
         assert_eq!(o.find_card_by_ocr("mulldriftez", 0.88).0, None);
     }
 
