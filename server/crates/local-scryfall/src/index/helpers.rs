@@ -135,6 +135,7 @@ pub fn norm_name_text(name: &str, flavor_name: &str) -> String {
 /// Sentinel for a P/T/loyalty box printed as '*' (distinct from NAN=absent).
 /// Upstream compares it as 0 (#246): pow<=3, pow=0 and pow>=0 match a `*` power,
 /// pow=3, pow>0 and pow<0 do not (golden pow<1 1064 vs numeric-only 807).
+/// `?` shares the sentinel; its upstream comparison is unverified.
 pub const STAR: f32 = -3.0;
 
 pub(crate) fn pt_num(v: Option<&Value>) -> f32 {
@@ -148,16 +149,23 @@ pub(crate) fn pt_num(v: Option<&Value>) -> f32 {
     }
 }
 
-/// Comparison value of a `*` expression (`1+*`, `*+1`, `7-*`, `*²`): upstream
-/// takes `*` as 0 (#246, probed: `!Tarmogoyf tou=1` matches its `1+*`), which
-/// leaves the printed constant, or 0 when there is none.
+/// Comparison value of a `*` expression (`1+*`, `7-*`, `*+1`, `*²`): upstream
+/// takes `*` as 0 (#246, probed: `!Tarmogoyf tou=1` matches its `1+*`,
+/// Shapeshifter `7-*` matches tou=7). Unknown shapes stay NaN (never match).
 pub(crate) fn star_expr_num(s: &str) -> f32 {
-    let rest = s.replace(['*', '²'], "");
-    let rest = rest.trim().trim_matches(['+', '-']).trim();
-    if rest.is_empty() {
-        0.0
+    let s = s.trim();
+    if s == "*²" {
+        return 0.0;
+    }
+    let num = |n: &str| n.trim().parse::<f32>().unwrap_or(f32::NAN);
+    if let Some(n) = s.strip_suffix("+*").or_else(|| s.strip_suffix("-*")) {
+        num(n)
+    } else if let Some(n) = s.strip_prefix("*+") {
+        num(n)
+    } else if let Some(n) = s.strip_prefix("*-") {
+        -num(n)
     } else {
-        rest.parse::<f32>().unwrap_or(f32::NAN)
+        f32::NAN
     }
 }
 
@@ -177,7 +185,9 @@ mod tests {
         assert_eq!(pt("1+*"), 1.0_f32.to_bits());
         assert_eq!(pt("*+1"), 1.0_f32.to_bits());
         assert_eq!(pt("7-*"), 7.0_f32.to_bits());
+        assert_eq!(pt("*-1"), (-1.0_f32).to_bits());
         assert_eq!(pt("*²"), 0.0_f32.to_bits());
+        assert!(f32::from_bits(pt("1+*+*")).is_nan(), "unknown shapes never match");
         assert_eq!(pt("*"), STAR.to_bits());
         assert_eq!(pt("3"), 3.0_f32.to_bits());
         assert!(pt_num(None).is_nan());
