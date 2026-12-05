@@ -558,7 +558,7 @@ impl Printings {
     /// a number-only match is `title+collector` (#213).
     pub fn footer_label(&self, id: Pid, codes: &[String]) -> &'static str {
         let set = self.phys(id).0;
-        if codes.iter().any(|c| *c == set) {
+        if codes.contains(&set) {
             EXACT_FOOTER_LABEL
         } else {
             "title+collector"
