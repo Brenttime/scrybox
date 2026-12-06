@@ -105,8 +105,7 @@ export function sampleStrip(rgba, w, h, m, x0, x1, y0, y1, outH = REC_H) {
   }
   // Pre-stretch contrast of the crop (max channel hi-lo, 0-255): a crop-level
   // text-quality signal (R2-#3/#7), unlike the global title-band Laplacian.
-  const range = channelRange(out);
-  autocontrast(out);
+  const range = stretchChannels(out);
   return { data: out, w: outW, h: outH, range };
 }
 
@@ -122,14 +121,26 @@ export function channelRange(rgb) {
   return range;
 }
 
-export function autocontrast(rgb) {
+// The recognizer takes byte-valued RGB. Reuse each channel's extrema for
+// both the range and the stretch; a 256-entry LUT preserves Math.round.
+function stretchChannels(rgb) {
+  let range = 0;
+  const table = new Uint8Array(256);
   for (let c = 0; c < 3; c++) {
     let lo = 255, hi = 0;
     for (let i = c; i < rgb.length; i += 3) { const v = rgb[i]; if (v < lo) lo = v; if (v > hi) hi = v; }
-    if (hi <= lo) continue;
-    const scale = 255 / (hi - lo);
-    for (let i = c; i < rgb.length; i += 3) rgb[i] = Math.min(255, Math.max(0, Math.round((rgb[i] - lo) * scale)));
+    const span = hi - lo;
+    if (span > range) range = span;
+    if (span <= 0 || span === 255) continue;
+    const scale = 255 / span;
+    for (let i = lo; i <= hi; i++) table[i] = Math.round((i - lo) * scale);
+    for (let i = c; i < rgb.length; i += 3) rgb[i] = table[rgb[i]];
   }
+  return range;
+}
+
+export function autocontrast(rgb) {
+  stretchChannels(rgb);
   return rgb;
 }
 

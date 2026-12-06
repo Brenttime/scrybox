@@ -55,6 +55,22 @@ export const EDGE_ESCAPE = 8;
 // gets one try after SHEET_ESCAPE misses.
 export const SHEET_ESCAPE = 4;
 export const TITLED_ESCAPE = 6;
+// Adjudicate at the reader boundary, before hydration, fallback, de-dupe or
+// success feedback. /frame's legacy footer labels also cover number-only
+// parses (including set-code digits, even on a retro copyright line).
+// The hydrated wire row contains no raw evidence to disambiguate that path.
+const TITLE_PROOFS = new Set(['unique physical printing', 'unique printed title']);
+export function exactFrame(out, fromServer = false) {
+  if (!Array.isArray(out?.results)) return out;
+  return { ...out, results: out.results.map(r => {
+    if (!r.ok) return r;
+    const guess = r.guess || r.guess_of || /guess|context|fallback/i.test(r.via || '');
+    const proven = fromServer ? !r.cached && TITLE_PROOFS.has(r.via) && r.card?.id && r.title
+      : r.scryfallId && r.title && r.set && r.num != null && (TITLE_PROOFS.has(r.via) || /^title(?:\+set\+collector|\+collector| \+ list stamp)(?:$| )/.test(r.via));
+    if (proven && !guess && !r.choices?.length) return r;
+    return { number: r.number, title: r.title, choices: r.choices, ok: false, retry: true, error: 'exact printing not resolved' };
+  }) };
+}
 export function isEdgePartial(out) {
   const res = out?.results?.[0];
   return !!(res && !res.ok && res.near_edge_partial);
@@ -65,7 +81,7 @@ export function needsServer(out, { autoPass, noTitleRun = 0, edgeRun = 0, sheetR
   const res = out.results?.[0];
   // A proven footer shared by several printings: the cascade is finished and
   // the user picks. The server cannot split it either.
-  if (res && !res.ok && res.choices?.length > 1) return false;
+  if (res && !res.ok && (res.choices?.length > 1 || res.code_digits || res.blocked_via)) return false;
   if (res && !res.ok && autoPass) {
     if (res.deferred) return false;
     // Waiting for a second frame to confirm a clearly absent List stamp.
@@ -321,7 +337,7 @@ export function zoomPlan({ candidates = [], results = [], frame, sw, sh, max = 3
 export function choiceKey(ids) { return `choose:${[...ids].sort().join(',')}`; }
 export function choiceHits(results) {
   return (results || []).filter(r => !r.ok && Array.isArray(r.choices) && r.choices.length > 1 && r.choices.every(c => c && c.id))
-    .map(r => ({ ...r, ok: false, card: { ...r.choices[0], id: choiceKey(r.choices.map(c => c.id)) }, choose: r.choices }));
+    .map(r => ({ ...r, ok: false, card: { name: r.title || r.choices[0].name, id: choiceKey(r.choices.map(c => c.id)) }, choose: r.choices }));
 }
 // "Odyssey or The List?" from the candidates' own set names (set-agnostic).
 export function choiceLabel(cards) {
@@ -438,6 +454,16 @@ export function notePresenceCommit(records, card, rec, centre = null, title = nu
   if (!card) return records;
   const next = [...records, { ...rec, names: presenceNames(card, title), centre }];
   return next.slice(-PRESENCE_KEEP);
+}
+// Associate the question with this card, never two proven variants with one
+// another. Require candidate membership; matching only by title merges art.
+export function trayPresence(records, hit, centre, autoPass) {
+  if (!centre) return null;
+  const matches = records.filter(r => r.centre && samePlace(r.centre, centre) && (hit.choose
+    ? r.id === hit.card.id || (autoPass && hit.choose.some(c => c.id === r.id))
+    : r.choices?.includes(hit.card.id)));
+  // Two nearby placeholders are not evidence for which physical card moved.
+  return hit.choose ? matches[0] : matches.length === 1 ? matches[0] : null;
 }
 // Pure: what a hit means for a card already committed at the same place
 // with the same title. A footer-proven hit after a GUESSED (or still

@@ -23,6 +23,7 @@ import {
 } from './text.mjs';
 import { readListStamp, STAMP_RECT, stampClearAbsent } from './stamp.mjs';
 import { guessPrinting, CONTEXT_PRIMARY } from './guess.mjs';
+import { planVariantFooter, confirmVariantFooter } from './variantFooter.mjs';
 import { paperOutline, quadArea, pointInQuad } from './outline.mjs';
 
 export const CORN_SIZE = 384;
@@ -132,6 +133,10 @@ const FAST_SETTLE_SHARP = 4 * 500;
 // title crop is nearly flat before autocontrast (max channel range below
 // this). Always measured (timings.title_range) for shadow calibration.
 const TITLE_MIN_RANGE = 24;
+// Do not classify unknown words, low-confidence letters, or even a short name
+// fragment as junk. Limit the experiment to blanks, border marks and single
+// digits seen in failed reads. Use the recognizer output, not capped title_raw.
+const titleNoiseOnly = reads => reads.every(r => /^(?:[0-9一]|[\s_.—–-]*)$/u.test(r.text.trim()));
 // Pure: no confident title from batch one AND every batch-one crop is flat.
 export function flatTitleCrops(cands, ranges) {
   return !cands.length && ranges.length > 0 && ranges.every(r => Number.isFinite(r) && r < TITLE_MIN_RANGE);
@@ -569,6 +574,9 @@ export function createReader(env) {
   let stillSince = 0;             // real time the current still window began
   let readSince = false;          // OCR ran since the last observation
   let lastDeferred = false;       // previous read deferred its deep footer stages
+  // A scheduling debt, not card identity. Even a jump, blur, duplicate or
+  // outline probe between eligible reads must not keep postponing rescue.
+  let freshTitleDebt = null;      // decoded frame id whose last batch could be deferred
   let lastFrameId = null;         // decoded-frame id of the last counted observation
   let fastRun = true;             // every observation of this window qualifies for fast settle
   // Identity is carried only for the card being CONTINUOUSLY tracked. Artwork
@@ -844,14 +852,19 @@ export function createReader(env) {
     const prevGuess = guessed;
     const verifying = !!guessed && !guessed.verified && !nearEdge;
     if (verifying) timings.guess_verify = 1;
-    let result = await readCard(rgba, w, h, m, timings, prior, requireStill && !lastDeferred && !verifying, nearEdge, readQuad, requireStill && frameId != null, verifying);
+    // Only a regular portrait, primary, decoded Auto frame can propose a
+    // deferral. Protect potential art-box quads, outline retries, and all
+    // carried/pending evidence. No settle window, no cross-frame OCR votes.
+    const freshTitle = requireStill && Number.isSafeInteger(frameId) && !sourceSwitch && box[3] > box[2] &&
+      !outlineOnly && !nearEdge && !carried && !guessed && !evidence && !lastDeferred && !env.titleGate;
+    let result = await readCard(rgba, w, h, m, timings, prior, requireStill && !lastDeferred && !verifying, nearEdge, readQuad, requireStill && frameId != null, verifying, freshTitle);
     // The corner model's quad gave no title: try the outer-paper outline of
     // the same frame once (outline.mjs). Never on a near-edge card, never
     // over a read that named a card, and only an outline clearly larger than
     // the quad and around it (an art-only box). The outline read is a whole
     // new read of this frame by the same rules; if it names no card either,
     // the first result stands.
-    if (!outlineOnly && !result.ok && !result.title && !result.near_edge_partial && !nearEdge && env.paperOutline !== false && small) {
+    if (!outlineOnly && !result.ok && !result.title && !result.fresh_title_retry && !result.near_edge_partial && !nearEdge && env.paperOutline !== false && small) {
       const to = now();
       const o = outlineCandidate(small, smallChannels, w, h, readQuad);
       if (o) {
@@ -954,7 +967,7 @@ export function createReader(env) {
     return named;
   }
 
-  async function readCard(rgba, w, h, m, timings, prior = null, auto = false, nearEdge = false, quad = null, autoMode = auto, verify = false) {
+  async function readCard(rgba, w, h, m, timings, prior = null, auto = false, nearEdge = false, quad = null, autoMode = auto, verify = false, freshTitle = false) {
     const tA = now();
     // A strip that reaches off-frame would be read from clamped, repeated
     // edge pixels. The stage is re-projected with the offending side's
@@ -1040,7 +1053,8 @@ export function createReader(env) {
     const t1 = strips(TITLE_FIRST, 'title1');
     const titleRange = t1.map(s => s.range);
     if (titleRange.length) timings.title_range = titleRange;
-    consider(await recognize(env, t1), 1);
+    const firstReads = await recognize(env, t1);
+    consider(firstReads, 1);
     // The tighter crops rescue weak or partial reads. An exact, high-confidence
     // match of a full index name needs no rescue: skip the second recognizer
     // call. This only selects the TITLE; printings still need their proof.
@@ -1052,22 +1066,42 @@ export function createReader(env) {
     // call). They are NOT merged into the tight batch: a different batch
     // changes the recognizer's padding and so its reads of the tight strips
     // (full-corpus replay: Yuriko lost its title that way).
-    let lineReads = null;
+    let tightReads = null;
     if (flat && env.titleGate) timings.title_gated = 1;
     else if (!exact && (!cands.length || Math.max(...cands.map(c => c.name.length)) < 12)) {
-      consider(await recognize(env, strips(TITLE_TIGHT, 'title2')), 2);
+      tightReads = await recognize(env, strips(TITLE_TIGHT, 'title2'));
+      consider(tightReads, 2);
     }
     proveTitles();
+    // A blank first batch alone is NOT evidence that the crop is useless:
+    // real cards often first read cleanly on the tight batch. Only propose
+    // skipping the final wrapped-title batch after *both* were pure noise.
+    const followup = freshTitle && freshTitleDebt !== null;
+    if (followup) {
+      timings.title_fresh = { decision: 'followup', from: freshTitleDebt };
+      freshTitleDebt = null;
+    }
     if (!cands.length && !truncated) {
-      if (!lineReads) {
-        const lines = strips(TWO_LINE_TITLE_BANDS, 'title3');
-        if (lines.length === TWO_LINE_TITLE_BANDS.length) lineReads = await recognize(env, lines);
+      if (freshTitle && !followup && tightReads && titleNoiseOnly(firstReads) && titleNoiseOnly(tightReads)) {
+        freshTitleDebt = curFrameId;
+        timings.title_fresh = { decision: 'shadow' };
+        // Replay injection ONLY. Production does not set this: a single
+        // image/log cannot tell us what the next decoded frame would read.
+        if (env.replayFreshTitle === true) {
+          timings.title_fresh.decision = 'deferred';
+          timings.title_ms = Math.round(now() - tA);
+          return { number: 1, ok: false, retry: true, fresh_title_retry: true, error: 'no confident card title', title: null, ocr: [], title_raw: titleRaw };
+        }
       }
+      const start = now();
+      const lines = strips(TWO_LINE_TITLE_BANDS, 'title3');
+      const lineReads = lines.length === TWO_LINE_TITLE_BANDS.length && await recognize(env, lines);
       if (lineReads) {
         for (const r of lineReads) if (r?.text && titleRaw.length < 10) titleRaw.push([r.text.slice(0, 60), Math.round(r.conf * 100) / 100, 3]);
         const joined = [];
         for (let i = 0; i + 1 < lineReads.length; i++) joined.push(...joinTitleVariants(lineReads.slice(i, i + 2)));
         if (joined.length) { timings.title_two_line = 1; for (const j of joined) consider([j], 3, true); proveTitles(); }
+        if (timings.title_fresh) Object.assign(timings.title_fresh, { rescue_ms: Math.round(now() - start), named: cands.length > 0 });
       }
     }
     timings.title_ms = Math.round(now() - tA);
@@ -1409,6 +1443,21 @@ export function createReader(env) {
         return { number: 1, ok: false, retry: true, error: 'exact printing not resolved', deferred: true, sheet_like: sheetLike || undefined, title_choices: titleChoices, title: name, title_score: score, footer_ocr: raws, title_raw: titleRaw, held: held.length ? held : undefined, stamp_obs: stampObs };
       }
     }
+    // After the entire normal cascade, confirm one missing modern footer field.
+    const variant = !nearEdge && !curGuess && planVariantFooter(ix, name, raw, raws);
+    if (variant) {
+      timings.variant_field = variant.field;
+      const [read] = await recognize(env, strips([variant.rect], 'variant'));
+      const all = [...(pooled || []).flat(), ...raws], heldNumbers = veto();
+      const group = confirmVariantFooter(ix, name, variant, read, all, heldNumbers);
+      if (group) {
+        const evidence = [...all, read.text];
+        if (!strongConflict(ix, name, group[0], evidence, heldNumbers)) {
+          return settle(group, 'title+set+collector (confirmed field)', evidence, stageList.length, false,
+            { kind: 'footer', raws: evidence, group });
+        }
+      }
+    }
     // Every stage ran and nothing split the printings: guess (fallback
     // allowed), unless a validated copyright-line number contradicts it.
     if (curGuess && !ix.prefixOfLonger?.has(name) && !(sheetLike && listStamp()?.present)) {
@@ -1424,8 +1473,11 @@ export function createReader(env) {
 
   // Corners only, from the 384px copy. A null here is a definite "no card" and
   // ends tracking exactly as a full read would.
-  async function probe(small, smallChannels, w, h) {
-    let quad = await detect(small, smallChannels, w, h);
+  async function probe(small, smallChannels, w, h, { ownsSmall = false, timings } = {}) {
+    const start = timings && now();
+    let quad;
+    try { quad = await detect(small, smallChannels, w, h); }
+    finally { if (timings) timings.probe_detect_ms = Math.round(now() - start); }
     probeOutline = null;
     if (quad) emptyScene = null;
     // No corners: the outer-paper outline of the same 384px copy may still
@@ -1433,19 +1485,24 @@ export function createReader(env) {
     // read that then names the card counts; otherwise it stays 'no card'.
     // An unchanged empty scene skips it (outlineOnEmpty, #179).
     if (!quad && env.paperOutline !== false) {
+      const t = timings && now(), runs = env.stats.outlineRuns;
       const o = outlineOnEmpty(small, smallChannels, w, h);
+      if (timings) {
+        timings.probe_outline_ms = Math.round(now() - t); // includes the scene fingerprint
+        timings.probe_outline_runs = env.stats.outlineRuns - runs;
+      }
       if (o) { quad = o; probeOutline = o; }
     }
     if (!quad) { lastQuad = null; stillRun = 0; lastDeferred = false; lastFrameId = null; tracked = null; guessed = null; evidence = null; stampPres = null; }
-    // read() gets only the full frame in the browser (the 384px copy goes back
-    // to the main thread): keep a copy for its outline check.
-    probeSmall = quad && env.paperOutline !== false ? { data: Uint8ClampedArray.from(small), ch: smallChannels } : null;
+    // The worker owns its transferred pixels through read(); other callers
+    // may reuse their input, so continue to snapshot borrowed buffers.
+    probeSmall = quad && env.paperOutline !== false ? { data: ownsSmall ? small : Uint8ClampedArray.from(small), ch: smallChannels } : null;
     return quad;
   }
 
   return { read, probe, stats: env.stats, // A new presentation / run: nothing about the last card's footer
     // deferral may make this card skip its cheap first look (review R2-#8).
-    reset() { lastQuad = null; stillRun = 0; lastDeferred = false; lastFrameId = null; tracked = null; guessed = null; evidence = null; stampPres = null; emptyScene = null; }, // A pending verify survives (it IS a real read); a verified guess is a
+    reset() { freshTitleDebt = null; lastQuad = null; stillRun = 0; lastDeferred = false; lastFrameId = null; tracked = null; guessed = null; evidence = null; stampPres = null; emptyScene = null; }, // A pending verify survives (it IS a real read); a verified guess is a
     // cached answer and goes, like tracked.
     resetCache() { tracked = null; if (guessed?.verified) guessed = null; } };
 }

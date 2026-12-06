@@ -14,6 +14,7 @@
 const FLUSH_MS = 4000;
 const FLUSH_AT = 25;
 const MAX_QUEUE = 200;
+const SLOW_PROBE_MS = 500; // retain slow empty frames instead of sampling away the stall
 
 let queue = [];
 let timer = null;
@@ -123,7 +124,7 @@ export const scanTelemetry = {
       end(extra) {
         if (done) return; done = true;
         Object.assign(rec, extra);
-        const trivial = rec.outcome === 'no-card' && !rec.server && !rec.local_error;
+        const trivial = rec.outcome === 'no-card' && !rec.server && !rec.local_error && !(rec.ms.probe_ms >= SLOW_PROBE_MS);
         if (trivial && (emptyCount++ % 10)) return;
         push(rec);
       },
