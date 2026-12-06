@@ -197,7 +197,7 @@ pub(super) async fn hydrate_results_leg(
             match hydrate(&conn, x, miss) {
                 Ok(Hydrate::Done(mut m)) => {
                     if cached == CachedMark::Keep {
-                        m.insert("cached".into(), Value::Bool(truthy(x.get("cached"))));
+                        mark_frame_provenance(x, &mut m);
                     }
                     results.push(Value::Object(m));
                 }
@@ -209,6 +209,34 @@ pub(super) async fn hydrate_results_leg(
     })
     .await
     .unwrap_or(ScanLeg::Pool)
+}
+
+/// Expose a current-frame certificate only after the matching row hydrated.
+fn mark_frame_provenance(result: &Value, row: &mut serde_json::Map<String, Value>) {
+    let cached = truthy(result.get("cached"));
+    if !cached && row.get("ok").and_then(Value::as_bool) == Some(true) {
+        if let Some(id) = fresh_collector_id(result) {
+            row.insert("collector_proof_id".into(), Value::from(id));
+        }
+    }
+    row.insert("cached".into(), Value::Bool(cached));
+}
+
+/// A legacy method label (including retro) does not certify a collector.
+/// Bind the engine's positive marker to the very printing being hydrated.
+fn fresh_collector_id(result: &Value) -> Option<&str> {
+    let footer = result.get("footer_ocr")?;
+    if !result.get("printing_exact")?.as_bool()?
+        || footer.get("choices").is_some()
+        || footer.get("resolved_by")?.as_str()? != "title+set+collector"
+        || truthy(result.get("guess"))
+        || truthy(result.get("guess_of"))
+    {
+        return None;
+    }
+    let proof = footer.get("collector_proof_id")?;
+    let id = proof.as_str()?;
+    (super::js::scry_id_ok(proof) && result.get("card")?.get("id")?.as_str()? == id).then_some(id)
 }
 
 /// The shared non-2xx (or falsy-ok) sidecar arm: pass the parsed body
@@ -231,4 +259,46 @@ pub(super) fn sidecar_reject(status: u16, json: Option<Value>) -> Response {
 /// non-object, a non-array results list, or a pool/throw leg failure).
 pub(super) fn sidecar_service_error() -> Response {
     super::upstream::upstream_error(&super::upstream::Up::Failed)
+}
+
+#[cfg(test)]
+mod collector_proof_tests {
+    use super::mark_frame_provenance;
+    use serde_json::{json, Map, Value};
+
+    #[test]
+    fn only_a_fresh_success_with_the_same_certified_id_reaches_the_wire() {
+        let id = "69e90acc-96c3-4f4b-96cd-e6998c75824d";
+        let frame = json!({"ok":true, "printing_exact":true, "card":{"id":id},
+            "footer_ocr":{"resolved_by":"title+set+collector", "collector_proof_id":id}});
+        let wire = |raw: &Value, ok| {
+            let mut row = Map::from_iter([("ok".to_owned(), Value::Bool(ok))]);
+            mark_frame_provenance(raw, &mut row);
+            row
+        };
+        assert_eq!(wire(&frame, true)["collector_proof_id"], id);
+        assert!(!wire(&frame, false).contains_key("collector_proof_id"));
+        for (pointer, value) in [
+            ("/footer_ocr/collector_proof_id", Value::Null),
+            ("/card/id", json!("8ad6ca9e-727f-4df9-9e8a-5ad173156b4a")),
+            (
+                "/footer_ocr/resolved_by",
+                json!("title+collector (retro frame)"),
+            ),
+            ("/printing_exact", json!(false)),
+        ] {
+            let mut changed = frame.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            assert!(
+                !wire(&changed, true).contains_key("collector_proof_id"),
+                "{pointer}"
+            );
+        }
+        let mut cached = frame;
+        cached["cached"] = json!(true);
+        assert_eq!(
+            wire(&cached, true),
+            Map::from_iter([("ok".into(), json!(true)), ("cached".into(), json!(true))])
+        );
+    }
 }

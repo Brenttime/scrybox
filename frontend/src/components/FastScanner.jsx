@@ -7,6 +7,7 @@ import { useT } from '../utils/i18n';
 import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, dedupeFresh, notePresence, edgeDirection, choiceHits, choiceLabel, SHEET_ESCAPE, exactFrame, trayPresence, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
 import { loadClientScan, readOnDevice, resetOnDevice, lastFrameJpeg, hydrateResults, needsServer, takeHydrateMs, isHydrated, frameClock, newFrameAfter, lastCapturedFrame, fetchChoices } from '../utils/clientScan';
 import { scanTelemetry } from '../utils/scanTelemetry';
+import { openScannerCamera, tuneScannerCamera } from '../utils/scannerCamera';
 
 // Auto and shutter both require printing proof. A picker is a question, not
 // a scanned printing: leave the camera reading and keep it out of Send.
@@ -226,12 +227,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       setError(t('fastscan.insecure', { origin: window.location.origin })); return;
     }
     stopCamera();
-    const video = { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 30 } };
-    if (id) video.deviceId = { exact: id }; else video.facingMode = { ideal: 'environment' };
     try {
-      let stream;
-      try { stream = await navigator.mediaDevices.getUserMedia({ video, audio: false }); }
-      catch (e) { if (!id) throw e; stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }); }
+      const stream = await openScannerCamera(navigator.mediaDevices, id);
       streamRef.current = stream;
       const v = videoRef.current;
       v.srcObject = stream;
@@ -239,7 +236,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       const track = stream.getVideoTracks()[0];
       const caps = track.getCapabilities?.() || {};
       setTorchOk(!!caps.torch);
-      if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+      void tuneScannerCamera(track, v, caps);
       setCameraOn(true);
       const all = await navigator.mediaDevices.enumerateDevices();
       setDevices(all.filter(d => d.kind === 'videoinput'));
