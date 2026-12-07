@@ -1,7 +1,7 @@
 //! Numeric comparisons (`Cmp`, ranges, cross-field) and rarity.
 
 use super::{cmp_f, num_any, num_field, price_kind, scan, side_price_any};
-use crate::index::Index;
+use crate::index::{Index, STAR};
 use crate::prints;
 use crate::query::{Cmp, NumField};
 use roaring::RoaringBitmap;
@@ -33,7 +33,7 @@ pub(super) fn eval_compare_field(
     let o = op;
     // parity w5 §6: pow/tou/loyalty/defense comparisons satisfy on the
     // top-level value OR any card_faces[] value (packed), '*'
-    // satisfies every inequality; pt: keeps "either" semantics.
+    // compares as 0 (#246); pt: keeps "either" semantics.
     match field {
         NumField::Pt => scan(ix, move |i| {
             let c = &ix.cards[i as usize];
@@ -160,6 +160,8 @@ pub(super) fn eval_compare_range(field: NumField, lo: f32, hi: f32, ix: &Index) 
     };
     scan(ix, |i| {
         let x = num_field(ix, i as usize, field);
+        // bare '*' compares as 0 here too (#246: `pow=0-0` == `pow=0`).
+        let x = if x == STAR { 0.0 } else { x };
         if !x.is_nan() {
             return x >= lo && x <= hi;
         }
