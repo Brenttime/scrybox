@@ -125,22 +125,40 @@ struct ScenePrintingResolution<'a> {
     oracle_card: bool,
     name: &'a str,
     raw_title: Option<&'a str>,
-    /// Skew-rectified card the footer strips are read from.
-    ocr_crop: &'a Rgb,
+    /// Warped card crop; deskewed only if the footer is read here (#222).
+    image: &'a Rgb,
+    /// Grey plane of `image` (shared with the sharpness measurement).
+    gray: &'a Gray,
     hint: Option<Map<String, Value>>,
     evidence: Evidence,
+}
+
+/// The resolved printing, its footer evidence and, when a footer was read
+/// here, the card's skew.
+struct ScenePrinting {
+    exact: Option<Map<String, Value>>,
+    footer: Evidence,
+    skew: Option<SceneSkew>,
 }
 
 /// Resolve the card's exact printing: the batch-provided hint/evidence when
 /// the footer pass already checked it, otherwise the unique-title /
 /// unique-OCR / exact-footer path (the `checked` branch of the Python
 /// `scan_image` scene-batch body).
+///
+/// Skew is estimated (and the crop rectified) only on the exact-footer path,
+/// the one consumer of the deskewed crop (#222); the returned `SceneSkew` is
+/// `None` when no footer was read here.
 fn resolve_scene_printing(
     ctx: &Ctx<'_>,
     req: ScenePrintingResolution<'_>,
-) -> Result<(Option<Map<String, Value>>, Evidence), String> {
+) -> Result<ScenePrinting, String> {
     if req.checked == PrintingChecked::ByBatch {
-        return Ok((req.hint, req.evidence));
+        return Ok(ScenePrinting {
+            exact: req.hint,
+            footer: req.evidence,
+            skew: None,
+        });
     }
     let p = ctx.printings;
     let mut ex = None;
@@ -156,17 +174,19 @@ fn resolve_scene_printing(
             by = "unique printed title";
         }
     }
-    let resolved = match ex {
+    let (exact, footer, skew) = match ex {
         Some(card) => {
             let e = ev_resolved(
                 card.get("set").cloned().unwrap_or(Value::Null),
                 &card.get("num").cloned().unwrap_or(Value::Null),
                 by,
             );
-            (Some(card), e)
+            (Some(card), e, None)
         }
         None if req.oracle_card => {
-            let (c, mut e) = identify_exact_printing(ctx, req.ocr_crop, req.name)?;
+            let (rect_img, skew) = scene_card_deskew(req.image, req.gray)?;
+            let ocr_crop = rect_img.as_ref().unwrap_or(req.image);
+            let (c, mut e) = identify_exact_printing(ctx, ocr_crop, req.name)?;
             // visual matching runs only for source == "scene-card"
             if c.is_none() {
                 e.insert("visual".into(), Value::Null);
@@ -174,11 +194,15 @@ fn resolve_scene_printing(
             // `footer_ocr["visual"] = visual_details` happens only when
             // visual_budget; for scene-batch it never runs → drop it again.
             e.remove("visual");
-            (c, e)
+            (c, e, Some(skew))
         }
-        None => (None, Map::new()),
+        None => (None, Map::new(), None),
     };
-    Ok(resolved)
+    Ok(ScenePrinting {
+        exact,
+        footer,
+        skew,
+    })
 }
 
 /// Why a card failed to match, feeding the retry error ladder.
@@ -259,8 +283,8 @@ struct SceneMatched<'a> {
     score: f64,
     matched_via: Value,
     bx: [i64; 4],
-    skew: f64,
-    rectified: bool,
+    /// `None` when the footer was not read here (batch-resolved / unique).
+    skew: Option<SceneSkew>,
     marks: StageMarks,
     t0: Instant,
 }
@@ -307,7 +331,6 @@ fn scene_matched_payload(
         matched_via,
         bx,
         skew,
-        rectified,
         marks,
         t0,
     } = req;
@@ -354,8 +377,9 @@ fn scene_matched_payload(
     out.insert("history".into(), Value::Null);
     out.insert("box".into(), json!(bx));
     out.insert("orientation".into(), json!(0));
-    out.insert("skew".into(), json!(py_round(skew, 2)));
-    out.insert("rectified".into(), json!(rectified));
+    // null = not measured: the crop was never deskewed for a footer read.
+    out.insert("skew".into(), json!(skew.map(|s| py_round(s.angle, 2))));
+    out.insert("rectified".into(), json!(skew.is_some_and(|s| s.rectified)));
     out.insert("sharpness".into(), json!(py_round(marks.sharpness, 2)));
     out.insert(
         "timings".into(),
@@ -366,17 +390,32 @@ fn scene_matched_payload(
     Ok((out, staged))
 }
 
-/// Geometry and the first stage marks of `scan_image_scene` (box, sharpness,
-/// skew, rectified crop), measured against the caller's `t0`.
+/// Geometry and the first stage marks of `scan_image_scene` (box,
+/// sharpness), measured against the caller's `t0`.
 struct SceneCardGeometry {
     bx: [i64; 4],
     t_ready: Duration,
     t_detect: Duration,
     sharpness: f64,
-    skew: f64,
     t_crop: Duration,
-    rect_img: Option<Rgb>,
+    gray: Gray,
+}
+
+/// Skew of a card whose footer was read on the per-card path.
+#[derive(Clone, Copy)]
+struct SceneSkew {
+    /// Estimated skew in degrees.
+    angle: f64,
+    /// Whether the footer was read from a rotated (rectified) crop.
     rectified: bool,
+}
+
+/// Estimate the card's skew and rectify it when tilted: the crop the
+/// per-card footer reader uses (`None` = read the crop as-is).
+fn scene_card_deskew(image: &Rgb, gray: &Gray) -> Result<(Option<Rgb>, SceneSkew), String> {
+    let angle = detect::estimate_card_skew(gray)?;
+    let (rect_img, rectified) = detect::rectify_rotated_card(image, angle)?;
+    Ok((rect_img, SceneSkew { angle, rectified }))
 }
 
 fn scene_card_geometry(image: &Rgb, t0: Instant) -> Result<SceneCardGeometry, String> {
@@ -386,18 +425,14 @@ fn scene_card_geometry(image: &Rgb, t0: Instant) -> Result<SceneCardGeometry, St
     detect::check_rgb(image)?;
     let gray = Gray::pil_of(image);
     let sharpness = detect::box_sharpness(&gray);
-    let skew = detect::estimate_card_skew(&gray)?;
     let t_crop = t0.elapsed();
-    let (rect_img, rectified) = detect::rectify_rotated_card(image, skew)?;
     Ok(SceneCardGeometry {
         bx,
         t_ready,
         t_detect,
         sharpness,
-        skew,
         t_crop,
-        rect_img,
-        rectified,
+        gray,
     })
 }
 
@@ -447,22 +482,23 @@ fn scan_image_scene(
     } = card;
     let t0 = Instant::now();
     let geo = scene_card_geometry(image, t0)?;
-    let (bx, skew, rectified) = (geo.bx, geo.skew, geo.rectified);
-    let ocr_crop = geo.rect_img.as_ref().unwrap_or(image);
+    let bx = geo.bx;
     let t_ocr_start = t0.elapsed();
     let oracle_card = !name.is_empty() && ctx.oracle.names.contains(name);
-    let (exact, mut footer) = resolve_scene_printing(
+    let resolved = resolve_scene_printing(
         ctx,
         ScenePrintingResolution {
             checked,
             oracle_card,
             name,
             raw_title,
-            ocr_crop,
+            image,
+            gray: &geo.gray,
             hint,
             evidence,
         },
     )?;
+    let (exact, mut footer, skew) = (resolved.exact, resolved.footer, resolved.skew);
     let unresolved = oracle_card && exact.is_none();
     let t_ocr = t0.elapsed();
     let marks = StageMarks {
@@ -507,7 +543,6 @@ fn scan_image_scene(
             matched_via,
             bx,
             skew,
-            rectified,
             marks,
             t0,
         },
@@ -696,3 +731,6 @@ fn prepare_scene_card(item: &Value) -> Result<Rgb, String> {
     };
     Ok(img)
 }
+
+#[cfg(test)]
+mod tests;
