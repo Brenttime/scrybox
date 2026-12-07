@@ -1534,7 +1534,7 @@
   "fastscan.insecure": "The camera needs HTTPS. Open {origin} over https:// (port 3443).",
   "fastscan.cameraDenied": "Camera unavailable. Check browser permission or pick another camera.",
   "fastscan.serviceError": "Scanner service error",
-  "fastscan.unavailable": "Fast scan service is offline.",
+  "fastscan.unavailable": "Server scan offline · retrying",
   "fastscan.startCamera": "Start camera",
   "fastscan.scan": "Scan",
   "fastscan.auto": "Auto",

@@ -462,7 +462,8 @@ fn clean_header(headers: &[(String, String)], name: &str, keep: &str, max: usize
 ///
 /// cutfix BUG-2: the sidecar loaded its models before it listened, so
 /// its health probe never saw a half-loaded engine, and `FastScanner`
-/// reads one status probe on mount (`setService(r.ok)`). With the
+/// then read one status probe on mount (since #216 it re-probes with
+/// backoff and only pauses server fallback). With the
 /// lazy load (default: ~230 MB stays unallocated until someone scans)
 /// the probe itself triggers the load and waits for it (~2-4 s
 /// measured; bounded by `STATUS_LOAD_WAIT`) instead of answering a 503
