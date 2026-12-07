@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Zap, ZapOff, ScanLine, Check, X, SwitchCamera, Camera, Sparkles, Trash2, Send, Undo2, Minus, Plus, Layers } from 'lucide-react';
 import { resolveCardPrice, usdPrice } from '../utils/resolveCardPrice';
 import { priceText, cardPriceText, estPrefix, isEstimated } from '../utils/formatPrice';
@@ -6,8 +7,11 @@ import { displayName } from '../utils/languages';
 import { useT } from '../utils/i18n';
 import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, dedupeFresh, notePresence, edgeDirection, choiceHits, choiceLabel, SHEET_ESCAPE, recentSets, guessChoiceHit, presenceDecision, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
 import { sendInChunks } from '../utils/scanSend';
+import { watchScanService } from '../utils/scanService';
 import { loadClientScan, readOnDevice, resetOnDevice, lastFrameJpeg, hydrateResults, needsServer, takeHydrateMs, isHydrated, frameClock, newFrameAfter, lastCapturedFrame, fetchChoices } from '../utils/clientScan';
 import { scanTelemetry } from '../utils/scanTelemetry';
+import { fetchFrame } from '../utils/frameDeadline';
+import { createCameraSession } from '../utils/cameraSession';
 
 // Fast scan. One request per scan: the frame goes up once, the cardscan
 // sidecar detects, warps and OCRs every card from the same decoded pixels, and
@@ -55,8 +59,9 @@ const SEND_CHUNK = 250;
 const chunks = (a, n = SEND_CHUNK) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 
 // JSON body or a readable error, never a SyntaxError from a proxy's HTML page.
+// A cancelled read stays an AbortError so the caller can tell it apart.
 async function readJson(r) {
-  try { return await r.json(); } catch { return { ok: false, error: `HTTP ${r.status}` }; }
+  try { return await r.json(); } catch (e) { if (e?.name === 'AbortError') throw e; return { ok: false, error: `HTTP ${r.status}` }; }
 }
 
 async function grabJpeg(source, sw, sh, canvasRef) {
@@ -136,7 +141,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
   // When the card now in view was first seen, so the latency pill shows the
   // user's real wait across every auto pass, not just the final read.
   const firstSeenRef = useRef(null);
-  const streamRef = useRef(null);
+  // Start generation: a late or superseded getUserMedia stops its own stream (#220).
+  const [cam] = useState(createCameraSession);
   const busyRef = useRef(false);
   const autoRef = useRef(false);
   const timerRef = useRef(null);
@@ -163,6 +169,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
   const sheetRunRef = useRef(0);     // consecutive unproven reprint-sheet (List/MB2) reads
 
   const [service, setService] = useState(null);
+  const serviceRef = useRef(null);
+  serviceRef.current = service;
   const [devices, setDevices] = useState([]);
   const [deviceId, setDeviceId] = useState(() => localStorage.getItem('fastscan.device') || '');
   const [cameraOn, setCameraOn] = useState(false);
@@ -215,14 +223,14 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     return () => { live = false; clearTimeout(timer); };
   }, [cameraOn]);
   useEffect(() => {
-    fetch('/api/cardscan/status').then(r => setService(r.ok)).catch(() => setService(false));
+    // Fallback health only: re-probed with backoff, never hides the camera (#216).
+    return watchScanService({ fetchFn: url => fetch(url), onState: setService });
   }, []);
 
   const stopCamera = useCallback(() => {
-    streamRef.current?.getTracks().forEach(tr => tr.stop());
-    streamRef.current = null;
+    cam.stop();
     setCameraOn(false); setTorch(false);
-  }, []);
+  }, [cam]);
   useEffect(() => {
     aliveRef.current = true;
     return () => {
@@ -246,25 +254,33 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     const video = { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 30 } };
     if (id) video.deviceId = { exact: id }; else video.facingMode = { ideal: 'environment' };
     try {
-      let stream;
-      try { stream = await navigator.mediaDevices.getUserMedia({ video, audio: false }); }
-      catch (e) { if (!id) throw e; stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }); }
-      streamRef.current = stream;
-      const v = videoRef.current;
-      v.srcObject = stream;
-      await v.play().catch(() => {});
+      const r = await cam.start({
+        acquire: async isCurrent => {
+          try { return await navigator.mediaDevices.getUserMedia({ video, audio: false }); }
+          catch (e) { if (!id || !isCurrent()) throw e; return navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }); }
+        },
+        attach: async stream => {
+          const v = videoRef.current;
+          if (!v) throw new Error('video element gone');
+          v.srcObject = stream;
+          await v.play();
+        },
+      });
+      if (r.stale) return;
+      const stream = r.stream;
       const track = stream.getVideoTracks()[0];
       const caps = track.getCapabilities?.() || {};
       setTorchOk(!!caps.torch);
       if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
       setCameraOn(true);
-      const all = await navigator.mediaDevices.enumerateDevices();
-      setDevices(all.filter(d => d.kind === 'videoinput'));
+      const all = await navigator.mediaDevices.enumerateDevices().catch(() => null);
+      // A superseded start must not overwrite a newer start's device list.
+      if (all && cam.stream === stream) setDevices(all.filter(d => d.kind === 'videoinput'));
     } catch (e) {
       console.error('camera', e);
       setError(t('fastscan.cameraDenied'));
     }
-  }, [deviceId, stopCamera, t]);
+  }, [cam, deviceId, stopCamera, t]);
 
   const cycleCamera = () => {
     if (devices.length < 2) return;
@@ -274,7 +290,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
   };
 
   const toggleTorch = async () => {
-    const track = streamRef.current?.getVideoTracks()[0];
+    const track = cam.stream?.getVideoTracks()[0];
     if (!track) return;
     try { await track.applyConstraints({ advanced: [{ torch: !torch }] }); setTorch(!torch); } catch { setTorchOk(false); }
   };
@@ -486,9 +502,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         tel.mark('jpeg_ms', performance.now() - ts);
         tel.set({ upload_bytes: body?.size, why });
         const tr = performance.now();
-        const r = await fetch('/api/cardscan/frame', { method: 'POST', headers, body, signal: abort.signal });
+        const { r, j } = await fetchFrame('/api/cardscan/frame', { method: 'POST', headers, body }, { signal: abort.signal, readBody: readJson });
         if (r.status === 429) { tel.set({ server_status: 429 }); return { busy: true, backoff: true }; }
-        const j = await readJson(r);
         serverDoneAt = performance.now();
         tel.mark('server_rtt_ms', serverDoneAt - tr);
         tel.server(j);
@@ -564,6 +579,12 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         // user what would help instead.
         if (!stale()) setHint(t('fastscan.hintFooter'));
         tel.end({ outcome: 'held' });
+        return { held: true };
+      } else if (autoPass && serviceRef.current === false) {
+        // Server engine down (#216): Auto keeps reading on-device but does not
+        // post frames until the status re-probe says the engine is back.
+        if (!stale()) setHint(t('fastscan.unavailable'));
+        tel.end({ outcome: 'held', why: 'service-down' });
         return { held: true };
       } else { noTitleRunRef.current = 0; sheetRunRef.current = 0; titledRunRef.current = 0; edgeRunRef.current = null; out = await serverRead((async () => (onDeviceRef.current && await Promise.resolve(lastFrameJpeg()).catch(() => null)) || grabJpeg(source, sw, sh, canvasRef))()); }
       // Stopped or navigated away while this was in flight: drop it on the floor.
@@ -677,8 +698,10 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       }
       return { matched: fresh.length, none: !out.candidates.length, gated: out.candidates.length > 0 && !eligible && tel.get('answered_by') === 'client' };
     } catch (e) {
-      tel.end({ outcome: e?.name === 'AbortError' ? 'aborted' : 'error', error: e?.message || String(e) });
+      tel.end({ outcome: e?.name === 'AbortError' ? 'aborted' : e?.name === 'FrameTimeoutError' ? 'timeout' : 'error', error: e?.message || String(e) });
       if (e?.name === 'AbortError' || stale()) return { busy: true };
+      // Stalled server read (#218): release the pass; Auto backs off like a 429.
+      if (e?.name === 'FrameTimeoutError' && autoPass) return { busy: true, backoff: true };
       setError(e.message || String(e));
       return { error: true };
     } finally {
@@ -925,10 +948,6 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     return { total: sum, anyPriced: any, anyEstimated: est };
   }, [results]);
 
-  if (service === false) {
-    return <div className="fs-offline glass-panel">{t('fastscan.unavailable')}</div>;
-  }
-
   const pending = results.filter(r => !r.sent && !r.pending && !r.needsChoice).length;
   // Scanner shows USD only. A printing with no USD quote (Scryfall fell back
   // to EUR) shows no price at all rather than a euro figure or a mixed total.
@@ -947,6 +966,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
           {latency != null && <span className="fs-pill" title={t('fastscan.latencyHint', { read: latency.read })}><Sparkles size={12} /> {latency.total >= 1000 ? `${(latency.total / 1000).toFixed(1)} s` : `${latency.total} ms`}</span>}
           {auto && <span className="fs-pill fs-pill-live"><span className="fs-dot" /> {t('fastscan.autoOn')}</span>}
           {onDevice && <span className="fs-pill" title={t('fastscan.onDeviceHint')}>{t('fastscan.onDevice')}</span>}
+          {service === false && <span className="fs-pill" role="status">{t('fastscan.unavailable')}</span>}
           <span className="fs-spacer" />
           {torchOk && (
             <button type="button" className="fs-icon" onClick={toggleTorch} aria-label={t('fastscan.torch')}>
@@ -965,6 +985,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
             <div className="fs-empty-icon"><Camera size={28} /></div>
             <div className="fs-empty-title">{t('fastscan.emptyTitle')}</div>
             <div className="fs-empty-sub">{t('fastscan.emptySub')}</div>
+            {error && <div className="fs-empty-sub is-error" role="alert">{error}</div>}
             <button type="button" className="fs-cta" onClick={() => startCamera()}>{t('fastscan.startCamera')}</button>
           </div>
         )}
@@ -1006,7 +1027,9 @@ export default function FastScanner({ onAddSuccess, showToast }) {
             ))}
           </ul>
         )}
-        {editing && (
+        {/* Portalled to <body>: the tray's backdrop-filter would make the
+            fixed sheet hug the tray's bottom, not the viewport's. */}
+        {editing && createPortal(
           <div className="fs-sheet-backdrop" onClick={closePrintings}>
             <div className="fs-sheet glass-panel" role="dialog" aria-modal="true" aria-label={t('fastscan.changePrinting')} onClick={e => e.stopPropagation()}>
               <div className="fs-sheet-head">
@@ -1036,7 +1059,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
                 </ul>
               )}
             </div>
-          </div>
+          </div>,
+          document.body,
         )}
         <div className="fs-send">
           <select className="fs-select" value={destValid ? dest : 'collection'} onChange={(e) => chooseDest(e.target.value)} aria-label={t('fastscan.sendTo')}>
