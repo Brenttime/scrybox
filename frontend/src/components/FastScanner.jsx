@@ -6,6 +6,7 @@ import { priceText, cardPriceText, estPrefix, isEstimated } from '../utils/forma
 import { displayName } from '../utils/languages';
 import { useT } from '../utils/i18n';
 import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, dedupeFresh, notePresence, edgeDirection, choiceHits, choiceLabel, SHEET_ESCAPE, recentSets, guessChoiceHit, presenceDecision, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
+import { watchScanService } from '../utils/scanService';
 import { loadClientScan, readOnDevice, resetOnDevice, lastFrameJpeg, hydrateResults, needsServer, takeHydrateMs, isHydrated, frameClock, newFrameAfter, lastCapturedFrame, fetchChoices } from '../utils/clientScan';
 import { scanTelemetry } from '../utils/scanTelemetry';
 import { createCameraSession } from '../utils/cameraSession';
@@ -165,6 +166,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
   const sheetRunRef = useRef(0);     // consecutive unproven reprint-sheet (List/MB2) reads
 
   const [service, setService] = useState(null);
+  const serviceRef = useRef(null);
+  serviceRef.current = service;
   const [devices, setDevices] = useState([]);
   const [deviceId, setDeviceId] = useState(() => localStorage.getItem('fastscan.device') || '');
   const [cameraOn, setCameraOn] = useState(false);
@@ -217,7 +220,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     return () => { live = false; clearTimeout(timer); };
   }, [cameraOn]);
   useEffect(() => {
-    fetch('/api/cardscan/status').then(r => setService(r.ok)).catch(() => setService(false));
+    // Fallback health only: re-probed with backoff, never hides the camera (#216).
+    return watchScanService({ fetchFn: url => fetch(url), onState: setService });
   }, []);
 
   const stopCamera = useCallback(() => {
@@ -573,6 +577,12 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         // user what would help instead.
         if (!stale()) setHint(t('fastscan.hintFooter'));
         tel.end({ outcome: 'held' });
+        return { held: true };
+      } else if (autoPass && serviceRef.current === false) {
+        // Server engine down (#216): Auto keeps reading on-device but does not
+        // post frames until the status re-probe says the engine is back.
+        if (!stale()) setHint(t('fastscan.unavailable'));
+        tel.end({ outcome: 'held', why: 'service-down' });
         return { held: true };
       } else { noTitleRunRef.current = 0; sheetRunRef.current = 0; titledRunRef.current = 0; edgeRunRef.current = null; out = await serverRead((async () => (onDeviceRef.current && await Promise.resolve(lastFrameJpeg()).catch(() => null)) || grabJpeg(source, sw, sh, canvasRef))()); }
       // Stopped or navigated away while this was in flight: drop it on the floor.
@@ -939,10 +949,6 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     return { total: sum, anyPriced: any, anyEstimated: est };
   }, [results]);
 
-  if (service === false) {
-    return <div className="fs-offline glass-panel">{t('fastscan.unavailable')}</div>;
-  }
-
   const pending = results.filter(r => !r.sent && !r.pending && !r.needsChoice).length;
   // Scanner shows USD only. A printing with no USD quote (Scryfall fell back
   // to EUR) shows no price at all rather than a euro figure or a mixed total.
@@ -961,6 +967,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
           {latency != null && <span className="fs-pill" title={t('fastscan.latencyHint', { read: latency.read })}><Sparkles size={12} /> {latency.total >= 1000 ? `${(latency.total / 1000).toFixed(1)} s` : `${latency.total} ms`}</span>}
           {auto && <span className="fs-pill fs-pill-live"><span className="fs-dot" /> {t('fastscan.autoOn')}</span>}
           {onDevice && <span className="fs-pill" title={t('fastscan.onDeviceHint')}>{t('fastscan.onDevice')}</span>}
+          {service === false && <span className="fs-pill" role="status">{t('fastscan.unavailable')}</span>}
           <span className="fs-spacer" />
           {torchOk && (
             <button type="button" className="fs-icon" onClick={toggleTorch} aria-label={t('fastscan.torch')}>
