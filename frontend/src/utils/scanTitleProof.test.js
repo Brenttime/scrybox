@@ -22,7 +22,9 @@ test('fixture reproduces the production false matches (sanity)', () => {
   const a = findCardByOcr(x, 'the Cloudse in');
   assert.equal(a.name, 'nyxbloom ancient');
   assert.ok(a.score > 0.87 && a.score < 0.88);
-  assert.equal(findCardByOcr(x, 'ulldriter').name, 'hulldrifter');
+  // Since #210 this clipped read abstains: it ties Hulldrifter, Mulldrifter
+  // and Nulldrifter (0.900 each), so index order no longer picks Hulldrifter.
+  assert.equal(findCardByOcr(x, 'ulldriter').name, null);
 });
 
 test('titleCompatible: a confident line of another card is incompatible; noisy lines of the right card are not', () => {
@@ -189,4 +191,34 @@ test('a confident TYPE line in a title strip is not a conflicting title (sc3zv9p
   const nc = await one((c, n, b) => (c === 1 ? pick(['Instantre s Claim', 'instantlaim'], b)
     : c === 2 ? pick(['instantClaim', "Nature's Claim C", ''], b) : 'slz en c 0082'));
   assert.equal(nc.title, 'nature s claim', JSON.stringify(nc));
+});
+
+// Issue #210: a fuzzy read tying two DIFFERENT titles must abstain, whatever
+// the index order; exact names and alias-only ties still match.
+test('fuzzy title tie between distinct titles abstains in either index order', () => {
+  const rev = JSON.parse(JSON.stringify(raw));
+  const order = rev.names.map((_, i) => i).reverse();
+  rev.names = order.map(i => raw.names[i]);
+  rev.canon = Object.fromEntries(order.flatMap((i, j) => (raw.canon[i] != null ? [[j, raw.canon[i]]] : [])));
+  for (const x of [ix(), loadIndex(rev)]) {
+    assert.equal(findCardByOcr(x, 'bulldrifter').name, null);
+    assert.equal(findCardByOcr(x, 'Mulldrifter').name, 'mulldrifter');
+    assert.equal(findCardByOcr(x, 'Hulldrifter').name, 'hulldrifter');
+  }
+});
+
+test('fuzzy tie between aliases of one canonical title still matches', () => {
+  const x = loadIndex({
+    names: ['mulldrifter', 'mulldriftex'], canon: { 1: 'mulldrifter' }, excluded: [],
+    sets: [], printings: [], byTitle: {}, uniqueAlias: {},
+  });
+  assert.equal(findCardByOcr(x, 'mulldriftez').name, 'mulldrifter');
+});
+
+test('a third tied title hidden behind an alias runner-up still abstains', () => {
+  const x = loadIndex({
+    names: ['mulldriftex', 'mulldrifter', 'mulldriftey'], canon: { 0: 'mulldrifter' }, excluded: [],
+    sets: [], printings: [], byTitle: {}, uniqueAlias: {},
+  });
+  assert.equal(findCardByOcr(x, 'mulldriftez').name, null);
 });
