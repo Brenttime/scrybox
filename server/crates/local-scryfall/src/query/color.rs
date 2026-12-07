@@ -1,7 +1,7 @@
 //! Colour-value resolution: `c:`/`ci:` operator values, specials, colleges
 //! and nicknames.
 
-use crate::query::ast::{Cmp, Filter, Node, NumField, SubOp};
+use crate::query::ast::{Cmp, Filter, Node, SubOp};
 
 /// Which colour space a `c:`/`ci:` filter compares against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +19,8 @@ pub(super) enum EqPrefix {
     /// word (upstream: `c:=w` -> 400, dropped term).
     Reject,
     /// Operator-suffixed forms (`c>`, `ci>`): the `'='` is an operator-split
-    /// artifact and is just stripped (tests.sh `ci>=gw` include-all contract).
+    /// artifact. Colour words just strip it (tests.sh `ci>=gw` include-all
+    /// contract); digit counts read it as `>=` vs strict `>` (#263).
     Strip,
 }
 
@@ -66,7 +67,61 @@ fn color_filter_eq_node(v: &str, op: SubOp, space: ColorSpace, prefix: EqPrefix)
         let msg = format!("invalid color value '{v}'");
         return Node::Filter(Filter::Ignored(msg));
     }
-    color_filter_node(t.strip_prefix('=').unwrap_or(t), op, space)
+    // c>N / ci>N count range: the atom splitter leaves the '=' of `>=` on
+    // the value, so its presence is what separates >= from > (#263)
+    if prefix == EqPrefix::Strip {
+        let (cmp, n) = match t.strip_prefix('=') {
+            Some(n) => (Cmp::Ge, n),
+            None => (Cmp::Gt, t),
+        };
+        if let Some(node) = color_count_node(n.trim(), space, cmp) {
+            return node;
+        }
+    }
+    let t = t.strip_prefix('=').unwrap_or(t);
+    // bare ci:2 is a count like ci=2 (upstream: ci:2 is:bear == ci=2 is:bear
+    // == 281), not the ci: subset of an empty mask (#240)
+    if prefix == EqPrefix::Reject && space == ColorSpace::Identity {
+        if let Some(node) = color_count_node(t.trim(), space, Cmp::Eq) {
+            return node;
+        }
+    }
+    color_filter_node(t, op, space)
+}
+
+/// Single-digit colour count `N` as the union of the exact-colour buckets
+/// whose bit count compares `cmp` N, in face-colour or identity space. None
+/// if `t` is not one digit; 6-9 are dropped like upstream ("unknown color").
+fn color_count_node(t: &str, space: ColorSpace, cmp: Cmp) -> Option<Node> {
+    let &[d] = t.as_bytes() else { return None };
+    let n = u32::from(d.checked_sub(b'0').filter(|n| *n <= 9)?);
+    if n > 5 {
+        let msg = format!("invalid color value '{t}'");
+        return Some(Node::Filter(Filter::Ignored(msg)));
+    }
+    let identity = space == ColorSpace::Identity;
+    let in_range = |bits: u32| match cmp {
+        Cmp::Eq => bits == n,
+        Cmp::Ne => bits != n,
+        Cmp::Lt => bits < n,
+        Cmp::Le => bits <= n,
+        Cmp::Gt => bits > n,
+        Cmp::Ge => bits >= n,
+    };
+    let exact = (0u8..32).filter(|m| in_range(m.count_ones())).map(|mask| {
+        Node::Filter(Filter::Colors {
+            mask,
+            op: SubOp::Exact,
+            identity,
+        })
+    });
+    let buckets: Vec<Node> = exact.collect();
+    if buckets.is_empty() {
+        // c>5 / c<0: valid but empty range; an empty Or would be pruned
+        // like an ignored term and match everything
+        return Some(Node::Not(Box::new(Node::All)));
+    }
+    Some(Node::Or(buckets))
 }
 
 /// Strixhaven college nicknames in the `ci:` subset space: the mask keeps
@@ -152,6 +207,12 @@ fn color_filter_node(v: &str, op: SubOp, space: ColorSpace) -> Node {
         // term via the all-terms-ignored rule)
         return Node::Filter(Filter::Ignored(format!("invalid color value '{v}'")));
     }
+    // c<N / ci<N: a surviving '=' is the tail of `<=` (#263)
+    let count_cmp = match (op, t.starts_with('=')) {
+        (SubOp::Subset, true) => Cmp::Le,
+        (SubOp::Subset, false) => Cmp::Lt,
+        _ => Cmp::Eq,
+    };
     let t = t.strip_prefix('=').unwrap_or(t);
     if t == "loreheld" {
         return Node::Filter(Filter::Ignored(
@@ -183,14 +244,13 @@ fn color_filter_node(v: &str, op: SubOp, space: ColorSpace) -> Node {
             });
         }
     }
-    // exact digit count: c:2 (plain) == c=2
-    if op == SubOp::Include && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() {
-        let n = t.as_bytes()[0] - b'0';
-        return Node::Filter(Filter::Cmp {
-            field: NumField::Colors,
-            op: Cmp::Eq,
-            val: f32::from(n),
-        });
+    // digit count: c:2 (plain) == c=2, ci=2 counts identity colours
+    // (docs/syntax: `c=2 is:bear` = exactly two colours; #240); c<N / c<=N
+    // are ranges (#263). c>N is resolved in `color_filter_eq_node`.
+    if matches!(op, SubOp::Include | SubOp::Exact | SubOp::Subset) {
+        if let Some(node) = color_count_node(t, space, count_cmp) {
+            return node;
+        }
     }
     if let Some(mask) = color_nickname(t) {
         return Node::Filter(Filter::Colors { mask, op, identity });

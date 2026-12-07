@@ -47,7 +47,7 @@ fn parse_syntax_structure_and_errors() {
 #[test]
 fn scryfall_dialect_tokens_unchanged() {
     // the search grammar keeps its lenient tokenizer: quotes toggle
-    // anywhere, `\` is literal, `/` never opens a literal, no errors.
+    // anywhere, `\` is literal, a bare `/` never opens a literal, no errors.
     // INFALLIBLE: the Scryfall dialect is non-strict, so tokenize_dialect's
     // only Err paths (unterminated quote/regex, gated on strict) never fire.
     let (toks, spans) = tokenize_dialect("a\"b c\" /x y/ \"open", Dialect::Scryfall)
@@ -62,4 +62,116 @@ fn scryfall_dialect_tokens_unchanged() {
     assert_eq!(words, vec!["a\"b c\"", "/x", "y/", "\"open"]);
     assert_eq!(spans.len(), 4);
     assert_eq!(parse("(a").0.len(), 1);
+}
+
+/// Words of a Scryfall-dialect tokenization (`(`/`)` shown as themselves).
+fn scryfall_words(q: &str) -> Vec<String> {
+    // INFALLIBLE: the Scryfall dialect tokenizer has no Err path.
+    let (toks, _) = tokenize_dialect(q, Dialect::Scryfall).expect("never errors");
+    toks.iter()
+        .map(|t| match t {
+            Tok::Word(w) => w.text.clone(),
+            Tok::LParen => "(".into(),
+            Tok::RParen => ")".into(),
+        })
+        .collect()
+}
+
+#[test]
+fn scryfall_dialect_regex_keeps_spaces_and_parens() {
+    // #241: upstream matches whitespace and groups inside /regex/ values
+    // (`t:/^creature — (elf|bear)/ c=g cmc=1 s:dom` -> Llanowar Elves).
+    assert_eq!(
+        scryfall_words("t:/^creature — (elf|bear)/ c=g"),
+        ["t:/^creature — (elf|bear)/", "c=g"]
+    );
+    assert_eq!(
+        scryfall_words(r"-o:/add \{[bc]\}/ s:3ed"),
+        [r"-o:/add \{[bc]\}/", "s:3ed"]
+    );
+    assert_eq!(scryfall_words(r"o:/a\/ b/ x"), [r"o:/a\/ b/", "x"]);
+    assert_eq!(
+        scryfall_words("t:/^creature\\s(elf|bear)/"),
+        ["t:/^creature\\s(elf|bear)/"]
+    );
+    // unterminated regex and bare slashes keep the old whitespace split
+    assert_eq!(scryfall_words("o:/add mana"), ["o:/add", "mana"]);
+    assert_eq!(scryfall_words("fire // ice"), ["fire", "//", "ice"]);
+    // a closed regex ends the atom (upstream `name:/black/lotus` = name
+    // regex AND "lotus"); any `word:` prefix counts, so a URL scheme closes
+    // an empty literal (`https://`) while `o:https://` stays one word
+    assert_eq!(
+        scryfall_words("name:/black/lotus"),
+        ["name:/black/", "lotus"]
+    );
+    assert_eq!(
+        scryfall_words("https://host/path"),
+        ["https://", "host/path"]
+    );
+    assert_eq!(
+        scryfall_words("o:https://host/path"),
+        ["o:https://host/path"]
+    );
+    // the regex reaches the parser whole, as a type-line regex filter
+    let (nodes, _) =
+        parse_with::<std::collections::hash_map::RandomState>("t:/^creature — (elf|bear)/", None);
+    assert!(
+        matches!(
+            nodes.as_slice(),
+            [Node::Filter(Filter::Regex { field: 2, pat })] if pat == "^creature — (elf|bear)"
+        ),
+        "{nodes:?}"
+    );
+}
+
+/// #247: upstream (probed api.scryfall.com) drops these as invalid
+/// expressions: alone they 400 "All of your terms were ignored.", beside a
+/// real term the rest of the query answers (`has:bogus !"Lightning Bolt"`
+/// -> 200/2). The engine must emit the all-ignored sentinel only when
+/// nothing else survives.
+#[test]
+fn unsupported_values_are_dropped_terms() {
+    const ALL_IGNORED: &str = "\u{1}All of your terms were ignored.";
+    for q in [
+        "has:bogus",
+        "f:custom",
+        "banned:vk",
+        "restricted:vk",
+        "new:bogus",
+        "tag:burn",
+    ] {
+        let (nodes, warnings) = parse(q);
+        assert!(nodes.is_empty(), "{q}: {nodes:?}");
+        assert!(
+            warnings.iter().any(|w| w == ALL_IGNORED),
+            "{q}: {warnings:?}"
+        );
+        let with_name = format!("{q} t:instant");
+        let (nodes, warnings) = parse(&with_name);
+        assert!(
+            matches!(nodes.as_slice(), [Node::Filter(Filter::Type(_))]),
+            "{with_name}: {nodes:?}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.starts_with('\u{1}')),
+            "{with_name}: {warnings:?}"
+        );
+    }
+}
+
+/// Real formats we hold no legality bits for stay a 200 + warning
+/// (probed: `f:historicbrawl` / `f:duelcommander` answer 200 upstream).
+#[test]
+fn known_formats_without_data_are_not_dropped() {
+    for q in ["f:historicbrawl", "f:duelcommander"] {
+        let (nodes, warnings) = parse(q);
+        assert!(
+            matches!(nodes.as_slice(), [Node::Filter(Filter::Warn0(_))]),
+            "{q}: {nodes:?}"
+        );
+        assert!(
+            !warnings.iter().any(|w| w.starts_with('\u{1}')),
+            "{q}: {warnings:?}"
+        );
+    }
 }

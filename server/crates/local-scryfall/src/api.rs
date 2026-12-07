@@ -130,6 +130,20 @@ fn collect_unique(nodes: &[crate::query::Node], out: &mut Option<u8>) {
     }
 }
 
+/// Walk the AST for in-query `order:`/`direction:` knobs (last one wins);
+/// Scryfall lets them override the `order`/`dir` URL params.
+fn apply_sort_knobs<'p>(nodes: &'p [crate::query::Node], paging: &mut SearchPaging<'p>) {
+    use crate::query::{Filter, Node};
+    for n in nodes {
+        match n {
+            Node::And(v) | Node::Or(v) => apply_sort_knobs(v, paging),
+            Node::Filter(Filter::Order(o)) => paging.order = o,
+            Node::Filter(Filter::Direction(d)) => paging.desc = *d,
+            _ => {}
+        }
+    }
+}
+
 /// Percent-encode a query-string component (form style, space → %20). Only
 /// needed for echoing params back into `self`/`next_page` links.
 fn urlencode(s: &str) -> String {
@@ -635,15 +649,17 @@ fn run_search(
     let t0 = Instant::now();
     let param_keys = param_order(raw_q, p);
     let q = p.get("q").cloned().unwrap_or_default();
+    let ix = &st.ix;
+    let (nodes, mut warnings) = crate::query::parse_with(&q, Some(&ix.kw_enum));
+    let mut paging = parse_search_paging(p);
+    apply_sort_knobs(&nodes, &mut paging);
     let req = SearchRequest {
         headers,
         params: p,
         param_keys: &param_keys,
-        paging: parse_search_paging(p),
+        paging,
     };
 
-    let ix = &st.ix;
-    let (nodes, mut warnings) = crate::query::parse_with(&q, Some(&ix.kw_enum));
     let mut bm = eval(&nodes, ix, &mut warnings);
     if let Some(reject) = reject_sentinel(&mut warnings) {
         return reject;

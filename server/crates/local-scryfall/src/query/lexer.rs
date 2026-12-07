@@ -115,7 +115,7 @@ impl<'a> Lexer<'a> {
 
     fn run(&mut self) -> Result<(), SyntaxError> {
         for (i, c) in self.input.char_indices() {
-            if self.strict && (self.in_quote || self.in_regex) {
+            if (self.strict && self.in_quote) || self.in_regex {
                 self.consume_literal(i, c);
             } else {
                 self.consume_normal(i, c);
@@ -172,7 +172,7 @@ impl<'a> Lexer<'a> {
                 self.cur.push(c);
                 self.in_quote = !self.in_quote;
             }
-            '/' if self.strict && literal_may_open(&self.cur, LiteralKind::Regex) => {
+            '/' if self.regex_may_open(i) => {
                 if !self.started {
                     self.start = i;
                 }
@@ -204,6 +204,23 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Whether the `/` at byte `i` opens a regex literal. Strict: after any
+    /// literal-opening prefix (errors later if unterminated). Scryfall
+    /// dialect (#241): only after a `key<op>` prefix and only when a closing
+    /// unescaped `/` follows, so the literal keeps spaces and `(`/`)`
+    /// ("whitespace will be matched", scryfall.com/docs/regular-expressions)
+    /// while bare slashes (`Fire // Ice`) and unterminated values still split.
+    fn regex_may_open(&self, i: usize) -> bool {
+        if self.strict {
+            return literal_may_open(&self.cur, LiteralKind::Regex);
+        }
+        let key = self.cur.strip_prefix('-').unwrap_or(&self.cur);
+        !self.in_quote
+            && !key.is_empty()
+            && literal_may_open(&self.cur, LiteralKind::Regex)
+            && regex_closes(&self.input[i + 1..])
+    }
+
     fn flush_at(&mut self, end: usize) {
         if self.started {
             self.spans.push((self.start, end));
@@ -214,6 +231,20 @@ impl<'a> Lexer<'a> {
             self.started = false;
         }
     }
+}
+
+/// Whether `rest` (the text after an opening `/`) holds an unescaped `/`.
+fn regex_closes(rest: &str) -> bool {
+    let mut escaped = false;
+    for c in rest.chars() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '/' => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 pub(super) fn strip_quotes(s: &str) -> String {

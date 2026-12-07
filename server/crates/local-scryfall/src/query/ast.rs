@@ -125,8 +125,6 @@ pub enum Filter {
     /// term entirely (400 "All of your terms were ignored") — we emit warning
     /// + 0 results.
     Id(String),
-    /// tag:<value> — card-level tag; needs the live tagger API (offline: warning)
-    CardTag(String),
     /// `art:/atag:/arttag:<value>` — Tagger illustration tags; dump not bundled
     /// offline (loud warning + 0 results, never text fallback — probed upstream
     /// to NOT be an artist: alias).
@@ -141,6 +139,10 @@ pub enum Filter {
     // ---- parity additions (Oct 2026 syntax-parity work) ----
     /// `unique:cards|prints|art` — dedup mode for `total_cards`/data
     Unique(u8), // 0=cards 1=prints 2=art
+    /// `order:`/`sort:` inside `q` — result sort key (matches everything)
+    Order(String),
+    /// `direction:`/`dir:` inside `q` — true = descending (matches everything)
+    Direction(bool),
     NameExact(String),
     /// regex name/oracle/type search (/.../ values): field 0=name 1=oracle 2=type
     Regex {

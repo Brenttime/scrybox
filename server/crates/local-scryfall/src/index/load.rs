@@ -1296,9 +1296,9 @@ fn json_text_fields(j: &mut String, r: &RawC) {
         }
     }
     j.push_str("],\"power\":");
-    j.push_str(&pt_json(r.power));
+    j.push_str(&pt_json(r.power, &r.power_txt));
     j.push_str(",\"toughness\":");
-    j.push_str(&pt_json(r.toughness));
+    j.push_str(&pt_json(r.toughness, &r.toughness_txt));
     j.push_str(",\"loyalty\":");
     j.push_str(&loyalty_json(r.loyalty));
     j.push_str(",\"layout\":");
@@ -1370,9 +1370,14 @@ fn push_colour_array(j: &mut String, prefix: &str, mask: u8) {
     j.push(']');
 }
 
-/// P/T rendering: null when absent, quoted '*' wildcard, else quoted number.
-fn pt_json(v: f32) -> String {
-    if v.is_nan() {
+/// P/T rendering: null when absent, quoted '*' wildcard, a `*` expression
+/// (`1+*`, whose `v` is only its comparison value) verbatim, else quoted number.
+fn pt_json(v: f32, txt: &str) -> String {
+    if txt.contains('*') {
+        let mut j = String::new();
+        push_json_str(&mut j, txt);
+        j
+    } else if v.is_nan() {
         "null".into()
     } else if v == STAR {
         "\"*\"".into()
@@ -1399,4 +1404,18 @@ fn released_at_json(released: u32) -> String {
     }
     let d = released.to_string();
     format!("\"{}-{}-{}\"", &d[0..4], &d[4..6], &d[6..8])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pt_json, STAR};
+
+    /// #246: `1+*` is stored as its comparison value 1 but served verbatim.
+    #[test]
+    fn star_expression_pt_is_served_verbatim() {
+        assert_eq!(pt_json(1.0, "1+*"), "\"1+*\"");
+        assert_eq!(pt_json(STAR, "*"), "\"*\"");
+        assert_eq!(pt_json(2.0, "2"), "\"2\"");
+        assert_eq!(pt_json(f32::NAN, ""), "null");
+    }
 }

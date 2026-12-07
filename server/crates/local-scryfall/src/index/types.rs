@@ -2,6 +2,7 @@
 //! per-oracle [`OracleStats`], per-set [`SetEntry`], the ordering tables and
 //! the [`OTag`] hierarchy node. Fixed layouts keep the hot scan loops tight.
 
+use super::helpers::star_expr_num;
 use serde_json::Value;
 
 #[derive(Clone, Copy)]
@@ -29,8 +30,8 @@ pub struct Card {
     // image_normal / scryfall_uri are NOT interned: they are only ever
     // served inside the pre-serialized JSON body (~18 MB of unique URLs).
     pub cmc: f32,
-    pub power: f32,     // NAN = absent / *
-    pub toughness: f32, // NAN = absent / *
+    pub power: f32,     // NAN = absent, STAR = bare *, `1+*` = 1
+    pub toughness: f32, // NAN = absent, STAR = bare *, `1+*` = 1
     pub loyalty: f32,   // NAN = absent
     pub colors: u8,     // bitmask W U B R G
     pub ci: u8,
@@ -84,7 +85,8 @@ pub struct Card {
 }
 
 /// Pack `card_faces` numeric attributes into the 4×(8-bit×8) words stored on
-/// Card (see `face_pow`). 0 = absent, 1..=254 = value+1, 255 = '*' wildcard.
+/// Card (see `face_pow`). 0 = absent, 1..=254 = value+1 (`1+*` = 1),
+/// 255 = bare '*' (compares as 0).
 pub fn pack_face_nums(faces: &[Value]) -> (u64, u64, u64, u64) {
     let code = |f: &Value, k: &str| -> u64 {
         match f.get(k) {
@@ -96,7 +98,12 @@ pub fn pack_face_nums(faces: &[Value]) -> (u64, u64, u64, u64) {
                 if t == "*" || t == "?" {
                     return 255;
                 }
-                match t.parse::<f64>() {
+                let n = if t.contains('*') {
+                    Ok(f64::from(star_expr_num(t)))
+                } else {
+                    t.parse::<f64>()
+                };
+                match n {
                     Ok(x) if x >= 0.0 => u64::from((x as u32).min(253) + 1),
                     _ => 0,
                 }
