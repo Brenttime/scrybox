@@ -303,8 +303,8 @@ function printedWitness(ix, raw, title) {
 // Apply after the ordinary proof and conflict checks, before output or carry.
 // Expanding an existing picker is as important as withholding a singleton:
 // original/List choices are incomplete if the original also has stamp twins.
-function guardStampedPromos(ix, result) {
-  const twins = ix.stampedPromos;
+function guardFooterTwins(ix, result) {
+  const twins = ix.footerTwins;
   if (!twins?.size || result.guess) return result;
   const family = result.ok && twins.get(result.scryfallId);
   if (result.ok && !family) return result;
@@ -319,8 +319,9 @@ function guardStampedPromos(ix, result) {
   };
   if (family) {
     const { number, title, title_score, title_raw, footer_ocr, footer_stage, via } = result;
-    return { number, ok: false, retry: false, error: 'printing needs a choice', title, title_score, title_raw, footer_ocr, footer_stage,
-      via, choices: family.map(([scryfallId, set, num]) => ({ scryfallId, set, num })) };
+    const choices = family.length > 1 ? family.map(([scryfallId, set, num]) => ({ scryfallId, set, num })) : undefined;
+    return { number, ok: false, retry: !choices, error: choices ? 'printing needs a choice' : 'exact printing not resolved',
+      title, title_score, title_raw, footer_ocr, footer_stage, via, choices };
   }
   for (const key of ['choices', 'title_choices']) {
     if (result[key]?.some(r => twins.has(r.scryfallId))) result[key] = expand(result[key]);
@@ -1021,7 +1022,7 @@ export function createReader(env) {
         if (stampPres) stampPres.confirm = null;
       }
     }
-    emitted = guardStampedPromos(env.index, emitted);
+    emitted = guardFooterTwins(env.index, emitted);
     base.results.push(emitted);
     // Only a title-proven answer is carried: a card swapped for a same-art
     // reprint between two frames at the same spot is invisible to tracking,

@@ -59,6 +59,8 @@ fn fresh_fields_certify_the_observed_variant_not_set_code_digits() {
         ("Hornet Queen", "Hornet Queen", ["SLZ • EN", "R O32O"], 0.99),
         // A unique title label may be the clipped start of a longer card.
         ("Flicker", "Flicker", ["FRA EN", "U 0007"], 0.99),
+        ("Plains", "Plains", ["BFZ EN", "L 0250"], 0.99),
+        ("Plains", "Plains", ["BFZ EN", "L 0250a"], 0.99),
         // The List printing has the original ARB collector line.
         (
             "Grizzled Leotau",

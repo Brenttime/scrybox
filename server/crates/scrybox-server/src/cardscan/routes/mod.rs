@@ -215,7 +215,7 @@ pub(super) async fn hydrate_results_leg(
 fn mark_frame_provenance(result: &Value, row: &mut serde_json::Map<String, Value>) {
     let cached = truthy(result.get("cached"));
     if !cached && row.get("ok").and_then(Value::as_bool) == Some(true) {
-        if let Some(id) = fresh_collector_id(result) {
+        if let Some(id) = fresh_collector_id(result, row) {
             row.insert("collector_proof_id".into(), Value::from(id));
         }
     }
@@ -224,7 +224,10 @@ fn mark_frame_provenance(result: &Value, row: &mut serde_json::Map<String, Value
 
 /// A legacy method label (including retro) does not certify a collector.
 /// Bind the engine's positive marker to the very printing being hydrated.
-fn fresh_collector_id(result: &Value) -> Option<&str> {
+fn fresh_collector_id<'a>(
+    result: &'a Value,
+    row: &serde_json::Map<String, Value>,
+) -> Option<&'a str> {
     let footer = result.get("footer_ocr")?;
     if !result.get("printing_exact")?.as_bool()?
         || footer.get("choices").is_some()
@@ -233,6 +236,15 @@ fn fresh_collector_id(result: &Value) -> Option<&str> {
         || truthy(result.get("guess_of"))
     {
         return None;
+    }
+    // Use the hydrated catalog row, not sidecar-supplied set/number fields.
+    let card = row.get("card")?;
+    if card.get("set_id")?.as_str()? == "bfz" {
+        let number = card.get("number")?.as_str()?;
+        let base = number.strip_suffix('a').unwrap_or(number);
+        if base.parse::<u16>().is_ok_and(|n| (250..=274).contains(&n)) {
+            return None; // Both English reference cards print N/274 L, BFZ.
+        }
     }
     let proof = footer.get("collector_proof_id")?;
     let id = proof.as_str()?;
@@ -272,7 +284,11 @@ mod collector_proof_tests {
         let frame = json!({"ok":true, "printing_exact":true, "card":{"id":id},
             "footer_ocr":{"resolved_by":"title+set+collector", "collector_proof_id":id}});
         let wire = |raw: &Value, ok| {
-            let mut row = Map::from_iter([("ok".to_owned(), Value::Bool(ok))]);
+            let card = json!({"set_id":"slz", "number":"78"});
+            let mut row = Map::from_iter([
+                ("ok".to_owned(), Value::Bool(ok)),
+                ("card".to_owned(), card),
+            ]);
             mark_frame_provenance(raw, &mut row);
             row
         };
@@ -294,11 +310,25 @@ mod collector_proof_tests {
                 "{pointer}"
             );
         }
+        // A sidecar may claim a fresh certificate. Binding it to the same
+        // UUID alone cannot make an identical physical footer unique.
+        for number in ["250", "250a", "274", "274a"] {
+            let mut row = Map::from_iter([
+                ("ok".to_owned(), Value::Bool(true)),
+                ("card".to_owned(), json!({"set_id":"bfz", "number":number})),
+            ]);
+            mark_frame_provenance(&frame, &mut row);
+            assert!(!row.contains_key("collector_proof_id"));
+        }
         let mut cached = frame;
         cached["cached"] = json!(true);
         assert_eq!(
             wire(&cached, true),
-            Map::from_iter([("ok".into(), json!(true)), ("cached".into(), json!(true))])
+            Map::from_iter([
+                ("ok".into(), json!(true)),
+                ("card".into(), json!({"set_id":"slz", "number":"78"})),
+                ("cached".into(), json!(true)),
+            ])
         );
     }
 }

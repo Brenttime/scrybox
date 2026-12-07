@@ -7,6 +7,18 @@ const card = { id: `mtg-${id}`, name: 'Hornet Queen', set_id: 'slz', number: '32
 const success = { ok: true, number: 1, card, title: card.name, cached: false, via: 'title+set+collector', collector_proof_id: id };
 const adjudicate = row => exactFrame({ results: [row] }, true).results[0];
 
+test('a certified server response cannot identify either BFZ layout from its shared footer', () => {
+  for (const [id, number] of [['58a735c9-08a1-4950-bf8c-ed1cfba76765', '250'], ['84908444-ee0f-430b-9a5e-f6810aa8bce1', '250a']]) {
+    const row = { ...success, title: 'Plains', collector_proof_id: id, card: { id: `mtg-${id}`, name: 'Plains', set_id: 'bfz', number } };
+    assert.equal(adjudicate(row).ok, false);
+    assert.equal(adjudicate(row).card, undefined);
+    assert.equal(adjudicate({ ...row, card: { ...row.card, set_id: undefined } }).ok, false);
+    assert.equal(adjudicate({ ...row, card: { ...row.card, number: undefined } }).ok, false);
+    const local = { ok: true, title: 'Plains', scryfallId: id, set: 'bfz', num: number, via: 'unique physical printing' };
+    assert.equal(exactFrame({ results: [local] }).results[0].ok, false);
+  }
+});
+
 test('server proof is bound to the fresh observed printing and the exact wire contract', () => {
   assert.equal(adjudicate(success), success);
   for (const change of [

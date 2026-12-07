@@ -1,5 +1,7 @@
 // Pure helpers for FastScanner (unit-tested in fastScan.test.js).
 
+import { bfzBasicFooter } from '../../../shared/clientScan/text.mjs';
+
 // Frame upload ceiling. Measured on the cardscan fixtures: 1920px matches as
 // well as 2560px (the sidecar warps each card from the full frame it
 // receives) with smaller uploads and faster detection.
@@ -64,6 +66,7 @@ const SCRYFALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 function serverCollectorProven(r) {
   const id = r.collector_proof_id;
   return r.ok === true && r.cached === false && r.via === 'title+set+collector'
+    && typeof r.card?.set_id === 'string' && !!r.card.set_id && r.card.number != null
     && typeof id === 'string' && SCRYFALL_ID.test(id) && r.card?.id === `mtg-${id}`
     && typeof r.title === 'string' && r.title.trim() !== '' && r.title === r.card.name
     && (r.choices == null || (Array.isArray(r.choices) && !r.choices.length));
@@ -75,7 +78,10 @@ export function exactFrame(out, fromServer = false) {
     const guess = r.guess || r.guess_of || /guess|context|fallback/i.test(r.via || '');
     const proven = fromServer ? serverCollectorProven(r)
       : r.scryfallId && r.title && r.set && r.num != null && (LOCAL_TITLE_PROOFS.has(r.via) || /^title(?:\+set\+collector|\+collector| \+ list stamp)(?:$| )/.test(r.via));
-    if (proven && !guess && !r.choices?.length) return r;
+    // Also covers a previous worker or server returning a well-formed but
+    // physically unprovable singleton instead of the current reader's picker.
+    const sharedFooter = fromServer ? bfzBasicFooter(r.card?.set_id, r.card?.number) : bfzBasicFooter(r.set, r.num);
+    if (proven && !guess && !sharedFooter && !r.choices?.length) return r;
     return { number: r.number, title: r.title, choices: r.choices, ok: false, retry: true, error: 'exact printing not resolved' };
   }) };
 }
