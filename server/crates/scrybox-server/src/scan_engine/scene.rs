@@ -111,8 +111,36 @@ pub fn scene_signature(card: &Rgb) -> Vec<i64> {
         (0.92 * w) as i64,
         (0.58 * h) as i64,
     );
-    let grid = art.resize_lanczos(12, 8);
+    normalized_grid(&art, 12, 8)
+}
+
+/// Title/footer fingerprint of a warped card (#214): the title band and the
+/// footer band as two 32x4 LANCZOS grids, each normalised like
+/// `scene_signature`. A band with zero variance across its RGB samples
+/// yields an empty half, which never proves a match. A visual fingerprint,
+/// not proof that text was readable.
+pub fn strip_signature(card: &Rgb) -> [Vec<i64>; 2] {
+    let (w, h) = (card.w as f64, card.h as f64);
+    let band = |x0: f64, y0: f64, x1: f64, y1: f64| {
+        let strip = card.crop(
+            (x0 * w) as i64,
+            (y0 * h) as i64,
+            (x1 * w) as i64,
+            (y1 * h) as i64,
+        );
+        normalized_grid(&strip, 32, 4)
+    };
+    [band(0.03, 0.03, 0.90, 0.11), band(0.03, 0.89, 0.60, 0.97)]
+}
+
+/// LANCZOS-resize `region` to `gw`x`gh`, mean-centre and scale to norm 1000
+/// (float32 math); empty when the region is flat.
+fn normalized_grid(region: &Rgb, gw: usize, gh: usize) -> Vec<i64> {
+    let grid = region.resize_lanczos(gw, gh);
     let mut vals: Vec<f32> = grid.px.iter().map(|&p| f32::from(p)).collect();
+    if vals.is_empty() {
+        return vec![];
+    }
     let mean = super::num::pairwise_sum_f32(&vals) / vals.len() as f32;
     for d in &mut vals {
         *d -= mean;

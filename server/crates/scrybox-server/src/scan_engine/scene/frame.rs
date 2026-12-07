@@ -1,13 +1,19 @@
 //! `scan_frame` and its per-session identity cache.
 
 use super::{
-    detect_uploaded_scene, env, json, ms, ms_of, scan_prepared_scene, truthy, Ctx, HashMap,
-    Instant, Map, Rgb, Value,
+    detect_uploaded_scene, env, json, ms, ms_of, scan_prepared_scene, strip_signature, truthy, Ctx,
+    Detection, HashMap, Instant, Map, Rgb, Value,
 };
+
+/// Minimum title AND footer strip similarity for a cached identity to be
+/// reused (#214): the art grid alone cannot tell two printings/cards with
+/// near-identical art apart after a same-position swap.
+const STRIP_MIN_SIM: f64 = 0.90;
 
 #[derive(Clone)]
 pub struct IdentityEntry {
     signature: Vec<i64>,
+    strips: [Vec<i64>; 2],
     bx: Value,
     seen: f64,
     result: Map<String, Value>,
@@ -29,6 +35,10 @@ fn sig_sim(a: &[i64], b: &[i64]) -> f64 {
         return -1.0;
     }
     a.iter().zip(b).map(|(&x, &y)| (x * y) as f64).sum::<f64>() / (na * nb)
+}
+
+fn strips_match(a: &[Vec<i64>; 2], b: &[Vec<i64>; 2]) -> bool {
+    a.iter().zip(b).all(|(x, y)| sig_sim(x, y) >= STRIP_MIN_SIM)
 }
 
 fn sig_of(c: &Map<String, Value>) -> Vec<i64> {
@@ -111,12 +121,22 @@ impl IdentityCache {
         }
     }
 
-    fn lookup(&self, sig: &[i64], bx: &Value) -> Option<Map<String, Value>> {
+    fn lookup(&self, sig: &[i64], card: &Rgb, bx: &Value) -> Option<Map<String, Value>> {
+        // Strips are only needed once art + box match an entry.
+        let mut strips: Option<[Vec<i64>; 2]> = None;
         for e in self.entries.iter().rev() {
             if sig_sim(sig, &e.signature) < 0.97 {
                 continue;
             }
             if e.bx != *bx {
+                continue;
+            }
+            // #214: same art, same box but a different title/footer is a
+            // swapped card; read it instead of returning the old identity.
+            if !strips_match(
+                strips.get_or_insert_with(|| strip_signature(card)),
+                &e.strips,
+            ) {
                 continue;
             }
             return Some(e.result.clone());
@@ -271,13 +291,7 @@ pub fn scan_frame(
         }
     };
     let by_number = results_by_number(&batch);
-    cache_proven_results(
-        &mut next,
-        &det.candidates,
-        &by_number,
-        session.as_deref(),
-        detected,
-    );
+    cache_proven_results(&mut next, &det, &by_number, session.as_deref(), detected);
     *cache = next;
     let mut results: Vec<Value> = by_number.into_values().collect();
     results.extend(cached.values().cloned());
@@ -311,7 +325,7 @@ fn split_candidate_cache(
             continue;
         }
         let num = c.get("number").and_then(Value::as_i64).unwrap_or(0);
-        if let Some(mut hit) = cache.lookup(&sig_of(c), c.get("box").unwrap_or(&Value::Null)) {
+        if let Some(mut hit) = cache.lookup(&sig_of(c), img, c.get("box").unwrap_or(&Value::Null)) {
             hit.insert("scene_number".into(), json!(num));
             hit.insert("cached".into(), json!(true));
             cached.insert(num, Value::Object(hit));
@@ -329,12 +343,12 @@ fn split_candidate_cache(
 /// active (the `scan_frame` result walk; the cached key list mirrors Python).
 fn cache_proven_results(
     cache: &mut IdentityCache,
-    candidates: &[Map<String, Value>],
+    det: &Detection,
     by_number: &indexmap::IndexMap<Value, Value>,
     session: Option<&str>,
     seen: f64,
 ) {
-    for c in candidates {
+    for (c, img) in det.candidates.iter().zip(&det.images) {
         let Some(r) = by_number.get(&c["number"]) else {
             continue;
         };
@@ -362,10 +376,150 @@ fn cache_proven_results(
             }
             cache.push(IdentityEntry {
                 signature: sig_of(c),
+                strips: strip_signature(img),
                 bx: c.get("box").cloned().unwrap_or(Value::Null),
                 seen,
                 result: res,
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::detect_uploaded_scene;
+    use super::*;
+
+    fn card(name: &str) -> (Map<String, Value>, Rgb) {
+        let raw = std::fs::read(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/scan_engine")
+                .join(name),
+        )
+        .unwrap();
+        let d = detect_uploaded_scene(&raw, true).unwrap();
+        let i = d
+            .candidates
+            .iter()
+            .position(|c| c.get("eligible").is_some_and(truthy))
+            .unwrap();
+        (d.candidates[i].clone(), d.images[i].clone())
+    }
+
+    /// `dst` with the title (top 13%) and footer (bottom 13%) rows of `src`
+    /// (resized to `dst`), i.e. the same art under another card's text.
+    fn swap_text(dst: &Rgb, src: &Rgb) -> Rgb {
+        let src = src.resize_lanczos(dst.w, dst.h);
+        let mut out = dst.clone();
+        let row = dst.w * 3;
+        for y in (0..dst.h * 13 / 100).chain(dst.h * 87 / 100..dst.h) {
+            out.px[y * row..(y + 1) * row].copy_from_slice(&src.px[y * row..(y + 1) * row]);
+        }
+        out
+    }
+
+    fn cache_with(c: &Map<String, Value>, img: &Rgb) -> IdentityCache {
+        let mut cache = IdentityCache::default();
+        cache.push(IdentityEntry {
+            signature: sig_of(c),
+            strips: strip_signature(img),
+            bx: c["box"].clone(),
+            seen: 0.0,
+            result: Map::from_iter([("card".to_string(), json!("first"))]),
+        });
+        cache
+    }
+
+    #[test]
+    fn same_position_swap_with_same_art_is_not_served_from_cache() {
+        let (cand, first) = card("zeta_oboro.jpg");
+        let (_, other) = card("zeta_thought_scour.jpg");
+        let swapped = swap_text(&first, &other);
+        let swapped_sig = super::super::scene_signature(&swapped);
+        // The pre-#214 key (art grid + box) cannot tell A and B apart ...
+        assert!(sig_sim(&swapped_sig, &sig_of(&cand)) >= 0.97);
+        // ... so only the strip check keeps B from inheriting A's identity.
+        let cache = cache_with(&cand, &first);
+        assert!(cache.lookup(&swapped_sig, &swapped, &cand["box"]).is_none());
+    }
+
+    #[test]
+    fn footer_only_change_is_not_served_from_cache() {
+        let (cand, first) = card("zeta_cathartic_black.jpg");
+        let (_, other) = card("zeta_cathartic_cmyk.jpg");
+        // Same title rows, only the footer rows (bottom 13%) of the other
+        // printing: each strip must match on its own.
+        let other = other.resize_lanczos(first.w, first.h);
+        let mut swapped = first.clone();
+        let row = first.w * 3;
+        let y0 = first.h * 87 / 100;
+        swapped.px[y0 * row..].copy_from_slice(&other.px[y0 * row..]);
+        let cache = cache_with(&cand, &first);
+        let hit = cache.lookup(
+            &super::super::scene_signature(&swapped),
+            &swapped,
+            &cand["box"],
+        );
+        assert!(hit.is_none());
+    }
+
+    #[test]
+    fn stationary_card_with_exposure_jitter_stays_cached() {
+        let (cand, first) = card("zeta_oboro.jpg");
+        let cache = cache_with(&cand, &first);
+        for delta in [-12i16, -6, 6, 12] {
+            let mut jit = first.clone();
+            for p in &mut jit.px {
+                *p = (i16::from(*p) + delta).clamp(0, 255) as u8;
+            }
+            let hit = cache.lookup(&super::super::scene_signature(&jit), &jit, &cand["box"]);
+            assert_eq!(
+                hit.and_then(|m| m.get("card").cloned()),
+                Some(json!("first")),
+                "delta {delta}"
+            );
+        }
+    }
+
+    #[test]
+    fn stationary_card_with_framing_jitter_stays_cached() {
+        let (cand, first) = card("zeta_oboro.jpg");
+        let cache = cache_with(&cand, &first);
+        let (w, h) = (first.w as i64, first.h as i64);
+        for (dx, dy) in [(-3i64, 0i64), (3, 0), (0, -3), (0, 3), (2, 2)] {
+            let jit = first.crop(dx, dy, w + dx, h + dy);
+            let hit = cache.lookup(&super::super::scene_signature(&jit), &jit, &cand["box"]);
+            assert_eq!(
+                hit.and_then(|m| m.get("card").cloned()),
+                Some(json!("first")),
+                "shift {dx},{dy}"
+            );
+        }
+    }
+
+    #[test]
+    fn strips_of_different_cards_and_printings_never_match() {
+        // Seven distinct frames: six cards, two of them (Cathartic Reunion
+        // black / CMYK) different printings of one card.
+        let names = [
+            "zeta_animate_dead_light_left.jpg",
+            "zeta_cathartic_black.jpg",
+            "zeta_cathartic_cmyk.jpg",
+            "zeta_oboro.jpg",
+            "zeta_raffine_light_close.jpg",
+            "zeta_signet_wood_right.jpg",
+            "zeta_thought_scour.jpg",
+        ];
+        let strips: Vec<_> = names.iter().map(|n| strip_signature(&card(n).1)).collect();
+        for i in 0..names.len() {
+            for j in i + 1..names.len() {
+                assert!(
+                    !strips_match(&strips[i], &strips[j]),
+                    "{} vs {}",
+                    names[i],
+                    names[j]
+                );
+            }
         }
     }
 }
