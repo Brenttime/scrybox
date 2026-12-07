@@ -115,15 +115,22 @@ self.onmessage = async (e) => {
   // whole answer, and the main thread never reads back the full frame.
   if (type === 'probe') {
     const { small, w, h } = e.data;
+    const start = performance.now(), timings = {};
+    const reply = (result) => {
+      const end = performance.now();
+      timings.probe_worker_ms = Math.round(end - start);
+      // timeOrigin translates each realm's monotonic clock to a common origin.
+      self.postMessage({ id, ...result, timings, receivedAt: performance.timeOrigin + start, sentAt: performance.timeOrigin + end });
+    };
     try {
       if (!readerPromise) throw new Error('reader not loaded');
       const { reader } = await readerPromise;
       if (pendingReset) { pendingReset = false; reader.reset(); }
-      const quad = await reader.probe(new Uint8ClampedArray(small), 4, w, h);
+      const quad = await reader.probe(new Uint8ClampedArray(small), 4, w, h, { ownsSmall: true, timings });
       const out = quad ? null : { ok: true, engine: 'client', frame: { width: w, height: h }, candidates: [], results: [], timings: {} };
-      self.postMessage({ id, quad, out, small }, [small]);
+      reply({ quad, out }); // the main thread never consumes the returned pixels
     } catch (err) {
-      self.postMessage({ id, error: err?.message || String(err), small }, [small]);
+      reply({ error: err?.message || String(err) });
     }
     return;
   }

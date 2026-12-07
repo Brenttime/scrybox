@@ -18,11 +18,12 @@ import {
   REC_H, CARD_W, CARD_H, portraitQuad, padQuad, SERVER_PAD, cardToFrame, sampleStrip, artSignature, cosine, titleSharpness, resizeLanczos3,
 } from './imaging.mjs';
 import {
-  ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, uniqueOcrPrinting, titleCompatible, clippedAmbiguous,
+  ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, titleCompatible, clippedAmbiguous,
   footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, blankCodes, overlapCodes, scopeDigitCodes, isDigitCode, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
 } from './text.mjs';
 import { readListStamp, STAMP_RECT, stampClearAbsent } from './stamp.mjs';
 import { guessPrinting, CONTEXT_PRIMARY } from './guess.mjs';
+import { planVariantFooter, confirmVariantFooter, planWordCheck, confirmWordCheck } from './variantFooter.mjs';
 import { paperOutline, quadArea, pointInQuad } from './outline.mjs';
 
 export const CORN_SIZE = 384;
@@ -132,6 +133,10 @@ const FAST_SETTLE_SHARP = 4 * 500;
 // title crop is nearly flat before autocontrast (max channel range below
 // this). Always measured (timings.title_range) for shadow calibration.
 const TITLE_MIN_RANGE = 24;
+// Do not classify unknown words, low-confidence letters, or even a short name
+// fragment as junk. Limit the experiment to blanks, border marks and single
+// digits seen in failed reads. Use the recognizer output, not capped title_raw.
+const titleNoiseOnly = reads => reads.every(r => /^(?:[0-9一]|[\s_.—–-]*)$/u.test(r.text.trim()));
 // Pure: no confident title from batch one AND every batch-one crop is flat.
 export function flatTitleCrops(cands, ranges) {
   return !cands.length && ranges.length > 0 && ranges.every(r => Number.isFinite(r) && r < TITLE_MIN_RANGE);
@@ -286,6 +291,100 @@ const markDone = (r) => hidden(r, CASCADE_DONE, true);
 const cascadeDone = (r) => !!r?.[CASCADE_DONE];
 const tagProof = (r, proof) => (proof ? hidden(r, PROOF, proof) : r);
 const sameGroup = (a, b) => !!a && !!b && a.length === b.length && a.every(o => b.includes(o));
+// A fuzzy alias can also be the canonical title printed on all its variants.
+// Require a distinguishing printed name both on first sight and on cache hits.
+function printedWitness(ix, raw, title) {
+  const name = normName(raw);
+  if (name === title || ix.prefixOfLonger?.has(name)) return null;
+  const matches = ix.uniqueAlias[title]?.filter(([alias]) => alias === name);
+  return matches?.length === 1 ? matches[0][1] : null;
+}
+
+// Apply after the ordinary proof and conflict checks, before output or carry.
+// Expanding an existing picker is as important as withholding a singleton:
+// original/List choices are incomplete if the original also has stamp twins.
+function guardFooterTwins(ix, result) {
+  const twins = ix.footerTwins;
+  if (!twins?.size || result.guess) return result;
+  const family = result.ok && twins.get(result.scryfallId);
+  if (result.ok && !family) return result;
+  const expand = rows => {
+    const choices = new Map();
+    for (const row of rows) {
+      if (choices.has(row.scryfallId)) continue; // each family expanded at most once
+      choices.set(row.scryfallId, row);
+      for (const [scryfallId, set, num] of twins.get(row.scryfallId) || []) choices.set(scryfallId, { scryfallId, set, num });
+    }
+    return [...choices.values()];
+  };
+  if (family) {
+    const { number, title, title_score, title_raw, footer_ocr, footer_stage, via } = result;
+    const choices = family.length > 1 ? family.map(([scryfallId, set, num]) => ({ scryfallId, set, num })) : undefined;
+    return { number, ok: false, retry: !choices, error: choices ? 'printing needs a choice' : 'exact printing not resolved',
+      title, title_score, title_raw, footer_ocr, footer_stage, via, choices };
+  }
+  for (const key of ['choices', 'title_choices']) {
+    if (result[key]?.some(r => twins.has(r.scryfallId))) result[key] = expand(result[key]);
+  }
+  return result;
+}
+
+// A complete code or code/language field independently names a set. Do not
+// mistake a loose substring of an artist credit or rarity/number for one.
+function observedSets(ix, raws) {
+  const sets = new Set();
+  for (const raw of raws) {
+    const line = raw.trim().toLowerCase();
+    // A crop can join the rarity, collector and set in either order. Match
+    // whole tokens only: 'u 0518 m21' names M21; 'control' does not name CON.
+    for (const token of line.match(/[a-z0-9]+/g) || []) if (ix.setLookup.has(token)) sets.add(token);
+    const field = /^(.+?)[^a-z0-9]*(?:en|de|fr|it|es|pt|ja|ko|ru|zhs|zht)$/i.exec(line);
+    const code = field?.[1].replace(/[^a-z0-9]/g, '');
+    if (ix.setLookup.has(code)) sets.add(code);
+    for (const m of line.matchAll(/\b([a-z0-9]{2,6})[^a-z0-9]*(?:en|de|fr|it|es|pt|ja|ko|ru|zhs|zht)\b/g)) {
+      if (ix.setLookup.has(m[1])) sets.add(m[1]);
+    }
+  }
+  return [...sets];
+}
+
+// Only independent collector fields can contradict an exact pair. Preserve
+// strip boundaries for the two-strip rule. In particular two interpretations
+// of 'c oosi' are not two different observations, no matter how often it repeats.
+function observedCollectors(ix, raws) {
+  const fields = raws.map(raw => {
+    const parts = [];
+    for (const m of raw.toLowerCase().matchAll(/(?<![a-z0-9/])(?:[cumrslt]\s*)?(\d{1,4})(?:\s*\/\s*(\d{2,4})[cumrs]?)?(?![a-z0-9/])/dg)) {
+      if (!inSetCode(ix, raw, ...m.indices[1]) && (!m[2] || !inSetCode(ix, raw, ...m.indices[2]))) {
+        parts.push(m[2] ? `${m[1]}/${m[2]}` : m[1]);
+      }
+    }
+    return parts.join(' ');
+  });
+  return [...strongNumbers(fields).keys()];
+}
+
+// History can corroborate weak OCR; it cannot tell which of two same-art
+// printings is in view now. Compare this frame against the entire title, not
+// just the candidates that survived an earlier frame's set/number filter.
+function currentWitness(ix, title, group, kind, frames) {
+  const now = frames.at(-1), cix = scopeDigitCodes(ix, title);
+  const blanks = proofCodes(cix, frames.flat(), group);
+  const clean = raws => raws.map(r => blanks.length ? blankCodes(r, blanks) : r);
+  if (kind === 'vote') {
+    // Both voters must actually vote, and only the CURRENT frame may narrow
+    // by set. The caller already checked conflicts across the whole window.
+    return frames.slice(0, -1).some(prev => sameGroup(group,
+      voteFooterGroup(cix, title, [clean(prev), clean(now)], true, [[], now])));
+  }
+  const numbers = footerNumbersPadded(clean(now), cix);
+  const codes = numbers.length ? footerCodes(ix, now) : observedSets(ix, now);
+  const matches = ix.byTitle[title].filter(pi => {
+    const p = ix.phys[pi];
+    return (!codes.length || codes.includes(p.set)) && (!numbers.length || numbers.includes(p.raw));
+  });
+  return (codes.length || numbers.length) && sameGroup(matches, group);
+}
 // The group `raws` prove with set-code digits left out, if it is the group
 // the plain parse proves too; else null.
 export function footerGroup(ix, title, raws) {
@@ -390,6 +489,10 @@ const RETRO_ALL_ROWS = [0.855, 0.845, 0.865, 0.875];
 // for diagnostics only and counts solely through retroLineNumber (review
 // R1-B3: two '7/5' P/T reads from the new rows proved Grief H2R #7).
 const RETRO_LEGACY_ROWS = 2;
+// A left crop of “™ & © 1993–2009 …” can read just “&019” or “& 0 19”.
+// Repeating that crop is not independent collector evidence. Match the whole
+// fragment: a real number/total or the tail after “Wizards …” is not one.
+const COPYRIGHT_FRAGMENT = /^\s*(?:tm\s*)?(?:&\s*(?:©|\(c\)|c)?|©|\(c\))\s*(?:\d\s*){1,4}$/i;
 export function retroLineNumber(text) {
   return retroLineNumberAt(text)?.n ?? null;
 }
@@ -569,6 +672,9 @@ export function createReader(env) {
   let stillSince = 0;             // real time the current still window began
   let readSince = false;          // OCR ran since the last observation
   let lastDeferred = false;       // previous read deferred its deep footer stages
+  // A scheduling debt, not card identity. Even a jump, blur, duplicate or
+  // outline probe between eligible reads must not keep postponing rescue.
+  let freshTitleDebt = null;      // decoded frame id whose last batch could be deferred
   let lastFrameId = null;         // decoded-frame id of the last counted observation
   let fastRun = true;             // every observation of this window qualifies for fast settle
   // Identity is carried only for the card being CONTINUOUSLY tracked. Artwork
@@ -844,14 +950,19 @@ export function createReader(env) {
     const prevGuess = guessed;
     const verifying = !!guessed && !guessed.verified && !nearEdge;
     if (verifying) timings.guess_verify = 1;
-    let result = await readCard(rgba, w, h, m, timings, prior, requireStill && !lastDeferred && !verifying, nearEdge, readQuad, requireStill && frameId != null, verifying);
+    // Only a regular portrait, primary, decoded Auto frame can propose a
+    // deferral. Protect potential art-box quads, outline retries, and all
+    // carried/pending evidence. No settle window, no cross-frame OCR votes.
+    const freshTitle = requireStill && Number.isSafeInteger(frameId) && !sourceSwitch && box[3] > box[2] &&
+      !outlineOnly && !nearEdge && !carried && !guessed && !evidence && !lastDeferred && !env.titleGate;
+    let result = await readCard(rgba, w, h, m, timings, prior, requireStill && !lastDeferred && !verifying, nearEdge, readQuad, requireStill && frameId != null, verifying, freshTitle);
     // The corner model's quad gave no title: try the outer-paper outline of
     // the same frame once (outline.mjs). Never on a near-edge card, never
     // over a read that named a card, and only an outline clearly larger than
     // the quad and around it (an art-only box). The outline read is a whole
     // new read of this frame by the same rules; if it names no card either,
     // the first result stands.
-    if (!outlineOnly && !result.ok && !result.title && !result.near_edge_partial && !nearEdge && env.paperOutline !== false && small) {
+    if (!outlineOnly && !result.ok && !result.title && !result.fresh_title_retry && !result.near_edge_partial && !nearEdge && env.paperOutline !== false && small) {
       const to = now();
       const o = outlineCandidate(small, smallChannels, w, h, readQuad);
       if (o) {
@@ -880,14 +991,50 @@ export function createReader(env) {
     if (prior) timings.pooled_frames = prior.frames.length;
     // The answer filter (#179 B1): state below follows readCard's own result
     // exactly as main's does; only the emitted answer may be withheld.
-    const emitted = codeDigitFilter(env.index, result);
+    let emitted = codeDigitFilter(env.index, result);
+    // Store only this observation. A pooled picker contains earlier frames
+    // in its diagnostic footer; recycling it would manufacture extra votes.
+    const pf = result[PROOF];
+    const frameRaws = pf?.frames?.at(-1) ?? pf?.current ?? result.footer_ocr ?? [];
+    const sets = observedSets(env.index, [...frameRaws, ...(timings.retro_raw || []), ...(timings.variant_raw ? [timings.variant_raw] : [])]);
+    const history = prior && prior.name === result.title ? prior : null;
+    const priorSets = history?.setFrames || [];
+    // A rejected proof is negative evidence, not a successful read. Keep the
+    // contradictory fields for this presentation even as weak votes rotate out.
+    let vetoSets = history?.vetoSets || [], vetoNums = history?.vetoNums || [];
+    const pi = result._pi ?? pf?.group[0];
+    let proofConflict = false;
+    if (pi != null && !result.guess && !TITLE_PROVEN.has(result.via)) {
+      const ix = env.index, { set, num } = ix.phys[pi];
+      const seenSets = [...sets, ...priorSets.flat(), ...vetoSets];
+      const foreign = seenSets.some(code => code !== set);
+      // An exact pair can win the resolver's first pass before it examines
+      // N/T or repeated-number evidence. Check that evidence on every exit,
+      // including pooled votes, stamped rows and narrowed footer pickers.
+      const numbers = new Set([...observedCollectors(scopeDigitCodes(ix, result.title), pf?.frames?.flat() || pf?.raws || frameRaws),
+        ...(history?.heldFrames || []).flat(), ...(history?.numFrames || []).flat(), ...vetoNums]);
+      const seenNums = ix.byTitle[result.title].map(o => ix.phys[o].num).filter(n => numbers.has(n));
+      const opposed = seenNums.some(n => n !== num);
+      if (foreign || opposed) {
+        proofConflict = true;
+        if (foreign) vetoSets = [...new Set(seenSets)];
+        if (opposed) vetoNums = [...new Set(seenNums)];
+        emitted = { number: 1, ok: false, retry: true, error: 'exact printing not resolved', title: result.title,
+          footer_ocr: result.footer_ocr, title_raw: result.title_raw, footer_stage: result.footer_stage, blocked_via: result.via || 'stamp wait',
+          set_conflict: foreign || undefined, collector_conflict: opposed || undefined,
+          stamp_wait: result.stamp_wait, code_digits: emitted.code_digits };
+        if (stampPres) stampPres.confirm = null;
+      }
+    }
+    emitted = guardFooterTwins(env.index, emitted);
     base.results.push(emitted);
     // Only a title-proven answer is carried: a card swapped for a same-art
     // reprint between two frames at the same spot is invisible to tracking,
     // so a printing that needed its footer is re-read every time.
     if (nearEdge) { evidence = null; tracked = null; guessed = null; stampPres = null; }
-    else if (result.ok) {
-      evidence = null; tracked = TITLE_PROVEN.has(result.via) ? { sig, coarse: coarseSig, result, pi: result._pi } : null;
+    else if (result.ok && !proofConflict) {
+      evidence = !emitted.ok && (vetoSets.length || vetoNums.length) ? history : null;
+      tracked = emitted.ok && TITLE_PROVEN.has(result.via) ? { sig, coarse: coarseSig, result, pi: result._pi } : null;
       // A guess: verify once with every stage unless this read already ran
       // them (a verify pass, or a guess made after the full cascade).
       // A verified guess stays verified while the same card is re-guessed
@@ -904,18 +1051,20 @@ export function createReader(env) {
     // picker, or main's stamp wait) AND its answer was emitted: a skipped
     // off-frame stage (#179 review R1-B4) or a withheld code-digit answer
     // (R3-B4) keeps the guess pending.
-    else if (verifying && result.title) { if (cascadeDone(result) && emitted === result) guessed = { ...guessed, verified: true }; }
-    else if (result.title && (result.footer_ocr?.length || result.deferred || result.held?.length)) {
+    else if (verifying && result.title && !proofConflict) { if (cascadeDone(result) && emitted === result) guessed = { ...guessed, verified: true }; }
+    else if (result.title && (result.footer_ocr?.length || result.deferred || result.held?.length || sets.length || vetoSets.length || vetoNums.length)) {
       // Validated old-frame numbers are stored per frame, aligned with the
       // frames window, so they expire with their own frame (review R3-S1)
       // and are kept even when the frame read no other footer text (R3-B1).
-      const same = prior && prior.name === result.title;
-      const keep = same ? prior.frames : [];
-      const keepHeld = same ? prior.heldFrames || keep.map(() => []) : [];
-      evidence = { sig, name: result.title, frames: [...keep, result.footer_ocr || []].slice(-EVIDENCE_KEEP),
-        heldFrames: [...keepHeld, result.held || []].slice(-EVIDENCE_KEEP), age: 0,
-        deferred: !!result.deferred || !!(same && prior.deferred),
-        rescued: !!result.rescued || !!(same && prior.rescued) };
+      const keep = history?.frames || [];
+      const keepHeld = history?.heldFrames || [];
+      // Vetoed reads may contradict; they must never supply positive votes.
+      const numbers = observedCollectors(scopeDigitCodes(env.index, result.title), frameRaws);
+      evidence = { sig, name: result.title, frames: [...keep, proofConflict ? [] : frameRaws].slice(-EVIDENCE_KEEP), vetoSets, vetoNums,
+        numFrames: [...(history?.numFrames || []), numbers].slice(-EVIDENCE_KEEP),
+        heldFrames: [...keepHeld, result.held || []].slice(-EVIDENCE_KEEP), setFrames: [...priorSets, sets].slice(-EVIDENCE_KEEP), age: 0,
+        deferred: !!result.deferred || !!history?.deferred,
+        rescued: !!result.rescued || !!history?.rescued };
     }
     return base;
   }
@@ -929,7 +1078,7 @@ export function createReader(env) {
   //    title proof).
   //  - A printing proven by its printed alias ('unique printed title') needs
   //    that alias again: every read naming the title must resolve, through
-  //    uniqueOcrPrinting, to the same printing (the ordinary title of another
+  //    printedWitness, to the same printing (the ordinary title of another
   //    printing at the same spot is not it; review R1-B3).
   async function confirmCarried(rgba, w, h, m, carried) {
     const title = carried.result.title, pi = carried.pi;
@@ -944,7 +1093,7 @@ export function createReader(env) {
       if (found.name) {
         if (found.name !== title) return false;
         if (found.score < 1 && clippedAmbiguous(ix, r.text, found.name)) continue;
-        if (alias && uniqueOcrPrinting(ix, r.text, title) !== pi) return false;
+        if (alias && printedWitness(ix, r.text, title) !== pi) return false;
         named = true;
         continue;
       }
@@ -954,7 +1103,7 @@ export function createReader(env) {
     return named;
   }
 
-  async function readCard(rgba, w, h, m, timings, prior = null, auto = false, nearEdge = false, quad = null, autoMode = auto, verify = false) {
+  async function readCard(rgba, w, h, m, timings, prior = null, auto = false, nearEdge = false, quad = null, autoMode = auto, verify = false, freshTitle = false) {
     const tA = now();
     // A strip that reaches off-frame would be read from clamped, repeated
     // edge pixels. The stage is re-projected with the offending side's
@@ -1040,7 +1189,8 @@ export function createReader(env) {
     const t1 = strips(TITLE_FIRST, 'title1');
     const titleRange = t1.map(s => s.range);
     if (titleRange.length) timings.title_range = titleRange;
-    consider(await recognize(env, t1), 1);
+    const firstReads = await recognize(env, t1);
+    consider(firstReads, 1);
     // The tighter crops rescue weak or partial reads. An exact, high-confidence
     // match of a full index name needs no rescue: skip the second recognizer
     // call. This only selects the TITLE; printings still need their proof.
@@ -1052,22 +1202,42 @@ export function createReader(env) {
     // call). They are NOT merged into the tight batch: a different batch
     // changes the recognizer's padding and so its reads of the tight strips
     // (full-corpus replay: Yuriko lost its title that way).
-    let lineReads = null;
+    let tightReads = null;
     if (flat && env.titleGate) timings.title_gated = 1;
     else if (!exact && (!cands.length || Math.max(...cands.map(c => c.name.length)) < 12)) {
-      consider(await recognize(env, strips(TITLE_TIGHT, 'title2')), 2);
+      tightReads = await recognize(env, strips(TITLE_TIGHT, 'title2'));
+      consider(tightReads, 2);
     }
     proveTitles();
+    // A blank first batch alone is NOT evidence that the crop is useless:
+    // real cards often first read cleanly on the tight batch. Only propose
+    // skipping the final wrapped-title batch after *both* were pure noise.
+    const followup = freshTitle && freshTitleDebt !== null;
+    if (followup) {
+      timings.title_fresh = { decision: 'followup', from: freshTitleDebt };
+      freshTitleDebt = null;
+    }
     if (!cands.length && !truncated) {
-      if (!lineReads) {
-        const lines = strips(TWO_LINE_TITLE_BANDS, 'title3');
-        if (lines.length === TWO_LINE_TITLE_BANDS.length) lineReads = await recognize(env, lines);
+      if (freshTitle && !followup && tightReads && titleNoiseOnly(firstReads) && titleNoiseOnly(tightReads)) {
+        freshTitleDebt = curFrameId;
+        timings.title_fresh = { decision: 'shadow' };
+        // Replay injection ONLY. Production does not set this: a single
+        // image/log cannot tell us what the next decoded frame would read.
+        if (env.replayFreshTitle === true) {
+          timings.title_fresh.decision = 'deferred';
+          timings.title_ms = Math.round(now() - tA);
+          return { number: 1, ok: false, retry: true, fresh_title_retry: true, error: 'no confident card title', title: null, ocr: [], title_raw: titleRaw };
+        }
       }
+      const start = now();
+      const lines = strips(TWO_LINE_TITLE_BANDS, 'title3');
+      const lineReads = lines.length === TWO_LINE_TITLE_BANDS.length && await recognize(env, lines);
       if (lineReads) {
         for (const r of lineReads) if (r?.text && titleRaw.length < 10) titleRaw.push([r.text.slice(0, 60), Math.round(r.conf * 100) / 100, 3]);
         const joined = [];
         for (let i = 0; i + 1 < lineReads.length; i++) joined.push(...joinTitleVariants(lineReads.slice(i, i + 2)));
         if (joined.length) { timings.title_two_line = 1; for (const j of joined) consider([j], 3, true); proveTitles(); }
+        if (timings.title_fresh) Object.assign(timings.title_fresh, { rescue_ms: Math.round(now() - start), named: cands.length > 0 });
       }
     }
     timings.title_ms = Math.round(now() - tA);
@@ -1205,11 +1375,11 @@ export function createReader(env) {
     };
     let pi = uniqueTitlePrinting(ix, name);
     if (pi != null) return done(pi, 'unique physical printing', []);
-    pi = uniqueOcrPrinting(ix, raw, name);
+    pi = printedWitness(ix, raw, name);
     // A printed alias unique to one printing still shares that printing's
     // physical footer with any reprint-sheet twin (R1-B2: 'Leotau Grizalho'
     // ARB 69 / plst ARB-69): only the footer cascade (and the user) decide.
-    if (pi != null && physicalTwins(ix, name, pi).length === 1) return done(pi, 'unique printed title', []);
+    if (pi != null && physicalTwins(ix, name, pi).length === 1 && cands.every(c => c.name === name && printedWitness(ix, c.raw, name) === pi)) return done(pi, 'unique printed title', []);
 
     const raws = [];
     const held = [];   // validated old-frame collector numbers read THIS frame
@@ -1240,7 +1410,16 @@ export function createReader(env) {
       // another strong number on these frames contradicts.
       const hold = veto();
       if (g != null && (rescued || prior.rescued || hold.length) && strongConflict(ix, name, g[0], all, hold)) { timings.rescue_conflict = 1; g = null; }
-      return g == null ? null : settle(g, 'title+collector (multi-frame)', all, si, false, { kind, raws: all, frames, group: g });
+      if (!g) return null;
+      const proof = { kind, raws: all, frames, group: g };
+      if (!currentWitness(ix, name, g, kind, frames)) {
+        // Keep an existing code-digit veto terminal: it must not unlock a
+        // different printing at a later stage just because it is stale too.
+        const check = codeDigitFilter(ix, tagProof({ ok: true, title: name }, proof));
+        if (!check.code_digits) return null;
+        return { ...check, footer_ocr: raws, title_raw: titleRaw, footer_stage: si, blocked_via: 'title+collector (multi-frame)' };
+      }
+      return settle(g, 'title+collector (multi-frame)', all, si, false, proof);
     };
     // The copyright-line (retro) stage, callable early for reprint-sheet
     // titles on the first look (see below) and in its normal place.
@@ -1252,7 +1431,7 @@ export function createReader(env) {
       const totals = new Map(), provTotals = new Map(), provTexts = [];
       const retroRaw = [];
       reads.forEach((r, ri) => {
-        if (!r.text || r.conf < RETRO_CONF) return;
+        if (!r.text || r.conf < RETRO_CONF || COPYRIGHT_FRAGMENT.test(r.text)) return;
         const n0 = retroLineNumber(r.text);
         const n = n0 && normalizeCollector(n0);   // '050/249' -> 50 (R2-NEW-S1)
         if (n) { totals.set(n, Math.max(totals.get(n) || 0, retroLineTotal(r.text))); if (!held.includes(n)) held.push(n); }
@@ -1332,7 +1511,7 @@ export function createReader(env) {
       // Their reads join the same evidence: two different numbers of the
       // title on this frame leave resolveFooterGroup ambiguous (null).
       if (truncated) return partial({ title: name, footer_ocr: raws });
-      for (const r of reads) if (r.text && r.conf >= FOOTER_CONF) raws.push(r.text);
+      for (const r of reads) if (r.text && r.conf >= FOOTER_CONF && !COPYRIGHT_FRAGMENT.test(r.text)) raws.push(r.text);
       let g = resolveFooterGroup(ix, name, footerCodes(ix, raws), footerNumbersPadded(raws), strongNumbers(raws));
       // A rescue-stage answer must not contradict ANY strong number read on
       // this frame (R2-#2 replay: rescue read "089/59%" -> DRC 89 while the
@@ -1341,7 +1520,20 @@ export function createReader(env) {
       // Holds for every later stage too: the rescue reads stay in raws.
       if (stage === 'rescue' || stage === 'tall') rescued = true;
       if (g != null && (rescued || held.length || priorHeld.length) && strongConflict(ix, name, g[0], raws, veto())) { timings.rescue_conflict = 1; g = null; }
-      if (g != null) return settle(g, 'title+set+collector', raws, si, true, { kind: 'footer', raws: [...raws], group: g });
+      if (g != null) {
+        const proof = { kind: 'footer', raws: [...raws], group: g };
+        if (si === 0 && !nearEdge && !pooled && !curGuess) {
+          const plan = planWordCheck(ix, g, reads, rects);
+          if (plan && stripsIn(m, plan.rects) && !strongConflict(ix, name, g[0], raws)) {
+            const wide = await recognize(env, strips(plan.rects, 'word_check'));
+            timings.word_check = wide.map(r => r.text);
+            if (confirmWordCheck(ix, name, g, plan, wide)) {
+              proof.current = [...raws.filter(r => r.trim().toLowerCase() !== plan.code), ...wide.map(r => r.text)];
+            }
+          }
+        }
+        return settle(g, 'title+set+collector', raws, si, true, proof);
+      }
       const pooledHit = tryPooled(si);
       if (pooledHit) return pooledHit;
       // Title + strong stamp after the first footer batch did not resolve:
@@ -1409,6 +1601,22 @@ export function createReader(env) {
         return { number: 1, ok: false, retry: true, error: 'exact printing not resolved', deferred: true, sheet_like: sheetLike || undefined, title_choices: titleChoices, title: name, title_score: score, footer_ocr: raws, title_raw: titleRaw, held: held.length ? held : undefined, stamp_obs: stampObs };
       }
     }
+    // After the entire normal cascade, confirm one missing modern footer field.
+    const variant = !nearEdge && !curGuess && planVariantFooter(ix, name, raw, raws);
+    if (variant) {
+      timings.variant_field = variant.field;
+      const [read] = await recognize(env, strips([variant.rect], 'variant'));
+      if (read?.text && read.conf >= FOOTER_CONF) timings.variant_raw = read.text;
+      const all = [...(pooled || []).flat(), ...raws], heldNumbers = veto();
+      const group = confirmVariantFooter(ix, name, variant, read, all, heldNumbers);
+      if (group) {
+        const evidence = [...all, read.text];
+        if (!strongConflict(ix, name, group[0], evidence, heldNumbers)) {
+          return settle(group, 'title+set+collector (confirmed field)', evidence, stageList.length, false,
+            { kind: 'footer', raws: evidence, current: [...raws, read.text], group });
+        }
+      }
+    }
     // Every stage ran and nothing split the printings: guess (fallback
     // allowed), unless a validated copyright-line number contradicts it.
     if (curGuess && !ix.prefixOfLonger?.has(name) && !(sheetLike && listStamp()?.present)) {
@@ -1424,8 +1632,11 @@ export function createReader(env) {
 
   // Corners only, from the 384px copy. A null here is a definite "no card" and
   // ends tracking exactly as a full read would.
-  async function probe(small, smallChannels, w, h) {
-    let quad = await detect(small, smallChannels, w, h);
+  async function probe(small, smallChannels, w, h, { ownsSmall = false, timings } = {}) {
+    const start = timings && now();
+    let quad;
+    try { quad = await detect(small, smallChannels, w, h); }
+    finally { if (timings) timings.probe_detect_ms = Math.round(now() - start); }
     probeOutline = null;
     if (quad) emptyScene = null;
     // No corners: the outer-paper outline of the same 384px copy may still
@@ -1433,19 +1644,24 @@ export function createReader(env) {
     // read that then names the card counts; otherwise it stays 'no card'.
     // An unchanged empty scene skips it (outlineOnEmpty, #179).
     if (!quad && env.paperOutline !== false) {
+      const t = timings && now(), runs = env.stats.outlineRuns;
       const o = outlineOnEmpty(small, smallChannels, w, h);
+      if (timings) {
+        timings.probe_outline_ms = Math.round(now() - t); // includes the scene fingerprint
+        timings.probe_outline_runs = env.stats.outlineRuns - runs;
+      }
       if (o) { quad = o; probeOutline = o; }
     }
     if (!quad) { lastQuad = null; stillRun = 0; lastDeferred = false; lastFrameId = null; tracked = null; guessed = null; evidence = null; stampPres = null; }
-    // read() gets only the full frame in the browser (the 384px copy goes back
-    // to the main thread): keep a copy for its outline check.
-    probeSmall = quad && env.paperOutline !== false ? { data: Uint8ClampedArray.from(small), ch: smallChannels } : null;
+    // The worker owns its transferred pixels through read(); other callers
+    // may reuse their input, so continue to snapshot borrowed buffers.
+    probeSmall = quad && env.paperOutline !== false ? { data: ownsSmall ? small : Uint8ClampedArray.from(small), ch: smallChannels } : null;
     return quad;
   }
 
   return { read, probe, stats: env.stats, // A new presentation / run: nothing about the last card's footer
     // deferral may make this card skip its cheap first look (review R2-#8).
-    reset() { lastQuad = null; stillRun = 0; lastDeferred = false; lastFrameId = null; tracked = null; guessed = null; evidence = null; stampPres = null; emptyScene = null; }, // A pending verify survives (it IS a real read); a verified guess is a
+    reset() { freshTitleDebt = null; lastQuad = null; stillRun = 0; lastDeferred = false; lastFrameId = null; tracked = null; guessed = null; evidence = null; stampPres = null; emptyScene = null; }, // A pending verify survives (it IS a real read); a verified guess is a
     // cached answer and goes, like tracked.
     resetCache() { tracked = null; if (guessed?.verified) guessed = null; } };
 }

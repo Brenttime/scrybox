@@ -217,8 +217,16 @@ async function readOnce(source, sw, sh, { requireStill = false, guess = null } =
   span.frame_id = frameId;
   if (live && clock.mediaTime != null) span.media_ms = Math.round(clock.mediaTime * 1000);
   lap('draw_ms');
+  const sentAt = performance.timeOrigin + t;
   const p = await call({ type: 'probe', small, w, h }, [small]);
   lap('probe_ms');
+  Object.assign(span, p.timings);
+  // Both legs include message dispatch / event-loop scheduling, not just transfer.
+  // Keep the original window-only RTT even if correlated clocks aren't available.
+  if (Number.isFinite(sentAt) && Number.isFinite(p.receivedAt) && Number.isFinite(p.sentAt)) {
+    span.probe_outbound_ms = Math.max(0, Math.round(p.receivedAt - sentAt));
+    span.probe_inbound_ms = Math.max(0, Math.round(performance.timeOrigin + t - p.sentAt));
+  }
   if (p.error) return { error: p.error, span };
   if (!p.quad) return { ...p.out, span };          // no card: skip the full-frame readback
   const frame = pixels(fc, w, h);

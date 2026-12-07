@@ -612,7 +612,7 @@ test('switching frame-id source (rVFC number <-> pixel fingerprint) restarts the
   assert.equal(calls(), 0, 'reverse switch restarts too');
 });
 
-test('deferred pooled proof settles at v1\'s retro stage, before rescue (R3-S2)', async () => {
+test('a previous LEA set cannot decide between two #161 printings in the current frame', async () => {
   const ix = loadIndex({ names: ['bolt'], canon: {}, excluded: [], sets: ['lea', '2x2'], printings: [['id-lea', 'lea', '161'], ['id-2x2', '2x2', '161']], byTitle: { bolt: [0, 1] }, uniqueAlias: {} });
   let t = 0, frame = 0, call = 0; const batches = [];
   const f = fakeReader((_c, n) => { call++; batches.push(n); return call === 1 ? 'bolt' : frame === 0 ? 'lea' : call === 6 ? '2x2 161' : n === 4 && call === 5 ? 'zz' : '161'; }, { clock: () => t });
@@ -622,8 +622,9 @@ test('deferred pooled proof settles at v1\'s retro stage, before rescue (R3-S2)'
   assert.equal(first.results[0].deferred, true);
   frame = 1; call = 0; batches.length = 0;
   const r = (await reader.read(full, small, { requireStill: true, frameId: t })).results[0];
-  assert.equal(r.scryfallId, 'id-lea');
-  assert.deepEqual(batches, [2, 6, 6, 4, 4], 'v1 batches + tall; retro now reads 4 rows; rescue never runs');
+  assert.equal(r.ok, false, 'the shared collector number does not prove the previous set');
+  assert.equal(r.scryfallId, undefined);
+  assert.ok(call >= 6, 'ambiguous #161 reaches fresh rescue instead of publishing stale LEA');
 });
 
 test('no settling by default: a sharp still card is read on its first auto frame; blur/clip still gate', async () => {

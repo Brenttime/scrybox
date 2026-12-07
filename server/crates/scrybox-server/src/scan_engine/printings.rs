@@ -60,6 +60,9 @@ pub struct Printings {
     pub list: Vec<Printing>,
     pub by_title: IndexMap<String, Vec<Pid>>,
     pub by_title_physical: HashMap<(String, String, String), Vec<Pid>>,
+    /// Uniqueness independent of the title, including clipped promo codes
+    /// and collector suffixes. Used only to certify, never to choose a card.
+    visible_collectors: HashMap<(usize, u16), Option<Pid>>,
     /// Insertion-ordered like Python's defaultdict (`build_client_index.py`
     /// serialises it in that order).
     pub unique_aliases: IndexMap<String, Vec<(String, Pid)>>,
@@ -285,11 +288,17 @@ fn assign_physical(p: &mut Printings) {
                 .push(id);
         }
     }
-    for pr in &p.list {
+    for (id, pr) in p.list.iter().enumerate() {
         let (ps, pn) = pr
             .phys
             .clone()
             .unwrap_or_else(|| physical_footer(pr.set.as_deref(), pr.num.as_deref(), &all));
+        for key in visible_collectors(&ps, &pn, &p.set_rank) {
+            p.visible_collectors
+                .entry(key)
+                .and_modify(|only| *only = None)
+                .or_insert_with(|| Pid::try_from(id).ok());
+        }
         if !pn.is_empty() && pn.chars().all(|c| c.is_ascii_digit()) {
             let n: i64 = pn.parse().unwrap_or(0);
             let e = p.set_max.entry(ps).or_insert(0);
@@ -298,7 +307,31 @@ fn assign_physical(p: &mut Printings) {
     }
 }
 
+/// Catalog keys sharing a visible set-code suffix and decimal field. For
+/// example, seeing FRA 7 does not exclude the PFRA 7p promo. Count all
+/// printings, not just those indexed under the possibly clipped OCR title.
+fn visible_collectors<'a>(
+    set: &'a str,
+    number: &'a str,
+    ranks: &'a HashMap<String, usize>,
+) -> impl Iterator<Item = (usize, u16)> + 'a {
+    set.char_indices()
+        .filter_map(|(i, _)| ranks.get(&set[i..]))
+        .flat_map(move |&rank| {
+            number
+                .split(|c: char| !c.is_ascii_digit())
+                .filter_map(move |n| Some((rank, n.parse::<u16>().ok()?)))
+        })
+}
+
 impl Printings {
+    pub(super) fn sole_visible_collector(&self, set: &str, number: &str) -> Option<Pid> {
+        self.visible_collectors
+            .get(&(*self.set_rank.get(set)?, number.parse().ok()?))
+            .copied()
+            .flatten()
+    }
+
     /// `load_printings()` — also extends `oracle` with paper titles and
     /// unambiguous printed/flavor aliases exactly like the Python globals.
     pub fn load(dir: &Path, oracle: &mut Oracle) -> Result<Printings, String> {

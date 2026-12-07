@@ -5,23 +5,13 @@ import { resolveCardPrice, usdPrice } from '../utils/resolveCardPrice';
 import { priceText, cardPriceText, estPrefix, isEstimated } from '../utils/formatPrice';
 import { displayName } from '../utils/languages';
 import { useT } from '../utils/i18n';
-import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, dedupeFresh, notePresence, edgeDirection, choiceHits, choiceLabel, SHEET_ESCAPE, recentSets, guessChoiceHit, presenceDecision, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
+import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, edgeDirection, choiceHits, choiceLabel, SHEET_ESCAPE, exactFrame, trayFrame, notePresenceCommit, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
 import { loadClientScan, readOnDevice, resetOnDevice, lastFrameJpeg, hydrateResults, needsServer, takeHydrateMs, isHydrated, frameClock, newFrameAfter, lastCapturedFrame, fetchChoices } from '../utils/clientScan';
 import { scanTelemetry } from '../utils/scanTelemetry';
+import { openScannerCamera, tuneScannerCamera } from '../utils/scannerCamera';
 
-// Fast scan. One request per scan: the frame goes up once, the cardscan
-// sidecar detects, warps and OCRs every card from the same decoded pixels, and
-// cards already identified on the table come back from its identity cache.
-// Identity is text-proven (title + collector footer) against Scryfall's full
-// printing index. When the title is proven but the footer cannot split its
-// printings, the printing is GUESSED from the scan context (sets of the last
-// 3 added cards, else the regular printing): the row is marked guessed and
-// its printing can be changed from the tray (Brent, 2026-10-24).
-//
-// On-device first: when the phone can run it (utils/clientScan.js), the same
-// title + collector-number proof runs locally on a still, in-frame card and
-// only the Scryfall id goes to the backend for prices. Anything it cannot
-// prove, or a device that cannot load it, uses the server path unchanged.
+// Auto and shutter both require printing proof. A picker is a question, not
+// a scanned printing: leave the camera reading and keep it out of Send.
 
 const AUTO_GAP_MS = 60;
 // After a pass the gate rejected (moving, settling, near the edge, blurry)
@@ -40,10 +30,7 @@ const EDGE_HINT = {
 // yields the main thread (tray, overlay) between passes.
 const AUTO_FRAME_MIN_MS = 8;
 const HYDRATE_RETRY_MS = [1000, 3000, 10000, 30000];
-// Deadline for each Change-printing request on a sent row, and the pause
-// before a failed automatic correction is tried again.
 const REPOINT_TIMEOUT_MS = 8000;
-const FIX_RETRY_MS = 3000;
 const AUTO_FRAME_MAX_EXTRA_MS = 40;
 const FAST_DEVICE = (typeof navigator !== 'undefined' && (navigator.hardwareConcurrency || 0) >= 8);
 const AUTO_BUSY_MS = 1000;   // sidecar said 429: back off instead of re-asking in 60 ms
@@ -82,19 +69,19 @@ const rowPriceOf = (row) => { const p = usdPrice(row.card, printingOf(row)); ret
 // One tray card, memoized (R2-#12): an auto pass that adds or updates one
 // row no longer re-renders every row of a long tray. Props are the row object
 // (replaced only when that row changes) and stable callbacks.
-const TrayCard = memo(function TrayCard({ row, dest, t, onEdit, onDismiss, onPatch, onRetry }) {
+const TrayCard = memo(function TrayCard({ row, dest, sending, t, onEdit, onDismiss, onPatch, onRetry }) {
   const price = rowPriceOf(row);
   const change = canChangePrinting(row);
   return (
-<li className={`fs-card${row.sent ? ' is-added' : ''}${row.pending ? ' is-pending' : ''}${row.hydrateFailed ? ' is-failed' : ''}${row.needsChoice ? ' is-choice' : ''}${row.guess ? ' is-guessed' : ''}`} aria-busy={row.pending || undefined}>
+<li className={`fs-card${row.sent ? ' is-added' : ''}${row.pending ? ' is-pending' : ''}${row.hydrateFailed ? ' is-failed' : ''}${row.needsChoice ? ' is-choice' : ''}`} aria-busy={row.pending || undefined}>
         <div className="fs-card-art">
           {row.card.image_url ? <img src={row.card.image_url} alt="" loading="lazy" crossOrigin="anonymous" /> : null}
           {!row.sent && !row.pending && (
-            <button type="button" className="fs-card-edit" onClick={() => onEdit(row)} aria-label={row.needsChoice ? t('fastscan.choosePrinting') : t('fastscan.changePrinting')} />
+            <button type="button" className="fs-card-edit" disabled={sending} onClick={() => onEdit(row)} aria-label={row.needsChoice ? t('fastscan.choosePrinting') : t('fastscan.changePrinting')} />
           )}
           {change && !row.needsChoice && (
-            <button type="button" className="fs-card-printing" onClick={() => onEdit(row)} aria-label={t('fastscan.changePrinting')}
-              title={row.guess ? t('fastscan.guessedHint') : t('fastscan.changePrinting')}>
+            <button type="button" className="fs-card-printing" disabled={sending} onClick={() => onEdit(row)} aria-label={t('fastscan.changePrinting')}
+              title={t('fastscan.changePrinting')}>
               <Layers size={11} />{t('fastscan.printingBtn')}
             </button>
           )}
@@ -102,22 +89,22 @@ const TrayCard = memo(function TrayCard({ row, dest, t, onEdit, onDismiss, onPat
           {row.pending && row.hydrateFailed && (
             <button type="button" className="fs-card-edit fs-card-retry" onClick={() => onRetry(row)} aria-label={t('fastscan.hydrateRetry')} title={t('fastscan.hydrateRetry')} />
           )}
-          <button type="button" className="fs-card-x" onClick={() => onDismiss(row.key)} aria-label={t('fastscan.dismiss')}><X size={12} /></button>
+          <button type="button" className="fs-card-x" disabled={sending} onClick={() => onDismiss(row.key)} aria-label={t('fastscan.dismiss')}><X size={12} /></button>
           {price != null && <span className="fs-card-price">{estPrefix(isEstimated(row.card), price)}{priceText(price, 'USD')}</span>}
           {row.sent && <span className="fs-card-badge"><Check size={14} /></span>}
         </div>
         <div className="fs-card-name">{displayName(row.card)}</div>
-        <div className="fs-card-meta">{row.needsChoice ? choiceLabel(row.choose) : `${String(row.card.set_id || '').toUpperCase()} · #${row.card.number}${row.guess ? ` · ${t('fastscan.guessed')}` : ''}`}</div>
+        <div className="fs-card-meta">{row.needsChoice ? choiceLabel(row.choose) : `${String(row.card.set_id || '').toUpperCase()} · #${row.card.number}`}</div>
         {!row.sent && (
           <div className="fs-card-quick">
             <div className="fs-qty" role="group" aria-label={t('fastscan.quantity')}>
-              <button type="button" onClick={() => onPatch(row.key, x => ({ qty: Math.max(1, qtyOf(x) - 1) }))} disabled={qtyOf(row) <= 1} aria-label={t('fastscan.qtyLess')}><Minus size={12} /></button>
+              <button type="button" onClick={() => onPatch(row.key, x => ({ qty: Math.max(1, qtyOf(x) - 1) }))} disabled={sending || qtyOf(row) <= 1} aria-label={t('fastscan.qtyLess')}><Minus size={12} /></button>
               <span aria-live="polite">{qtyOf(row)}</span>
-              <button type="button" onClick={() => onPatch(row.key, x => ({ qty: Math.min(99, qtyOf(x) + 1) }))} aria-label={t('fastscan.qtyMore')}><Plus size={12} /></button>
+              <button type="button" disabled={sending} onClick={() => onPatch(row.key, x => ({ qty: Math.min(99, qtyOf(x) + 1) }))} aria-label={t('fastscan.qtyMore')}><Plus size={12} /></button>
             </div>
             {dest === 'collection' && (
               <button type="button" className={`fs-foil${row.foil ? ' is-on' : ''}`} aria-pressed={!!row.foil}
-                disabled={!row.foil && !canFoil(row.card)}
+                disabled={sending || (!row.foil && !canFoil(row.card))}
                 onClick={() => onPatch(row.key, x => ({ foil: !x.foil }))}>
                 <Sparkles size={11} />{t('fastscan.foil')}
               </button>
@@ -145,8 +132,6 @@ export default function FastScanner({ onAddSuccess, showToast }) {
   const scanAbortRef = useRef(null); // in-flight server read, aborted on stop/unmount
   const resultsRef = useRef([]);
   const failStreakRef = useRef(null); // same unresolved card, repeated: back off the server
-  // One id per camera session: the sidecar scopes its identity cache to it.
-  const sessionRef = useRef(Math.random().toString(36).slice(2, 12));
   const seenIdsRef = useRef(new Map()); // card.id -> {at, place, broken} (auto de-dupe)
   // Cards committed and still lying where they were read (fastScan
   // updatePresence): independent of the tray and of the presentation epoch,
@@ -243,12 +228,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       setError(t('fastscan.insecure', { origin: window.location.origin })); return;
     }
     stopCamera();
-    const video = { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 30 } };
-    if (id) video.deviceId = { exact: id }; else video.facingMode = { ideal: 'environment' };
     try {
-      let stream;
-      try { stream = await navigator.mediaDevices.getUserMedia({ video, audio: false }); }
-      catch (e) { if (!id) throw e; stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }); }
+      const stream = await openScannerCamera(navigator.mediaDevices, id);
       streamRef.current = stream;
       const v = videoRef.current;
       v.srcObject = stream;
@@ -256,7 +237,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       const track = stream.getVideoTracks()[0];
       const caps = track.getCapabilities?.() || {};
       setTorchOk(!!caps.torch);
-      if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+      void tuneScannerCamera(track, v, caps);
       setCameraOn(true);
       const all = await navigator.mediaDevices.enumerateDevices();
       setDevices(all.filter(d => d.kind === 'videoinput'));
@@ -334,7 +315,6 @@ export default function FastScanner({ onAddSuccess, showToast }) {
   // A failure never drops the proven card (review R1-B4): the row stays in
   // the tray, unsendable, marked failed, and is retried with backoff (and on
   // tap) until it hydrates or the user dismisses it.
-  const wantHitRef = useRef(new Map());   // row key -> the hit a corrected pending row must hydrate
   const hydrateRow = useCallback((row, attempt = 0) => {
     // One lifecycle per row (review R2-S3): a manual retry replaces any
     // scheduled one, and a row already hydrating is not started twice.
@@ -347,21 +327,12 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     const h = row.hit;
     const th = performance.now();
     setResults(prev => prev.map(x => (x.key === row.key ? { ...x, hydrateFailed: false } : x)));
-    // The row may be re-pointed (a guess corrected) while this request runs:
-    // the answer belongs to THIS printing only, and the row's new printing
-    // gets its own hydration (review R1-B3).
-    // wantHitRef is written synchronously by a correction, so this holds
-    // even before React has committed the corrected row (review R2-B3).
-    const moved = () => { const want = wantHitRef.current.get(row.key); return want && want.scryfallId !== h.scryfallId ? { ...row, hit: want } : null; };
     hydrateResults([{ number: h.number ?? 1, ok: true, scryfallId: h.scryfallId, title: h.title, via: h.via }], ctl.signal)
       .then((res) => {
         const card = res?.[0]?.card;
-        if (!card) throw new Error('hydrate incomplete');
+        if (card?.id !== `mtg-${h.scryfallId}`) throw new Error('hydrate identity mismatch');
         if (!aliveRef.current) return;
         life.delete(row.key);
-        const next = moved();
-        if (next) { hydrateRow(next); return; }
-        wantHitRef.current.delete(row.key);
         // Only a row still waiting for THIS printing (not one the user picked
         // another printing for meanwhile: review R3).
         setResults(prev => prev.map(x => (x.key === row.key && x.pending && x.hit?.scryfallId === h.scryfallId ? { ...x, card, pending: false, hydrateFailed: false, hit: undefined } : x)));
@@ -369,8 +340,6 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       })
       .catch((e) => {
         if (!aliveRef.current || ctl.signal.aborted) { life.delete(row.key); return; }
-        const next = moved();
-        if (next) { life.delete(row.key); hydrateRow(next); return; }
         scanTelemetry.begin({ mode: 'hydrate', sw: 0, sh: 0 }).end({ outcome: 'hydrate-failed', row: row.key, pres: row.pres, attempt, error: e?.message || String(e) });
         let still = false;
         setResults(prev => prev.map(x => { if (x.key !== row.key || !x.pending || x.hit?.scryfallId !== h.scryfallId) return x; still = true; return { ...x, hydrateFailed: true }; }));
@@ -412,44 +381,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     }
     onAddSuccess?.();
   }, [onAddSuccess]);
-  // A guessed row whose card a later frame of the same presentation proved:
-  // the proof replaces the guess (before or after the row was sent). One
-  // correction per row at a time; during a Send it waits for the Send to
-  // finish (then re-points the sent entries); a printing the user picked
-  // is never overridden (review R1-B4/B5/B6).
   const fixingRef = useRef(new Set());
   const sendingRef = useRef(false);
-  const pendingFixRef = useRef(new Map());   // row key -> [presence record, hit], queued during a Send
-  const correctGuess = useCallback(async (rec, h) => {
-    const rowKey = rec.rowKey;
-    const row = resultsRef.current.find(x => x.key === rowKey);
-    // The commit is acknowledged as proven only when the correction lands;
-    // a failed one is retried by a later proof after a pause (review R2-NS1).
-    if (!row || row.userPicked) { rec.guess = false; return; }
-    if (fixingRef.current.has(rowKey) || (rec.retryAt && Date.now() < rec.retryAt)) return;
-    if (sendingRef.current) { pendingFixRef.current.set(rowKey, [rec, h]); return; }
-    if (row.card.id === h.card.id) { rec.guess = false; setResults(prev => prev.map(x => (x.key === rowKey ? { ...x, guess: undefined } : x))); return; }
-    fixingRef.current.add(rowKey);
-    try {
-      if (row.sent) {
-        if (!row.entryIds?.length) { rec.guess = false; return; }
-        await repointSent(row, h.card);
-      }
-    } catch (e) {
-      console.warn('[fastscan] guess correction failed:', e?.message);
-      rec.retryAt = Date.now() + FIX_RETRY_MS;
-      if (aliveRef.current) showToast?.(t(e?.split ? 'fastscan.changeSplit' : 'fastscan.changeFailed'));
-      return;
-    } finally { fixingRef.current.delete(rowKey); }
-    rec.guess = false;
-    if (!aliveRef.current) return;
-    const next = { card: h.card, hit: h, pending: !!h.pendingHydrate, hydrateFailed: false, guess: undefined, altCards: undefined, needsChoice: false, choose: undefined, ...(h.alts != null ? { alts: h.alts } : {}) };
-    if (next.pending) wantHitRef.current.set(rowKey, h); else wantHitRef.current.delete(rowKey);
-    setResults(prev => prev.map(x => (x.key === rowKey ? { ...x, ...next } : x)));
-    if (next.pending) hydrateRow({ ...row, ...next });
-  }, [hydrateRow, repointSent, showToast, t]);
-  const correctGuessRef = useRef(correctGuess);
-  correctGuessRef.current = correctGuess;
 
   const scan = useCallback(async (source, { autoPass = false, gen = runRef.current } = {}) => {
     if (busyRef.current) return { busy: true };
@@ -480,7 +413,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       // answer so a slow or failing session can be diagnosed from the logs.
       let why = onDeviceRef.current ? (autoPass ? 'unproven' : 'hedge') : 'no-device';
       const serverRead = async (blobP) => {
-        const headers = { 'Content-Type': 'image/jpeg', 'X-Scan-Session': sessionRef.current, 'X-Scan-Client': `od=${onDeviceRef.current ? 1 : 0} why=${why} mode=${autoPass ? 'auto' : 'shutter'} id=${tel.id}` };
+        // No X-Scan-Session: /frame must OCR each image, never reuse a nearby card's signature.
+        const headers = { 'Content-Type': 'image/jpeg', 'X-Scan-Client': `od=${onDeviceRef.current ? 1 : 0} why=${why} mode=${autoPass ? 'auto' : 'shutter'} id=${tel.id}` };
         const ts = performance.now();
         const body = await blobP;
         tel.mark('jpeg_ms', performance.now() - ts);
@@ -491,9 +425,10 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         const j = await readJson(r);
         serverDoneAt = performance.now();
         tel.mark('server_rtt_ms', serverDoneAt - tr);
-        tel.server(j);
+        const exact = exactFrame(j, true);
+        tel.server(exact);
         if (!r.ok || !j.ok) throw new Error(j.error || t('fastscan.serviceError'));
-        return j;
+        return exact;
       };
       const hedged = onDeviceRef.current && !autoPass ? serverRead(grabJpeg(source, sw, sh, canvasRef)) : null;
       hedged?.catch(() => {});
@@ -501,8 +436,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       if (onDeviceRef.current) {
         const tl = performance.now();
         localStart = tl;
-        // Printing guess context: the sets of the last added rows.
-        local = await readOnDevice(source, sw, sh, { requireStill: autoPass, guess: { sets: recentSets(resultsRef.current) } });
+        local = exactFrame(await readOnDevice(source, sw, sh, { requireStill: autoPass }));
         tel.mark('local_ms', performance.now() - tl);
         tel.local(local);
         if (local?.error) { console.warn('[fastscan] on-device read failed:', local.error); why = 'device-error'; }
@@ -527,7 +461,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         // the server has never split these (2026-10-08/09 telemetry, 0 of
         // ~120 tries), so offer the title's printings as a one-tap picker.
         if (autoPass && r0 && !r0.ok && r0.sheet_like && r0.title_choices?.length > 1 && sheetRunRef.current >= SHEET_ESCAPE) {
-          local = { ...local, results: local.results.map((x, i) => (i === 0 ? { ...x, retry: false, stamp_wait: undefined, error: 'printing needs a choice', choices: x.title_choices, via: 'title (printing picker)' } : x)) };
+          local = { ...local, results: local.results.map((x, i) => (i === 0 ? { ...x, retry: true, stamp_wait: undefined, error: 'printing needs a choice', choices: x.title_choices, via: 'title (printing picker)' } : x)) };
           tel.set({ sheet_picker: true });
         }
         if (!needsServer(local, { autoPass, noTitleRun: noTitleRunRef.current, edgeRun: edgeRunRef.current?.count || 0, sheetRun: sheetRunRef.current, titledRun: titledRunRef.current })) {
@@ -544,15 +478,26 @@ export default function FastScanner({ onAddSuccess, showToast }) {
           } else {
             out = { ...local, results: await hydrateResults(local.results, abort.signal).catch((e) => { tel.set({ hydrate_error: e?.message || String(e) }); return null; }) };
             tel.mark('hydrate_ms', takeHydrateMs());
-            if (!out.results) { out = null; why = 'hydrate-failed'; }
+            if (!out.results) {
+              // A lookup failure cannot change the ID read from the card. Keep
+              // that exact ID pending and retry hydration, not identification.
+              out.results = local.results.map(x => (x.ok && x.scryfallId
+                ? { ...x, card: { id: `mtg-${x.scryfallId}`, name: x.title, set_id: x.set, number: x.num }, pendingHydrate: true } : x));
+              tel.set({ answered_by: 'client', hydrate: 'background' });
+            }
             else tel.set({ answered_by: 'client' });
           }
           // Footer twins proven on-device: fetch their card rows for the picker.
           if (out && out.results.some(x => !x.ok && x.choices?.length > 1)) {
-            try {
-              out = { ...out, results: await Promise.all(out.results.map(async x => (!x.ok && x.choices?.length > 1 ? { ...x, choices: await fetchChoices(x.choices, abort.signal) } : x))) };
-              tel.set({ choice: true });
-            } catch (e) { tel.set({ choice_error: e?.message || String(e) }); out = null; why = 'choices-failed'; }
+            out.results = await Promise.all(out.results.map(async x => {
+              if (x.ok || !(x.choices?.length > 1)) return x;
+              try {
+                const choices = await fetchChoices(x.choices, abort.signal);
+                tel.set({ choice: true }); return { ...x, choices };
+              } catch (e) {
+                tel.set({ choice_error: e?.message || String(e) }); return { ...x, choices: undefined };
+              }
+            }));
           }
         }
       }
@@ -577,21 +522,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       const ms = Math.round(performance.now() - t0);
       const byNumber = new Map(out.results.map(x => [x.number ?? x.scene_number, x]));
       drawOverlay(out.frame, out.candidates, byNumber);
-      // Proven printings, plus proven footers that several printings share
-      // (guessed from the scan context below, marked, changeable in the tray).
-      // Footer twins nobody could split are guessed from the scan context
-      // (Brent, 2026-10-24): no blocking picker; the row is marked and its
-      // printing can be changed from the tray.
-      const ctxSets = recentSets(resultsRef.current);
-      // Printing guesses are made on single-card frames only: with several
-      // cards in the frame a guess is dropped (proofs still add) and server
-      // twins keep the tray's choice row. The bookkeeping below runs on
-      // every pass, per card place, so rows stay owned across single/multi
-      // transitions (review R7/R8).
-      const multi = (out.candidates?.length || 0) > 1;
-      const hits = multi
-        ? [...out.results.filter(x => x.ok && x.card && !x.guess), ...choiceHits(out.results)]
-        : [...out.results.filter(x => x.ok && x.card), ...choiceHits(out.results).map(h => guessChoiceHit(h, ctxSets))];
+      const hits = [...out.results.filter(x => x.ok && x.card?.id && !x.guess && (!x.scryfallId || x.card.id === `mtg-${x.scryfallId}`)), ...choiceHits(out.results)];
       const eligible = out.candidates.filter(c => c.eligible).length;
       if (!out.candidates.length) firstSeenRef.current = null;
       else if (firstSeenRef.current == null) firstSeenRef.current = t0;
@@ -625,27 +556,18 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       // Auto: a card that stays on the table must not be re-added every pass,
       // nor after 4 s of failed reads while it never left (dedupeFresh).
       const now = Date.now();
-      // The same card still in view after a GUESSED add (same presentation,
-      // same title): a footer-proven printing corrects that row in place; a
-      // further guess is a repeat. Never a second copy of one card.
-      const fixes = [];
-      if (autoPass) committedRef.current = updatePresence(committedRef.current, out, hits);
-      const fresh = hits.filter((h) => {
-        const dup = autoPass && !dedupeFresh(seenIdsRef.current, h.card.id, now);
-        const d = autoPass ? presenceDecision(committedRef.current, h, hitCentre(out, h)) : { action: 'add' };
-        if (d.action === 'fix') fixes.push([d.rec, h]);
-        if (d.action !== 'add') return false;
-        return !dup;
-      });
-      notePresence(seenIdsRef.current, out, hits, now, new Set(fresh.map(h => h.card.id)));
-      for (const [rec, h] of fixes) correctGuessRef.current(rec, h);
-      const guessed = fresh.find(h => h.guess);
-      if (hits.length) firstSeenRef.current = null;
+      // Track a picker only as an outstanding question. Its first physical
+      // proof replaces it; it neither claims a printing ID nor suppresses a
+      // subsequent proven same-title swap. Shutter retries can resolve it too.
+      const { present, fresh, answers } = trayFrame(committedRef.current, seenIdsRef.current, out, hits, now, autoPass);
+      committedRef.current = present;
+      const added = fresh.filter(h => !h.choose);
+      if (hits.some(h => !h.choose)) firstSeenRef.current = null;
       const tEnd = performance.now();
       tel.end({
-        outcome: hits.length ? (fresh.length ? 'added' : 'repeat') : (out.candidates.length ? 'miss' : 'no-card'),
-        hits: hits.map(h => (h.choose ? `${h.card.name}[choose ${h.choose.map(c => `${c.set_id} ${c.number}`).join(' | ')}]` : `${h.card.name}[${h.card.set_id} ${h.card.number}]${h.guess ? '~guess' : ''}`)).slice(0, 8),
-        guess: guessed?.guess, guess_ctx: guessed ? ctxSets : undefined, guess_fixed: fixes.length || undefined,
+        outcome: added.length ? 'added' : hits.some(h => !h.choose) ? 'repeat' : hits.length ? 'choice' : out.candidates.length ? 'miss' : 'no-card',
+        hits: hits.map(h => (h.choose ? `${h.card.name}[choose ${h.choose.map(c => `${c.set_id} ${c.number}`).join(' | ')}]` : `${h.card.name}[${h.card.set_id} ${h.card.number}]`)).slice(0, 8),
+        choice: hits.some(h => h.choose) || undefined,
         total_ms: ms, waited_ms: waited,
         // Presentation timeline: epoch, and ms from its first candidate to
         // its first confident title and to this pass's end (proof/commit).
@@ -654,28 +576,31 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         // ENQUEUED (not painted). Rows still awaiting /cards are counted in
         // pending_rows; their 'hydrated' record carries hydrate_ms and
         // usable_enqueue_ms (pass start -> sendable state enqueued).
-        insert_enqueue_ms: fresh.length ? Math.round(tEnd - t0) : undefined,
+        insert_enqueue_ms: added.length ? Math.round(tEnd - t0) : undefined,
         pending_rows: fresh.filter(h => h.pendingHydrate).length || undefined,
       });
-      if (fresh.length) {
+      if (added.length) {
         setLatency({ total: waited, read: ms });
         setFlash(f => f + 1);
         navigator.vibrate?.(18);
-        const rows = fresh.map(h => ({ key: `${h.card.id}-${now}-${Math.random().toString(36).slice(2, 7)}`, card: h.card, added: false, pending: !!h.pendingHydrate, hit: h, pres: pres?.epoch, t0,
-          alts: h.alts, guess: h.guess, altCards: h.altCards,
+      }
+      if (fresh.length) {
+        const rows = fresh.map(h => ({ key: answers.get(h) ?? `${h.card.id}-${now}-${Math.random().toString(36).slice(2, 7)}`, card: h.card, added: false, pending: !!h.pendingHydrate, hit: h, pres: pres?.epoch, t0,
+          alts: h.alts,
           ...(h.choose ? { needsChoice: true, choose: h.choose } : {}) }));
-        if (autoPass) {
-          for (const row of rows) {
-            const tentative = !!(row.guess || row.needsChoice);
-            committedRef.current = notePresenceCommit(committedRef.current, row.card, { rowKey: row.key, guess: tentative, wasGuess: tentative }, hitCentre(out, row.hit), row.hit?.title);
-          }
+        for (const row of rows) {
+          committedRef.current = notePresenceCommit(committedRef.current, row.card, { rowKey: row.key, id: row.card.id, choices: row.choose?.map(c => c.id) }, hitCentre(out, row.hit), row.hit.title);
         }
-        setResults(prev => [...rows, ...prev]);
+        const inserts = rows.filter(r => !answers.has(r.hit));
+        const upgrades = new Map(rows.filter(r => answers.has(r.hit)).map(r => [r.key, r]));
+        setResults(prev => [...inserts, ...prev.map(r => r.needsChoice && upgrades.has(r.key)
+          ? { ...r, ...upgrades.get(r.key), needsChoice: false, choose: undefined } : r)]);
+        if (upgrades.size) setEditKey(key => upgrades.has(key) ? null : key);
         for (const row of rows) if (row.pending) hydrateRow(row);
       } else if (!autoPass) {
         setLatency({ total: ms, read: ms });
       }
-      return { matched: fresh.length, none: !out.candidates.length, gated: out.candidates.length > 0 && !eligible && tel.get('answered_by') === 'client' };
+      return { matched: added.length, none: !out.candidates.length, gated: out.candidates.length > 0 && !eligible && tel.get('answered_by') === 'client' };
     } catch (e) {
       tel.end({ outcome: e?.name === 'AbortError' ? 'aborted' : 'error', error: e?.message || String(e) });
       if (e?.name === 'AbortError' || stale()) return { busy: true };
@@ -698,7 +623,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
   // and exits instead of scheduling a second loop beside the new one.
   const autoLoop = useCallback(async (gen) => {
     if (!autoRef.current || gen !== runRef.current) return;
-    const unsent = resultsRef.current.filter(x => !x.sent).length;
+    const unsent = resultsRef.current.filter(x => !x.sent && !x.needsChoice).length;
     if (unsent >= TRAY_MAX) {
       setHint(t('fastscan.trayFull', { count: TRAY_MAX }));
       timerRef.current = setTimeout(() => autoLoop(gen), AUTO_IDLE_MS);
@@ -739,7 +664,6 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     if (!next) { scanAbortRef.current?.abort(); return; }
     // A new run proves every card afresh; nothing tracked in the last one carries over.
     seenIdsRef.current.clear(); committedRef.current = []; failStreakRef.current = null; edgeRunRef.current = null; noTitleRunRef.current = 0; sheetRunRef.current = 0; titledRunRef.current = 0; presRef.current = null; resetOnDevice();
-    sessionRef.current = Math.random().toString(36).slice(2, 12);   // fresh sidecar cache too
     autoLoop(gen);
   };
   const toggleMode = () => {
@@ -831,10 +755,6 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       console.error(e);
     } finally {
       setSending(false); sendingRef.current = false;
-      // Corrections that waited for this Send (review R1-B4); after the
-      // tray state above has landed.
-      const queued = [...pendingFixRef.current]; pendingFixRef.current.clear();
-      if (queued.length) setTimeout(() => { for (const [, [rec, h]] of queued) correctGuessRef.current(rec, h); }, 0);
     }
   };
 
@@ -876,10 +796,16 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       if (x.key !== key) return x;
       // A choice row only accepts one of its own candidates.
       if (x.needsChoice) return x.choose?.some(c => c.id === card.id) ? { ...x, card, needsChoice: false, choose: undefined, userPicked: true } : x;
-      // The user's pick is no longer a guess, and no later proof overrides it.
-      return card.name === x.card.name ? { ...x, card, guess: undefined, userPicked: true, pending: false, hit: undefined, hydrateFailed: false } : x;
+      // An explicit selection is independent of subsequent scan results.
+      return card.name === x.card.name ? { ...x, card, userPicked: true, pending: false, hit: undefined, hydrateFailed: false } : x;
     }));
-    wantHitRef.current.delete(key);
+    if (row.needsChoice && row.choose.some(c => c.id === card.id)) {
+      const rec = committedRef.current.find(r => r.rowKey === key);
+      if (rec) {
+        rec.picked = true; rec.id = card.id;
+        seenIdsRef.current.set(card.id, { at: Date.now(), ...rec.centre, title: rec.names[0], broken: false, motion: 0 });
+      }
+    }
     if (req === printsReqRef.current) closePrintings();
   };
   const editing = results.find(r => r.key === editKey);
@@ -918,7 +844,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       showToast?.(t('fastscan.undone', { where: u.where }));
     } catch (e) {
       console.error(e); showToast?.(t('fastscan.undoFailed'));
-    } finally { setSending(false); sendingRef.current = false; pendingFixRef.current.clear(); }
+    } finally { setSending(false); sendingRef.current = false; }
   };
 
   const { total, anyPriced, anyEstimated } = useMemo(() => {
@@ -934,6 +860,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     return <div className="fs-offline glass-panel">{t('fastscan.unavailable')}</div>;
   }
 
+  const resolvedCount = results.filter(r => !r.needsChoice).length;
   const pending = results.filter(r => !r.sent && !r.pending && !r.needsChoice).length;
   // Scanner shows USD only. A printing with no USD quote (Scryfall fell back
   // to EUR) shows no price at all rather than a euro figure or a mixed total.
@@ -948,7 +875,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         <div key={flash} className={flash ? 'fs-flash' : ''} />
 
         <div className="fs-topbar">
-          {results.length > 0 && <span className="fs-pill fs-pill-value">{anyPriced ? `${estPrefix(anyEstimated, total)}${priceText(total, 'USD')} · ` : ''}{results.length}</span>}
+          {results.length > 0 && <span className="fs-pill fs-pill-value">{anyPriced ? `${estPrefix(anyEstimated, total)}${priceText(total, 'USD')} · ` : ''}{resolvedCount}</span>}
           {latency != null && <span className="fs-pill" title={t('fastscan.latencyHint', { read: latency.read })}><Sparkles size={12} /> {latency.total >= 1000 ? `${(latency.total / 1000).toFixed(1)} s` : `${latency.total} ms`}</span>}
           {auto && <span className="fs-pill fs-pill-live"><span className="fs-dot" /> {t('fastscan.autoOn')}</span>}
           {onDevice && <span className="fs-pill" title={t('fastscan.onDeviceHint')}>{t('fastscan.onDevice')}</span>}
@@ -995,7 +922,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       <div className="fs-tray">
         <div className="fs-tray-head">
           <div>
-            <div className="fs-tray-title">{t('fastscan.results', { count: results.length })}</div>
+            <div className="fs-tray-title">{t('fastscan.results', { count: resolvedCount })}</div>
             {anyPriced && <div className="fs-tray-total">{estPrefix(anyEstimated, total)}{priceText(total, 'USD')}</div>}
           </div>
           {results.length > 0 && (
@@ -1007,7 +934,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         ) : (
           <ul className="fs-cards">
             {results.map(row => (
-              <TrayCard key={row.key} row={row} dest={dest} t={t} onEdit={onEditRow} onDismiss={onDismissRow} onPatch={patchRow} onRetry={hydrateRow} />
+              <TrayCard key={row.key} row={row} dest={dest} sending={sending} t={t} onEdit={onEditRow} onDismiss={onDismissRow} onPatch={patchRow} onRetry={hydrateRow} />
             ))}
           </ul>
         )}
@@ -1062,7 +989,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
             </button>
           )}
           <button type="button" className="fs-cta fs-cta-sm" disabled={!pending || sending} onClick={sendAll}>
-            <Send size={14} /> {pending ? t('fastscan.sendCount', { count: pending }) : t('fastscan.allSent')}
+            <Send size={14} /> {pending ? t('fastscan.sendCount', { count: pending }) : results.some(r => r.needsChoice) ? t('fastscan.choosePrinting') : t('fastscan.allSent')}
           </button>
         </div>
       </div>

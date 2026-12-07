@@ -108,6 +108,50 @@ export function extractTop2(query, choices, cutoff) {
 
 // --- the index ---------------------------------------------------------------
 // Built by cardscan tools/build_client_index.py from the sidecar's own loaders.
+// The 50 English BFZ basic-land scans (250–274 and their catalog `a` rows)
+// all print the unsuffixed N/274 L, BFZ. ZEN, for example, really prints `a`.
+// This is a catalog key, not an OCR repair. Never use it to choose a printing.
+export function bfzBasicFooter(set, num) {
+  return set === 'bfz' ? /^(25[0-9]|26[0-9]|27[0-4])a?$/.exec(num)?.[1] : undefined;
+}
+
+// Promo-pack and prerelease stamps do not replace the printed set and
+// collector line. PFRA 7p / 7s carry FRA 7, not a clipped read of PFRA.
+// Use that catalog convention only: e.g. MH2 and 2X2 are not related just
+// because codes or digit runs overlap. Preserve face/variant designators.
+function indexFooterTwins(printings, sets) {
+  const groups = new Map();
+  for (const row of printings) {
+    const [, set, num] = row;
+    const bfz = bfzBasicFooter(set, num);
+    if (bfz) {
+      const key = `bfz:${bfz}`;
+      if (!groups.has(key)) groups.set(key, new Map());
+      groups.get(key).set(row[0], row);
+      continue;
+    }
+    if (!set.startsWith('p') || !sets.has(set.slice(1))) continue;
+    const stamp = /^(\d+[a-z]?)[ps]([★†]?)$/i.exec(num);
+    if (!stamp) continue;
+    const key = `${set.slice(1)}:${normalizeCollector(stamp[1])}${stamp[2]}`;
+    if (!groups.has(key)) groups.set(key, new Map());
+    groups.get(key).set(row[0], row);
+  }
+  // Attach originals to their stamp families. Consult all catalog rows
+  // once, not just the possibly incomplete printed-name projection of a scan.
+  for (const row of printings) {
+    groups.get(`${row[1]}:${normalizeCollector(row[2])}`)?.set(row[0], row);
+  }
+  const byId = new Map();
+  for (const [key, group] of groups) {
+    // A partial catalog cannot prove either member of a known BFZ pair.
+    if (group.size < 2 && !bfzBasicFooter(...key.split(':'))) continue;
+    const family = [...group.values()];
+    for (const id of group.keys()) byId.set(id, family);
+  }
+  return byId;
+}
+
 export function loadIndex(raw) {
   const names = raw.names;
   const nameIx = new Map(names.map((n, i) => [n, i]));
@@ -152,6 +196,7 @@ export function loadIndex(raw) {
   }
   return {
     names, nameIx, canonOf, setMax, phys, prefixOfLonger,
+    footerTwins: indexFooterTwins(raw.printings, setLookup),
     excluded: new Set(raw.excluded),
     sets: raw.sets,
     setRank: new Map(allSets.map((c, i) => [c, i])),

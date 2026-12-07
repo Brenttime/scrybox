@@ -366,6 +366,8 @@ pub fn detection_json(d: &Detection) -> Map<String, Value> {
 
 // ------------------------------------------------------------ printings
 
+mod collector_proof;
+
 type Evidence = Map<String, Value>;
 /// Per-card printing hint from `_batch_scene_printings` (`None` = unresolved).
 type HintList = Vec<Option<Map<String, Value>>>;
@@ -618,8 +620,10 @@ fn sweep_footer_stages(
             }
         }
         let out = recognize_rgb(ctx, &strips)?;
+        let mut high_confidence = vec![true; hints.len()];
         for (&o, (raw, conf)) in owners.iter().zip(out) {
             if !raw.is_empty() && conf >= 0.45 {
+                high_confidence[o] &= conf >= 0.85;
                 raws[o].push(raw);
             }
         }
@@ -633,6 +637,12 @@ fn sweep_footer_stages(
         for &o in &*pending {
             if !stage.resolve_owner(o, evidence, hints) {
                 still.push(o);
+            } else if si == 0 && high_confidence[o] {
+                if let Some(id) = hints[o].as_ref().and_then(|card| {
+                    collector_proof::certified_id(cfg.printings, &cfg.titles[o], &raws[o], card)
+                }) {
+                    evidence[o].insert("collector_proof_id".into(), Value::from(id));
+                }
             }
         }
         *pending = still;
