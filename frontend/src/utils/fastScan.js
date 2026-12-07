@@ -469,6 +469,13 @@ export function notePresenceCommit(records, card, rec, centre = null, title = nu
 export function trayFrame(records, seen, out, hits, now, autoPass) {
   let present = updatePresence(records, out, hits);
   const located = hits.map(hit => ({ hit, centre: hitCentre(out, hit) }));
+  // A previously proven copy need not yield readable text on every pass.
+  // Only its still-visible outline is a witness, never its historical centre
+  // alone. A different proof at that outline (including a same-title swap)
+  // supersedes it regardless of result order.
+  const occupied = (out?.candidates || []).map(c => boxCentre(out, c)).filter(Boolean);
+  const unreadCopies = present.filter(r => r.centre && !r.choices && occupied.some(c => samePlace(r.centre, c)) &&
+    !located.some(p => p.centre && samePlace(p.centre, r.centre) && !p.hit.choose));
   const fresh = [], answers = new Map();
   for (const { hit, centre } of located) {
     const id = hit.card.id;
@@ -494,7 +501,8 @@ export function trayFrame(records, seen, out, hits, now, autoPass) {
       if (autoPass && here.some(r => r.id === id)) continue;
       const swapped = here.filter(r => !r.choices && r.id !== id);
       const simultaneous = centre && located.some(p => p.hit !== hit && !p.hit.choose && p.hit.card.id === id && p.centre && !samePlace(centre, p.centre));
-      if (autoPass && !swapped.length && !simultaneous) {
+      const otherVisibleCopy = centre && unreadCopies.some(r => r.id === id && !samePlace(centre, r.centre));
+      if (autoPass && !swapped.length && !simultaneous && !otherVisibleCopy) {
         const last = seen.get(id);
         if (centre && last?.cx != null ? now - last.at <= DEDUPE_MS : !dedupeFresh(seen, id, now)) continue;
       }

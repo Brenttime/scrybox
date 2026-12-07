@@ -68,7 +68,7 @@ const rowPriceOf = (row) => { const p = usdPrice(row.card, printingOf(row)); ret
 // One tray card, memoized (R2-#12): an auto pass that adds or updates one
 // row no longer re-renders every row of a long tray. Props are the row object
 // (replaced only when that row changes) and stable callbacks.
-const TrayCard = memo(function TrayCard({ row, dest, t, onEdit, onDismiss, onPatch, onRetry }) {
+const TrayCard = memo(function TrayCard({ row, dest, sending, t, onEdit, onDismiss, onPatch, onRetry }) {
   const price = rowPriceOf(row);
   const change = canChangePrinting(row);
   return (
@@ -76,10 +76,10 @@ const TrayCard = memo(function TrayCard({ row, dest, t, onEdit, onDismiss, onPat
         <div className="fs-card-art">
           {row.card.image_url ? <img src={row.card.image_url} alt="" loading="lazy" crossOrigin="anonymous" /> : null}
           {!row.sent && !row.pending && (
-            <button type="button" className="fs-card-edit" onClick={() => onEdit(row)} aria-label={row.needsChoice ? t('fastscan.choosePrinting') : t('fastscan.changePrinting')} />
+            <button type="button" className="fs-card-edit" disabled={sending} onClick={() => onEdit(row)} aria-label={row.needsChoice ? t('fastscan.choosePrinting') : t('fastscan.changePrinting')} />
           )}
           {change && !row.needsChoice && (
-            <button type="button" className="fs-card-printing" onClick={() => onEdit(row)} aria-label={t('fastscan.changePrinting')}
+            <button type="button" className="fs-card-printing" disabled={sending} onClick={() => onEdit(row)} aria-label={t('fastscan.changePrinting')}
               title={t('fastscan.changePrinting')}>
               <Layers size={11} />{t('fastscan.printingBtn')}
             </button>
@@ -88,7 +88,7 @@ const TrayCard = memo(function TrayCard({ row, dest, t, onEdit, onDismiss, onPat
           {row.pending && row.hydrateFailed && (
             <button type="button" className="fs-card-edit fs-card-retry" onClick={() => onRetry(row)} aria-label={t('fastscan.hydrateRetry')} title={t('fastscan.hydrateRetry')} />
           )}
-          <button type="button" className="fs-card-x" onClick={() => onDismiss(row.key)} aria-label={t('fastscan.dismiss')}><X size={12} /></button>
+          <button type="button" className="fs-card-x" disabled={sending} onClick={() => onDismiss(row.key)} aria-label={t('fastscan.dismiss')}><X size={12} /></button>
           {price != null && <span className="fs-card-price">{estPrefix(isEstimated(row.card), price)}{priceText(price, 'USD')}</span>}
           {row.sent && <span className="fs-card-badge"><Check size={14} /></span>}
         </div>
@@ -97,13 +97,13 @@ const TrayCard = memo(function TrayCard({ row, dest, t, onEdit, onDismiss, onPat
         {!row.sent && (
           <div className="fs-card-quick">
             <div className="fs-qty" role="group" aria-label={t('fastscan.quantity')}>
-              <button type="button" onClick={() => onPatch(row.key, x => ({ qty: Math.max(1, qtyOf(x) - 1) }))} disabled={qtyOf(row) <= 1} aria-label={t('fastscan.qtyLess')}><Minus size={12} /></button>
+              <button type="button" onClick={() => onPatch(row.key, x => ({ qty: Math.max(1, qtyOf(x) - 1) }))} disabled={sending || qtyOf(row) <= 1} aria-label={t('fastscan.qtyLess')}><Minus size={12} /></button>
               <span aria-live="polite">{qtyOf(row)}</span>
-              <button type="button" onClick={() => onPatch(row.key, x => ({ qty: Math.min(99, qtyOf(x) + 1) }))} aria-label={t('fastscan.qtyMore')}><Plus size={12} /></button>
+              <button type="button" disabled={sending} onClick={() => onPatch(row.key, x => ({ qty: Math.min(99, qtyOf(x) + 1) }))} aria-label={t('fastscan.qtyMore')}><Plus size={12} /></button>
             </div>
             {dest === 'collection' && (
               <button type="button" className={`fs-foil${row.foil ? ' is-on' : ''}`} aria-pressed={!!row.foil}
-                disabled={!row.foil && !canFoil(row.card)}
+                disabled={sending || (!row.foil && !canFoil(row.card))}
                 onClick={() => onPatch(row.key, x => ({ foil: !x.foil }))}>
                 <Sparkles size={11} />{t('fastscan.foil')}
               </button>
@@ -933,7 +933,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         ) : (
           <ul className="fs-cards">
             {results.map(row => (
-              <TrayCard key={row.key} row={row} dest={dest} t={t} onEdit={onEditRow} onDismiss={onDismissRow} onPatch={patchRow} onRetry={hydrateRow} />
+              <TrayCard key={row.key} row={row} dest={dest} sending={sending} t={t} onEdit={onEditRow} onDismiss={onDismissRow} onPatch={patchRow} onRetry={hydrateRow} />
             ))}
           </ul>
         )}

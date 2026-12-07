@@ -9,7 +9,7 @@ import { planWordCheck, confirmWordCheck } from '../../../shared/clientScan/vari
 const title = 'saruman the white';
 // Run the same trajectories with the complete production session index when supplied.
 const ix = process.env.SCAN_WITNESS_INDEX ? loadIndex(JSON.parse(gunzipSync(readFileSync(process.env.SCAN_WITNESS_INDEX)))) : loadIndex({
-  names: [title], canon: {}, excluded: [], sets: ['ltr', 'm21'], uniqueAlias: {}, byTitle: { [title]: [0, 1] },
+  names: [title], canon: {}, excluded: [], sets: ['ltr', 'm21', 'con'], uniqueAlias: {}, byTitle: { [title]: [0, 1] },
   printings: [['1bfccbab-29fa-4e92-8919-6cd4815fb655', 'ltr', '67'], ['64a5787a-fc14-4758-8dea-828cd22daa04', 'ltr', '518'], ['max', 'ltr', '600']],
 });
 const chars = ['', ...'abcdefghijklmnopqrstuvwxyz0123456789- /'];
@@ -26,10 +26,12 @@ function camera(index = ix) {
   } };
   const ort = { Tensor: class { constructor(_type, _data, dims) { this.dims = dims; } } };
   const reader = createReader({ ort, rec, chars, index, refineCorners: false, listStamp: false });
-  return async (first, { name = title, last, auto = false } = {}) => {
+  const scan = async (first, { name = title, last, auto = false } = {}) => {
     batches = [[name], first, [], [], [], [], [last || '']];
     return (await reader.read({ data, width, height }, null, { frameId: ++frameId, quad, requireStill: auto })).results[0];
   };
+  scan.reset = reader.reset;
+  return scan;
 }
 const miss = r => assert.equal(r.ok, false, JSON.stringify(r));
 test('a parsed foreign set vetoes complementary confirmation, on this or a retained frame', async () => {
@@ -39,6 +41,50 @@ test('a parsed foreign set vetoes complementary confirmation, on this or a retai
   for (const raws of [['m21 en', 'ltr en', '0518'], ['0518', 'm21 en', '0518']]) {
     const r = await camera()(raws); miss(r); assert.ok(r.blocked_via);
   }
+});
+test('bounded foreign fields veto without reading set-code substrings out of words', async () => {
+  for (const field of ['u 0518 m21', 'm21 0518', 'u 0518-m21', '0518 m21 en artist']) {
+    miss(await camera()([field, 'ltr en']));
+  }
+  for (const safe of ['control', 'xm21x']) assert.equal((await camera()(['u 0518', 'ltr en', safe])).num, '518');
+});
+test('a vetoed proof cannot shed its conflict during stationary collector-only retries', async () => {
+  for (const auto of [false, true]) {
+    const scan = camera(); miss(await scan(['m21 en', '0518', 'ltr en'], { auto }));
+    // One weak read is not reconciliation; neither are repeated weak reads.
+    for (let i = 0; i < 10; i++) miss(await scan(['0518'], { auto }));
+    scan.reset();
+    assert.equal((await scan(['ltr en', '0518'], { auto })).num, '518');
+  }
+});
+test('a first-stage set+collector cannot overrule a strong opposing collector of this title', async () => {
+  const name = 'wrath of god';
+  const index = process.env.SCAN_WITNESS_INDEX ? ix : loadIndex({ names: [name], canon: {}, excluded: [], sets: ['10e', '8ed'], uniqueAlias: {}, byTitle: { [name]: [0, 1] },
+    printings: [['tenth', '10e', '61'], ['eighth', '8ed', '58']] });
+  for (const opposed of [['058/350'], ['058/350r'], ['0058', '0058']]) {
+    const r = await camera(index)(['10e en', '0061', ...opposed], { name });
+    miss(r); assert.ok(r.collector_conflict);
+  }
+  assert.equal((await camera(index)(['10e en', '0061'], { name })).num, '61');
+});
+test('physical twins cannot offer a narrowed picker over contradictory footer fields', async () => {
+  const index = loadIndex({ names: [title], canon: {}, excluded: [], sets: ['ltr', 'm21', 'plst'], uniqueAlias: {}, byTitle: { [title]: [0, 1, 2] },
+    printings: [['base', 'ltr', '518'], ['sheet', 'plst', 'LTR-518'], ['other', 'm21', '67']] });
+  for (const field of ['u 0518 m21', '067/350']) {
+    const r = await camera(index)(['ltr en', '0518', field]);
+    miss(r); assert.equal(r.choices, undefined, JSON.stringify(r));
+  }
+  assert.equal((await camera(index)(['ltr en', '0518'])).choices.length, 2);
+});
+test('two decodings of one Zeta field are not an independent opposing collector', async () => {
+  const name = 'thought scour';
+  const index = loadIndex({ names: [name], canon: {}, excluded: [], sets: ['slz', 'sch'], uniqueAlias: {}, byTitle: { [name]: [0, 1] },
+    printings: [['zeta', 'slz', '31'], ['other', 'sch', '51']] });
+  const field = 'slz en c oosi'; // oosi could be either 0031 or 0051
+  assert.equal((await camera(index)([field, field], { name })).scryfallId, 'zeta');
+  // The separate N/T field is still a veto, even when it shares the crop.
+  const r = await camera(index)([`${field} 051/300`, field], { name });
+  miss(r); assert.ok(r.collector_conflict);
 });
 test('an earlier collector cannot identify a nearby same-title frame that reads only the common set', async () => {
   for (const auto of [false, true]) {

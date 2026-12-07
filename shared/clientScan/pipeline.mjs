@@ -334,7 +334,9 @@ function observedSets(ix, raws) {
   const sets = new Set();
   for (const raw of raws) {
     const line = raw.trim().toLowerCase();
-    if (ix.setLookup.has(line)) sets.add(line);
+    // A crop can join the rarity, collector and set in either order. Match
+    // whole tokens only: 'u 0518 m21' names M21; 'control' does not name CON.
+    for (const token of line.match(/[a-z0-9]+/g) || []) if (ix.setLookup.has(token)) sets.add(token);
     const field = /^(.+?)[^a-z0-9]*(?:en|de|fr|it|es|pt|ja|ko|ru|zhs|zht)$/i.exec(line);
     const code = field?.[1].replace(/[^a-z0-9]/g, '');
     if (ix.setLookup.has(code)) sets.add(code);
@@ -343,6 +345,22 @@ function observedSets(ix, raws) {
     }
   }
   return [...sets];
+}
+
+// Only independent collector fields can contradict an exact pair. Preserve
+// strip boundaries for the two-strip rule. In particular two interpretations
+// of 'c oosi' are not two different observations, no matter how often it repeats.
+function observedCollectors(ix, raws) {
+  const fields = raws.map(raw => {
+    const parts = [];
+    for (const m of raw.toLowerCase().matchAll(/(?<![a-z0-9/])(?:[cumrslt]\s*)?(\d{1,4})(?:\s*\/\s*(\d{2,4})[cumrs]?)?(?![a-z0-9/])/dg)) {
+      if (!inSetCode(ix, raw, ...m.indices[1]) && (!m[2] || !inSetCode(ix, raw, ...m.indices[2]))) {
+        parts.push(m[2] ? `${m[1]}/${m[2]}` : m[1]);
+      }
+    }
+    return parts.join(' ');
+  });
+  return [...strongNumbers(fields).keys()];
 }
 
 // History can corroborate weak OCR; it cannot tell which of two same-art
@@ -971,13 +989,37 @@ export function createReader(env) {
     let emitted = codeDigitFilter(env.index, result);
     // Store only this observation. A pooled picker contains earlier frames
     // in its diagnostic footer; recycling it would manufacture extra votes.
-    const frameRaws = result[PROOF]?.frames?.at(-1) ?? result[PROOF]?.current ?? result.footer_ocr ?? [];
+    const pf = result[PROOF];
+    const frameRaws = pf?.frames?.at(-1) ?? pf?.current ?? result.footer_ocr ?? [];
     const sets = observedSets(env.index, [...frameRaws, ...(timings.retro_raw || []), ...(timings.variant_raw ? [timings.variant_raw] : [])]);
-    const priorSets = prior?.name === result.title ? prior?.setFrames : [];
-    if (emitted.ok && !emitted.guess && !TITLE_PROVEN.has(emitted.via) &&
-        [...sets, ...(priorSets || []).flat()].some(code => code !== env.index.phys[emitted._pi].set)) {
-      emitted = { number: 1, ok: false, retry: true, error: 'exact printing not resolved', title: result.title,
-        footer_ocr: result.footer_ocr, title_raw: result.title_raw, footer_stage: result.footer_stage, blocked_via: result.via, set_conflict: true };
+    const history = prior && prior.name === result.title ? prior : null;
+    const priorSets = history?.setFrames || [];
+    // A rejected proof is negative evidence, not a successful read. Keep the
+    // contradictory fields for this presentation even as weak votes rotate out.
+    let vetoSets = history?.vetoSets || [], vetoNums = history?.vetoNums || [];
+    const pi = result._pi ?? pf?.group[0];
+    let proofConflict = false;
+    if (pi != null && !result.guess && !TITLE_PROVEN.has(result.via)) {
+      const ix = env.index, { set, num } = ix.phys[pi];
+      const seenSets = [...sets, ...priorSets.flat(), ...vetoSets];
+      const foreign = seenSets.some(code => code !== set);
+      // An exact pair can win the resolver's first pass before it examines
+      // N/T or repeated-number evidence. Check that evidence on every exit,
+      // including pooled votes, stamped rows and narrowed footer pickers.
+      const numbers = new Set([...observedCollectors(scopeDigitCodes(ix, result.title), pf?.frames?.flat() || pf?.raws || frameRaws),
+        ...(history?.heldFrames || []).flat(), ...(history?.numFrames || []).flat(), ...vetoNums]);
+      const seenNums = ix.byTitle[result.title].map(o => ix.phys[o].num).filter(n => numbers.has(n));
+      const opposed = seenNums.some(n => n !== num);
+      if (foreign || opposed) {
+        proofConflict = true;
+        if (foreign) vetoSets = [...new Set(seenSets)];
+        if (opposed) vetoNums = [...new Set(seenNums)];
+        emitted = { number: 1, ok: false, retry: true, error: 'exact printing not resolved', title: result.title,
+          footer_ocr: result.footer_ocr, title_raw: result.title_raw, footer_stage: result.footer_stage, blocked_via: result.via || 'stamp wait',
+          set_conflict: foreign || undefined, collector_conflict: opposed || undefined,
+          stamp_wait: result.stamp_wait, code_digits: emitted.code_digits };
+        if (stampPres) stampPres.confirm = null;
+      }
     }
     emitted = guardStampedPromos(env.index, emitted);
     base.results.push(emitted);
@@ -985,8 +1027,9 @@ export function createReader(env) {
     // reprint between two frames at the same spot is invisible to tracking,
     // so a printing that needed its footer is re-read every time.
     if (nearEdge) { evidence = null; tracked = null; guessed = null; stampPres = null; }
-    else if (result.ok) {
-      evidence = null; tracked = emitted.ok && TITLE_PROVEN.has(result.via) ? { sig, coarse: coarseSig, result, pi: result._pi } : null;
+    else if (result.ok && !proofConflict) {
+      evidence = !emitted.ok && (vetoSets.length || vetoNums.length) ? history : null;
+      tracked = emitted.ok && TITLE_PROVEN.has(result.via) ? { sig, coarse: coarseSig, result, pi: result._pi } : null;
       // A guess: verify once with every stage unless this read already ran
       // them (a verify pass, or a guess made after the full cascade).
       // A verified guess stays verified while the same card is re-guessed
@@ -1003,18 +1046,20 @@ export function createReader(env) {
     // picker, or main's stamp wait) AND its answer was emitted: a skipped
     // off-frame stage (#179 review R1-B4) or a withheld code-digit answer
     // (R3-B4) keeps the guess pending.
-    else if (verifying && result.title) { if (cascadeDone(result) && emitted === result) guessed = { ...guessed, verified: true }; }
-    else if (result.title && (result.footer_ocr?.length || result.deferred || result.held?.length || sets.length)) {
+    else if (verifying && result.title && !proofConflict) { if (cascadeDone(result) && emitted === result) guessed = { ...guessed, verified: true }; }
+    else if (result.title && (result.footer_ocr?.length || result.deferred || result.held?.length || sets.length || vetoSets.length || vetoNums.length)) {
       // Validated old-frame numbers are stored per frame, aligned with the
       // frames window, so they expire with their own frame (review R3-S1)
       // and are kept even when the frame read no other footer text (R3-B1).
-      const same = prior && prior.name === result.title;
-      const keep = same ? prior.frames : [];
-      const keepHeld = same ? prior.heldFrames || keep.map(() => []) : [];
-      evidence = { sig, name: result.title, frames: [...keep, frameRaws].slice(-EVIDENCE_KEEP),
-        heldFrames: [...keepHeld, result.held || []].slice(-EVIDENCE_KEEP), setFrames: [...(priorSets || []), sets].slice(-EVIDENCE_KEEP), age: 0,
-        deferred: !!result.deferred || !!(same && prior.deferred),
-        rescued: !!result.rescued || !!(same && prior.rescued) };
+      const keep = history?.frames || [];
+      const keepHeld = history?.heldFrames || [];
+      // Vetoed reads may contradict; they must never supply positive votes.
+      const numbers = observedCollectors(scopeDigitCodes(env.index, result.title), frameRaws);
+      evidence = { sig, name: result.title, frames: [...keep, proofConflict ? [] : frameRaws].slice(-EVIDENCE_KEEP), vetoSets, vetoNums,
+        numFrames: [...(history?.numFrames || []), numbers].slice(-EVIDENCE_KEEP),
+        heldFrames: [...keepHeld, result.held || []].slice(-EVIDENCE_KEEP), setFrames: [...priorSets, sets].slice(-EVIDENCE_KEEP), age: 0,
+        deferred: !!result.deferred || !!history?.deferred,
+        rescued: !!result.rescued || !!history?.rescued };
     }
     return base;
   }
