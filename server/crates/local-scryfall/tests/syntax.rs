@@ -22,7 +22,8 @@ mod support;
 
 use serde_json::{json, Value};
 use support::{
-    card_at, collection, match_names, names, ok_names, search, search_params, suggest, warnings,
+    card_at, collection, match_names, names, ok_names, scryfall_search_params, search,
+    search_params, suggest, warnings,
 };
 
 const BOLT: &str = "Lightning Bolt";
@@ -230,7 +231,6 @@ async fn type_oracle_name_and_mana_operators() {
 /// significant and whitespace will be matched"; `(re|fe)` groups are
 /// supported. Upstream answers these forms (probed).
 #[tokio::test]
-#[ignore = "bug #241: the Scryfall-dialect lexer splits /regex/ values on spaces and parens"]
 async fn regex_values_may_contain_spaces_and_groups() {
     check_table(&[
         ("t:/^creature — (elf|bear)/", &[ELVES, BEARS]),
@@ -284,7 +284,6 @@ async fn numeric_comparisons() {
 
 /// Upstream treats `*` as 0: `s:fut !Tarmogoyf tou<2` matches (probed).
 #[tokio::test]
-#[ignore = "bug #246: */1+* power/toughness never match numeric comparisons"]
 async fn star_power_toughness_compare_as_zero() {
     check_table(&[("tou<2", &[ELVES, GOYF]), ("pow=0 t:creature", &[GOYF])]).await;
 }
@@ -470,7 +469,6 @@ async fn sort_orders_and_direction() {
 
 /// docs/syntax: "Change how results are sorted with order:cmc, ...".
 #[tokio::test]
-#[ignore = "bug #242: order:/direction: inside q are parsed as display-only and never sort"]
 async fn order_keyword_inside_query_sorts() {
     let cases: [(&str, &[&[&str]]); 2] = [
         ("t:instant order:cmc", &[&[RITUAL, BOLT], &[CHARM, COUNTER]]),
@@ -554,14 +552,13 @@ async fn unique_modes() {
 /// Scryfall answers zero matches with 404 `not_found` and a page past the
 /// end with 422 (probed: `!lightning`, `!"Grizzly Bears"&page=9`).
 #[tokio::test]
-#[ignore = "bug #248: zero matches / past-end page answer 200, not 404 / 422"]
 async fn search_status_codes_match_scryfall() {
     let mut bad = Vec::new();
-    let (st, v) = search("!lightning").await;
+    let (st, v) = scryfall_search_params(&[("q", "!lightning")]).await;
     if (st, v["code"].as_str()) != (404, Some("not_found")) {
         bad.push(format!("no match: {st} {v}"));
     }
-    let (st, v) = search_params(&[("q", "t:creature"), ("page", "9")]).await;
+    let (st, v) = scryfall_search_params(&[("q", "t:creature"), ("page", "9")]).await;
     if st != 422 {
         bad.push(format!("past end: {st} {v}"));
     }
@@ -600,7 +597,6 @@ async fn invalid_terms_are_dropped_and_all_dropped_is_400() {
 
 /// Same upstream rule, terms the engine answers 200 + warning instead.
 #[tokio::test]
-#[ignore = "bug #247: sole unsupported has:/f:/banned:/new:/tag: terms answer 200 + warning"]
 async fn sole_unsupported_values_are_400() {
     let mut bad = Vec::new();
     for q in [
