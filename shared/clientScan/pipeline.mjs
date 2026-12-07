@@ -904,6 +904,9 @@ export function createReader(env) {
     // picker, or main's stamp wait) AND its answer was emitted: a skipped
     // off-frame stage (#179 review R1-B4) or a withheld code-digit answer
     // (R3-B4) keeps the guess pending.
+    // A verify read naming a different title (#211) is no proof of the
+    // guess: the guess is dropped and the next frame is a fresh first look.
+    else if (verifying && result.title && result.title !== guessed.result.title) guessed = null;
     else if (verifying && result.title) { if (cascadeDone(result) && emitted === result) guessed = { ...guessed, verified: true }; }
     else if (result.title && (result.footer_ocr?.length || result.deferred || result.held?.length)) {
       // Validated old-frame numbers are stored per frame, aligned with the
