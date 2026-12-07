@@ -548,6 +548,8 @@ pub fn scan_prepared_scene(
         let checked = if hint.is_some()
             || ev.get("choices").is_some_and(truthy)
             || ev.get("retro_held").is_some_and(truthy)
+            // #230: a code-digit stop is final (no fallback re-read).
+            || ev.get("code_digits").is_some_and(truthy)
             || fallback_off
         {
             PrintingChecked::ByBatch

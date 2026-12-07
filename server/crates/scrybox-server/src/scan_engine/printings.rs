@@ -68,6 +68,9 @@ pub struct Printings {
     pub set_lengths: Vec<usize>,
     pub set_rank: HashMap<String, usize>,
     pub set_max: HashMap<String, i64>,
+    /// Reprint-sheet original codes missing from `set_lookup` (see
+    /// `code_digits`); computed on first use.
+    pub(super) sheet_only: std::sync::OnceLock<Vec<String>>,
 }
 
 fn s_opt(v: Option<&Value>) -> Option<String> {
@@ -778,12 +781,13 @@ fn py_str(v: &Value) -> String {
 // ---------------------------------------------------------------- regexes
 
 // INFALLIBLE: constant regex literal; compiled on first use.
-static RUN5: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d{5,}").expect("valid regex"));
+pub(super) static RUN5: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\d{5,}").expect("valid regex"));
 // INFALLIBLE: constant regex literal; compiled on first use.
-static NUM_SLASH: LazyLock<Regex> =
+pub(super) static NUM_SLASH: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d{1,4}[a-z]?)(?:\s*/\s*\d{1,4})?").expect("valid regex"));
 // INFALLIBLE: constant regex literal; compiled on first use.
-static NUM_COMPACT: LazyLock<Regex> =
+pub(super) static NUM_COMPACT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d{1,4}[a-z]?)").expect("valid regex"));
 // INFALLIBLE: constant regex literal; compiled on first use.
 static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(19|20)\d\d$").expect("valid regex"));
@@ -801,7 +805,7 @@ static RETRO_TAIL: LazyLock<Regex> =
 static RETRO_NT3: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(\d{1,3})\s*/\s*(\d{2,3})\s*$").expect("valid regex"));
 
-fn is_digit(c: char) -> bool {
+pub(super) fn is_digit(c: char) -> bool {
     c.is_ascii_digit() || (!c.is_ascii() && unicode_decimal(c))
 }
 
@@ -815,7 +819,7 @@ fn unicode_decimal(c: char) -> bool {
 
 /// Python `re.finditer` for `(?<![forbid])<re>`: a candidate starting
 /// right after a forbidden char fails and the scan resumes one char later.
-fn finditer_not_after<'t>(
+pub(super) fn finditer_not_after<'t>(
     re: &Regex,
     text: &'t str,
     forbid: &dyn Fn(char) -> bool,
@@ -910,7 +914,7 @@ pub fn footer_numbers(raws: &[String]) -> Vec<String> {
 /// Rarity letter + zero-padded 4-place collector number, the footer style
 /// of frames with no printed total (Secret Lair "The Zeta Set": `C 0031`).
 // INFALLIBLE: constant regex literal; compiled on first use.
-static PADDED: LazyLock<Regex> = LazyLock::new(|| {
+pub(super) static PADDED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[^a-z0-9])[cumrslt]\s*[.,·•\-]?\s*([0o][0-9oqdilz|!sb]{3})(?:$|[^a-z0-9])")
         .expect("valid regex")
 });
@@ -920,7 +924,7 @@ static PADDED: LazyLock<Regex> = LazyLock::new(|| {
 /// every reading is only a candidate: `resolve_footer_group` still needs it
 /// to be a real collector number of the read title, and an ambiguous set of
 /// readings resolves to nothing.
-fn padded_readings(token: &str) -> Vec<String> {
+pub(super) fn padded_readings(token: &str) -> Vec<String> {
     let mut outs = vec![String::new()];
     for c in token.chars() {
         let alts: &[char] = match c {
@@ -1034,7 +1038,15 @@ fn search_not_after<'t>(re: &Regex, text: &'t str) -> Option<regex::Captures<'t>
 
 /// `retro_line_number(raw)`.
 pub fn retro_line_number(raw: &str) -> Option<String> {
+    retro_line_number_at(raw).map(|(n, _)| n)
+}
+
+/// `retro_line_number`, with the byte span in `raw` of the token it selected
+/// (#230: a token inside a set code is no collector-number proof).
+pub fn retro_line_number_at(raw: &str) -> Option<(String, std::ops::Range<usize>)> {
+    let off = raw.len() - raw.trim_start().len();
     let text = raw.trim();
+    let at = |c: &regex::Captures<'_>| c.get(1).map_or(0..0, |m| off + m.start()..off + m.end());
     let nt = search_not_after(&RETRO_NT, text);
     if let Some(c) = &nt {
         if YEAR.is_match(&c[1]) {
@@ -1048,14 +1060,14 @@ pub fn retro_line_number(raw: &str) -> Option<String> {
                 .filter(|ch| !ch.is_ascii_alphabetic())
                 .collect();
             return if py_int(&digits) <= py_int(&c[2]) * 2 + 50 {
-                Some(c[1].to_lowercase())
+                Some((c[1].to_lowercase(), at(&c)))
             } else {
                 None
             };
         }
         if let Some(c) = RETRO_TAIL.captures(text) {
             if !YEAR.is_match(&c[1]) {
-                return Some(c[1].to_string());
+                return Some((c[1].to_string(), at(&c)));
             }
         }
         return None;
@@ -1063,7 +1075,7 @@ pub fn retro_line_number(raw: &str) -> Option<String> {
     if let Some(c) = search_not_after(&RETRO_NT3, text) {
         let (a, b) = (py_int(&c[1]), py_int(&c[2]));
         if b >= 40 && 1 <= a && a <= b {
-            return Some(a.to_string());
+            return Some((a.to_string(), at(&c)));
         }
     }
     None
