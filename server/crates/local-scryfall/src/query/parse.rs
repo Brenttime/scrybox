@@ -512,9 +512,9 @@ impl Parser {
             // byte-identical behavior); previously `include:` fell through to
             // "unknown filter key" + text search => 0 results.
             "include" => self.include_filter(value),
-            "banned" | "ban" => self.format_list_filter(value, FormatList::Banned),
+            "banned" | "ban" => Self::format_list_filter(value, FormatList::Banned),
             "restricted" | "limit" | "limits" => {
-                self.format_list_filter(value, FormatList::Restricted)
+                Self::format_list_filter(value, FormatList::Restricted)
             }
             "cube" | "cubed" | "cubedby" => {
                 self.warnings
@@ -523,7 +523,7 @@ impl Parser {
                     "cube: filters unsupported offline".to_string(),
                 ))
             }
-            "new" => self.new_kind_filter(value),
+            "new" => Self::new_kind_filter(value),
             _ => {
                 self.warnings
                     .push(format!("unknown filter key '{key}:' (searched as text)"));
@@ -565,7 +565,7 @@ impl Parser {
     /// an unknown value (e.g. the banned:<block code> form `banned:vk`) is a
     /// dropped term (probed: `banned:vk` / `restricted:vk` alone -> 400 "All
     /// of your terms were ignored.", `banned:vk !"Lightning Bolt"` -> 200/2).
-    fn format_list_filter(&mut self, value: &str, list: FormatList) -> Node {
+    fn format_list_filter(value: &str, list: FormatList) -> Node {
         let v = value.to_lowercase();
         if let Some(i) = format_index(&v) {
             return Node::Filter(match list {
@@ -652,8 +652,8 @@ impl Parser {
         Node::Filter(Filter::Keyword(v))
     }
 
-    /// `new:` sub-kind bitmask; unknown values warn and fold to 0.
-    fn new_kind_filter(&mut self, value: &str) -> Node {
+    /// `new:` sub-kind bitmask; unknown values are dropped terms.
+    fn new_kind_filter(value: &str) -> Node {
         let v = value.to_lowercase();
         let m = match v.as_str() {
             "art" => crate::index::NEW_ART,
