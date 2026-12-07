@@ -647,7 +647,7 @@ fn eval_filter(f: &Filter, ix: &Index, w: &mut Vec<String>) -> RoaringBitmap {
     match f {
         Filter::IncludeVal(_) => logic::eval_include_val(ix),
         Filter::Text(_) => logic::eval_key_text(ix),
-        Filter::Unique(_) => logic::eval_unique_mode(ix),
+        Filter::Unique(_) | Filter::Order(_) | Filter::Direction(_) => logic::eval_unique_mode(ix),
         Filter::Warn0(msg) => logic::eval_warn_zero(msg, w),
         Filter::Fatal400(msg) => logic::eval_fatal_400(msg, w),
         Filter::Ignored(msg) => logic::eval_ignored(msg, ix, w),
