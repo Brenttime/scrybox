@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Zap, ZapOff, ScanLine, Check, X, SwitchCamera, Camera, Sparkles, Trash2, Send, Undo2, Minus, Plus, Layers } from 'lucide-react';
 import { resolveCardPrice, usdPrice } from '../utils/resolveCardPrice';
 import { priceText, cardPriceText, estPrefix, isEstimated } from '../utils/formatPrice';
@@ -1010,7 +1011,9 @@ export default function FastScanner({ onAddSuccess, showToast }) {
             ))}
           </ul>
         )}
-        {editing && (
+        {/* Portalled to <body>: the tray's backdrop-filter would make the
+            fixed sheet hug the tray's bottom, not the viewport's. */}
+        {editing && createPortal(
           <div className="fs-sheet-backdrop" onClick={closePrintings}>
             <div className="fs-sheet glass-panel" role="dialog" aria-modal="true" aria-label={t('fastscan.changePrinting')} onClick={e => e.stopPropagation()}>
               <div className="fs-sheet-head">
@@ -1040,7 +1043,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
                 </ul>
               )}
             </div>
-          </div>
+          </div>,
+          document.body,
         )}
         <div className="fs-send">
           <select className="fs-select" value={destValid ? dest : 'collection'} onChange={(e) => chooseDest(e.target.value)} aria-label={t('fastscan.sendTo')}>
