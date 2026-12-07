@@ -323,6 +323,11 @@ export function choiceHits(results) {
   return (results || []).filter(r => !r.ok && Array.isArray(r.choices) && r.choices.length > 1 && r.choices.every(c => c && c.id))
     .map(r => ({ ...r, ok: false, card: { ...r.choices[0], id: choiceKey(r.choices.map(c => c.id)) }, choose: r.choices }));
 }
+// Pure: the SHEET_ESCAPE picker row from an unproven reprint-sheet result:
+// its title's printings become the choices.
+export function sheetEscapeRow(x) {
+  return { ...x, retry: false, stamp_wait: undefined, error: 'printing needs a choice', choices: x.title_choices, via: 'title (printing picker)' };
+}
 // "Odyssey or The List?" from the candidates' own set names (set-agnostic).
 export function choiceLabel(cards) {
   const names = [...new Set((cards || []).map(c => c.set_name || String(c.set_id || '').toUpperCase()).filter(Boolean))];
@@ -372,6 +377,9 @@ export function guessFromChoices(choices, sets = []) {
 // Pure: a choice hit (choiceHits) turned into a guessed hit; the full list
 // stays on the row (`alts`) for the Change printing sheet.
 export function guessChoiceHit(hit, sets) {
+  // The reader refused a title-only guess (a title that starts a longer
+  // one): the escape picker stays a choice, never a guess (#212).
+  if (hit.no_title_guess) return hit;
   const g = guessFromChoices(hit.choose, sets);
   if (!g) return hit;
   return { ...hit, ok: true, card: g.card, guess: g.guess, alts: hit.choose.length, altCards: hit.choose, choose: undefined };

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { loadIndex } from '../../../shared/clientScan/text.mjs';
 import { guessPrinting, guessCodes, guessNumbers } from '../../../shared/clientScan/guess.mjs';
 import { createReader, CORN_SIZE } from '../../../shared/clientScan/pipeline.mjs';
-import { recentSets, guessFromChoices, guessChoiceHit, presenceDecision, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from './fastScan.js';
+import { recentSets, guessFromChoices, guessChoiceHit, sheetEscapeRow, choiceHits, presenceDecision, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from './fastScan.js';
 
 // Real printings (Scryfall, 2026-10) with the index's appended columns
 // [released yyyymmdd, flags: 1 variant, 2 promo/reprint product].
@@ -249,6 +249,30 @@ test('pipeline: a title that starts a longer title gets no title-only guess (rep
     const res = (await r.read(sharpFrame(), small, { requireStill: true, frameId, guess: { sets: ['soa', 'soa', 'soa'] } })).results[0];
     assert.notEqual(res.ok, true, JSON.stringify(res));
   }
+});
+
+test('#212: the escape picker never guesses a prefix title the reader refused to guess', async () => {
+  // 'diabolic tutor' (ody + its List twin) starts a longer title here.
+  const x = ix();
+  x.prefixOfLonger.add('diabolic tutor');
+  const { r } = reader(() => 'diabolic tutor', { index: x });
+  let res;
+  for (const frameId of [1, 2, 3, 4]) {
+    res = (await r.read(sharpFrame(), small, { requireStill: true, frameId, guess: { sets: ['ody', 'ody', 'ody'] } })).results[0];
+    assert.notEqual(res.ok, true, JSON.stringify(res));
+  }
+  assert.equal(res.sheet_like, true); assert.equal(res.title_choices.length, 2);
+  // FastScanner after SHEET_ESCAPE passes: picker row, choices hydrated to cards.
+  const row = sheetEscapeRow(res);
+  const cards = { 'dt-ody': { id: 'dt-ody', set_id: 'ody' }, 'dt-plst': { id: 'dt-plst', set_id: 'plst' } };
+  const hydrated = { ...row, choices: row.choices.map(c => cards[c.scryfallId]) };
+  const [hit] = choiceHits([hydrated]).map(h => guessChoiceHit(h, ['ody']));
+  assert.notEqual(hit.ok, true, 'no auto-sendable row');
+  assert.equal(hit.choose.length, 2, 'stays a one-tap choice');
+  // Control: the same title without the prefix ambiguity is guessed by the reader.
+  const { r: r2 } = reader(() => 'diabolic tutor');
+  const g = (await r2.read(sharpFrame(), small, { requireStill: true, frameId: 1, guess: { sets: ['ody', 'ody', 'ody'] } })).results[0];
+  assert.equal(g.ok, true, JSON.stringify(g)); assert.equal(g.scryfallId, 'dt-ody');
 });
 
 test('pipeline: no guess option keeps the old picker', async () => {

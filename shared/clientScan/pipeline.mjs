@@ -1409,7 +1409,7 @@ export function createReader(env) {
           }
         }
         timings.footer_ms = Math.round(now() - tA) - timings.title_ms;
-        return { number: 1, ok: false, retry: true, error: 'exact printing not resolved', deferred: true, sheet_like: sheetLike || undefined, title_choices: titleChoices, title: name, title_score: score, footer_ocr: raws, title_raw: titleRaw, held: held.length ? held : undefined, stamp_obs: stampObs };
+        return { number: 1, ok: false, retry: true, error: 'exact printing not resolved', deferred: true, sheet_like: sheetLike || undefined, title_choices: titleChoices, no_title_guess: ix.prefixOfLonger?.has(name) || undefined, title: name, title_score: score, footer_ocr: raws, title_raw: titleRaw, held: held.length ? held : undefined, stamp_obs: stampObs };
       }
     }
     // Every stage ran and nothing split the printings: guess (fallback
@@ -1422,7 +1422,9 @@ export function createReader(env) {
       if (gp) return gp;
     }
     timings.footer_ms = Math.round(now() - tA) - timings.title_ms;
-    return markDone({ number: 1, ok: false, retry: true, error: 'exact printing not resolved', sheet_like: sheetLike || undefined, title_choices: titleChoices, title: name, title_score: score, footer_ocr: raws, title_raw: titleRaw, rescued: rescued || undefined, held: held.length ? held : undefined, stamp_obs: stampObs });
+    // no_title_guess: the title alone refused a guess above, so the tray's
+    // escape picker must not guess these choices either (#212).
+    return markDone({ number: 1, ok: false, retry: true, error: 'exact printing not resolved', sheet_like: sheetLike || undefined, title_choices: titleChoices, no_title_guess: ix.prefixOfLonger?.has(name) || undefined, title: name, title_score: score, footer_ocr: raws, title_raw: titleRaw, rescued: rescued || undefined, held: held.length ? held : undefined, stamp_obs: stampObs });
   }
 
   // Corners only, from the 384px copy. A null here is a definite "no card" and
