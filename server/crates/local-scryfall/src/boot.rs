@@ -10,7 +10,7 @@
 use crate::api::{self, AppState, SharedState};
 use crate::index::Index;
 use crate::prints;
-use axum::routing::{get, get_service, post};
+use axum::routing::{get, get_service, post, MethodRouter};
 use axum::Router;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -373,16 +373,31 @@ pub fn state(ix: Index) -> SharedState {
     })
 }
 
-/// The sidecar's full route table + static portal, byte-for-byte the router
-/// the standalone binary serves.
+/// The full route table + static portal Scrybox serves in-process. Empty
+/// search pages answer 200 with an empty list on every search path: the
+/// in-app callers (card highlight chunks, catalog set-gap tracking) treat a
+/// 200-empty page as "no cards", not as an error.
 pub fn router(state: SharedState, static_dir: &str) -> Router {
+    routes(state, static_dir, get(api::search))
+}
+
+/// The standalone `scryfall-api` server's router: identical to [`router`]
+/// except that `/cards/search` answers empty pages like api.scryfall.com
+/// (404 `not_found` / 422 `validation_error`), so a client written against
+/// Scryfall's documented error codes keeps its control flow.
+pub fn scryfall_router(state: SharedState, static_dir: &str) -> Router {
+    routes(state, static_dir, get(api::search_scryfall))
+}
+
+/// The shared route table; `cards_search` is the `/cards/search` handler.
+fn routes(state: SharedState, static_dir: &str, cards_search: MethodRouter<SharedState>) -> Router {
     Router::new()
         .route("/api/search", get(api::search))
         .route("/api/cards/search", get(api::search))
         // Scryfall-compatible API aliases: one baseURL swap in the backend
         // (https://api.scryfall.com → this server) has to make the two paths
         // Scrybox actually calls work verbatim.
-        .route("/cards/search", get(api::search))
+        .route("/cards/search", cards_search)
         // ...and the card/collection lookups the backend's price refresh and
         // limited mode use. Static routes win over the {id} wildcard.
         .route("/cards/collection", post(api::collection))
