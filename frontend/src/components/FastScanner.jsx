@@ -8,6 +8,7 @@ import { useT } from '../utils/i18n';
 import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, dedupeFresh, notePresence, edgeDirection, choiceHits, choiceLabel, SHEET_ESCAPE, recentSets, guessChoiceHit, presenceDecision, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
 import { loadClientScan, readOnDevice, resetOnDevice, lastFrameJpeg, hydrateResults, needsServer, takeHydrateMs, isHydrated, frameClock, newFrameAfter, lastCapturedFrame, fetchChoices } from '../utils/clientScan';
 import { scanTelemetry } from '../utils/scanTelemetry';
+import { createCameraSession } from '../utils/cameraSession';
 
 // Fast scan. One request per scan: the frame goes up once, the cardscan
 // sidecar detects, warps and OCRs every card from the same decoded pixels, and
@@ -136,7 +137,8 @@ export default function FastScanner({ onAddSuccess, showToast }) {
   // When the card now in view was first seen, so the latency pill shows the
   // user's real wait across every auto pass, not just the final read.
   const firstSeenRef = useRef(null);
-  const streamRef = useRef(null);
+  // Start generation: a late or superseded getUserMedia stops its own stream (#220).
+  const [cam] = useState(createCameraSession);
   const busyRef = useRef(false);
   const autoRef = useRef(false);
   const timerRef = useRef(null);
@@ -219,10 +221,9 @@ export default function FastScanner({ onAddSuccess, showToast }) {
   }, []);
 
   const stopCamera = useCallback(() => {
-    streamRef.current?.getTracks().forEach(tr => tr.stop());
-    streamRef.current = null;
+    cam.stop();
     setCameraOn(false); setTorch(false);
-  }, []);
+  }, [cam]);
   useEffect(() => {
     aliveRef.current = true;
     return () => {
@@ -246,25 +247,33 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     const video = { width: { ideal: 2560 }, height: { ideal: 1440 }, frameRate: { ideal: 30 } };
     if (id) video.deviceId = { exact: id }; else video.facingMode = { ideal: 'environment' };
     try {
-      let stream;
-      try { stream = await navigator.mediaDevices.getUserMedia({ video, audio: false }); }
-      catch (e) { if (!id) throw e; stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }); }
-      streamRef.current = stream;
-      const v = videoRef.current;
-      v.srcObject = stream;
-      await v.play().catch(() => {});
+      const r = await cam.start({
+        acquire: async isCurrent => {
+          try { return await navigator.mediaDevices.getUserMedia({ video, audio: false }); }
+          catch (e) { if (!id || !isCurrent()) throw e; return navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false }); }
+        },
+        attach: async stream => {
+          const v = videoRef.current;
+          if (!v) throw new Error('video element gone');
+          v.srcObject = stream;
+          await v.play();
+        },
+      });
+      if (r.stale) return;
+      const stream = r.stream;
       const track = stream.getVideoTracks()[0];
       const caps = track.getCapabilities?.() || {};
       setTorchOk(!!caps.torch);
       if (caps.focusMode?.includes('continuous')) track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
       setCameraOn(true);
-      const all = await navigator.mediaDevices.enumerateDevices();
-      setDevices(all.filter(d => d.kind === 'videoinput'));
+      const all = await navigator.mediaDevices.enumerateDevices().catch(() => null);
+      // A superseded start must not overwrite a newer start's device list.
+      if (all && cam.stream === stream) setDevices(all.filter(d => d.kind === 'videoinput'));
     } catch (e) {
       console.error('camera', e);
       setError(t('fastscan.cameraDenied'));
     }
-  }, [deviceId, stopCamera, t]);
+  }, [cam, deviceId, stopCamera, t]);
 
   const cycleCamera = () => {
     if (devices.length < 2) return;
@@ -274,7 +283,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
   };
 
   const toggleTorch = async () => {
-    const track = streamRef.current?.getVideoTracks()[0];
+    const track = cam.stream?.getVideoTracks()[0];
     if (!track) return;
     try { await track.applyConstraints({ advanced: [{ torch: !torch }] }); setTorch(!torch); } catch { setTorchOk(false); }
   };
@@ -970,6 +979,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
             <div className="fs-empty-icon"><Camera size={28} /></div>
             <div className="fs-empty-title">{t('fastscan.emptyTitle')}</div>
             <div className="fs-empty-sub">{t('fastscan.emptySub')}</div>
+            {error && <div className="fs-empty-sub is-error" role="alert">{error}</div>}
             <button type="button" className="fs-cta" onClick={() => startCamera()}>{t('fastscan.startCamera')}</button>
           </div>
         )}
