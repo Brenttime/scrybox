@@ -164,6 +164,33 @@ async fn exact_colour_count_with_equals() {
     .await;
 }
 
+/// Colour-count comparisons are strict/inclusive ranges (#263; probed
+/// upstream `is:bear`: c>2 == c>=3 = 1, c>=2 = 259, c<2 == c<=1 = 816,
+/// ci>2 == ci>=3 = 8, ci<1 == ci=0 = 16).
+#[tokio::test]
+async fn colour_count_comparisons() {
+    check_table(&[
+        ("c>1 t:instant", &[CHARM]),
+        ("c>=1 t:instant", &[BOLT, COUNTER, RITUAL, CHARM]),
+        ("c<2 t:instant", &[BOLT, COUNTER, RITUAL]),
+        ("c<=2 t:instant", &[BOLT, COUNTER, RITUAL, CHARM]),
+        ("c>0 t:land", &[]),
+        ("c<1 t:land", &[ISLAND]),
+        ("ci>0 t:land", &[ISLAND]),
+        ("ci<1 t:land", &[]),
+        ("ci>1 t:instant", &[CHARM]),
+        ("ci>=2 t:instant", &[CHARM]),
+        ("ci<2 t:instant", &[BOLT, COUNTER, RITUAL]),
+        ("ci<=1 t:instant", &[BOLT, COUNTER, RITUAL]),
+        // empty ranges match nothing (upstream c>5 / c<0 is:bear: 404)...
+        ("c>5 t:instant", &[]),
+        ("ci<0 t:land", &[]),
+        // ...unlike 6-9, an unknown colour that is dropped (c>6 is:bear = all)
+        ("c>6 t:instant", &[BOLT, COUNTER, RITUAL, CHARM]),
+    ])
+    .await;
+}
+
 #[tokio::test]
 async fn type_oracle_name_and_mana_operators() {
     check_table(&[
