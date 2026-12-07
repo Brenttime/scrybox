@@ -3,7 +3,7 @@ import assert from 'node:assert';
 // shared evaluator (shared/scryfallQuery.js) must stay in step: the import is
 // the drift detector, and a few behaviors are pinned here so the frontend test
 // run fails if the shared module's contract changes.
-import { QuerySyntaxError, compileQuery, matches, classifyQuery } from '../../../shared/scryfallQuery.js';
+import { QuerySyntaxError, compileQuery, matches, classifyQuery, toScryfall } from '../../../shared/scryfallQuery.js';
 
 const rows = [
   { name: 'Foret', supertype: 'land', subtypes: ['Basic', 'Land'], types: [], rarity: 'basic', set_id: 'lea', number: '35', cmc: null, color_identity: [], language: 'English' },
@@ -30,5 +30,15 @@ assert.strictEqual(classifyQuery('is:land otag:sneak').mode, 'catalog');
 assert.strictEqual(classifyQuery('-(otag:tutor) r:c').mode, 'catalog');
 assert.throws(() => classifyQuery('(r:c'), (e) => e instanceof QuerySyntaxError);
 assert.throws(() => classifyQuery('name:'), (e) => e instanceof QuerySyntaxError);
+
+// A split-card name's " // " is a separator Scryfall ignores, not an empty
+// regex (#206): the full name stays a local name search.
+const split = { name: 'Fire // Ice', supertype: '', subtypes: ['Instant'], types: ['Red', 'Blue'], rarity: 'uncommon', set_id: 'mh2', number: '290', cmc: 4, color_identity: ['Red', 'Blue'], language: 'English' };
+assert.strictEqual(classifyQuery('Fire // Ice').mode, 'local');
+assert.ok(matches(split, 'Fire // Ice'), 'split-card full name matches its card');
+assert.ok(!matches(rows[1], 'Fire // Ice'));
+assert.strictEqual(toScryfall('Fire // Ice'), 'fire ice');
+assert.strictEqual(classifyQuery('fire -//').mode, 'catalog', 'a negated "//" is not dropped');
+assert.strictEqual(classifyQuery('/^fire/').mode, 'catalog', 'a real bare regex still parses as one');
 
 console.log('scryfallQuery.test.js: all assertions passed');
