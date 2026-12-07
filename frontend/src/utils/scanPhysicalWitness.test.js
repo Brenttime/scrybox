@@ -12,7 +12,7 @@ const ix = process.env.SCAN_WITNESS_INDEX ? loadIndex(JSON.parse(gunzipSync(read
   names: [title], canon: {}, excluded: [], sets: ['ltr', 'm21', 'con'], uniqueAlias: {}, byTitle: { [title]: [0, 1] },
   printings: [['1bfccbab-29fa-4e92-8919-6cd4815fb655', 'ltr', '67'], ['64a5787a-fc14-4758-8dea-828cd22daa04', 'ltr', '518'], ['max', 'ltr', '600']],
 });
-const chars = ['', ...'abcdefghijklmnopqrstuvwxyz0123456789- /'];
+const chars = ['', ...'abcdefghijklmnopqrstuvwxyz0123456789- /&©'];
 const width = 200, height = 280, data = new Uint8ClampedArray(width * height * 4);
 for (let i = 0; i < data.length; i++) data[i] = (i % 4 === 3 || ((i >> 3) + (Math.floor(i / (width * 4)) >> 1)) % 2) ? 255 : 0;
 const quad = [[40, 28], [160, 28], [160, 252], [40, 252]].map(([x, y]) => ({ x, y }));
@@ -34,6 +34,21 @@ function camera(index = ix) {
   return scan;
 }
 const miss = r => assert.equal(r.ok, false, JSON.stringify(r));
+const plains = process.env.SCAN_WITNESS_INDEX ? ix : loadIndex({ names: ['plains'], canon: {}, excluded: [], sets: ['zen', 'md1'], uniqueAlias: {}, byTitle: { plains: [0, 1, 2, 3, 4] },
+  printings: [['md1-19', 'md1', '19'], ['full', 'zen', '230'], ['regular', 'zen', '230a'], ['full2', 'zen', '231'], ['regular2', 'zen', '231a'], ['max', 'zen', '249']] });
+test('ZEN Plains: repeated copyright fragments cannot prove MD1 19, even across frames', async () => {
+  for (const fragment of ['&019', ' & 0 19', '&0 19', '©019']) {
+    const scan = camera(plains);
+    for (const first of [[fragment], [fragment], [fragment, '& 1993-2009 wizards of th', fragment], ['md1 en', fragment]]) {
+      const r = await scan(first, { name: 'plains' }); miss(r); assert.equal(r.scryfallId, undefined);
+    }
+  }
+});
+test('an independent collector 019 is still evidence on a frame with copyright text', async () => {
+  for (const first of [['019', '019'], ['md1 en', '019'], ['md1 en', '019', '&019']]) {
+    const r = await camera(plains)(first, { name: 'plains' }); assert.deepEqual([r.set, r.num], ['md1', '19']);
+  }
+});
 test('a parsed foreign set vetoes complementary confirmation, on this or a retained frame', async () => {
   for (const code of ['m21 en', 'm21', 'm21en']) miss(await camera()(['0518', code], { last: 'ltr-en' }));
   const scan = camera(); miss(await scan(['m21 en'])); miss(await scan(['0518'], { last: 'ltr-en' }));

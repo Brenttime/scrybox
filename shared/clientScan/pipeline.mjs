@@ -489,6 +489,10 @@ const RETRO_ALL_ROWS = [0.855, 0.845, 0.865, 0.875];
 // for diagnostics only and counts solely through retroLineNumber (review
 // R1-B3: two '7/5' P/T reads from the new rows proved Grief H2R #7).
 const RETRO_LEGACY_ROWS = 2;
+// A left crop of “™ & © 1993–2009 …” can read just “&019” or “& 0 19”.
+// Repeating that crop is not independent collector evidence. Match the whole
+// fragment: a real number/total or the tail after “Wizards …” is not one.
+const COPYRIGHT_FRAGMENT = /^\s*(?:tm\s*)?(?:&\s*(?:©|\(c\)|c)?|©|\(c\))\s*(?:\d\s*){1,4}$/i;
 export function retroLineNumber(text) {
   return retroLineNumberAt(text)?.n ?? null;
 }
@@ -1427,7 +1431,7 @@ export function createReader(env) {
       const totals = new Map(), provTotals = new Map(), provTexts = [];
       const retroRaw = [];
       reads.forEach((r, ri) => {
-        if (!r.text || r.conf < RETRO_CONF) return;
+        if (!r.text || r.conf < RETRO_CONF || COPYRIGHT_FRAGMENT.test(r.text)) return;
         const n0 = retroLineNumber(r.text);
         const n = n0 && normalizeCollector(n0);   // '050/249' -> 50 (R2-NEW-S1)
         if (n) { totals.set(n, Math.max(totals.get(n) || 0, retroLineTotal(r.text))); if (!held.includes(n)) held.push(n); }
@@ -1507,7 +1511,7 @@ export function createReader(env) {
       // Their reads join the same evidence: two different numbers of the
       // title on this frame leave resolveFooterGroup ambiguous (null).
       if (truncated) return partial({ title: name, footer_ocr: raws });
-      for (const r of reads) if (r.text && r.conf >= FOOTER_CONF) raws.push(r.text);
+      for (const r of reads) if (r.text && r.conf >= FOOTER_CONF && !COPYRIGHT_FRAGMENT.test(r.text)) raws.push(r.text);
       let g = resolveFooterGroup(ix, name, footerCodes(ix, raws), footerNumbersPadded(raws), strongNumbers(raws));
       // A rescue-stage answer must not contradict ANY strong number read on
       // this frame (R2-#2 replay: rescue read "089/59%" -> DRC 89 while the
