@@ -512,9 +512,9 @@ impl Parser {
             // byte-identical behavior); previously `include:` fell through to
             // "unknown filter key" + text search => 0 results.
             "include" => self.include_filter(value),
-            "banned" | "ban" => self.format_list_filter(value, FormatList::Banned),
+            "banned" | "ban" => Self::format_list_filter(value, FormatList::Banned),
             "restricted" | "limit" | "limits" => {
-                self.format_list_filter(value, FormatList::Restricted)
+                Self::format_list_filter(value, FormatList::Restricted)
             }
             "cube" | "cubed" | "cubedby" => {
                 self.warnings
@@ -523,7 +523,7 @@ impl Parser {
                     "cube: filters unsupported offline".to_string(),
                 ))
             }
-            "new" => self.new_kind_filter(value),
+            "new" => Self::new_kind_filter(value),
             _ => {
                 self.warnings
                     .push(format!("unknown filter key '{key}:' (searched as text)"));
@@ -562,9 +562,10 @@ impl Parser {
 
     /// Shared arm for the `banned:`/`ban:` and `restricted:`/`limit:`/
     /// `limits:` families: a known format maps to its legality-list filter;
-    /// an unknown value (e.g. the banned:<block code> form `banned:vk`,
-    /// which Scryfall has no such thing for) warns and matches nothing.
-    fn format_list_filter(&mut self, value: &str, list: FormatList) -> Node {
+    /// an unknown value (e.g. the banned:<block code> form `banned:vk`) is a
+    /// dropped term (probed: `banned:vk` / `restricted:vk` alone -> 400 "All
+    /// of your terms were ignored.", `banned:vk !"Lightning Bolt"` -> 200/2).
+    fn format_list_filter(value: &str, list: FormatList) -> Node {
         let v = value.to_lowercase();
         if let Some(i) = format_index(&v) {
             return Node::Filter(match list {
@@ -572,8 +573,7 @@ impl Parser {
                 FormatList::Restricted => Filter::Restricted(i),
             });
         }
-        self.warnings.push(format!("unknown format: {v}"));
-        Node::Filter(Filter::Warn0(format!(
+        Node::Filter(Filter::Ignored(format!(
             "unknown {} format '{v}'",
             list.label()
         )))
@@ -587,7 +587,9 @@ impl Parser {
         let v = value.to_lowercase();
         match format_index(&v) {
             Some(i) => Node::Filter(Filter::Format(i)),
-            None if matches!(v.as_str(), "custom" | "historicbrawl" | "duelcommander") => {
+            // known upstream (probed 200: f:historicbrawl, f:duelcommander);
+            // `f:custom` is not (400 alone, dropped beside a real term)
+            None if matches!(v.as_str(), "historicbrawl" | "duelcommander") => {
                 self.warnings
                     .push(format!("unsupported format '{v}' (0 results)"));
                 Node::Filter(Filter::Warn0(format!("unsupported format '{v}'")))
@@ -650,8 +652,8 @@ impl Parser {
         Node::Filter(Filter::Keyword(v))
     }
 
-    /// `new:` sub-kind bitmask; unknown values warn and fold to 0.
-    fn new_kind_filter(&mut self, value: &str) -> Node {
+    /// `new:` sub-kind bitmask; unknown values are dropped terms.
+    fn new_kind_filter(value: &str) -> Node {
         let v = value.to_lowercase();
         let m = match v.as_str() {
             "art" => crate::index::NEW_ART,
@@ -661,10 +663,8 @@ impl Parser {
             "rarity" => crate::index::NEW_RARITY,
             "language" | "lang" => crate::index::NEW_LANGUAGE,
             "preview" => crate::index::NEW_PREVIEW,
-            _ => {
-                self.warnings.push(format!("unknown new: value '{v}'"));
-                0
-            }
+            // probed: `new:bogus` alone -> 400, beside a real term -> dropped
+            _ => return Node::Filter(Filter::Ignored(format!("unknown new: value '{v}'"))),
         };
         Node::Filter(Filter::NewKind(m))
     }
@@ -899,8 +899,11 @@ fn meta_key_filter(k: &str, value: &str) -> Option<Node> {
         // NOTE: `cardid:` is NOT a Scryfall alias (probed 400 "terms ignored")
         // — it goes through the same unknown-value warning path as id:zz.
         "cardid" => Node::Filter(Filter::Id(format!("\u{0}cardid:{value}"))),
-        // card-level tags need the live tagger API -> helpful warning, 0 results
-        "tag" | "card-tag" | "card_tag" => Node::Filter(Filter::CardTag(value.to_lowercase())),
+        // upstream has no `tag:` operator (probed: `tag:burn` alone -> 400
+        // "Unknown keyword tag", beside a real term -> dropped); use otag:
+        "tag" | "card-tag" | "card_tag" => {
+            Node::Filter(Filter::Ignored(format!("unknown keyword \"{k}\"")))
+        }
         // ---- parity keys (Oct 2026) ----
         "unique" | "uniqueness" => unique_key_filter(&v),
         "in" | "inside" => Node::Filter(Filter::InVal(v)),
@@ -1030,10 +1033,9 @@ fn lang_key_filter(k: &str, v: &str) -> Option<Node> {
     }
 }
 
-/// `has:` — the closed flag enum. Unknown values: the REJECT list are
-/// observed 400s (has:variations / has:framefx / …); other unknowns keep
-/// the 200+warning path because upstream still 200s has:reprint,
-/// has:fullart, … (golden rows).
+/// `has:` — the closed flag enum. Every unknown value is a dropped term
+/// (probed: has:variations / has:bogus / has:zzqq alone -> 400 "All of your
+/// terms were ignored.", `has:bogus !"Lightning Bolt"` -> 200/2).
 fn has_key_filter(k: &str, v: &str) -> Option<Node> {
     if k != "has" {
         return None;
@@ -1063,21 +1065,7 @@ fn has_key_filter(k: &str, v: &str) -> Option<Node> {
         "textless" => Node::Filter(Filter::HasField(HAS_TEXTLESS)),
         "fullart" => Node::Filter(Filter::HasField(HAS_FULLART)),
         "extendedart" => Node::Filter(Filter::HasField(HAS_EXTART)),
-        _ => {
-            const REJECT: [&str; 6] = [
-                "variations",
-                "boostered",
-                "framefx",
-                "border",
-                "hand",
-                "mana_cost",
-            ];
-            if REJECT.contains(&v) {
-                Node::Filter(Filter::Ignored(format!("unknown has: value '{v}'")))
-            } else {
-                Node::Filter(Filter::Warn0(format!("unknown has: value '{v}'")))
-            }
-        }
+        _ => Node::Filter(Filter::Ignored(format!("unknown has: value '{v}'"))),
     })
 }
 

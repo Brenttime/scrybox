@@ -125,8 +125,6 @@ pub enum Filter {
     /// term entirely (400 "All of your terms were ignored") — we emit warning
     /// + 0 results.
     Id(String),
-    /// tag:<value> — card-level tag; needs the live tagger API (offline: warning)
-    CardTag(String),
     /// `art:/atag:/arttag:<value>` — Tagger illustration tags; dump not bundled
     /// offline (loud warning + 0 results, never text fallback — probed upstream
     /// to NOT be an artist: alias).
