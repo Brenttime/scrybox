@@ -56,17 +56,25 @@ export const EDGE_ESCAPE = 8;
 export const SHEET_ESCAPE = 4;
 export const TITLED_ESCAPE = 6;
 // Adjudicate at the reader boundary, before hydration, fallback, de-dupe or
-// success feedback. /frame's legacy footer labels also cover number-only
-// parses (including set-code digits, even on a retro copyright line).
-// The hydrated wire row contains no raw evidence to disambiguate that path.
-const TITLE_PROOFS = new Set(['unique physical printing', 'unique printed title']);
+// success feedback. A server title-only shortcut can be a clipped prefix or
+// alias; a legacy footer label can come from set-code digits. Neither binds
+// an observation to an ID. Only the fresh collector certificate does that.
+const LOCAL_TITLE_PROOFS = new Set(['unique physical printing', 'unique printed title']);
+const SCRYFALL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function serverCollectorProven(r) {
+  const id = r.collector_proof_id;
+  return r.ok === true && r.cached === false && r.via === 'title+set+collector'
+    && typeof id === 'string' && SCRYFALL_ID.test(id) && r.card?.id === `mtg-${id}`
+    && typeof r.title === 'string' && r.title.trim() !== '' && r.title === r.card.name
+    && (r.choices == null || (Array.isArray(r.choices) && !r.choices.length));
+}
 export function exactFrame(out, fromServer = false) {
   if (!Array.isArray(out?.results)) return out;
   return { ...out, results: out.results.map(r => {
     if (!r.ok) return r;
     const guess = r.guess || r.guess_of || /guess|context|fallback/i.test(r.via || '');
-    const proven = fromServer ? !r.cached && TITLE_PROOFS.has(r.via) && r.card?.id && r.title
-      : r.scryfallId && r.title && r.set && r.num != null && (TITLE_PROOFS.has(r.via) || /^title(?:\+set\+collector|\+collector| \+ list stamp)(?:$| )/.test(r.via));
+    const proven = fromServer ? serverCollectorProven(r)
+      : r.scryfallId && r.title && r.set && r.num != null && (LOCAL_TITLE_PROOFS.has(r.via) || /^title(?:\+set\+collector|\+collector| \+ list stamp)(?:$| )/.test(r.via));
     if (proven && !guess && !r.choices?.length) return r;
     return { number: r.number, title: r.title, choices: r.choices, ok: false, retry: true, error: 'exact printing not resolved' };
   }) };
@@ -420,7 +428,7 @@ const boxCentre = (out, c) => {
 // frame diagonal, like nextPresentation), or null when unknown.
 export function hitCentre(out, hit) {
   const cands = out?.candidates || [];
-  const c = cands.find(x => x.number != null && x.number === hit?.number) || (cands.length === 1 ? cands[0] : null);
+  const c = cands.find(x => x.number != null && x.number === (hit?.number ?? hit?.scene_number)) || (cands.length === 1 ? cands[0] : null);
   return boxCentre(out, c);
 }
 const samePlace = (a, b) => !a || !b || Math.hypot(a.cx - b.cx, a.cy - b.cy) <= SAME_PLACE;
@@ -455,15 +463,48 @@ export function notePresenceCommit(records, card, rec, centre = null, title = nu
   const next = [...records, { ...rec, names: presenceNames(card, title), centre }];
   return next.slice(-PRESENCE_KEEP);
 }
-// Associate the question with this card, never two proven variants with one
-// another. Require candidate membership; matching only by title merges art.
-export function trayPresence(records, hit, centre, autoPass) {
-  if (!centre) return null;
-  const matches = records.filter(r => r.centre && samePlace(r.centre, centre) && (hit.choose
-    ? r.id === hit.card.id || (autoPass && hit.choose.some(c => c.id === r.id))
-    : r.choices?.includes(hit.card.id)));
-  // Two nearby placeholders are not evidence for which physical card moved.
-  return hit.choose ? matches[0] : matches.length === 1 ? matches[0] : null;
+// An ID cooldown alone cannot distinguish two visible copies or a same-title
+// swap. Associate proof with the still-occupied place first, then use the
+// cooldown only for a bare reappearance (no picker, swap or second copy).
+export function trayFrame(records, seen, out, hits, now, autoPass) {
+  let present = updatePresence(records, out, hits);
+  const located = hits.map(hit => ({ hit, centre: hitCentre(out, hit) }));
+  const fresh = [], answers = new Map();
+  for (const { hit, centre } of located) {
+    const id = hit.card.id;
+    const here = centre ? present.filter(r => r.centre && samePlace(centre, r.centre)) : [];
+    if (hit.choose) {
+      if (!here.some(r => r.id === id || (autoPass && hit.choose.some(c => c.id === r.id)))) fresh.push(hit);
+      continue;
+    }
+    const questions = here.filter(r => r.choices?.includes(id));
+    if (questions.length === 1) {
+      const [q] = questions;
+      if (q.picked && autoPass) {
+        // A human selected the tray printing. Learn the physical ID for
+        // subsequent swaps without changing that selection or adding a row.
+        present = present.map(r => r === q ? { ...r, id, choices: null } : r);
+        continue;
+      }
+      // A deliberate Single shutter is a new scan, unless it resolves an
+      // unanswered question. It need not wait for a lift after Send.
+      if (!q.picked) answers.set(hit, q.rowKey);
+      present = present.filter(r => r !== q);
+    } else {
+      if (autoPass && here.some(r => r.id === id)) continue;
+      const swapped = here.filter(r => !r.choices && r.id !== id);
+      const simultaneous = centre && located.some(p => p.hit !== hit && !p.hit.choose && p.hit.card.id === id && p.centre && !samePlace(centre, p.centre));
+      if (autoPass && !swapped.length && !simultaneous) {
+        const last = seen.get(id);
+        if (centre && last?.cx != null ? now - last.at <= DEDUPE_MS : !dedupeFresh(seen, id, now)) continue;
+      }
+      present = present.filter(r => !swapped.includes(r));
+    }
+    fresh.push(hit);
+  }
+  const proven = hits.filter(h => !h.choose);
+  notePresence(seen, out, proven, now, new Set(fresh.filter(h => !h.choose).map(h => h.card.id)));
+  return { present, fresh, answers };
 }
 // Pure: what a hit means for a card already committed at the same place
 // with the same title. A footer-proven hit after a GUESSED (or still

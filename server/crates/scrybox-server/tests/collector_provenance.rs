@@ -57,6 +57,23 @@ fn fresh_fields_certify_the_observed_variant_not_set_code_digits() {
         ("Hornet Queen", "Hornet Queen", ["SLZ • EN", "R 0320"], 0.7),
         ("Hornet Queen", "ornet queen", ["SLZ • EN", "R 0320"], 0.99),
         ("Hornet Queen", "Hornet Queen", ["SLZ • EN", "R O32O"], 0.99),
+        // A unique title label may be the clipped start of a longer card.
+        ("Flicker", "Flicker", ["FRA EN", "U 0007"], 0.99),
+        // The List printing has the original ARB collector line.
+        (
+            "Grizzled Leotau",
+            "Grizzled Leotau",
+            ["ARB EN", "C 0069"],
+            0.99,
+        ),
+        // PFRA 7p is a promo of FRA 7. Neither the missing promo marker
+        // nor the unobserved suffix is positive evidence for the original.
+        (
+            "Flickering Hound",
+            "Flickering Hound",
+            ["FRA EN", "U 0007"],
+            0.99,
+        ),
     ] {
         let (_, evidence) = run(name, raw, reads, conf);
         assert!(

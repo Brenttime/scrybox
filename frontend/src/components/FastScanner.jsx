@@ -4,7 +4,7 @@ import { resolveCardPrice, usdPrice } from '../utils/resolveCardPrice';
 import { priceText, cardPriceText, estPrefix, isEstimated } from '../utils/formatPrice';
 import { displayName } from '../utils/languages';
 import { useT } from '../utils/i18n';
-import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, dedupeFresh, notePresence, edgeDirection, choiceHits, choiceLabel, SHEET_ESCAPE, exactFrame, trayPresence, notePresenceCommit, updatePresence, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
+import { FRAME_MAX, fitContain, quadPath, zoomPlan, nextFailStreak, serverAllowed, nextEdgeRun, isEdgePartial, nextPresentation, presentationInput, edgeDirection, choiceHits, choiceLabel, SHEET_ESCAPE, exactFrame, trayFrame, notePresenceCommit, hitCentre, canChangePrinting, sentEntryIds } from '../utils/fastScan';
 import { loadClientScan, readOnDevice, resetOnDevice, lastFrameJpeg, hydrateResults, needsServer, takeHydrateMs, isHydrated, frameClock, newFrameAfter, lastCapturedFrame, fetchChoices } from '../utils/clientScan';
 import { scanTelemetry } from '../utils/scanTelemetry';
 import { openScannerCamera, tuneScannerCamera } from '../utils/scannerCamera';
@@ -488,10 +488,15 @@ export default function FastScanner({ onAddSuccess, showToast }) {
           }
           // Footer twins proven on-device: fetch their card rows for the picker.
           if (out && out.results.some(x => !x.ok && x.choices?.length > 1)) {
-            try {
-              out = { ...out, results: await Promise.all(out.results.map(async x => (!x.ok && x.choices?.length > 1 ? { ...x, choices: await fetchChoices(x.choices, abort.signal) } : x))) };
-              tel.set({ choice: true });
-            } catch (e) { tel.set({ choice_error: e?.message || String(e) }); out = { ...local, results: local.results.map(x => ({ ...x, choices: undefined })) }; why = 'choices-failed'; }
+            out.results = await Promise.all(out.results.map(async x => {
+              if (x.ok || !(x.choices?.length > 1)) return x;
+              try {
+                const choices = await fetchChoices(x.choices, abort.signal);
+                tel.set({ choice: true }); return { ...x, choices };
+              } catch (e) {
+                tel.set({ choice_error: e?.message || String(e) }); return { ...x, choices: undefined };
+              }
+            }));
           }
         }
       }
@@ -553,17 +558,9 @@ export default function FastScanner({ onAddSuccess, showToast }) {
       // Track a picker only as an outstanding question. Its first physical
       // proof replaces it; it neither claims a printing ID nor suppresses a
       // subsequent proven same-title swap. Shutter retries can resolve it too.
-      committedRef.current = updatePresence(committedRef.current, out, hits);
-      const answered = new Set();
-      const fresh = hits.filter(h => {
-        const here = trayPresence(committedRef.current, h, hitCentre(out, h), autoPass);
-        if (h.choose) return !here;
-        if (here?.choices) answered.add(here.rowKey);
-        return !autoPass || dedupeFresh(seenIdsRef.current, h.card.id, now);
-      });
+      const { present, fresh, answers } = trayFrame(committedRef.current, seenIdsRef.current, out, hits, now, autoPass);
+      committedRef.current = present;
       const added = fresh.filter(h => !h.choose);
-      notePresence(seenIdsRef.current, out, hits.filter(h => !h.choose), now, new Set(added.map(h => h.card.id)));
-      if (answered.size) committedRef.current = committedRef.current.filter(r => !answered.has(r.rowKey));
       if (hits.some(h => !h.choose)) firstSeenRef.current = null;
       const tEnd = performance.now();
       tel.end({
@@ -586,14 +583,18 @@ export default function FastScanner({ onAddSuccess, showToast }) {
         setFlash(f => f + 1);
         navigator.vibrate?.(18);
       }
-      if (fresh.length || answered.size) {
-        const rows = fresh.map(h => ({ key: `${h.card.id}-${now}-${Math.random().toString(36).slice(2, 7)}`, card: h.card, added: false, pending: !!h.pendingHydrate, hit: h, pres: pres?.epoch, t0,
+      if (fresh.length) {
+        const rows = fresh.map(h => ({ key: answers.get(h) ?? `${h.card.id}-${now}-${Math.random().toString(36).slice(2, 7)}`, card: h.card, added: false, pending: !!h.pendingHydrate, hit: h, pres: pres?.epoch, t0,
           alts: h.alts,
           ...(h.choose ? { needsChoice: true, choose: h.choose } : {}) }));
         for (const row of rows) {
           committedRef.current = notePresenceCommit(committedRef.current, row.card, { rowKey: row.key, id: row.card.id, choices: row.choose?.map(c => c.id) }, hitCentre(out, row.hit), row.hit.title);
         }
-        setResults(prev => [...rows, ...prev.filter(r => !(r.needsChoice && answered.has(r.key)))]);
+        const inserts = rows.filter(r => !answers.has(r.hit));
+        const upgrades = new Map(rows.filter(r => answers.has(r.hit)).map(r => [r.key, r]));
+        setResults(prev => [...inserts, ...prev.map(r => r.needsChoice && upgrades.has(r.key)
+          ? { ...r, ...upgrades.get(r.key), needsChoice: false, choose: undefined } : r)]);
+        if (upgrades.size) setEditKey(key => upgrades.has(key) ? null : key);
         for (const row of rows) if (row.pending) hydrateRow(row);
       } else if (!autoPass) {
         setLatency({ total: ms, read: ms });
@@ -800,7 +801,7 @@ export default function FastScanner({ onAddSuccess, showToast }) {
     if (row.needsChoice && row.choose.some(c => c.id === card.id)) {
       const rec = committedRef.current.find(r => r.rowKey === key);
       if (rec) {
-        rec.choices = null; rec.id = card.id;
+        rec.picked = true; rec.id = card.id;
         seenIdsRef.current.set(card.id, { at: Date.now(), ...rec.centre, title: rec.names[0], broken: false, motion: 0 });
       }
     }

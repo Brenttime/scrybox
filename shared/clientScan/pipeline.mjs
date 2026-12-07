@@ -18,12 +18,12 @@ import {
   REC_H, CARD_W, CARD_H, portraitQuad, padQuad, SERVER_PAD, cardToFrame, sampleStrip, artSignature, cosine, titleSharpness, resizeLanczos3,
 } from './imaging.mjs';
 import {
-  ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, uniqueOcrPrinting, titleCompatible, clippedAmbiguous,
+  ctcDecode, findCardByOcr, normName, uniqueTitlePrinting, titleCompatible, clippedAmbiguous,
   footerNumbers, footerNumbersPadded, footerCodes, resolveFooterGroup, blankCodes, overlapCodes, scopeDigitCodes, isDigitCode, strongNumbers, retroNumberAt, inSetCode, looksLikeCopyright, voteFooterGroup, physicalTwins, normalizeCollector,
 } from './text.mjs';
 import { readListStamp, STAMP_RECT, stampClearAbsent } from './stamp.mjs';
 import { guessPrinting, CONTEXT_PRIMARY } from './guess.mjs';
-import { planVariantFooter, confirmVariantFooter } from './variantFooter.mjs';
+import { planVariantFooter, confirmVariantFooter, planWordCheck, confirmWordCheck } from './variantFooter.mjs';
 import { paperOutline, quadArea, pointInQuad } from './outline.mjs';
 
 export const CORN_SIZE = 384;
@@ -291,6 +291,53 @@ const markDone = (r) => hidden(r, CASCADE_DONE, true);
 const cascadeDone = (r) => !!r?.[CASCADE_DONE];
 const tagProof = (r, proof) => (proof ? hidden(r, PROOF, proof) : r);
 const sameGroup = (a, b) => !!a && !!b && a.length === b.length && a.every(o => b.includes(o));
+// A fuzzy alias can also be the canonical title printed on all its variants.
+// Require a distinguishing printed name both on first sight and on cache hits.
+function printedWitness(ix, raw, title) {
+  const name = normName(raw);
+  if (name === title || ix.prefixOfLonger?.has(name)) return null;
+  const matches = ix.uniqueAlias[title]?.filter(([alias]) => alias === name);
+  return matches?.length === 1 ? matches[0][1] : null;
+}
+
+// A complete code or code/language field independently names a set. Do not
+// mistake a loose substring of an artist credit or rarity/number for one.
+function observedSets(ix, raws) {
+  const sets = new Set();
+  for (const raw of raws) {
+    const line = raw.trim().toLowerCase();
+    if (ix.setLookup.has(line)) sets.add(line);
+    const field = /^(.+?)[^a-z0-9]*(?:en|de|fr|it|es|pt|ja|ko|ru|zhs|zht)$/i.exec(line);
+    const code = field?.[1].replace(/[^a-z0-9]/g, '');
+    if (ix.setLookup.has(code)) sets.add(code);
+    for (const m of line.matchAll(/\b([a-z0-9]{2,6})[^a-z0-9]*(?:en|de|fr|it|es|pt|ja|ko|ru|zhs|zht)\b/g)) {
+      if (ix.setLookup.has(m[1])) sets.add(m[1]);
+    }
+  }
+  return [...sets];
+}
+
+// History can corroborate weak OCR; it cannot tell which of two same-art
+// printings is in view now. Compare this frame against the entire title, not
+// just the candidates that survived an earlier frame's set/number filter.
+function currentWitness(ix, title, group, kind, frames) {
+  const now = frames.at(-1), cix = scopeDigitCodes(ix, title);
+  const blanks = proofCodes(cix, frames.flat(), group);
+  const clean = raws => raws.map(r => blanks.length ? blankCodes(r, blanks) : r);
+  if (kind === 'vote') {
+    // Both voters must actually vote, and only the CURRENT frame may narrow
+    // by set. The caller already checked conflicts across the whole window.
+    return frames.slice(0, -1).some(prev => sameGroup(group,
+      voteFooterGroup(cix, title, [clean(prev), clean(now)], true, [[], now])));
+  }
+  const numbers = footerNumbersPadded(clean(now), cix);
+  const codes = numbers.length ? footerCodes(ix, now) : observedSets(ix, now);
+  const matches = ix.byTitle[title].filter(pi => {
+    const p = ix.phys[pi];
+    return (!codes.length || codes.includes(p.set)) && (!numbers.length || numbers.includes(p.raw));
+  });
+  return (codes.length || numbers.length) && sameGroup(matches, group);
+}
 // The group `raws` prove with set-code digits left out, if it is the group
 // the plain parse proves too; else null.
 export function footerGroup(ix, title, raws) {
@@ -893,7 +940,17 @@ export function createReader(env) {
     if (prior) timings.pooled_frames = prior.frames.length;
     // The answer filter (#179 B1): state below follows readCard's own result
     // exactly as main's does; only the emitted answer may be withheld.
-    const emitted = codeDigitFilter(env.index, result);
+    let emitted = codeDigitFilter(env.index, result);
+    // Store only this observation. A pooled picker contains earlier frames
+    // in its diagnostic footer; recycling it would manufacture extra votes.
+    const frameRaws = result[PROOF]?.frames?.at(-1) ?? result[PROOF]?.current ?? result.footer_ocr ?? [];
+    const sets = observedSets(env.index, [...frameRaws, ...(timings.retro_raw || []), ...(timings.variant_raw ? [timings.variant_raw] : [])]);
+    const priorSets = prior?.name === result.title ? prior?.setFrames : [];
+    if (emitted.ok && !emitted.guess && !TITLE_PROVEN.has(emitted.via) &&
+        [...sets, ...(priorSets || []).flat()].some(code => code !== env.index.phys[emitted._pi].set)) {
+      emitted = { number: 1, ok: false, retry: true, error: 'exact printing not resolved', title: result.title,
+        footer_ocr: result.footer_ocr, title_raw: result.title_raw, footer_stage: result.footer_stage, blocked_via: result.via, set_conflict: true };
+    }
     base.results.push(emitted);
     // Only a title-proven answer is carried: a card swapped for a same-art
     // reprint between two frames at the same spot is invisible to tracking,
@@ -918,15 +975,15 @@ export function createReader(env) {
     // off-frame stage (#179 review R1-B4) or a withheld code-digit answer
     // (R3-B4) keeps the guess pending.
     else if (verifying && result.title) { if (cascadeDone(result) && emitted === result) guessed = { ...guessed, verified: true }; }
-    else if (result.title && (result.footer_ocr?.length || result.deferred || result.held?.length)) {
+    else if (result.title && (result.footer_ocr?.length || result.deferred || result.held?.length || sets.length)) {
       // Validated old-frame numbers are stored per frame, aligned with the
       // frames window, so they expire with their own frame (review R3-S1)
       // and are kept even when the frame read no other footer text (R3-B1).
       const same = prior && prior.name === result.title;
       const keep = same ? prior.frames : [];
       const keepHeld = same ? prior.heldFrames || keep.map(() => []) : [];
-      evidence = { sig, name: result.title, frames: [...keep, result.footer_ocr || []].slice(-EVIDENCE_KEEP),
-        heldFrames: [...keepHeld, result.held || []].slice(-EVIDENCE_KEEP), age: 0,
+      evidence = { sig, name: result.title, frames: [...keep, frameRaws].slice(-EVIDENCE_KEEP),
+        heldFrames: [...keepHeld, result.held || []].slice(-EVIDENCE_KEEP), setFrames: [...(priorSets || []), sets].slice(-EVIDENCE_KEEP), age: 0,
         deferred: !!result.deferred || !!(same && prior.deferred),
         rescued: !!result.rescued || !!(same && prior.rescued) };
     }
@@ -942,7 +999,7 @@ export function createReader(env) {
   //    title proof).
   //  - A printing proven by its printed alias ('unique printed title') needs
   //    that alias again: every read naming the title must resolve, through
-  //    uniqueOcrPrinting, to the same printing (the ordinary title of another
+  //    printedWitness, to the same printing (the ordinary title of another
   //    printing at the same spot is not it; review R1-B3).
   async function confirmCarried(rgba, w, h, m, carried) {
     const title = carried.result.title, pi = carried.pi;
@@ -957,7 +1014,7 @@ export function createReader(env) {
       if (found.name) {
         if (found.name !== title) return false;
         if (found.score < 1 && clippedAmbiguous(ix, r.text, found.name)) continue;
-        if (alias && uniqueOcrPrinting(ix, r.text, title) !== pi) return false;
+        if (alias && printedWitness(ix, r.text, title) !== pi) return false;
         named = true;
         continue;
       }
@@ -1239,11 +1296,11 @@ export function createReader(env) {
     };
     let pi = uniqueTitlePrinting(ix, name);
     if (pi != null) return done(pi, 'unique physical printing', []);
-    pi = uniqueOcrPrinting(ix, raw, name);
+    pi = printedWitness(ix, raw, name);
     // A printed alias unique to one printing still shares that printing's
     // physical footer with any reprint-sheet twin (R1-B2: 'Leotau Grizalho'
     // ARB 69 / plst ARB-69): only the footer cascade (and the user) decide.
-    if (pi != null && physicalTwins(ix, name, pi).length === 1) return done(pi, 'unique printed title', []);
+    if (pi != null && physicalTwins(ix, name, pi).length === 1 && cands.every(c => c.name === name && printedWitness(ix, c.raw, name) === pi)) return done(pi, 'unique printed title', []);
 
     const raws = [];
     const held = [];   // validated old-frame collector numbers read THIS frame
@@ -1274,7 +1331,16 @@ export function createReader(env) {
       // another strong number on these frames contradicts.
       const hold = veto();
       if (g != null && (rescued || prior.rescued || hold.length) && strongConflict(ix, name, g[0], all, hold)) { timings.rescue_conflict = 1; g = null; }
-      return g == null ? null : settle(g, 'title+collector (multi-frame)', all, si, false, { kind, raws: all, frames, group: g });
+      if (!g) return null;
+      const proof = { kind, raws: all, frames, group: g };
+      if (!currentWitness(ix, name, g, kind, frames)) {
+        // Keep an existing code-digit veto terminal: it must not unlock a
+        // different printing at a later stage just because it is stale too.
+        const check = codeDigitFilter(ix, tagProof({ ok: true, title: name }, proof));
+        if (!check.code_digits) return null;
+        return { ...check, footer_ocr: raws, title_raw: titleRaw, footer_stage: si, blocked_via: 'title+collector (multi-frame)' };
+      }
+      return settle(g, 'title+collector (multi-frame)', all, si, false, proof);
     };
     // The copyright-line (retro) stage, callable early for reprint-sheet
     // titles on the first look (see below) and in its normal place.
@@ -1375,7 +1441,20 @@ export function createReader(env) {
       // Holds for every later stage too: the rescue reads stay in raws.
       if (stage === 'rescue' || stage === 'tall') rescued = true;
       if (g != null && (rescued || held.length || priorHeld.length) && strongConflict(ix, name, g[0], raws, veto())) { timings.rescue_conflict = 1; g = null; }
-      if (g != null) return settle(g, 'title+set+collector', raws, si, true, { kind: 'footer', raws: [...raws], group: g });
+      if (g != null) {
+        const proof = { kind: 'footer', raws: [...raws], group: g };
+        if (si === 0 && !nearEdge && !pooled && !curGuess) {
+          const plan = planWordCheck(ix, g, reads, rects);
+          if (plan && stripsIn(m, plan.rects) && !strongConflict(ix, name, g[0], raws)) {
+            const wide = await recognize(env, strips(plan.rects, 'word_check'));
+            timings.word_check = wide.map(r => r.text);
+            if (confirmWordCheck(ix, name, g, plan, wide)) {
+              proof.current = [...raws.filter(r => r.trim().toLowerCase() !== plan.code), ...wide.map(r => r.text)];
+            }
+          }
+        }
+        return settle(g, 'title+set+collector', raws, si, true, proof);
+      }
       const pooledHit = tryPooled(si);
       if (pooledHit) return pooledHit;
       // Title + strong stamp after the first footer batch did not resolve:
@@ -1448,13 +1527,14 @@ export function createReader(env) {
     if (variant) {
       timings.variant_field = variant.field;
       const [read] = await recognize(env, strips([variant.rect], 'variant'));
+      if (read?.text && read.conf >= FOOTER_CONF) timings.variant_raw = read.text;
       const all = [...(pooled || []).flat(), ...raws], heldNumbers = veto();
       const group = confirmVariantFooter(ix, name, variant, read, all, heldNumbers);
       if (group) {
         const evidence = [...all, read.text];
         if (!strongConflict(ix, name, group[0], evidence, heldNumbers)) {
           return settle(group, 'title+set+collector (confirmed field)', evidence, stageList.length, false,
-            { kind: 'footer', raws: evidence, group });
+            { kind: 'footer', raws: evidence, current: [...raws, read.text], group });
         }
       }
     }

@@ -36,13 +36,15 @@ pub(super) fn certified_id<'a>(
     }
     // Re-prove the same singleton from only the literal fields (not from
     // any digits in the set code or the recognizer's lookalike repairs).
+    let independent = index.sole_visible_collector(set, &number)?;
     let group = index.resolve_footer_group(&name, &[set.to_owned()], &[number])?;
     let [only] = group.as_slice() else {
         return None;
     };
     let entry = &index.list[*only as usize];
     let id = card.get("id")?.as_str()?;
-    (entry.id.as_deref() == Some(id) && entry.phys.as_ref()?.0 == set).then_some(id)
+    (*only == independent && entry.id.as_deref() == Some(id) && entry.phys.as_ref()?.0 == set)
+        .then_some(id)
 }
 
 fn is_code_field(line: &str, set: &str) -> bool {
