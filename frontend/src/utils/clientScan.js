@@ -117,6 +117,9 @@ export function loadClientScan() {
 
 
 let frameCanvas = null, smallCanvas = null;
+// True only while frameCanvas holds the frame of the latest read (#209): a read
+// that fails before drawing must not let the fallback upload the previous card.
+let frameCurrent = false;
 function ctx2d(c) { return c.getContext('2d', { willReadFrequently: true }); }
 function canvas(w, h) {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
@@ -189,6 +192,7 @@ export function readOnDevice(source, sw, sh, opts = {}) {
 
 async function readOnce(source, sw, sh, { requireStill = false, guess = null } = {}) {
   const clock = frameClock(source);
+  frameCurrent = false;
   // Re-loads transparently if a crash or deadline tore the last worker down.
   const tq = performance.now();
   const st = await loadClientScan();
@@ -210,6 +214,7 @@ async function readOnce(source, sw, sh, { requireStill = false, guess = null } =
   // frames differ. Either way a duplicate is never settle evidence.
   const live = clock && clock.at && performance.now() - clock.at < FRAME_CLOCK_STALE_MS;
   const fc = ctx2d(frameCanvas); fc.drawImage(source, 0, 0, w, h);
+  frameCurrent = true;
   const sc = ctx2d(smallCanvas); sc.drawImage(source, 0, 0, CORN_SIZE, CORN_SIZE);
   const small = pixels(sc, CORN_SIZE, CORN_SIZE);
   const frameId = live ? clock.frames : `p${pixelPrint(small)}`;
@@ -228,9 +233,10 @@ async function readOnce(source, sw, sh, { requireStill = false, guess = null } =
   return r.error ? { error: r.error, span } : { ...r.out, span };
 }
 
-// Server fallback wants a JPEG of the same frame the client just looked at.
+// Server fallback wants a JPEG of the same frame the client just looked at;
+// null when the last read never drew one (the caller grabs the live source).
 export function lastFrameJpeg() {
-  if (!frameCanvas) return null;
+  if (!frameCanvas || !frameCurrent) return null;
   if (frameCanvas.convertToBlob) return frameCanvas.convertToBlob({ type: 'image/jpeg', quality: 0.88 });
   return new Promise((res, rej) => frameCanvas.toBlob(b => (b ? res(b) : rej(new Error('encode'))), 'image/jpeg', 0.88));
 }
