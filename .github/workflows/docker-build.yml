@@ -105,7 +105,9 @@ jobs:
           # Per-arch cache scopes. A shared scope would have the two legs
           # overwrite each other's manifest every run and neither would hit.
           cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+          # PR tokens can't reserve GHA cache entries ("cache write denied: token
+          # has no writable scopes"), which fails the whole build. PRs only read.
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=gha,mode=max,scope={0}', matrix.arch) || '' }}
           # Provenance attestations show up in the GHCR package list as
           # extra `unknown/unknown` platform rows once the tag is a manifest
           # list. Nothing consumes them here.
