@@ -300,6 +300,34 @@ function printedWitness(ix, raw, title) {
   return matches?.length === 1 ? matches[0][1] : null;
 }
 
+// Apply after the ordinary proof and conflict checks, before output or carry.
+// Expanding an existing picker is as important as withholding a singleton:
+// original/List choices are incomplete if the original also has stamp twins.
+function guardStampedPromos(ix, result) {
+  const twins = ix.stampedPromos;
+  if (!twins?.size || result.guess) return result;
+  const family = result.ok && twins.get(result.scryfallId);
+  if (result.ok && !family) return result;
+  const expand = rows => {
+    const choices = new Map();
+    for (const row of rows) {
+      if (choices.has(row.scryfallId)) continue; // each family expanded at most once
+      choices.set(row.scryfallId, row);
+      for (const [scryfallId, set, num] of twins.get(row.scryfallId) || []) choices.set(scryfallId, { scryfallId, set, num });
+    }
+    return [...choices.values()];
+  };
+  if (family) {
+    const { number, title, title_score, title_raw, footer_ocr, footer_stage, via } = result;
+    return { number, ok: false, retry: false, error: 'printing needs a choice', title, title_score, title_raw, footer_ocr, footer_stage,
+      via, choices: family.map(([scryfallId, set, num]) => ({ scryfallId, set, num })) };
+  }
+  for (const key of ['choices', 'title_choices']) {
+    if (result[key]?.some(r => twins.has(r.scryfallId))) result[key] = expand(result[key]);
+  }
+  return result;
+}
+
 // A complete code or code/language field independently names a set. Do not
 // mistake a loose substring of an artist credit or rarity/number for one.
 function observedSets(ix, raws) {
@@ -951,13 +979,14 @@ export function createReader(env) {
       emitted = { number: 1, ok: false, retry: true, error: 'exact printing not resolved', title: result.title,
         footer_ocr: result.footer_ocr, title_raw: result.title_raw, footer_stage: result.footer_stage, blocked_via: result.via, set_conflict: true };
     }
+    emitted = guardStampedPromos(env.index, emitted);
     base.results.push(emitted);
     // Only a title-proven answer is carried: a card swapped for a same-art
     // reprint between two frames at the same spot is invisible to tracking,
     // so a printing that needed its footer is re-read every time.
     if (nearEdge) { evidence = null; tracked = null; guessed = null; stampPres = null; }
     else if (result.ok) {
-      evidence = null; tracked = TITLE_PROVEN.has(result.via) ? { sig, coarse: coarseSig, result, pi: result._pi } : null;
+      evidence = null; tracked = emitted.ok && TITLE_PROVEN.has(result.via) ? { sig, coarse: coarseSig, result, pi: result._pi } : null;
       // A guess: verify once with every stage unless this read already ran
       // them (a verify pass, or a guess made after the full cascade).
       // A verified guess stays verified while the same card is re-guessed
