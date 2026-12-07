@@ -114,6 +114,15 @@ fn enc(s: &str) -> String {
 /// query and JSON-body decoding all run; no socket is opened.
 pub async fn http(method: &str, target: &str, body: Option<&Value>) -> (u16, Value) {
     let app = local_scryfall::router(state(), "/nonexistent-lsf-static");
+    http_on(app, method, target, body).await
+}
+
+async fn http_on(
+    app: axum::Router,
+    method: &str,
+    target: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
     let req = Request::builder()
         .method(method)
         .uri(target)
@@ -147,6 +156,14 @@ pub async fn search_params(params: &[(&str, &str)]) -> (u16, Value) {
         None,
     )
     .await
+}
+
+/// GET /cards/search through the standalone Scryfall-compatible
+/// `local_scryfall::scryfall_router` (404/422 for empty pages, #248).
+pub async fn scryfall_search_params(params: &[(&str, &str)]) -> (u16, Value) {
+    let app = local_scryfall::scryfall_router(state(), "/nonexistent-lsf-static");
+    let target = format!("/cards/search?{}", query_string(params));
+    http_on(app, "GET", &target, None).await
 }
 
 pub async fn search(q: &str) -> (u16, Value) {

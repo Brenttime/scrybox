@@ -22,7 +22,8 @@ mod support;
 
 use serde_json::{json, Value};
 use support::{
-    card_at, collection, match_names, names, ok_names, search, search_params, suggest, warnings,
+    card_at, collection, match_names, names, ok_names, scryfall_search_params, search,
+    search_params, suggest, warnings,
 };
 
 const BOLT: &str = "Lightning Bolt";
@@ -553,11 +554,11 @@ async fn unique_modes() {
 #[tokio::test]
 async fn search_status_codes_match_scryfall() {
     let mut bad = Vec::new();
-    let (st, v) = search("!lightning").await;
+    let (st, v) = scryfall_search_params(&[("q", "!lightning")]).await;
     if (st, v["code"].as_str()) != (404, Some("not_found")) {
         bad.push(format!("no match: {st} {v}"));
     }
-    let (st, v) = search_params(&[("q", "t:creature"), ("page", "9")]).await;
+    let (st, v) = scryfall_search_params(&[("q", "t:creature"), ("page", "9")]).await;
     if st != 422 {
         bad.push(format!("past end: {st} {v}"));
     }
