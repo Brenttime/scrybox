@@ -32,7 +32,7 @@ function DashboardChunkFallback() {
 }
 
 // Gradient area sparkline you can scrub with a finger or mouse.
-function Sparkline({ points, money, locale }) {
+function Sparkline({ points, money }) {
   const ref = useRef(null);
   const [idx, setIdx] = useState(null);
   if (!points || points.length < 2) return null;
@@ -55,7 +55,8 @@ function Sparkline({ points, money, locale }) {
   };
   const i = idx !== null && idx < points.length ? idx : null;
   const sel = i !== null ? points[i] : null;
-  const fmtDate = (s) => { const dt = new Date(s); return Number.isNaN(dt.getTime()) ? s : dt.toLocaleDateString(locale); };
+  // /api/stats/history sends ready-made labels ("Nov 12", "Mon", "Nov 25");
+  // re-parsing them with Date() invents a year (Chrome: 2001), so show as-is.
   return (
     <div
       className="dash-spark"
@@ -81,7 +82,7 @@ function Sparkline({ points, money, locale }) {
         <>
           <span className="dash-spark-dot" style={{ left: `${(X(i) / W) * 100}%`, top: `${(Y(vs[i]) / H) * 100}%` }} />
           <span className="dash-spark-tip" style={{ left: `${Math.min(78, Math.max(22, (X(i) / W) * 100))}%` }}>
-            <b>${money(sel.value)}</b> · {fmtDate(sel.date)}
+            <b>${money(sel.value)}</b> · {sel.date}
           </span>
         </>
       )}
@@ -313,7 +314,7 @@ function Dashboard({ statsTrigger, onNavigate, onUpdate, showToast, portalOn = f
               <span className="dim">{t('dash.noPriceHistory')}</span>
             )}
           </div>
-          <Sparkline points={history} money={money} locale={locale} />
+          <Sparkline points={history} money={money} />
         </div>
 
         <div className="dash-tile">
