@@ -242,6 +242,25 @@ async fn boards_validate_logical_mainboard_increases_but_allow_imported_shortfal
 }
 
 #[tokio::test]
+async fn sideboard_only_edits_invalidate_deck_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded_db(dir.path(), "sideboard-revision.db");
+    let conn = open(&db);
+    let r = router_for(db, &[], "");
+    let revision = || -> i64 { conn.query_row("SELECT revision FROM deck_list_revision WHERE id=1", [], |r| r.get(0)).unwrap() };
+    let before = revision();
+    let body = json!({"main":[],"sideboard":[{"card_id":"c-other","quantity":1}],"maybeboard":[],"sideboard_enabled":false,"maybeboard_enabled":false}).to_string();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931004/boards", &JSON_CT, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let after_contents = revision();
+    assert!(after_contents > before);
+    let body = json!({"main":[],"sideboard":[{"card_id":"c-other","quantity":1}],"maybeboard":[],"sideboard_enabled":true,"maybeboard_enabled":false}).to_string();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931004/boards", &JSON_CT, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(revision() > after_contents);
+}
+
+#[tokio::test]
 async fn checkout_includes_sideboards_and_other_built_deck_reservations() {
     let dir = tempfile::tempdir().unwrap();
     let db = seeded_db(dir.path(), "sideboard-checkout.db");
@@ -272,6 +291,9 @@ async fn checkout_includes_sideboards_and_other_built_deck_reservations() {
     let (status, _, bytes) = request(&r, "GET", "/api/collection", &AUTH, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json_body(&bytes)[0]["checked_out_qty"], 4);
+    let collection_id: i64 = conn.query_row("SELECT id FROM collection WHERE user_id=1 AND card_id='c-sol-a'", [], |r| r.get(0)).unwrap();
+    let (status, _, _) = request(&r, "PUT", &format!("/api/collection/{collection_id}"), &JSON_CT, Some(r#"{"quantity":3}"#)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
     let (status, _, _) = request(&r, "PUT", "/api/decks/931005/checkout", &JSON_CT, Some("{}")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     conn.execute("UPDATE decks SET checked_out=0, sideboard_enabled=0 WHERE id=931004", []).unwrap();
