@@ -7,8 +7,8 @@
 //! reads as a table of contents.
 
 use super::flags::{
-    BORDER_NAMES, F2_HIDDEN, F2_TOKEN, FFX_LIST, FORMATS, FRAME_NAMES, F_PREVIEW, G_ARENA, G_MTGO,
-    G_PAPER, L_BANNED, L_LEGAL, L_RESTRICTED, NEW_ART, NEW_ARTIST, NEW_FLAVOR, NEW_FRAME,
+    BORDER_NAMES, F2_HIDDEN, F2_TOKEN, FFX_LIST, FORMATS, FRAME_NAMES, F_GAMECHANGER, F_PREVIEW,
+    G_ARENA, G_MTGO, G_PAPER, L_BANNED, L_LEGAL, L_RESTRICTED, NEW_ART, NEW_ARTIST, NEW_FLAVOR, NEW_FRAME,
     NEW_LANGUAGE, NEW_PREVIEW, NEW_RARITY, NFORMATS, STAMP_NAMES, ST_NONE,
 };
 use super::helpers::{fmt_f32, push_json_str, str_of_rarity, STAR};
@@ -1337,6 +1337,8 @@ fn json_link_and_legalities_fields(j: &mut String, r: &RawC) {
     push_json_str(j, &r.artist);
     j.push_str(",\"released_at\":");
     j.push_str(&released_at_json(r.released));
+    j.push_str(",\"game_changer\":");
+    j.push_str(if r.flags & F_GAMECHANGER != 0 { "true" } else { "false" });
     j.push_str(",\"legalities\":{");
     for (fi, f) in FORMATS.iter().enumerate() {
         if fi > 0 {
@@ -1408,7 +1410,23 @@ fn released_at_json(released: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{pt_json, STAR};
+    use super::{card_json, parse_line, pt_json, STAR};
+
+    #[test]
+    fn card_json_includes_game_changer_and_legalities() {
+        for game_changer in [true, false] {
+            let input = format!(
+                r#"{{"id":"test","name":"Test","game_changer":{game_changer},"legalities":{{"commander":"legal","legacy":"banned","vintage":"restricted"}}}}"#
+            );
+            let card = parse_line(&input).unwrap();
+            let json: serde_json::Value = serde_json::from_str(&card_json(&card)).unwrap();
+            assert_eq!(json["game_changer"], game_changer);
+            assert_eq!(json["legalities"]["commander"], "legal");
+            assert_eq!(json["legalities"]["legacy"], "banned");
+            assert_eq!(json["legalities"]["vintage"], "restricted");
+            assert_eq!(json["legalities"]["standard"], "not_legal");
+        }
+    }
 
     /// #246: `1+*` is stored as its comparison value 1 but served verbatim.
     #[test]

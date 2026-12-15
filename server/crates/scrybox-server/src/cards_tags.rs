@@ -323,6 +323,56 @@ pub async fn handle_oracle(State(st): State<AppState>, req: Request) -> Response
     }
 }
 
+pub async fn handle_legalities(State(st): State<AppState>, req: Request) -> Response {
+    if req.method() != axum::http::Method::GET {
+        return crate::collection_writes::unowned(st, req).await;
+    }
+    let Some(pool) = st.db.clone() else {
+        return json_error(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable");
+    };
+    let token = bearer_token(req.headers()).map(str::to_string);
+    if let Err(res) = authenticate(&pool, token.as_deref(), true) {
+        return node_exact(res).await;
+    }
+    let Some(id) = req.uri().path().strip_prefix("/api/cards/")
+        .and_then(|p| p.strip_suffix("/legalities"))
+        .and_then(decode_uri_component)
+        .filter(|id| !id.is_empty())
+    else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid card identifier");
+    };
+    let id = id.strip_prefix("mtg-").unwrap_or(&id);
+    let url = format!("{}/cards/{}", crate::lsf::local_scryfall_url(), encode_uri_component(id));
+    let Ok(upstream) = axum::http::Request::get(url).body(Body::empty()) else {
+        return json_error(StatusCode::BAD_GATEWAY, "Could not load format legality");
+    };
+    let Ok(Ok(response)) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        crate::lsf::send(&st.client, upstream),
+    ).await else {
+        return json_error(StatusCode::BAD_GATEWAY, "Could not load format legality");
+    };
+    if response.status() == StatusCode::NOT_FOUND {
+        return json_error(StatusCode::NOT_FOUND, "Card not found");
+    }
+    if !response.status().is_success() {
+        return json_error(StatusCode::BAD_GATEWAY, "Could not load format legality");
+    }
+    let Ok(bytes) = axum::body::to_bytes(response.into_body(), 1024 * 1024).await else {
+        return json_error(StatusCode::BAD_GATEWAY, "Could not load format legality");
+    };
+    let Ok(card) = serde_json::from_slice::<Value>(&bytes) else {
+        return json_error(StatusCode::BAD_GATEWAY, "Could not load format legality");
+    };
+    let Some(legalities) = card.get("legalities").filter(|v| v.is_object()) else {
+        return json_error(StatusCode::BAD_GATEWAY, "Could not load format legality");
+    };
+    json_response(StatusCode::OK, &serde_json::json!({
+        "legalities": legalities,
+        "game_changer": card.get("game_changer").and_then(Value::as_bool),
+    }))
+}
+
 // ---------------------------------------------------------------------------
 // GET /api/cards/:id/oracle-tags — utils/cardOracleTags.js
 // ---------------------------------------------------------------------------

@@ -1081,6 +1081,15 @@ select optgroup,
    column, so the edit form always needed a scroll). Mobile overrides below. */
 .card-inspector .ci-image-col { flex: 0 0 280px !important; min-width: 0; }
 .card-inspector .ci-info-col { flex: 1 1 0 !important; min-width: 0; }
+.ci-legalities summary { cursor: pointer; color: var(--text-strong); font-size: 0.85rem; font-weight: 700; }
+.ci-legalities p { margin: 0.6rem 0 0; color: var(--text-muted); font-size: 0.8rem; }
+.ci-legalities .ci-game-changer { color: #eab308; font-weight: 700; }
+.ci-format-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.3rem 0.75rem; margin-top: 0.65rem; }
+.ci-format { display: flex; align-items: center; gap: 0.4rem; min-width: 0; color: var(--text-secondary); font-size: 0.75rem; }
+.ci-format-status { flex: 0 0 5.2rem; text-align: center; border-radius: 3px; padding: 0.18rem 0.2rem; background: #414550; color: #fff; font-size: 0.65rem; font-weight: 700; }
+.ci-format-status--legal { background: #267345; }
+.ci-format-status--banned { background: #a63d3d; }
+.ci-format-status--restricted { background: #95651d; }
 .qty-stepper { display: flex; gap: .35rem; align-items: stretch; }
 .qty-stepper .btn { padding: 0 .8rem; font-size: 1.2rem; flex-shrink: 0; min-width: 40px; }
 .qty-stepper input { flex: 1; min-width: 0; text-align: center; font-weight: 700; }
