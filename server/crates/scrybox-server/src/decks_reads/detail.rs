@@ -56,7 +56,7 @@ fn cards_query() -> String {
           MIN(dc.card_id) AS representative_id,
           SUM(dc.quantity) AS quantity,
           MAX(COALESCE(dc.is_commander, 0)) AS is_commander
-        FROM ({play_cards}) dc
+        FROM deck_cards dc
         JOIN card_cache deck_cc ON deck_cc.id = dc.card_id
         WHERE dc.deck_id = ? AND dc.quantity > 0
         GROUP BY {key}
@@ -339,7 +339,7 @@ pub(crate) fn coverage_sql() -> String {
         {key_d} AS card_key,
         MIN(dc.card_id) AS representative_id,
         SUM(dc.quantity) AS required_qty
-      FROM deck_cards dc
+      FROM ({play_cards}) dc
       JOIN card_cache deck_cc ON deck_cc.id = dc.card_id
       WHERE dc.deck_id = ? AND dc.quantity > 0
       GROUP BY {key_d}

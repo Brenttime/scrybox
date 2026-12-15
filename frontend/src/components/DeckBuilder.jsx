@@ -4,7 +4,7 @@ import { Plus, Trash2, X, ChevronLeft, Play, Search, LogOut, PackageCheck, Layou
 import CombosModal from './CombosModal';
 import DeckProfileFields from './DeckProfileFields';
 import DeckBoardsEditor from './DeckBoardsEditor';
-import { boardCards, boardEnabled, updateBoardPayload, boardsReadOnly } from '../utils/deckBoards';
+import { boardCards, boardEnabled, buildDeckBoardsExport, updateBoardPayload, boardsReadOnly } from '../utils/deckBoards';
 // cytoscape is heavy: only load it when the Synergy map is opened.
 const SynergyMap = lazy(() => import('./SynergyMap'));
 import OtagExplorer from './OtagExplorer';
@@ -741,11 +741,7 @@ function DeckBuilder({ showToast, onNavigate }) {
 
   const handleExportDeckText = () => {
     if (!activeDeck) return '';
-    return buildDeckExport(
-      effectiveExportFormat === 'buylist' ? activeDeck.cards : boardCards(activeDeck, 'main'),
-      effectiveExportFormat,
-      activeDeck.sideboard || [],
-    );
+    return buildDeckBoardsExport(activeDeck, effectiveExportFormat);
   };
 
   const handleCopyExportText = () => {

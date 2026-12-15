@@ -36,15 +36,11 @@ use crate::decks_reads::{js_number, js_trim, rows_map, sql_card_key};
 use crate::AppState;
 use serde_json::{json, Map, Value};
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct BoardCard {
     card_id: String,
     quantity: i32,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Boards {
     main: Vec<BoardCard>,
     sideboard: Vec<BoardCard>,
@@ -78,7 +74,7 @@ pub async fn handle_boards(
         Ok(user) => user,
         Err(res) => return node_exact(res).await,
     };
-    let Ok(boards) = serde_json::from_value::<Boards>(body) else {
+    let Some(boards) = parse_boards(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "Invalid boards payload");
     };
     for board in [&boards.main, &boards.sideboard, &boards.maybeboard] {
@@ -100,6 +96,32 @@ pub async fn handle_boards(
         }
         Err((status, msg)) => json_error(status, &msg),
     }
+}
+
+fn parse_boards(body: &Value) -> Option<Boards> {
+    let obj = body.as_object()?;
+    if obj.len() != 5 {
+        return None;
+    }
+    let board = |name: &str| -> Option<Vec<BoardCard>> {
+        obj.get(name)?.as_array()?.iter().map(|value| {
+            let card = value.as_object()?;
+            if card.len() != 2 {
+                return None;
+            }
+            Some(BoardCard {
+                card_id: card.get("card_id")?.as_str()?.to_owned(),
+                quantity: i32::try_from(card.get("quantity")?.as_i64()?).ok()?,
+            })
+        }).collect()
+    };
+    Some(Boards {
+        main: board("main")?,
+        sideboard: board("sideboard")?,
+        maybeboard: board("maybeboard")?,
+        sideboard_enabled: obj.get("sideboard_enabled")?.as_bool()?,
+        maybeboard_enabled: obj.get("maybeboard_enabled")?.as_bool()?,
+    })
 }
 
 fn replace_boards(

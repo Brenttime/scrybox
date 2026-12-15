@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { boardEnabled, boardPayload, boardsReadOnly, boardsText, resolveBoardsText, updateBoardPayload } from './deckBoards.js';
+import { boardEnabled, boardPayload, boardsReadOnly, boardsText, buildDeckBoardsExport, resolveBoardsText, updateBoardPayload } from './deckBoards.js';
 
 const deck = {
   cards: [{ id: 'aggregated', name: 'Island', quantity: 3 }],
@@ -27,6 +27,20 @@ test('all boards round-trip exact persisted identities with IDs only for duplica
   assert.deepEqual(result.boards, expected);
   assert.equal(sideboard_enabled, true);
   assert.equal(maybeboard_enabled, false);
+});
+
+test('full exports include only enabled sideboards, preserving disabled board contents', () => {
+  for (const format of ['plain', 'mtga']) {
+    assert.match(buildDeckBoardsExport(deck, format), /Sideboard\n1 Negate$/);
+    const disabled = { ...deck, sideboard_enabled: false };
+    const text = buildDeckBoardsExport(disabled, format);
+    assert.doesNotMatch(text, /Sideboard|Negate|Consider/);
+    assert.match(text, /2 Island\n1 Island\n1 Opt/);
+    assert.equal(disabled.sideboard[0].id, 'negate', 'retained sideboard is not deleted');
+    assert.match(buildDeckBoardsExport({ ...deck, sideboard_enabled: undefined }, format),
+      /Sideboard\n1 Negate$/, 'legacy nonempty sideboard uses boardEnabled fallback');
+  }
+  assert.doesNotMatch(buildDeckBoardsExport(deck, 'buylist'), /Sideboard|Negate|Consider/);
 });
 
 test('selected-board add, quantity and remove preserve other boards and disabled contents', () => {

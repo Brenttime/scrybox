@@ -1,3 +1,5 @@
+import { buildDeckExport } from './deckText.js';
+
 export const BOARD_KEYS = ['main', 'sideboard', 'maybeboard'];
 const HEADERS = { main: 'Main', sideboard: 'Sideboard', maybeboard: 'Maybeboard' };
 const normalized = (name) => String(name || '').trim().toLocaleLowerCase();
@@ -6,6 +8,14 @@ export const boardCards = (deck, board) => board === 'main'
 export const boardsReadOnly = (deck) => !!deck.checked_out || deck.source === 'moxfield';
 export const boardEnabled = (deck, board) => board === 'main' ||
   Boolean(deck[`${board}_enabled`] ?? boardCards(deck, board).length);
+
+export function buildDeckBoardsExport(deck, format = 'mtga') {
+  return buildDeckExport(
+    format === 'buylist' ? deck.cards : boardCards(deck, 'main'),
+    format,
+    boardEnabled(deck, 'sideboard') ? boardCards(deck, 'sideboard') : [],
+  );
+}
 
 export function boardPayload(deck) {
   return {

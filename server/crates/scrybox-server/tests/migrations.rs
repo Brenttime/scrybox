@@ -263,7 +263,7 @@ fn version_one_upgrade_preserves_maybeboard_and_enables_it() {
         "DROP TABLE deck_sideboard_cards;
          ALTER TABLE decks DROP COLUMN sideboard_enabled;
          ALTER TABLE decks DROP COLUMN maybeboard_enabled;
-         INSERT INTO users (id, username, password_hash) VALUES (10, 'board-user', 'x');
+         INSERT INTO users (id, username, password_hash, share_token) VALUES (10, 'board-user', 'x', 'board-token');
          INSERT INTO decks (id, user_id, name) VALUES (10, 10, 'old');
          INSERT INTO deck_maybe_cards (deck_id, card_id, quantity) VALUES (10, 'old-card', 2);
          PRAGMA user_version = 1;",

@@ -171,6 +171,8 @@ async fn boards_replace_is_atomic_and_preserves_main_metadata() {
     assert_eq!(body["sideboard"][0]["id"], "c-sol-a");
     assert_eq!(body["maybeboard"][0]["quantity"], 3);
     assert_eq!(body["mainboard"].as_array().unwrap().len(), 2);
+    assert_eq!(body["cards"][0]["quantity"], 4);
+    assert_eq!(body["mainboard"][0]["quantity"], 3);
 
     for (path, body, expected) in [
         ("/api/decks/931003/boards", send.clone(), StatusCode::NOT_FOUND),
@@ -231,6 +233,12 @@ async fn boards_validate_logical_mainboard_increases_but_allow_imported_shortfal
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _, _) = request(&r, "PUT", "/api/decks/931001/boards", &JSON_CT, Some(&body(3, 1))).await;
     assert_eq!(status, StatusCode::OK);
+    conn.execute("UPDATE deck_cards SET quantity=6 WHERE deck_id=931001 AND card_id='c-sol-a'", []).unwrap();
+    conn.execute("DELETE FROM collection WHERE user_id=1 AND card_id='c-sol-a'", []).unwrap();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931001/boards", &JSON_CT, Some(&body(6, 1))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931001/boards", &JSON_CT, Some(&body(5, 1))).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -239,7 +247,7 @@ async fn checkout_includes_sideboards_and_other_built_deck_reservations() {
     let db = seeded_db(dir.path(), "sideboard-checkout.db");
     let conn = open(&db);
     conn.execute_batch(
-        "INSERT INTO collection (user_id, card_id, quantity) VALUES (1, 'c-sol-a', 4);
+        "INSERT INTO collection (user_id, card_id, quantity) VALUES (1, 'c-sol-a', 3);
          UPDATE decks SET sideboard_enabled=1 WHERE id IN (931002, 931004);
          INSERT INTO deck_sideboard_cards VALUES (931002, 'c-sol-a', 2), (931004, 'c-sol-a', 1);
          INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (931004, 'c-sol-a', 1);
@@ -256,6 +264,9 @@ async fn checkout_includes_sideboards_and_other_built_deck_reservations() {
     let (status, _, bytes) = request(&r, "GET", "/api/collection", &AUTH, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json_body(&bytes)[0]["checked_out_qty"], 2);
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931004/checkout", &JSON_CT, Some("{}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    conn.execute("UPDATE collection SET quantity=4 WHERE user_id=1 AND card_id='c-sol-a'", []).unwrap();
     let (status, _, _) = request(&r, "PUT", "/api/decks/931004/checkout", &JSON_CT, Some("{}")).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _, bytes) = request(&r, "GET", "/api/collection", &AUTH, None).await;
