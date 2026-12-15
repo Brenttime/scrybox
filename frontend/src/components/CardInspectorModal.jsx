@@ -16,6 +16,7 @@ import { useSwipeBack } from '../utils/useSwipeBack';
 import { useT } from '../utils/i18n';
 import OracleTags from './OracleTags';
 import PrintingCarousel from './PrintingCarousel';
+import CardLegalities from './CardLegalities';
 
 // Recharts (~97 KB gzip) is only needed once a card is opened. Collection,
 // Decks and Lists import this modal statically, so a static chart import put
@@ -443,6 +444,8 @@ function CardInspectorModal({ card, onClose, onUpdate, onEntryChanged = null, on
               ))}
             </div>
           ) : null}
+
+          {mode !== 'edit' && <CardLegalities key={oracleCardId} cardId={oracleCardId} name={card.name} />}
 
           {mode !== 'edit' && onTagClick && (
             <OracleTags cardId={oracleCardId} oracleId={card?.oracle_id} onTagClick={onTagClick} />

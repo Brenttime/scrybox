@@ -133,6 +133,7 @@ pub(super) fn mount_stats_auth_routes(
     let router = if state.owns("cards_tags") {
         router
             .rroute("/api/cards/{id}/oracle", any(cards_tags::handle_oracle))
+            .rroute("/api/cards/{id}/legalities", any(cards_tags::handle_legalities))
             .rroute(
                 "/api/cards/{id}/oracle-tags",
                 any(cards_tags::handle_oracle_tags),

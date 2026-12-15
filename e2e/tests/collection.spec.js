@@ -19,6 +19,21 @@ async function searchCollection(page, q) {
   await box.press('Enter');
 }
 
+test('card formats show legality and game changer on every viewport @mobile', async ({ page }) => {
+  await page.route('**/api/cards/*/legalities', route => route.fulfill({
+    json: { game_changer: true, legalities: { commander: 'legal', modern: 'not_legal', legacy: 'banned', vintage: 'restricted' } },
+  }));
+  await openCollection(page);
+  await searchCollection(page, BOLT);
+  await page.getByRole('main').getByRole('img', { name: BOLT }).first().click();
+  await page.getByText('Formats', { exact: true }).click();
+  const formats = page.locator('.ci-legalities');
+  await expect(formats.getByText('Commander Game Changer')).toBeVisible();
+  for (const [format, status] of [['Commander', 'Legal'], ['Modern', 'Not legal'], ['Legacy', 'Banned'], ['Vintage', 'Restricted']]) {
+    await expect(formats.locator('.ci-format').filter({ hasText: format })).toContainText(status);
+  }
+});
+
 test.describe('collection search (Scryfall syntax via local-scryfall)', () => {
   // Seeded owned cards: Bolt (sld, rare, R instant), Elves (m12, common, G
   // creature), Counterspell (dmr, common, U instant), Black Bolt (msc, rare,
