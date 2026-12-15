@@ -34,6 +34,14 @@ test('card formats show legality and game changer on every viewport @mobile', as
   }
 });
 
+test('card legality API reads the local index and requires authentication', async ({ api, request }) => {
+  const path = `/api/cards/${seed().cards.bolt.id}/legalities`;
+  expect((await request.get(path)).status()).toBe(401);
+  const card = await api.get(path);
+  expect(card.legalities).toMatchObject({ commander: 'legal', modern: 'legal', historic: 'banned' });
+  expect(card.game_changer).toBe(false);
+});
+
 test.describe('collection search (Scryfall syntax via local-scryfall)', () => {
   // Seeded owned cards: Bolt (sld, rare, R instant), Elves (m12, common, G
   // creature), Counterspell (dmr, common, U instant), Black Bolt (msc, rare,
