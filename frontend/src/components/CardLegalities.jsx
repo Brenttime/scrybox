@@ -8,7 +8,7 @@ const FORMAT_NAMES = {
   competitivebrawl: 'Competitive Brawl',
   oldschool: 'Old School',
   predh: 'PreDH',
-  tlr: 'The Lord of the Rings',
+  tlr: 'TLR',
 };
 
 function CardLegalities({ cardId, name }) {
