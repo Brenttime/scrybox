@@ -31,13 +31,13 @@ fn detail_db<E: std::fmt::Display>(err: E) -> DetailError {
 }
 
 fn unresolved_count(conn: &Connection, deck_id: &str) -> Result<f64, rusqlite::Error> {
-    let sql = "
+    let sql = format!("
     SELECT COUNT(*) AS count
-    FROM deck_cards dc
+    FROM ({play_cards}) dc
     LEFT JOIN card_cache cc ON cc.id = dc.card_id
     WHERE dc.deck_id = ? AND dc.quantity > 0 AND cc.id IS NULL
-  ";
-    let row = one_row(conn, sql, &[SqlValue::Text(deck_id.to_string())])?;
+  ", play_cards = super::PLAY_CARDS_SQL);
+    let row = one_row(conn, &sql, &[SqlValue::Text(deck_id.to_string())])?;
     // Number(row && row.count) || 0
     Ok(row
         .as_ref()
@@ -56,7 +56,7 @@ fn cards_query() -> String {
           MIN(dc.card_id) AS representative_id,
           SUM(dc.quantity) AS quantity,
           MAX(COALESCE(dc.is_commander, 0)) AS is_commander
-        FROM deck_cards dc
+        FROM ({play_cards}) dc
         JOIN card_cache deck_cc ON deck_cc.id = dc.card_id
         WHERE dc.deck_id = ? AND dc.quantity > 0
         GROUP BY {key}
@@ -104,7 +104,7 @@ fn cards_query() -> String {
     )
 }
 
-fn maybe_query() -> String {
+fn board_query(table: &str, commander: &str) -> String {
     format!(
         "
       WITH owned AS (
@@ -113,17 +113,17 @@ fn maybe_query() -> String {
         CROSS JOIN collection owned
         WHERE owned.card_id = owned_cc.id AND owned.user_id = ? AND owned.quantity > 0
           AND {key_o} IN (
-            SELECT {key_m} FROM deck_maybe_cards maybe_dm
+            SELECT {key_m} FROM {table} maybe_dm
             JOIN card_cache maybe_cc ON maybe_cc.id = maybe_dm.card_id
             WHERE maybe_dm.deck_id = ?)
         GROUP BY {key_o}
       )
-      SELECT dm.quantity, {key} AS card_key,
+      SELECT dm.quantity, {commander} AS is_commander, {key} AS card_key,
         cc.id, cc.name, cc.printed_name, cc.supertype, cc.subtypes, cc.types, cc.rarity,
         cc.set_id, cc.set_name, cc.number, cc.image_url, cc.cmc, cc.color_identity,
         cc.price_trend, cc.price_normal, cc.price_holofoil, cc.price_etched, cc.price_currency, cc.price_estimated,
         COALESCE(owned.owned_qty, 0) AS owned_qty
-      FROM deck_maybe_cards dm
+      FROM {table} dm
       JOIN card_cache cc ON cc.id = dm.card_id
       LEFT JOIN owned ON owned.card_key = {key}
       WHERE dm.deck_id = ? AND dm.quantity > 0
@@ -181,9 +181,17 @@ pub(super) fn build_deck_detail(
         .transpose()?
         .unwrap_or_default();
     let current_values = deck_current_print_values(&formatted);
-    let maybeboard = fetch_maybeboard(conn, deck_id, user_id)?;
+    let mainboard = fetch_board(conn, deck_id, user_id, "deck_cards", "COALESCE(dm.is_commander, 0)")?;
+    let sideboard = fetch_board(conn, deck_id, user_id, "deck_sideboard_cards", "0")?;
+    let maybeboard = fetch_board(conn, deck_id, user_id, "deck_maybe_cards", "0")?;
 
     let mut body = deck;
+    for key in ["sideboard_enabled", "maybeboard_enabled"] {
+        let enabled = body.get(key).and_then(Value::as_i64).unwrap_or(0) != 0;
+        body.insert(key.into(), Value::Bool(enabled));
+    }
+    body.insert("mainboard".into(), Value::Array(mainboard));
+    body.insert("sideboard".into(), Value::Array(sideboard));
     DetailTail {
         deck_id_num,
         values: &values,
@@ -281,14 +289,24 @@ fn format_detail_card(
 
 /// Sideboard rows: `parseCardRow` + `current_price` only (Node adds no
 /// `cheapest_price` to the maybeboard).
-fn fetch_maybeboard(
+fn fetch_board(
     conn: &Connection,
     deck_id: &str,
     user_id: i64,
+    table: &str,
+    commander: &str,
 ) -> Result<Vec<Value>, DetailError> {
+    let missing: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM {table} dm LEFT JOIN card_cache cc ON cc.id = dm.card_id WHERE dm.deck_id = ? AND dm.quantity > 0 AND cc.id IS NULL"),
+        [deck_id],
+        |r| r.get(0),
+    ).map_err(detail_db)?;
+    if missing > 0 {
+        return Err(DetailError::Unresolved);
+    }
     let maybe_rows = rows_map(
         conn,
-        &maybe_query(),
+        &board_query(table, commander),
         &[
             SqlValue::Integer(user_id),
             SqlValue::Text(deck_id.to_string()),
@@ -336,7 +354,7 @@ pub(crate) fn coverage_sql() -> String {
     ),
     locked AS (
       SELECT {key_l} AS card_key, SUM(locked_dc.quantity) AS locked_qty
-      FROM deck_cards locked_dc
+      FROM ({play_cards}) locked_dc
       JOIN card_cache locked_cc ON locked_cc.id = locked_dc.card_id
       JOIN decks locked_deck ON locked_deck.id = locked_dc.deck_id
       WHERE locked_deck.checked_out = 1
@@ -360,6 +378,7 @@ pub(crate) fn coverage_sql() -> String {
         key_d = sql_card_key("deck_cc"),
         key_o = sql_card_key("owned_cc"),
         key_l = sql_card_key("locked_cc"),
+        play_cards = super::PLAY_CARDS_SQL,
     )
 }
 

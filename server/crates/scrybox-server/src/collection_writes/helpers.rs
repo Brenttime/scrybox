@@ -426,7 +426,7 @@ pub(crate) fn logical_inventory_status(
            ) AS owned_qty,
            (
              SELECT COALESCE(SUM(dc.quantity), 0)
-             FROM deck_cards dc
+             FROM ({play_cards}) dc
              JOIN card_cache locked_cc ON locked_cc.id = dc.card_id
              JOIN decks d ON d.id = dc.deck_id
              WHERE d.user_id = ?2
@@ -441,6 +441,7 @@ pub(crate) fn logical_inventory_status(
         basic = sql_is_basic_land("target"),
         owned_key = sql_card_key("owned_cc"),
         locked_basic = sql_is_basic_land("locked_cc"),
+        play_cards = crate::decks_reads::PLAY_CARDS_SQL,
         locked_key = sql_card_key("locked_cc"),
     );
     get_row_map(

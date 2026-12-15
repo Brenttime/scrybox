@@ -146,7 +146,10 @@ fn checkout_sql() -> String {
     // Named .replace() instead of format!(): format! needs a literal. Each
     // hole occurs verbatim above and the expansions contain no braces, so
     // the chain reproduces the template exactly.
+    let play = format!("({})", crate::decks_reads::PLAY_CARDS_SQL);
     CHECKOUT_SQL_TEMPLATE
+        .replace("FROM deck_cards ", &format!("FROM {play} "))
+        .replace("JOIN deck_cards ", &format!("JOIN {play} "))
         .replace("{key_t}", &sql_card_key("target_cc"))
         .replace("{key_o}", &sql_card_key("owned_cc"))
         .replace("{key_l}", &sql_card_key("locked_cc"))
@@ -231,14 +234,16 @@ fn checkout_conflict_response(conn: &Connection, id: &str, user_id: i64) -> Resp
             "This deck is already checked out for play.",
         );
     }
+    let source_sql = format!(
+        "SELECT COUNT(*) AS card_types,
+          COALESCE(SUM(CASE WHEN cc.id IS NULL THEN 1 ELSE 0 END), 0) AS unresolved
+        FROM ({}) dc LEFT JOIN card_cache cc ON cc.id = dc.card_id
+        WHERE dc.deck_id = ?1 AND dc.quantity > 0",
+        crate::decks_reads::PLAY_CARDS_SQL,
+    );
     let source_state = match get_row_map(
         conn,
-        "SELECT
-          COUNT(*) AS card_types,
-          COALESCE(SUM(CASE WHEN cc.id IS NULL THEN 1 ELSE 0 END), 0) AS unresolved
-        FROM deck_cards dc
-        LEFT JOIN card_cache cc ON cc.id = dc.card_id
-        WHERE dc.deck_id = ?1 AND dc.quantity > 0",
+        &source_sql,
         &[SqlValue::Text(id.to_string())],
     ) {
         Ok(r) => r,

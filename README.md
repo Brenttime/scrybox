@@ -82,6 +82,9 @@ Those boundaries are product decisions, not missing upstream work.
 
 - **Camera scanning** — photograph a card and the server identifies it from the image alone.
 - **Deck checkout** — reserve a deck's cards and see, card by card, how many you own, how many other checked-out decks have locked, and how many are still missing; the same checklist in reverse when you put them back.
+- **Deck boards & text editing** — enable optional Sideboard and Maybeboard tabs from **Edit Deck → Cards & boards**; disabling a board retains its cards. Add search targets the selected tab. Edit all three sections as text and save together, retaining `[id:…]` annotations for exact printings. New names must match your collection exactly; invalid or unmatched lines block the entire save. Built and Moxfield-synced decks are read-only for card edits.
+  Generic and MTGA full-deck exports include a separate Sideboard section, including retained cards on a disabled sideboard. Buylist exports remain main-deck-only.
+  Existing Moxfield mirrors keep their previously combined main/side cards until the next successful sync while checked in; built mirrors remain frozen until returned and synced. The older new-deck text import still skips unmatched lines; the strict validation above applies to the Edit Deck text editor.
 - **Card lists** — ManaBox-style wishlists, buylists and missing-card lists: named lists of cards you track without owning, with per-card wanted quantities, an owned-vs-missing readout, and the same text export the collection uses (`qty Name` / `qty Name (SET) num`). Create one from a pasted list or grow it by searching.
 - **Search and bulk add** — search or browse a whole set with multi-select; pin a set and add by collector number one keystroke at a time.
 - **Dashboard** — collection value, 7/30-day trends, rarity and type breakdowns, set completion.

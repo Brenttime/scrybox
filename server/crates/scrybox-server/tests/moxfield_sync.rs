@@ -586,6 +586,30 @@ async fn add_author_full_flow() {
     drop(fx);
 }
 
+#[tokio::test]
+async fn sideboard_is_separate_and_frozen_while_built() {
+    let fx = seeded_db("separate-boards.db");
+    let (maddr, mock) = spawn_mfx_mock().await;
+    let (saddr, smock) = spawn_mock().await;
+    seed_add_author_upstream(&mock, &smock);
+    let mut details = deck_details("deckA", "Deck A", "commander", "2026-01-01T00:00:00Z");
+    details["boards"]["sideboard"] = json!({"count":3,"cards":board(&[(UUID_A, "Alpha Card", 3, false)])});
+    set_details(&mock, "deckA", Some(details.clone()));
+    let st = engine_state(&fx, mfx_client(maddr), Some(scry_for(saddr, 0.01)));
+    add_author(&st, 1, &json!("guido")).await.unwrap();
+    let conn = conn_of(&fx);
+    let deck_id: i64 = conn.query_row("SELECT id FROM decks WHERE moxfield_public_id='deckA'", [], |r| r.get(0)).unwrap();
+    let quantities = || -> (i64, i64) {
+        conn.query_row("SELECT (SELECT quantity FROM deck_cards WHERE deck_id=?1 AND card_id=?2), (SELECT quantity FROM deck_sideboard_cards WHERE deck_id=?1 AND card_id=?2)", rusqlite::params![deck_id, format!("mtg-{UUID_A}")], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+    };
+    assert_eq!(quantities(), (2, 3));
+    conn.execute("UPDATE decks SET checked_out=1 WHERE id=?1", [deck_id]).unwrap();
+    details["boards"]["sideboard"]["cards"] = board(&[(UUID_A, "Alpha Card", 8, false)]);
+    set_details(&mock, "deckA", Some(details));
+    assert!(pull_deck_content_by_public_id(&st, 1, "deckA").await.is_err());
+    assert_eq!(quantities(), (2, 3));
+}
+
 /// Scripted upstream for `add_author`: one author, two decks, and the
 /// Scryfall batch that backfills `UUID_B`.
 fn seed_add_author_upstream(mock: &Arc<MockMfx>, smock: &mock_scryfall::MockState) {

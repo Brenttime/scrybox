@@ -43,3 +43,19 @@ assert.strictEqual(rows[0].need, 6);
 assert.strictEqual(rows[0].have, 1);
 assert.strictEqual(buildDeckExport(rows.map((r) => ({ quantity: r.need, owned_qty: r.have, name: r.name })), 'buylist'), '5 Delta Sentinel\n1 Llanachar Bulette');
 console.log('deckText missing-panel agreement passed');
+
+const sideboard = [{ quantity: 1, name: 'Negate', set_id: 'm21', number: '59', owned_qty: 0 }];
+assert.strictEqual(buildDeckExport(cards, 'plain', sideboard),
+  '4 Lightning Bolt\n2 Counterspell\n6 Plains\n\nSideboard\n1 Negate',
+  'generic export keeps sideboard separate from the main deck');
+assert.strictEqual(buildDeckExport(cards, 'mtga', sideboard),
+  'Deck\n4 Lightning Bolt (2X2) 117\n2 Counterspell (SVI) 17\n6 Plains (MH3) 257\n\nSideboard\n1 Negate (M21) 59',
+  'Arena export includes the sideboard printing');
+assert.strictEqual(buildDeckExport([], 'plain', sideboard), 'Sideboard\n1 Negate',
+  'a sideboard-only deck still exports its cards');
+assert.strictEqual(buildDeckExport([], 'mtga', sideboard), 'Deck\n\nSideboard\n1 Negate (M21) 59');
+assert.strictEqual(buildDeckExport([{ quantity: 2, name: 'Opt', owned_qty: 1 }], 'buylist', sideboard), '1 Opt',
+  'buylist must not include sideboard cards');
+assert.strictEqual(buildDeckExport([], 'buylist', sideboard), '', 'sideboard alone never populates the buylist');
+assert.strictEqual(buildDeckExport([], 'mtga', []), '', 'empty deck remains empty');
+console.log('deckText sideboard export checks passed');

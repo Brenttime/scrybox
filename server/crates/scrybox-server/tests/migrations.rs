@@ -201,7 +201,27 @@ fn norm(s: &str) -> String {
 /// Golden check: if `MIG_DUMP_DIR` is set, drop `norm()`-ed `actual/want`
 /// dumps there for offline diffing (keeps cargo output small on failures).
 fn check_golden(db: &Path, name: &str) {
-    let actual = norm(&dump(db));
+    // The golden snapshots predate the Scrybox-only board extension.
+    // Compare the unchanged baseline while testing the extension separately.
+    let actual_dump = dump(db);
+    let actual_baseline = actual_dump.lines().filter_map(|line| {
+        if line.starts_with("S|table|deck_sideboard_cards|")
+            || line.starts_with("S|index|sqlite_autoindex_deck_sideboard_cards_")
+            || line.starts_with("T|deck_sideboard_cards|")
+            || line.starts_with("R|deck_sideboard_cards|") {
+            return None;
+        }
+        let line = line.replace(", sideboard_enabled INTEGER NOT NULL DEFAULT 0, maybeboard_enabled INTEGER NOT NULL DEFAULT 0", "");
+        let line = line.replace(",sideboard_enabled,maybeboard_enabled", "");
+        if line.starts_with("R|decks|") {
+            let mut fields: Vec<&str> = line.split('\u{1f}').collect();
+            fields.truncate(fields.len().saturating_sub(2));
+            Some(fields.join("\u{1f}"))
+        } else {
+            Some(line)
+        }
+    }).collect::<Vec<_>>().join("\n") + "\n";
+    let actual = norm(&actual_baseline);
     let want = norm(&golden(name));
     if let Ok(dir) = std::env::var("MIG_DUMP_DIR") {
         std::fs::write(Path::new(&dir).join(format!("{name}.actual")), &actual).ok();
@@ -231,6 +251,33 @@ fn seed_card_and_rows(db: &Path, id: &str, name: &str, quantity: i64) {
 }
 
 // ---------------------------------------------------------------------------
+
+#[test]
+fn version_one_upgrade_preserves_maybeboard_and_enables_it() {
+    let dir = tmp_dir("boards-v1");
+    let db = dir.join("bindarr.db");
+    fixture(std::fs::write(&db, []));
+    run_migrate(&db, &MigOpts::default());
+    let conn = fixture(Connection::open(&db));
+    fixture(conn.execute_batch(
+        "DROP TABLE deck_sideboard_cards;
+         ALTER TABLE decks DROP COLUMN sideboard_enabled;
+         ALTER TABLE decks DROP COLUMN maybeboard_enabled;
+         INSERT INTO users (id, username, password_hash) VALUES (10, 'board-user', 'x');
+         INSERT INTO decks (id, user_id, name) VALUES (10, 10, 'old');
+         INSERT INTO deck_maybe_cards (deck_id, card_id, quantity) VALUES (10, 'old-card', 2);
+         PRAGMA user_version = 1;",
+    ));
+    drop(conn);
+    run_migrate(&db, &MigOpts::default());
+    let conn = fixture(Connection::open(&db));
+    let state: (i64, i64, i64) = fixture(conn.query_row(
+        "SELECT sideboard_enabled, maybeboard_enabled, (SELECT quantity FROM deck_maybe_cards WHERE deck_id=10) FROM decks WHERE id=10",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ));
+    assert_eq!(state, (0, 1, 2));
+}
 
 #[test]
 fn fresh_install_matches_node_baseline() {

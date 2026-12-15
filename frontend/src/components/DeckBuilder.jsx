@@ -3,6 +3,8 @@ import { looksLikeSyntax } from '../utils/scryfallSyntax';
 import { Plus, Trash2, X, ChevronLeft, Play, Search, LogOut, PackageCheck, LayoutGrid, List, ClipboardList, PackagePlus, Download, Upload, Layers, ListChecks, Copy, Gamepad2, FolderPlus, FileText, Globe, PackageOpen, DollarSign, ShoppingCart, Tags, Shapes, Highlighter, Infinity as InfinityIcon, Sparkles, BarChart3, Network, Pencil } from 'lucide-react';
 import CombosModal from './CombosModal';
 import DeckProfileFields from './DeckProfileFields';
+import DeckBoardsEditor from './DeckBoardsEditor';
+import { boardCards, boardEnabled, updateBoardPayload, boardsReadOnly } from '../utils/deckBoards';
 // cytoscape is heavy: only load it when the Synergy map is opened.
 const SynergyMap = lazy(() => import('./SynergyMap'));
 import OtagExplorer from './OtagExplorer';
@@ -51,7 +53,7 @@ function DeckBuilder({ showToast, onNavigate }) {
   const [viewMode, setViewMode] = useState('list'); // 'list' or 'detail'
   // Mobile-only editor tabs (CSS hides the inactive panes at <=768px).
   const [editorTab, setEditorTab] = useState('cards'); // 'cards' | 'add' | 'stats'
-  const [cardsBoard, setCardsBoard] = useState('main'); // 'main' | 'maybe'
+  const [cardsBoard, setCardsBoard] = useState('main');
   const activeDeckId = activeDeck?.id;
   useEffect(() => { setCardsBoard('main'); }, [activeDeckId]);
   
@@ -118,6 +120,8 @@ function DeckBuilder({ showToast, onNavigate }) {
   // Edit Deck modal: the deck being edited (null = closed), separate from the
   // Create form so cancelling one never leaks into the other.
   const [editDeck, setEditDeck] = useState(null);
+  const [editPane, setEditPane] = useState('profile');
+  const [savingBoards, setSavingBoards] = useState(false);
 
   // Card Search States inside editor
   const [searchQuery, setSearchQuery] = useState('');
@@ -189,7 +193,7 @@ function DeckBuilder({ showToast, onNavigate }) {
   const [buyText, setBuyText] = useState('');
 
   useBackGuard(showCreateModal, () => setShowCreateModal(false));
-  useBackGuard(!!editDeck, () => setEditDeck(null));
+  useBackGuard(!!editDeck, () => { if (!savingBoards) setEditDeck(null); });
   useBackGuard(showSimulator, () => setShowSimulator(false));
   useBackGuard(showSynergy, () => setShowSynergy(false));
   useBackGuard(missingOpen, () => setMissingOpen(false));
@@ -292,7 +296,9 @@ function DeckBuilder({ showToast, onNavigate }) {
 
   // No defaults here: a blank category/accent stays blank, and the server keeps
   // the stored value for blank fields, so saving a rename never rewrites them.
-  const openEditDeck = (deck) => setEditDeck({
+  const openEditDeck = (deck, pane = 'profile') => {
+    setEditPane(pane);
+    setEditDeck({
     id: deck.id,
     name: deck.name || '',
     description: deck.description || '',
@@ -300,7 +306,8 @@ function DeckBuilder({ showToast, onNavigate }) {
     category: deck.category || '',
     accent_color: deck.accent_color || '',
     target_size: deck.target_size || 60,
-  });
+    });
+  };
 
   const handleEditDeck = async (e) => {
     e.preventDefault();
@@ -360,8 +367,32 @@ function DeckBuilder({ showToast, onNavigate }) {
     }
   };
 
+  const replaceBoardCard = async (board, cardId, quantity) => {
+    if (!activeDeck || savingCard || boardsReadOnly(activeDeck)) return;
+    const payload = updateBoardPayload(activeDeck, board, cardId, quantity);
+    setSavingCard(true);
+    try {
+      const response = await fetch(`/api/decks/${activeDeck.id}/boards`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.error || t('deck.errUpdate'));
+      }
+      await loadDeckDetails(activeDeck.id);
+    } catch (error) {
+      showToast(error.message || t('deck.errUpdate'));
+    } finally { setSavingCard(false); }
+  };
+
   const handleAddCardToDeck = async (card) => {
-    if (!activeDeck || savingCard) return;
+    if (!activeDeck || savingCard || boardsReadOnly(activeDeck)) return;
+    if (cardsBoard !== 'main') {
+      const existing = findSameCard(boardCards(activeDeck, cardsBoard), card);
+      await replaceBoardCard(cardsBoard, existing?.id || card.id, (existing?.quantity || 0) + 1);
+      return;
+    }
 
     // Reprints share one deck quantity. The chosen art can differ from the row
     // already in the deck, but the + button still increments the same game card.
@@ -392,8 +423,10 @@ function DeckBuilder({ showToast, onNavigate }) {
     }
   };
 
-  const handleUpdateCardQty = async (cardId, newQty) => {
-    if (!activeDeck || savingCard) return;
+  const handleUpdateCardQty = async (cardId, newQty, board = 'main') => {
+    if (!activeDeck || savingCard || boardsReadOnly(activeDeck)) return;
+    if (!Number.isSafeInteger(newQty)) return;
+    if (board !== 'main') { await replaceBoardCard(board, cardId, newQty); return; }
 
     // Guard against NaN/garbage from a manual quantity input before it reaches
     // the server as an invalid quantity.
@@ -439,8 +472,9 @@ function DeckBuilder({ showToast, onNavigate }) {
     }
   };
 
-  const handleRemoveCard = async (cardId) => {
-    if (!activeDeck) return;
+  const handleRemoveCard = async (cardId, board = 'main') => {
+    if (!activeDeck || savingCard || boardsReadOnly(activeDeck)) return;
+    if (board !== 'main') { await replaceBoardCard(board, cardId, 0); return; }
 
     try {
       const response = await fetch(`/api/decks/${activeDeck.id}/cards/${cardId}`, {
@@ -707,7 +741,11 @@ function DeckBuilder({ showToast, onNavigate }) {
 
   const handleExportDeckText = () => {
     if (!activeDeck) return '';
-    return buildDeckExport(activeDeck.cards, effectiveExportFormat);
+    return buildDeckExport(
+      effectiveExportFormat === 'buylist' ? activeDeck.cards : boardCards(activeDeck, 'main'),
+      effectiveExportFormat,
+      activeDeck.sideboard || [],
+    );
   };
 
   const handleCopyExportText = () => {
@@ -926,10 +964,15 @@ function DeckBuilder({ showToast, onNavigate }) {
 
   const deckCards = activeDeck?.cards || EMPTY_DECK_CARDS;
   const deckDerived = useMemo(() => deriveDeckRenderData(deckCards), [deckCards]);
-  // Maybeboard: display only. Never fed into deckDerived/stats/value/checkout.
+  // Auxiliary boards never feed main-deck stats/value/checkout.
   const maybeCards = activeDeck?.maybeboard || EMPTY_DECK_CARDS;
-  const showMaybe = cardsBoard === 'maybe' && maybeCards.length > 0;
-  const maybeTotal = useMemo(() => maybeCards.reduce((s, c) => s + (c.quantity || 0), 0), [maybeCards]);
+  const sideCards = activeDeck?.sideboard || EMPTY_DECK_CARDS;
+  const showMaybe = cardsBoard !== 'main';
+  const selectedCards = cardsBoard === 'sideboard' ? sideCards : cardsBoard === 'maybeboard' ? maybeCards : deckCards;
+  const selectedCounts = useMemo(() => deriveDeckRenderData(selectedCards).countsByName, [selectedCards]);
+  useEffect(() => {
+    if (activeDeck && !boardEnabled(activeDeck, cardsBoard)) setCardsBoard('main');
+  }, [activeDeck, cardsBoard]);
   const {
     countsByName,
     deckGroups,
@@ -937,7 +980,7 @@ function DeckBuilder({ showToast, onNavigate }) {
   } = deckDerived;
   const targetDeckCardsCount = activeDeck?.target_size || 60;
   const commanderCard = useMemo(() => findCommander(activeDeck), [activeDeck]);
-  const maybeGroups = useMemo(() => deriveDeckRenderData(maybeCards).deckGroups, [maybeCards]);
+  const maybeGroups = useMemo(() => deriveDeckRenderData(selectedCards).deckGroups, [selectedCards]);
   // The commander gets its own featured block, so it leaves its type section.
   const mainGroups = useMemo(() => deckGroups
     .map(g => {
@@ -948,8 +991,8 @@ function DeckBuilder({ showToast, onNavigate }) {
     .filter(g => g.cards.length > 0), [deckGroups, commanderCard]);
   // Tag view: fetch role tags for every card on both boards once per deck
   // contents; the map is keyed by card id so board switches need no refetch.
-  const tagIdsKey = useMemo(() => [...new Set([...deckCards, ...maybeCards].map(cardTagId).filter(Boolean))].sort().join('|'),
-    [deckCards, maybeCards]);
+  const tagIdsKey = useMemo(() => [...new Set([...deckCards, ...maybeCards, ...sideCards].map(cardTagId).filter(Boolean))].sort().join('|'),
+    [deckCards, maybeCards, sideCards]);
   useEffect(() => {
     if (groupMode !== 'tags' || !tagIdsKey || roleTags.key === tagIdsKey) return undefined;
     let alive = true;
@@ -965,12 +1008,12 @@ function DeckBuilder({ showToast, onNavigate }) {
   }, [groupMode, tagIdsKey, roleTags.key]);
   const tagGroups = useMemo(() => {
     if (groupMode !== 'tags') return null;
-    const cards = showMaybe ? maybeCards : deckCards.filter(c => !commanderCard || c.id !== commanderCard.id);
+    const cards = showMaybe ? selectedCards : deckCards.filter(c => !commanderCard || c.id !== commanderCard.id);
     return groupByRole(cards, roleTags.tags, isLandCard);
-  }, [groupMode, showMaybe, maybeCards, deckCards, commanderCard, roleTags]);
+  }, [groupMode, showMaybe, selectedCards, deckCards, commanderCard, roleTags]);
   const visibleGroups = tagGroups || (showMaybe ? maybeGroups : mainGroups);
 
-  const hlBoard = showMaybe ? maybeCards : deckCards;
+  const hlBoard = selectedCards;
   const hlNamesKey = useMemo(() => [...new Set(hlBoard.map(c => c.name).filter(Boolean))].sort().join('\n'), [hlBoard]);
   useEffect(() => {
     const q = hlQuery.trim();
@@ -1090,7 +1133,7 @@ function DeckBuilder({ showToast, onNavigate }) {
   }, [openDeckId]);
   const sidebarStats = useMemo(() => deckSidebarStats(deckCards, commanderCard?.id), [deckCards, commanderCard]);
   const sheetCard = sheetRef
-    ? (sheetRef.board === 'maybe' ? maybeCards : deckCards).find(c => c.id === sheetRef.id) || null
+    ? (sheetRef.board === 'main' ? deckCards : boardCards(activeDeck, sheetRef.board)).find(c => c.id === sheetRef.id) || null
     : null;
 
   // One source of truth for which half of the component paints. Deriving it
@@ -1712,6 +1755,9 @@ function DeckBuilder({ showToast, onNavigate }) {
                 <button role="menuitem" style={moreItem} onClick={() => openEditDeck(activeDeck)} title={t('deck.editDeckHint')}>
                   <Pencil size={14} /> {t('deck.editDeck')}
                 </button>
+                <button role="menuitem" style={moreItem} onClick={() => openEditDeck(activeDeck, 'cards')}>
+                  <FileText size={14} /> {t('deck.editCards')}
+                </button>
                 <div style={{ height: '1px', background: 'var(--border-glass)', margin: '0.25rem 0.35rem' }} />
                 <button
                   role="menuitem"
@@ -1741,19 +1787,19 @@ function DeckBuilder({ showToast, onNavigate }) {
             <div className="deck-editor-main dk-main">
               {/* Toolbar: board tabs, inline add search, view toggle, $ chip. */}
               <div className="dk-toolbar">
-                <div className="dk-seg" role="tablist">
+                <div className="dk-seg deck-board-selector" role="tablist" aria-label={t('deck.editCards')}>
                   <button type="button" role="tab" aria-selected={!showMaybe}
                     className={`deck-board-tab${!showMaybe ? ' active' : ''}`}
                     onClick={() => setCardsBoard('main')}>
                     {t('deck.boardDeck', { count: totalDeckCardsCount })}
                   </button>
-                  {maybeCards.length > 0 && (
-                    <button type="button" role="tab" aria-selected={showMaybe}
-                      className={`deck-board-tab${showMaybe ? ' active' : ''}`}
-                      onClick={() => setCardsBoard('maybe')}>
-                      {t('deck.boardMaybeShort', { count: maybeTotal })}
+                  {['sideboard', 'maybeboard'].filter(board => boardEnabled(activeDeck, board)).map(board => (
+                    <button key={board} type="button" role="tab" aria-selected={cardsBoard === board}
+                      className={`deck-board-tab${cardsBoard === board ? ' active' : ''}`}
+                      onClick={() => setCardsBoard(board)}>
+                      {t(`deck.${board}`)} <span>{boardCards(activeDeck, board).reduce((sum, c) => sum + c.quantity, 0)}</span>
                     </button>
-                  )}
+                  ))}
                 </div>
                 <form className="dk-add" onSubmit={handleSearchCards}>
                   <Plus size={14} className="dk-add-icon" aria-hidden="true" />
@@ -1763,6 +1809,7 @@ function DeckBuilder({ showToast, onNavigate }) {
                     placeholder={t('deck.addCardPlaceholder')}
                     aria-label={t('deck.addCardPlaceholder')}
                     value={searchQuery}
+                    disabled={boardsReadOnly(activeDeck)}
                     onChange={(e) => setSearchQuery(e.target.value)}
                   />
                   {/* Search Results list */}
@@ -1776,11 +1823,11 @@ function DeckBuilder({ showToast, onNavigate }) {
                             <X size={14} />
                           </button>
                           {searchResults.map(card => {
-                            const qtyInDeck = countsByName.get(cardKey(card)) || 0;
+                            const qtyInDeck = selectedCounts.get(cardKey(card)) || 0;
                             const ownedQty = card.owned_qty || 0;
                             const isAtMaxOwned = qtyInDeck >= ownedQty;
-                            const isAtRuleMax = !isBasicLand(card) && qtyInDeck >= 4;
-                            const disabledAdd = savingCard || isAtMaxOwned || isAtRuleMax;
+                            const isAtRuleMax = cardsBoard === 'main' && !isBasicLand(card) && qtyInDeck >= 4;
+                            const disabledAdd = savingCard || boardsReadOnly(activeDeck) || isAtMaxOwned || isAtRuleMax;
                             return (
                               <div key={card.id} className="dk-add-row">
                                 <button type="button" className="dk-add-row-id" onClick={() => setPreviewCard(card)} title={t('deck.previewArt')}>
@@ -1825,7 +1872,7 @@ function DeckBuilder({ showToast, onNavigate }) {
 
               {/* Deck Cards Header & Display Mode Toggle */}
               <div className={`deck-pane-cards dk-cards dk-prices${hl.names ? ' dk-hl-on' : ''}`}>
-                {!showMaybe && activeDeck.cards.length === 0 ? (
+                {selectedCards.length === 0 ? (
                   <p className="dk-empty">{t('deck.emptyDeck')}</p>
                 ) : (
                   <>
@@ -1861,7 +1908,7 @@ function DeckBuilder({ showToast, onNavigate }) {
                               const showShort = short > 0 && !isBasicLand(card);
                               return (
                                 <button key={card.id} type="button" className={`dk-row${isHl(card) ? ' is-hl' : ''}`}
-                                  onClick={() => openCardSheet(card, showMaybe ? 'maybe' : 'main')}
+                                  onClick={() => openCardSheet(card, cardsBoard)}
                                   onMouseMove={(e) => setHoverCard({ card, x: e.clientX, y: e.clientY })}
                                   onMouseLeave={() => setHoverCard(null)}>
                                   <span className="dk-row-q">{card.quantity}</span>
@@ -1885,7 +1932,7 @@ function DeckBuilder({ showToast, onNavigate }) {
                             {group.cards.map(card => {
                               const short = Math.max(0, card.quantity - (card.owned_qty || 0));
                               return (
-                                <button key={card.id} type="button" className={`dk-tile${short > 0 && !isBasicLand(card) ? ' is-missing' : ''}${isHl(card) ? ' is-hl' : ''}`} onClick={() => openCardSheet(card, showMaybe ? 'maybe' : 'main')} aria-label={displayName(card)}>
+                                <button key={card.id} type="button" className={`dk-tile${short > 0 && !isBasicLand(card) ? ' is-missing' : ''}${isHl(card) ? ' is-hl' : ''}`} onClick={() => openCardSheet(card, cardsBoard)} aria-label={displayName(card)}>
                                   <CardImage card={card} loading="lazy" decoding="async" className="dk-tile-img" />
                                   {card.quantity > 1 && <span className="dk-tile-qty">×{card.quantity}</span>}
                                   {short > 0 && !isBasicLand(card) && (
@@ -2206,12 +2253,12 @@ function DeckBuilder({ showToast, onNavigate }) {
       {/* A2. Edit Deck Modal: Create's profile fields, without Quick Import. */}
       {editDeck && (
         <div className="modal-overlay" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999 }}>
-          <div className="glass-panel" style={{ maxWidth: '480px', width: '100%', maxHeight: '90vh', overflowY: 'auto', overscrollBehavior: 'contain', padding: '1.75rem', position: 'relative', border: '1px solid rgba(255,255,255,0.15)' }}>
-            <button className="modal-close btn btn-secondary btn-icon-only" onClick={() => setEditDeck(null)} style={{ position: 'absolute', top: '1rem', right: '1rem', borderRadius: '50%' }}>
+          <div className="glass-panel" role="dialog" aria-modal="true" aria-labelledby="deck-edit-title" style={{ maxWidth: editPane === 'cards' ? '720px' : '480px', width: '100%', maxHeight: '90vh', overflowY: 'auto', overscrollBehavior: 'contain', padding: '1.75rem', position: 'relative', border: '1px solid rgba(255,255,255,0.15)' }}>
+            <button className="modal-close btn btn-secondary btn-icon-only" disabled={savingBoards} aria-label={t('common.close')} onClick={() => setEditDeck(null)} style={{ position: 'absolute', top: '1rem', right: '1rem', borderRadius: '50%' }}>
               <X size={16} />
             </button>
 
-            <h3 style={{ fontSize: '1.25rem', color: 'var(--text-strong)', fontWeight: 800, marginBottom: '0.25rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <h3 id="deck-edit-title" style={{ fontSize: '1.25rem', color: 'var(--text-strong)', fontWeight: 800, marginBottom: '0.25rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Pencil size={20} style={{ color: 'var(--accent-yellow)' }} />
               {t('deck.editTitle')}
             </h3>
@@ -2219,7 +2266,14 @@ function DeckBuilder({ showToast, onNavigate }) {
               {t('deck.editSubtitle')}
             </p>
 
-            <form onSubmit={handleEditDeck} style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem', maxHeight: '80vh', overflowY: 'auto', paddingRight: '0.25rem' }}>
+            <div className="dk-seg deck-edit-tabs" role="group" aria-label={t('deck.editTitle')}>
+              <button type="button" className={`deck-board-tab${editPane === 'profile' ? ' active' : ''}`} disabled={savingBoards} aria-pressed={editPane === 'profile'} onClick={() => setEditPane('profile')}>{t('deck.profileTab')}</button>
+              <button type="button" className={`deck-board-tab${editPane === 'cards' ? ' active' : ''}`} disabled={savingBoards} aria-pressed={editPane === 'cards'} onClick={() => setEditPane('cards')}>{t('deck.editCards')}</button>
+            </div>
+            {activeDeck?.id === editDeck.id && <div hidden={editPane !== 'cards'}>
+              <DeckBoardsEditor key={editDeck.id} deck={activeDeck} onBusyChange={setSavingBoards} onSaved={() => loadDeckDetails(editDeck.id)} />
+            </div>}
+            <form hidden={editPane !== 'profile'} onSubmit={handleEditDeck} style={{ display: editPane === 'profile' ? 'flex' : 'none', flexDirection: 'column', gap: '1.1rem', maxHeight: '80vh', overflowY: 'auto', paddingRight: '0.25rem' }}>
               <DeckProfileFields value={editDeck} onChange={(patch) => setEditDeck(d => ({ ...d, ...patch }))} />
 
               <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
@@ -2497,20 +2551,20 @@ function DeckBuilder({ showToast, onNavigate }) {
           onClose={closeInspector}
         >
           {/* Moxfield decks are rewritten by sync, so local card edits are pointless. */}
-          {sheetCard && sheetRef?.board === 'main' && activeDeck?.source !== 'moxfield' && (
+          {sheetCard && !boardsReadOnly(activeDeck) && (
             <div className="dk-inspector-deck">
               <div className="dk-stepper">
                 <button type="button" className="btn btn-secondary" disabled={savingCard}
-                  onClick={() => { if (sheetCard.quantity <= 1) closeInspector(); handleUpdateCardQty(sheetCard.id, sheetCard.quantity - 1); }}
+                  onClick={() => { if (sheetCard.quantity <= 1) closeInspector(); handleUpdateCardQty(sheetCard.id, sheetCard.quantity - 1, sheetRef.board); }}
                   aria-label={t(sheetCard.quantity === 1 ? 'deck.removeFromDeck' : 'deck.decreaseQty')}>−</button>
                 <b>{sheetCard.quantity}</b>
                 <button type="button" className="btn btn-secondary"
-                  disabled={savingCard || sheetCard.quantity >= (sheetCard.owned_qty || 0) || (!isBasicLand(sheetCard) && (countsByName.get(cardKey(sheetCard)) || 0) >= 4)}
-                  onClick={() => handleUpdateCardQty(sheetCard.id, sheetCard.quantity + 1)}
+                  disabled={savingCard || sheetCard.quantity >= (sheetCard.owned_qty || 0) || (sheetRef.board === 'main' && !isBasicLand(sheetCard) && (countsByName.get(cardKey(sheetCard)) || 0) >= 4)}
+                  onClick={() => handleUpdateCardQty(sheetCard.id, sheetCard.quantity + 1, sheetRef.board)}
                   aria-label={t('deck.increaseQty')}>+</button>
                 <span className="dk-stepper-l">{t('deck.inDeck')}</span>
               </div>
-              <button type="button" className="dk-sheet-danger" onClick={() => { handleRemoveCard(sheetCard.id); closeInspector(); }}>
+              <button type="button" className="dk-sheet-danger" disabled={savingCard} onClick={() => { handleRemoveCard(sheetCard.id, sheetRef.board); closeInspector(); }}>
                 {t('deck.removeFromDeck')}
               </button>
             </div>

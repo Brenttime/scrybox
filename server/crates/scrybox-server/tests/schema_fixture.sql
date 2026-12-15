@@ -44,8 +44,14 @@ CREATE TABLE decks (
       description TEXT,
       checked_out INTEGER DEFAULT 0,
       checked_out_at DATETIME,
-      created_at DATETIME DEFAULT CURRENT_TIMESTAMP, format TEXT DEFAULT 'Standard', category TEXT DEFAULT 'Competitive', accent_color TEXT DEFAULT '#eab308', target_size INTEGER DEFAULT 60, source TEXT DEFAULT 'manual', moxfield_public_id TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP, format TEXT DEFAULT 'Standard', category TEXT DEFAULT 'Competitive', accent_color TEXT DEFAULT '#eab308', target_size INTEGER DEFAULT 60, source TEXT DEFAULT 'manual', moxfield_public_id TEXT, sideboard_enabled INTEGER NOT NULL DEFAULT 0, maybeboard_enabled INTEGER NOT NULL DEFAULT 0,
       FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+CREATE TABLE deck_sideboard_cards (
+      deck_id INTEGER NOT NULL,
+      card_id TEXT NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      PRIMARY KEY(deck_id, card_id)
     );
 CREATE TABLE deck_cards (
       deck_id INTEGER NOT NULL,

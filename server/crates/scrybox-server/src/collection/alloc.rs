@@ -18,7 +18,7 @@ fn query_required_quantities(
     let required_sql = format!(
         "
     SELECT {key} AS card_key, SUM(dc.quantity) AS req
-    FROM deck_cards dc
+    FROM ({play_cards}) dc
     JOIN card_cache needed_cc ON needed_cc.id = dc.card_id
     JOIN decks d ON dc.deck_id = d.id
     WHERE d.user_id = ?
@@ -26,7 +26,8 @@ fn query_required_quantities(
       AND dc.quantity > 0
       AND NOT ((LOWER(COALESCE(needed_cc.supertype, '')) = 'land' OR INSTR(LOWER(COALESCE(needed_cc.subtypes, '')), '\"land\"') > 0) AND ({key} IN ('plains', 'island', 'swamp', 'mountain', 'forest', 'wastes') OR INSTR(LOWER(COALESCE(needed_cc.subtypes, '')), '\"basic\"') > 0))
     GROUP BY {key}
-  "
+  ",
+        play_cards = crate::decks_reads::PLAY_CARDS_SQL,
     );
     let mut stmt = conn.prepare_cached(&required_sql)?;
     let rows = stmt.query_map([user_id], |r| {

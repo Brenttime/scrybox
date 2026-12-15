@@ -20,7 +20,8 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use rusqlite::types::Value as SqlValue;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::auth::{authenticate_async, bearer_token};
@@ -28,12 +29,194 @@ use crate::collection::{sqlite_value, truthy};
 use crate::collection_writes::{
     alloc_lock, get_row_map, internal_error, is_json_ct, js_falsy, js_parse_int_v, js_to_string,
     json_error, json_response, json_to_sql_value, node_exact, parse_body, read_parts, rebuild,
-    record_price, too_large, tr, validate_deck_addition, BodyOutcome, WriteError, BODY_NORMAL,
+    record_price, too_large, tr, validate_deck_addition, BodyOutcome, Tx, WriteError, BODY_NORMAL,
 };
 use crate::db::DbPool;
 use crate::decks_reads::{js_number, js_trim, rows_map, sql_card_key};
 use crate::AppState;
 use serde_json::{json, Map, Value};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BoardCard {
+    card_id: String,
+    quantity: i32,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Boards {
+    main: Vec<BoardCard>,
+    sideboard: Vec<BoardCard>,
+    maybeboard: Vec<BoardCard>,
+    sideboard_enabled: bool,
+    maybeboard_enabled: bool,
+}
+
+pub async fn handle_boards(
+    Path(id): Path<String>,
+    State(st): State<AppState>,
+    req: Request,
+) -> Response {
+    if !st.owns("decks_writes") || req.method() != Method::PUT {
+        return crate::proxy(State(st), req).await;
+    }
+    let Some(pool) = st.db.clone() else {
+        return crate::proxy(State(st), req).await;
+    };
+    let (parts, bytes, oversize) = read_parts(req, BODY_NORMAL).await;
+    if oversize && is_json_ct(&parts.headers) {
+        return too_large();
+    }
+    let body = match parse_body(&parts.headers, &bytes) {
+        BodyOutcome::TooLarge => return too_large(),
+        BodyOutcome::Invalid => return json_error(StatusCode::BAD_REQUEST, "Invalid boards payload"),
+        BodyOutcome::Parsed(body) => body,
+    };
+    let token = bearer_token(&parts.headers).map(ToOwned::to_owned);
+    let user = match authenticate_async(&pool, token.as_deref(), false).await {
+        Ok(user) => user,
+        Err(res) => return node_exact(res).await,
+    };
+    let Ok(boards) = serde_json::from_value::<Boards>(body) else {
+        return json_error(StatusCode::BAD_REQUEST, "Invalid boards payload");
+    };
+    for board in [&boards.main, &boards.sideboard, &boards.maybeboard] {
+        let mut ids = HashSet::new();
+        if board.iter().any(|card| {
+            card.card_id.trim().is_empty() || card.quantity <= 0 || !ids.insert(&card.card_id)
+        }) {
+            return json_error(StatusCode::BAD_REQUEST, "Invalid or duplicate board card");
+        }
+    }
+    let _guard = alloc_lock().lock().await;
+    let Ok(conn) = pool.get_async().await else {
+        return json_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to update boards");
+    };
+    match replace_boards(&conn, &id, user.id, &boards) {
+        Ok(()) => {
+            crate::stats::on_native_write(&st, user.id);
+            json_response(StatusCode::OK, &json!({"message": "Boards updated successfully"}))
+        }
+        Err((status, msg)) => json_error(status, &msg),
+    }
+}
+
+fn replace_boards(
+    conn: &Connection,
+    id: &str,
+    user_id: i64,
+    boards: &Boards,
+) -> Result<(), (StatusCode, String)> {
+    let mut tx = Tx::begin(conn).map_err(boards_failure)?;
+    let deck: Option<(i64, String)> = conn.query_row(
+        "SELECT COALESCE(checked_out, 0), COALESCE(source, 'manual') FROM decks WHERE id = ?1 AND user_id = ?2",
+        rusqlite::params![id, user_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional().map_err(boards_failure)?;
+    let Some((checked_out, source)) = deck else {
+        return Err((StatusCode::NOT_FOUND, "Deck not found or unauthorized".into()));
+    };
+    if checked_out != 0 || source == "moxfield" {
+        return Err((StatusCode::CONFLICT, "Built and Moxfield decks cannot be edited".into()));
+    }
+    for board in [&boards.main, &boards.sideboard, &boards.maybeboard] {
+        for card in board {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM card_cache WHERE id = ?1)",
+                [&card.card_id], |r| r.get(0),
+            ).map_err(boards_failure)?;
+            if !exists {
+                return Err((StatusCode::BAD_REQUEST, "Unknown card ID".into()));
+            }
+        }
+    }
+    validate_mainboard_changes(conn, id, user_id, &boards.main)?;
+    // Keep existing mainboard rows in place so their non-quantity metadata survives.
+    let existing: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT card_id FROM deck_cards WHERE deck_id = ?1").map_err(boards_failure)?;
+        let rows = stmt.query_map([id], |r| r.get(0)).map_err(boards_failure)?;
+        rows.collect::<Result<_, _>>().map_err(boards_failure)?
+    };
+    let keep: HashSet<&str> = boards.main.iter().map(|c| c.card_id.as_str()).collect();
+    for card_id in existing {
+        if !keep.contains(card_id.as_str()) {
+            conn.execute("DELETE FROM deck_cards WHERE deck_id = ?1 AND card_id = ?2", rusqlite::params![id, card_id]).map_err(boards_failure)?;
+        }
+    }
+    for card in &boards.main {
+        conn.execute(
+            "INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (?1, ?2, ?3)
+             ON CONFLICT(deck_id, card_id) DO UPDATE SET quantity = excluded.quantity",
+            rusqlite::params![id, card.card_id, card.quantity],
+        ).map_err(boards_failure)?;
+    }
+    for (table, board) in [
+        ("deck_sideboard_cards", &boards.sideboard),
+        ("deck_maybe_cards", &boards.maybeboard),
+    ] {
+        conn.execute(&format!("DELETE FROM {table} WHERE deck_id = ?1"), [id]).map_err(boards_failure)?;
+        for card in board {
+            conn.execute(
+                &format!("INSERT INTO {table} (deck_id, card_id, quantity) VALUES (?1, ?2, ?3)"),
+                rusqlite::params![id, card.card_id, card.quantity],
+            ).map_err(boards_failure)?;
+        }
+    }
+    conn.execute(
+        "UPDATE decks SET sideboard_enabled = ?1, maybeboard_enabled = ?2 WHERE id = ?3 AND user_id = ?4",
+        rusqlite::params![boards.sideboard_enabled, boards.maybeboard_enabled, id, user_id],
+    ).map_err(boards_failure)?;
+    tx.commit().map_err(boards_failure)?;
+    Ok(())
+}
+
+fn boards_failure<E: std::fmt::Debug>(err: E) -> (StatusCode, String) {
+    tracing::error!(error = ?err, "deck boards update failed");
+    (StatusCode::INTERNAL_SERVER_ERROR, "Failed to update boards".into())
+}
+
+fn validate_mainboard_changes(
+    conn: &Connection,
+    deck_id: &str,
+    user_id: i64,
+    main: &[BoardCard],
+) -> Result<(), (StatusCode, String)> {
+    let mut desired: HashMap<String, (&str, i64)> = HashMap::new();
+    for card in main {
+        let key: String = conn.query_row(
+            "SELECT LOWER(TRIM(COALESCE(name, ''))) FROM card_cache WHERE id = ?1",
+            [&card.card_id],
+            |r| r.get(0),
+        ).map_err(boards_failure)?;
+        let entry = desired.entry(key).or_insert((&card.card_id, 0));
+        entry.1 += i64::from(card.quantity);
+    }
+    let mut current = HashMap::<String, f64>::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT LOWER(TRIM(COALESCE(cc.name, ''))), SUM(dc.quantity)
+             FROM deck_cards dc JOIN card_cache cc ON cc.id = dc.card_id
+             WHERE dc.deck_id = ?1 GROUP BY LOWER(TRIM(COALESCE(cc.name, '')))",
+        ).map_err(boards_failure)?;
+        let rows = stmt.query_map([deck_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(boards_failure)?;
+        for row in rows {
+            let (key, quantity) = row.map_err(boards_failure)?;
+            current.insert(key, quantity);
+        }
+    }
+    for (key, (card_id, quantity)) in desired {
+        if (quantity as f64) <= current.get(&key).copied().unwrap_or(0.0) {
+            continue;
+        }
+        match validate_deck_addition(conn, user_id, &Value::String(card_id.to_string()), quantity as f64)
+            .map_err(boards_failure)? {
+            Ok(()) => {}
+            Err(message) => return Err((StatusCode::BAD_REQUEST, message)),
+        }
+    }
+    Ok(())
+}
 
 // ---------------------------------------------------------------------------
 // Binding semantics — verified live against Node :3312 (PUT /api/decks/931001
@@ -240,6 +423,7 @@ fn delete_deck_tx(conn: &Connection, idp: &SqlValue, uid: &SqlValue) -> Result<(
     for sql in [
         "DELETE FROM deck_cards WHERE deck_id = ?1",
         "DELETE FROM deck_maybe_cards WHERE deck_id = ?1",
+        "DELETE FROM deck_sideboard_cards WHERE deck_id = ?1",
     ] {
         if conn
             .execute(sql, rusqlite::params_from_iter([idp.clone()].iter()))
@@ -554,10 +738,29 @@ async fn create_deck(pool: &Arc<DbPool>, user_id: i64, body: &Value) -> Response
 /// (and earlier lines) already written — no rollback, matching the Node
 /// driver's half-applied state.
 fn import_decklist(conn: &Connection, new_deck_id: i64, text: &str) -> Result<(), WriteError> {
+    let mut table = "deck_cards";
     for line in text.split('\n') {
         let trimmed = js_trim(line);
         if trimmed.is_empty() {
             continue;
+        }
+        let header = trimmed.trim_end_matches(':').trim().to_ascii_lowercase();
+        match header.as_str() {
+            "deck" | "main" | "mainboard" | "main deck" => {
+                table = "deck_cards";
+                continue;
+            }
+            "sideboard" => {
+                table = "deck_sideboard_cards";
+                conn.execute("UPDATE decks SET sideboard_enabled = 1 WHERE id = ?1", [new_deck_id])?;
+                continue;
+            }
+            "maybeboard" => {
+                table = "deck_maybe_cards";
+                conn.execute("UPDATE decks SET maybeboard_enabled = 1 WHERE id = ?1", [new_deck_id])?;
+                continue;
+            }
+            _ => {}
         }
         let Some((qty, name_part)) = decklist_line_match(trimmed) else {
             continue;
@@ -571,7 +774,7 @@ fn import_decklist(conn: &Connection, new_deck_id: i64, text: &str) -> Result<()
         if let Some(row) = card {
             let card_id = row.get("id").cloned().unwrap_or(Value::Null);
             conn.execute(
-                "INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (?1, ?2, ?3) ON CONFLICT(deck_id, card_id) DO UPDATE SET quantity = quantity + EXCLUDED.quantity",
+                &format!("INSERT INTO {table} (deck_id, card_id, quantity) VALUES (?1, ?2, ?3) ON CONFLICT(deck_id, card_id) DO UPDATE SET quantity = quantity + EXCLUDED.quantity"),
                 rusqlite::params![new_deck_id, json_to_sql_value(&card_id), qty],
             )?;
         }

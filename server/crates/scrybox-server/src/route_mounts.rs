@@ -313,6 +313,7 @@ pub(super) fn mount_decks_routes(router: Router<AppState>, state: &AppState) -> 
     };
     if state.owns("decks_writes") {
         router
+            .rroute("/api/decks/{id}/boards", any(decks_writes::handle_boards))
             .rroute(
                 "/api/decks/{id}/cards/{card_id}",
                 any(decks_writes::handle_card),

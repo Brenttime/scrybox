@@ -43,7 +43,7 @@ pub async fn handle_card_decks(
         "
       SELECT d.id, d.name, SUM(dc.quantity) AS quantity
       FROM decks d
-      CROSS JOIN deck_cards dc ON dc.deck_id = d.id
+      CROSS JOIN ({play_cards}) dc ON dc.deck_id = d.id
       CROSS JOIN card_cache dcc ON dc.card_id = dcc.id
       CROSS JOIN card_cache target ON target.id = ?
       WHERE {key_dcc} = {key_target}
@@ -54,6 +54,7 @@ pub async fn handle_card_decks(
       GROUP BY d.id, d.name
       ORDER BY d.name COLLATE NOCASE
     ",
+        play_cards = crate::decks_reads::PLAY_CARDS_SQL,
         key_dcc = sql_card_key("dcc"),
         key_target = sql_card_key("target"),
         basic_target = sql_is_basic_land_expr("target"),
