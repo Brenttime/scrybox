@@ -32,6 +32,34 @@ test('settings: collection sharing toggle saves and survives a reload', async ({
   }
 });
 
+test('settings: API key can be created, used for read-only access, and revoked', async ({ page, api, request }) => {
+  try {
+    await api.del('/api/auth/api-key');
+    await openSection(page, 'API Keys');
+    const keyInput = page.getByLabel('API Keys');
+    const hasKeyInUi = await keyInput.count() > 0;
+    const create = page.getByRole('button', { name: hasKeyInUi ? 'Replace Key' : 'Create API Key' });
+
+    if (hasKeyInUi) page.once('dialog', (dialog) => dialog.accept());
+    await create.click();
+    await expect(keyInput).toHaveValue(/^bnd_[a-f0-9]{48}$/);
+    const key = await keyInput.inputValue();
+
+    const read = await request.get('/api/stats/networth', { headers: { Authorization: 'Bearer ' + key } });
+    expect(read.ok()).toBe(true);
+    const write = await request.post('/api/auth/logout', { headers: { Authorization: 'Bearer ' + key } });
+    expect(write.status()).toBe(403);
+
+    page.once('dialog', (dialog) => dialog.accept());
+    await page.getByRole('button', { name: 'Revoke' }).click();
+    await expect(keyInput).toHaveCount(0);
+    const revoked = await request.get('/api/stats/networth', { headers: { Authorization: 'Bearer ' + key } });
+    expect(revoked.status()).toBe(401);
+  } finally {
+    await api.del('/api/auth/api-key');
+  }
+});
+
 // RFC 4180 parse (quoted cells, "" escapes, commas inside quotes).
 function parseCsv(text) {
   const rows = []; let row = []; let cell = ''; let q = false;

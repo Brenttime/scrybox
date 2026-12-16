@@ -38,6 +38,8 @@ function Settings({ user, onUpdateUser, showToast, target, onLogout }) {
   
   const [shareEnabled, setShareEnabled] = useState(user?.share_enabled === 1);
   const [shareLoading, setShareLoading] = useState(false);
+  const [apiKey, setApiKey] = useState(user?.api_key || '');
+  const [apiKeyLoading, setApiKeyLoading] = useState(false);
 
   const [publicBaseUrl, setPublicBaseUrl] = useState('');
 
@@ -202,8 +204,44 @@ function Settings({ user, onUpdateUser, showToast, target, onLogout }) {
   useEffect(() => {
     if (user) {
       setShareEnabled(user.share_enabled === 1 || user.share_enabled === true);
+      setApiKey(user.api_key || '');
     }
   }, [user]);
+
+  const handleApiKey = async (revoke = false) => {
+    if (revoke && !window.confirm(t('settings.accessConfirmRevoke'))) return;
+    if (!revoke && apiKey && !window.confirm(t('settings.accessConfirmRotate'))) return;
+
+    setApiKeyLoading(true);
+    try {
+      const response = await fetch('/api/auth/api-key', { method: revoke ? 'DELETE' : 'POST' });
+      if (!response.ok) {
+        showToast(t('settings.errAccessKey'));
+        return;
+      }
+
+      const data = await response.json();
+      const updatedKey = revoke ? '' : data.api_key;
+      setApiKey(updatedKey);
+      onUpdateUser({ ...user, api_key: updatedKey });
+      showToast(t(revoke ? 'settings.accessRevoked' : 'settings.accessCreated'));
+    } catch (err) {
+      console.error(err);
+      showToast(t('settings.errAccessKey'));
+    } finally {
+      setApiKeyLoading(false);
+    }
+  };
+
+  const copyApiKey = () => {
+    if (!navigator.clipboard?.writeText) {
+      showToast(t('settings.errCopyShort'));
+      return;
+    }
+    navigator.clipboard.writeText(apiKey)
+      .then(() => showToast(t('settings.copy')))
+      .catch(() => showToast(t('settings.errCopyShort')));
+  };
 
   const handlePasswordChange = async (e) => {
     e.preventDefault();
@@ -508,6 +546,36 @@ function Settings({ user, onUpdateUser, showToast, target, onLogout }) {
               ) : t('settings.updatePassword')}
             </button>
           </form>
+        </SettingsSection>
+
+        <SettingsSection id="settings.keysTitle" icon={<KeyRound size={20} style={{ color: 'var(--accent-yellow)' }} />} title={t('settings.keysTitle')} open={!!openSections['settings.keysTitle']} onToggle={() => toggleSection('settings.keysTitle')}>
+          <div style={{ background: 'rgba(255, 255, 255, 0.02)', border: '1px solid var(--border-glass)', padding: '0.75rem 1rem', borderRadius: 'var(--radius-sm)', fontSize: '0.8rem', color: 'var(--text-secondary)', lineHeight: '1.4' }}>
+            <p>{t('settings.accessIntro')}</p>
+            <p style={{ marginTop: '0.5rem' }}>{t('settings.accessNetWorth')}</p>
+          </div>
+          {apiKey ? (
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label htmlFor="settings-api-key">{t('settings.keysTitle')}</label>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <input id="settings-api-key" type="text" className="input-control" value={apiKey} readOnly style={{ flex: 1 }} />
+                <button type="button" className="btn btn-secondary" onClick={copyApiKey} disabled={apiKeyLoading}>
+                  {t('settings.copy')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>{t('settings.accessNone')}</p>
+          )}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem' }}>
+            <button type="button" className="btn btn-primary" onClick={() => handleApiKey()} disabled={apiKeyLoading}>
+              {apiKey ? t('settings.accessRotate') : t('settings.accessCreate')}
+            </button>
+            {apiKey && (
+              <button type="button" className="btn btn-secondary" onClick={() => handleApiKey(true)} disabled={apiKeyLoading}>
+                {t('settings.accessRevoke')}
+              </button>
+            )}
+          </div>
         </SettingsSection>
 
         {/* Moxfield Sync Panel */}
