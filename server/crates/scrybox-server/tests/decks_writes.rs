@@ -145,6 +145,165 @@ fn open(db: &PathBuf) -> Connection {
 }
 
 #[tokio::test]
+async fn boards_replace_is_atomic_and_preserves_main_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded_db(dir.path(), "boards.db");
+    let conn = open(&db);
+    conn.execute("UPDATE deck_cards SET is_commander = 1 WHERE deck_id = 931001 AND card_id = 'c-sol-a'", []).unwrap();
+    conn.execute("INSERT INTO collection (user_id, card_id, quantity) VALUES (1, 'c-sol-a', 4)", []).unwrap();
+    let r = router_for(db.clone(), &[], "");
+    let payload = json!({
+        "main": [{"card_id":"c-sol-a","quantity":3},{"card_id":"c-sol-b","quantity":1}],
+        "sideboard": [{"card_id":"c-sol-a","quantity":2}],
+        "maybeboard": [{"card_id":"c-other","quantity":3}],
+        "sideboard_enabled": false, "maybeboard_enabled": true
+    });
+    let send = payload.to_string();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931001/boards", &JSON_CT, Some(&send)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (qty, commander): (i64, i64) = conn.query_row("SELECT quantity,is_commander FROM deck_cards WHERE deck_id=931001 AND card_id='c-sol-a'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((qty, commander), (3, 1));
+    let (status, _, body) = request(&r, "GET", "/api/decks/931001", &AUTH, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = json_body(&body);
+    assert_eq!(body["sideboard_enabled"], false);
+    assert_eq!(body["maybeboard_enabled"], true);
+    assert_eq!(body["sideboard"][0]["id"], "c-sol-a");
+    assert_eq!(body["maybeboard"][0]["quantity"], 3);
+    assert_eq!(body["mainboard"].as_array().unwrap().len(), 2);
+    assert_eq!(body["cards"][0]["quantity"], 4);
+    assert_eq!(body["mainboard"][0]["quantity"], 3);
+
+    for (path, body, expected) in [
+        ("/api/decks/931003/boards", send.clone(), StatusCode::NOT_FOUND),
+        ("/api/decks/931002/boards", send.clone(), StatusCode::CONFLICT),
+        ("/api/decks/931001/boards", json!({"main":[{"card_id":"missing","quantity":1}],"sideboard":[],"maybeboard":[],"sideboard_enabled":true,"maybeboard_enabled":false}).to_string(), StatusCode::BAD_REQUEST),
+        ("/api/decks/931001/boards", json!({"main":[{"card_id":"c-sol-a","quantity":1},{"card_id":"missing","quantity":1}],"sideboard":[],"maybeboard":[],"sideboard_enabled":true,"maybeboard_enabled":false}).to_string(), StatusCode::BAD_REQUEST),
+        ("/api/decks/931001/boards", json!({"main":[{"card_id":"c-sol-a","quantity":1},{"card_id":"c-sol-a","quantity":2}],"sideboard":[],"maybeboard":[],"sideboard_enabled":true,"maybeboard_enabled":false}).to_string(), StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _, _) = request(&r, "PUT", path, &JSON_CT, Some(&body)).await;
+        assert_eq!(status, expected, "{path}");
+    }
+    conn.execute("UPDATE decks SET source='moxfield' WHERE id=931004", []).unwrap();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931004/boards", &JSON_CT, Some(&send)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    conn.execute_batch("CREATE TRIGGER fail_side BEFORE INSERT ON deck_sideboard_cards BEGIN SELECT RAISE(ABORT, 'test'); END;").unwrap();
+    let changed = json!({"main":[],"sideboard":[{"card_id":"c-other","quantity":1}],"maybeboard":[],"sideboard_enabled":true,"maybeboard_enabled":false}).to_string();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931001/boards", &JSON_CT, Some(&changed)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    let state: (i64, i64, i64) = conn.query_row("SELECT (SELECT quantity FROM deck_cards WHERE deck_id=931001 AND card_id='c-sol-a'), (SELECT quantity FROM deck_sideboard_cards WHERE deck_id=931001 AND card_id='c-sol-a'), (SELECT maybeboard_enabled FROM decks WHERE id=931001)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(state, (3, 2, 1));
+    let (status, _, _) = request(&r, "DELETE", "/api/decks/931001", &AUTH, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let remaining: i64 = conn.query_row("SELECT (SELECT COUNT(*) FROM deck_sideboard_cards WHERE deck_id=931001) + (SELECT COUNT(*) FROM deck_maybe_cards WHERE deck_id=931001)", [], |r| r.get(0)).unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[tokio::test]
+async fn create_deck_import_recognizes_board_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded_db(dir.path(), "import-boards.db");
+    let r = router_for(db.clone(), &[], "");
+    let body = json!({"name":"Sections","decklist_text":"1 Sol Ring\nSideboard:\n2 Counterspell\nMaybeboard\n3 Sol Ring\nMainboard\n1 Counterspell"}).to_string();
+    let (status, _, response) = request(&r, "POST", "/api/decks", &JSON_CT, Some(&body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = json_body(&response)["id"].as_i64().unwrap();
+    let conn = open(&db);
+    let values: (i64, i64, i64, i64, i64) = conn.query_row("SELECT (SELECT SUM(quantity) FROM deck_cards WHERE deck_id=?1), (SELECT SUM(quantity) FROM deck_sideboard_cards WHERE deck_id=?1), (SELECT SUM(quantity) FROM deck_maybe_cards WHERE deck_id=?1), sideboard_enabled, maybeboard_enabled FROM decks WHERE id=?1", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+    assert_eq!(values, (2, 2, 3, 1, 1));
+}
+
+#[tokio::test]
+async fn boards_validate_logical_mainboard_increases_but_allow_imported_shortfalls() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded_db(dir.path(), "board-validation.db");
+    let conn = open(&db);
+    let r = router_for(db, &[], "");
+    let body = |a, b| json!({"main":[{"card_id":"c-sol-a","quantity":a},{"card_id":"c-sol-b","quantity":b},{"card_id":"c-other","quantity":1}],"sideboard":[],"maybeboard":[],"sideboard_enabled":false,"maybeboard_enabled":false}).to_string();
+    let revision: i64 = conn.query_row("SELECT revision FROM deck_list_revision WHERE id=1", [], |r| r.get(0)).unwrap();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931001/boards", &JSON_CT, Some(&body(2, 1))).await;
+    assert_eq!(status, StatusCode::OK);
+    let after: i64 = conn.query_row("SELECT revision FROM deck_list_revision WHERE id=1", [], |r| r.get(0)).unwrap();
+    assert!(after > revision);
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931001/boards", &JSON_CT, Some(&body(2, 2))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    conn.execute("INSERT INTO collection (user_id, card_id, quantity) VALUES (1, 'c-sol-a', 10)", []).unwrap();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931001/boards", &JSON_CT, Some(&body(3, 2))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931001/boards", &JSON_CT, Some(&body(3, 1))).await;
+    assert_eq!(status, StatusCode::OK);
+    conn.execute("UPDATE deck_cards SET quantity=6 WHERE deck_id=931001 AND card_id='c-sol-a'", []).unwrap();
+    conn.execute("DELETE FROM collection WHERE user_id=1 AND card_id='c-sol-a'", []).unwrap();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931001/boards", &JSON_CT, Some(&body(6, 1))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931001/boards", &JSON_CT, Some(&body(5, 1))).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sideboard_only_edits_invalidate_deck_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded_db(dir.path(), "sideboard-revision.db");
+    let conn = open(&db);
+    let r = router_for(db, &[], "");
+    let revision = || -> i64 { conn.query_row("SELECT revision FROM deck_list_revision WHERE id=1", [], |r| r.get(0)).unwrap() };
+    let before = revision();
+    let body = json!({"main":[],"sideboard":[{"card_id":"c-other","quantity":1}],"maybeboard":[],"sideboard_enabled":false,"maybeboard_enabled":false}).to_string();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931004/boards", &JSON_CT, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let after_contents = revision();
+    assert!(after_contents > before);
+    let body = json!({"main":[],"sideboard":[{"card_id":"c-other","quantity":1}],"maybeboard":[],"sideboard_enabled":true,"maybeboard_enabled":false}).to_string();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931004/boards", &JSON_CT, Some(&body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(revision() > after_contents);
+}
+
+#[tokio::test]
+async fn checkout_includes_sideboards_and_other_built_deck_reservations() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = seeded_db(dir.path(), "sideboard-checkout.db");
+    let conn = open(&db);
+    conn.execute_batch(
+        "INSERT INTO collection (user_id, card_id, quantity) VALUES (1, 'c-sol-a', 3);
+         UPDATE decks SET sideboard_enabled=1 WHERE id IN (931002, 931004);
+         INSERT INTO deck_sideboard_cards VALUES (931002, 'c-sol-a', 2), (931004, 'c-sol-a', 1);
+         INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (931004, 'c-sol-a', 1);
+         INSERT INTO deck_maybe_cards VALUES (931004, 'c-sol-a', 100);
+         INSERT INTO decks (id, user_id, name) VALUES (931005, 1, 'Third');
+         INSERT INTO deck_cards (deck_id, card_id, quantity) VALUES (931005, 'c-sol-a', 1);",
+    ).unwrap();
+    let r = router_for(db, &[], "");
+    let (status, _, bytes) = request(&r, "GET", "/api/decks/931004/locations", &AUTH, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let rows = json_body(&bytes);
+    assert_eq!(rows[0]["required"], 2);
+    assert_eq!(rows[0]["in_use"], 2);
+    let (status, _, bytes) = request(&r, "GET", "/api/collection", &AUTH, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_body(&bytes)[0]["checked_out_qty"], 2);
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931004/checkout", &JSON_CT, Some("{}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    conn.execute("UPDATE collection SET quantity=4 WHERE user_id=1 AND card_id='c-sol-a'", []).unwrap();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931004/checkout", &JSON_CT, Some("{}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, bytes) = request(&r, "GET", "/api/collection", &AUTH, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json_body(&bytes)[0]["checked_out_qty"], 4);
+    let collection_id: i64 = conn.query_row("SELECT id FROM collection WHERE user_id=1 AND card_id='c-sol-a'", [], |r| r.get(0)).unwrap();
+    let (status, _, _) = request(&r, "PUT", &format!("/api/collection/{collection_id}"), &JSON_CT, Some(r#"{"quantity":3}"#)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931005/checkout", &JSON_CT, Some("{}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    conn.execute("UPDATE decks SET checked_out=0, sideboard_enabled=0 WHERE id=931004", []).unwrap();
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931004/checkout", &JSON_CT, Some("{}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = request(&r, "PUT", "/api/decks/931005/checkout", &JSON_CT, Some("{}")).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn empty_rust_routes_still_serves_every_write_natively() {
     // #196 removed the per-group kill switch: with an empty `rust_routes`
     // every write leg answers exactly like `decks_writes` (each router on

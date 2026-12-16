@@ -227,6 +227,12 @@ pub(super) fn delete_mirror(conn: &Connection, bind: &Value) -> Result<(), SyncE
     .map_err(SyncError::plain)?;
     exec(
         conn,
+        "DELETE FROM deck_sideboard_cards WHERE deck_id = ?",
+        &params_of(vec![bind.into()]),
+    )
+    .map_err(SyncError::plain)?;
+    exec(
+        conn,
         "DELETE FROM decks WHERE id = ? AND source = 'moxfield'",
         &params_of(vec![bind.into()]),
     )

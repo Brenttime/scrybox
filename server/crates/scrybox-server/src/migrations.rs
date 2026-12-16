@@ -24,7 +24,7 @@ use rusqlite::{params, Connection};
 use crate::auth_support::{hash_password, random_hex};
 
 /// Schema version stamped into `PRAGMA user_version` after a full pass.
-pub const TARGET_USER_VERSION: i64 = 1;
+pub const TARGET_USER_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Default)]
 pub struct MigOpts {
@@ -142,6 +142,15 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
         run_boot_tail(conn, db_path, opts, &mut report)?;
         return Ok(report);
     }
+    if version == 1 {
+        let tx = conn.unchecked_transaction()?;
+        upgrade_deck_boards(&tx)?;
+        tx.execute("UPDATE moxfield_decks SET last_synced_updated_at = NULL WHERE bindarr_deck_id IS NOT NULL", [])?;
+        tx.execute_batch(&format!("PRAGMA user_version = {TARGET_USER_VERSION}"))?;
+        tx.commit()?;
+        run_boot_tail(conn, db_path, opts, &mut report)?;
+        return Ok(report);
+    }
 
     create_base_tables(conn)?;
 
@@ -169,11 +178,44 @@ pub fn migrate(conn: &Connection, db_path: &Path, opts: &MigOpts) -> rusqlite::R
 
     install_sync_and_indexes(conn, &app_settings_cols)?;
 
+    let tx = conn.unchecked_transaction()?;
+    upgrade_deck_boards(&tx)?;
+    tx.commit()?;
+
     // ---- boot-every tail: seed + orphan adoption + retired-data sweep ----
     run_boot_tail(conn, db_path, opts, &mut report)?;
 
     conn.execute_batch(&format!("PRAGMA user_version = {TARGET_USER_VERSION}"))?;
     Ok(report)
+}
+
+fn upgrade_deck_boards(conn: &Connection) -> rusqlite::Result<()> {
+    let cols = table_cols(conn, "decks")?;
+    for (name, sql) in [
+        ("sideboard_enabled", "ALTER TABLE decks ADD COLUMN sideboard_enabled INTEGER NOT NULL DEFAULT 0"),
+        ("maybeboard_enabled", "ALTER TABLE decks ADD COLUMN maybeboard_enabled INTEGER NOT NULL DEFAULT 0"),
+    ] {
+        if !cols.iter().any(|c| c == name) {
+            conn.execute_batch(sql)?;
+        }
+    }
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS deck_sideboard_cards (
+            deck_id INTEGER NOT NULL,
+            card_id TEXT NOT NULL,
+            quantity INTEGER NOT NULL DEFAULT 1,
+            PRIMARY KEY(deck_id, card_id),
+            FOREIGN KEY(deck_id) REFERENCES decks(id) ON DELETE CASCADE
+        );",
+    )?;
+    if !cols.iter().any(|c| c == "maybeboard_enabled") {
+        conn.execute(
+            "UPDATE decks SET maybeboard_enabled = 1 WHERE EXISTS
+             (SELECT 1 FROM deck_maybe_cards WHERE deck_id = decks.id)",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 /// notes table removal (db.js 1008-1017).

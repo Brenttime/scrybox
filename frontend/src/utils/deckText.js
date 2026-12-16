@@ -46,23 +46,23 @@ export function missingEntries(cards) {
     .sort((a, b) => (b.need - b.have) - (a.need - a.have));  // biggest gap first; ties keep deck order
 }
 
-export function buildDeckExport(cards, format = 'mtga') {
-  if (!cards || !cards.length) return '';
+export function buildDeckExport(cards, format = 'mtga', sideboard = []) {
+  const main = cards || [];
 
   // Buylist: only the copies the deck needs beyond what's already owned,
   // as TCGplayer Mass Entry lines ("2 Card Name"). owned_qty comes from the
   // deck detail query.
   if (format === 'buylist') {
-    return missingEntries(cards)
+    return missingEntries(main)
       .map((m) => `${m.need - m.have} ${m.name}`)
       .join('\n');
   }
 
-  if (format === 'mtga') {
-    return 'Deck\n' + cards.map(c => cardLine(c, 'mtga')).join('\n');
-  }
-
-  return cards.map(c => cardLine(c, 'plain')).join('\n');
+  if (!main.length && !sideboard.length) return '';
+  const mainText = main.map(c => cardLine(c, format)).join('\n');
+  const sections = [format === 'mtga' ? ['Deck', mainText].filter(Boolean).join('\n') : mainText];
+  if (sideboard.length) sections.push(`Sideboard\n${sideboard.map(c => cardLine(c, format)).join('\n')}`);
+  return sections.filter(Boolean).join('\n\n');
 }
 
 // Pull {qty, name} out of one decklist line, stripping trailing set code +

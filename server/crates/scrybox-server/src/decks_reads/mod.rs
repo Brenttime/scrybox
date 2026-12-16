@@ -580,3 +580,7 @@ mod poison_m2 {
         assert!(hit2, "cache hit must survive a poisoned store");
     }
 }
+pub(crate) const PLAY_CARDS_SQL: &str = "SELECT deck_id, card_id, quantity FROM deck_cards
+    UNION ALL
+    SELECT s.deck_id, s.card_id, s.quantity FROM deck_sideboard_cards s
+    JOIN decks d ON d.id = s.deck_id WHERE COALESCE(d.sideboard_enabled, 0) = 1";

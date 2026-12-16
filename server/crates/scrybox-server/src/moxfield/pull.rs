@@ -337,7 +337,7 @@ fn insert_new(conn: &Connection, deck_id: i64, want: &Desired) -> Result<(), Syn
     Ok(())
 }
 
-/// Bring the mirror's main/side rows to the desired logical quantities and
+/// Bring the mirror's main and commander rows to the desired logical quantities and
 /// flag its commanders. Returns nothing; any error aborts the transaction.
 fn reconcile_cards(
     conn: &Connection,
@@ -497,13 +497,31 @@ pub async fn pull_deck_content(
             // Main/side boards stay frozen while built; the maybeboard
             // still syncs.
             replace_maybeboard(&conn, id, &maybe_entries)?;
+            conn.execute(
+                "UPDATE decks SET maybeboard_enabled = ?1 WHERE id = ?2",
+                rusqlite::params![!maybe_entries.is_empty(), id],
+            ).map_err(|e| SyncError::plain(e.to_string()))?;
             tx.commit().map_err(SyncError::tx)?;
             return Err(SyncError::conflict(
                 "Check this deck in before syncing Moxfield changes",
             ));
         }
     };
-    reconcile_cards(&conn, deck_id, &entries)?;
+    let side_entries: Vec<BoardEntry> = entries.iter().filter(|e| e.board == "sideboard").cloned().collect();
+    let main_entries: Vec<BoardEntry> = entries.iter().filter(|e| e.board != "sideboard").cloned().collect();
+    reconcile_cards(&conn, deck_id, &main_entries)?;
+    conn.execute("DELETE FROM deck_sideboard_cards WHERE deck_id = ?1", [deck_id])
+        .map_err(|e| SyncError::plain(e.to_string()))?;
+    for (card_id, quantity) in sum_by_card_id(&side_entries) {
+        conn.execute(
+            "INSERT INTO deck_sideboard_cards (deck_id, card_id, quantity) VALUES (?1, ?2, ?3)",
+            rusqlite::params![deck_id, card_id, quantity],
+        ).map_err(|e| SyncError::plain(e.to_string()))?;
+    }
+    conn.execute(
+        "UPDATE decks SET sideboard_enabled = ?1, maybeboard_enabled = ?2 WHERE id = ?3",
+        rusqlite::params![!side_entries.is_empty(), !maybe_entries.is_empty(), deck_id],
+    ).map_err(|e| SyncError::plain(e.to_string()))?;
     // Maybeboard: replaced wholesale (its own table, never in deck stats).
     replace_maybeboard(&conn, deck_id, &maybe_entries)?;
     stamp_tracking_row(&conn, &row, &details, deck_id)?;
