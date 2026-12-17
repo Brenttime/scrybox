@@ -39,16 +39,7 @@ pub(super) fn mount_core_routes(router: Router<AppState>, state: &AppState) -> R
     } else {
         router
     };
-    // Deck Planning's catalog: net-new, no Node twin (the legacy Node
-    // backend is gone) and no parity constraints — a plain GET-only route.
-    let router = if state.owns("deck_planning") {
-        router.rroute(
-            "/api/deckplanning/catalog",
-            get(deck_planning::handle_catalog),
-        )
-    } else {
-        router
-    };
+    let router = mount_deck_planning_routes(router, state);
     // Collection WRITE group (cardlist / bulk / PUT+DELETE :id). The
     // handlers dispatch internally: methods the port does not own, and the
     // PUT card_id branch whose target printing is not in card_cache (Node
@@ -96,6 +87,20 @@ pub(super) fn mount_core_routes(router: Router<AppState>, state: &AppState) -> R
         // which is the point — the bounded-staleness tests exercise it.
         stats::spawn_refresher(state);
         router.rroute("/api/stats", any(stats::handle))
+    } else {
+        router
+    }
+}
+
+/// Deck Planning's catalog: net-new, no Node twin (the legacy Node backend
+/// is gone) and no parity constraints — a plain GET-only route. Split out of
+/// `mount_core_routes` to keep that function under the SB008 line limit.
+fn mount_deck_planning_routes(router: Router<AppState>, state: &AppState) -> Router<AppState> {
+    if state.owns("deck_planning") {
+        router.rroute(
+            "/api/deckplanning/catalog",
+            get(deck_planning::handle_catalog),
+        )
     } else {
         router
     }
