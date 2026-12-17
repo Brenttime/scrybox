@@ -3,11 +3,11 @@
 
 use super::{
     admin_users, any, auth_routes, backup, card_art, cards_meta, cards_tags, cardscan,
-    catalog_build, catalog_read, collection, collection_writes, cvscan, decks_combos, decks_reads,
-    decks_writes, export, limited, lists_body_writes, lists_reads, lists_writes, manabox,
-    marketplace, middleware, model_assets, moxfield, post, precons, proxy, rules, search,
-    search_history, secret_lair, seed_cards, sets, settings, shared, spa, static_assets, stats,
-    stats_subs, AppState, RRoute, Router,
+    catalog_build, catalog_read, collection, collection_writes, cvscan, deck_planning,
+    decks_combos, decks_reads, decks_writes, export, get, limited, lists_body_writes, lists_reads,
+    lists_writes, manabox, marketplace, middleware, model_assets, moxfield, post, precons, proxy,
+    rules, search, search_history, secret_lair, seed_cards, sets, settings, shared, spa,
+    static_assets, stats, stats_subs, AppState, RRoute, Router,
 };
 
 /// Collection/search/stats groups: the hot read+write core.
@@ -36,6 +36,16 @@ pub(super) fn mount_core_routes(router: Router<AppState>, state: &AppState) -> R
         // it back, never a serving thread).
         search::spawn_trim_timer(state);
         router.rroute("/api/search", any(search::handle))
+    } else {
+        router
+    };
+    // Deck Planning's catalog: net-new, no Node twin (the legacy Node
+    // backend is gone) and no parity constraints — a plain GET-only route.
+    let router = if state.owns("deck_planning") {
+        router.rroute(
+            "/api/deckplanning/catalog",
+            get(deck_planning::handle_catalog),
+        )
     } else {
         router
     };
