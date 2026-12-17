@@ -52,6 +52,7 @@ pub mod collection_writes;
 pub mod collq;
 pub mod cvscan;
 pub mod db;
+pub mod deck_planning;
 pub mod decks_combos;
 pub mod decks_reads;
 pub mod decks_writes;

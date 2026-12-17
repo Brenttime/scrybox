@@ -1,6 +1,5 @@
 import { useT } from '../utils/i18n';
-
-const MTG_FORMATS = ['Commander / EDH', 'Standard', 'Modern', 'Pioneer', 'Legacy', 'Vintage', 'Pauper'];
+import { MTG_FORMATS } from '../utils/deckFormats';
 const DECK_CATEGORIES = ['Competitive', 'Casual', 'Tournament', 'Theorycraft', 'Proxy', 'Trade'];
 const DECK_ACCENT_COLORS = [
   { name: 'Gold', hex: '#eab308' },

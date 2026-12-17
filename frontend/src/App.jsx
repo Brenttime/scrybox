@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, Suspense } from 'react';
-import { LayoutDashboard, Database, Settings as SettingsIcon, Search, Plus, Swords, ListChecks } from 'lucide-react';
+import { LayoutDashboard, Database, Settings as SettingsIcon, Search, Plus, Swords, ListChecks, ClipboardList } from 'lucide-react';
 import Logo from './components/Logo';
 import PullToRefresh from './components/PullToRefresh';
 import SwipeToCloseLayers from './components/SwipeToCloseLayers';
@@ -31,6 +31,7 @@ const Settings = lazyView(() => import('./components/Settings'));
 const SetupWizard = lazyView(() => import('./components/SetupWizard'));
 const SharedCollection = lazyView(() => import('./components/SharedCollection'));
 const DeckBuilder = lazyView(() => import('./components/DeckBuilder'));
+const DeckPlanning = lazyView(() => import('./components/DeckPlanning'));
 const Lists = lazyView(() => import('./components/Lists'));
 const LimitedLands = lazyView(() => import('./components/LimitedLands'));
 const ScryfallPortal = lazyView(() => import('./components/ScryfallPortal'));
@@ -381,6 +382,8 @@ function App() {
         );
       case 'deckbuilder':
         return <DeckBuilder showToast={showToast} onNavigate={goTab} />;
+      case 'deckplanning':
+        return <DeckPlanning showToast={showToast} onNavigate={goTab} user={user} />;
       case 'lists':
         return <Lists showToast={showToast} handoff={listsHandoff} onHandoffDone={() => setListsHandoff(null)} />;
       case 'limited':
@@ -447,6 +450,14 @@ function App() {
           >
             <Swords size={18} />
             <span>{t('nav.deckBuilder')}</span>
+          </button>
+
+          <button
+            className={`nav-tab ${activeTab === 'deckplanning' ? 'active' : ''}`}
+            onClick={() => goTab('deckplanning')}
+          >
+            <ClipboardList size={18} />
+            <span>{t('nav.deckPlanning')}</span>
           </button>
 
           <button
