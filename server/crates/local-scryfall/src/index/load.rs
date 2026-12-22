@@ -7,12 +7,12 @@
 //! reads as a table of contents.
 
 use super::flags::{
-    BORDER_NAMES, F2_HIDDEN, F2_TOKEN, FFX_LIST, FORMATS, FRAME_NAMES, F_GAMECHANGER, F_PREVIEW,
-    G_ARENA, G_MTGO, G_PAPER, L_BANNED, L_LEGAL, L_RESTRICTED, NEW_ART, NEW_ARTIST, NEW_FLAVOR, NEW_FRAME,
-    NEW_LANGUAGE, NEW_PREVIEW, NEW_RARITY, NFORMATS, STAMP_NAMES, ST_NONE,
+    BORDER_NAMES, F2_HIDDEN, F2_TOKEN, FFX_LIST, FRAME_NAMES, F_PREVIEW, G_ARENA, G_MTGO, G_PAPER,
+    L_BANNED, L_LEGAL, L_RESTRICTED, NEW_ART, NEW_ARTIST, NEW_FLAVOR, NEW_FRAME, NEW_LANGUAGE,
+    NEW_PREVIEW, NEW_RARITY, NFORMATS, STAMP_NAMES, ST_NONE,
 };
-use super::helpers::{fmt_f32, push_json_str, str_of_rarity, STAR};
-use super::parse::{parse_line, RawC};
+use super::helpers::str_of_rarity;
+use super::parse::{self, ParsedPrinting, RawC};
 use super::text::{for_each_token, pip_pack, strip_paren_text};
 use super::types::{Card, OracleStats, Orders, SetEntry};
 use super::vocab::{
@@ -200,15 +200,13 @@ fn stream_parse_and_append(
         let chunk = read_chunk(reader)?;
         source_bytes += chunk.bytes;
         let tp = Instant::now();
-        let parsed: Vec<RawC> = chunk
+        let parsed: Vec<ParsedPrinting> = chunk
             .lines
-            .par_iter()
-            .map(String::as_str)
-            .filter_map(parse_line)
+            .into_par_iter()
+            .filter_map(|line| parse::parse_line(&line))
             .collect();
         parse_dur += tp.elapsed();
-        append_parsed_chunk(ix, &mut intern_table, &parsed);
-        drop(parsed);
+        append_parsed_chunk(ix, &mut intern_table, parsed);
         if chunk.eof {
             break;
         }
@@ -239,7 +237,11 @@ struct AppendTargets<'a> {
 }
 
 /// Intern + append one parsed chunk's cards onto `ix`.
-fn append_parsed_chunk(ix: &mut Index, intern_table: &mut HashMap<Box<str>, u32>, parsed: &[RawC]) {
+fn append_parsed_chunk(
+    ix: &mut Index,
+    intern_table: &mut HashMap<Box<str>, u32>,
+    parsed: Vec<ParsedPrinting>,
+) {
     let mut t = AppendTargets {
         cards: &mut ix.cards,
         jsons: &mut ix.jsons,
@@ -257,11 +259,8 @@ fn append_parsed_chunk(ix: &mut Index, intern_table: &mut HashMap<Box<str>, u32>
         intern_table,
         arena: &mut ix.strings,
     };
-    for r in parsed {
-        let idx = t.cards.len() as u32;
-        let (c, j) = append_card(idx, &mut t, r);
-        t.cards.push(c);
-        t.jsons.push(j);
+    for printing in parsed {
+        append_card(&mut t, printing);
     }
 }
 
@@ -735,19 +734,18 @@ impl Index {
     }
 }
 
-/// Intern + append one printing: the `Card` row, its pre-serialized compact
-/// JSON (served verbatim), and every lowercased mirror offset it owns. The
-/// caller pushes the results; print index == mirror index by construction.
-fn append_card(idx: u32, t: &mut AppendTargets<'_>, r: &RawC) -> (Card, String) {
+/// Keep the index row, mirror offsets and compressed document in lockstep.
+fn append_card(t: &mut AppendTargets<'_>, printing: ParsedPrinting) {
+    let r = &printing.raw;
     let mut it = Interner {
         arena: t.arena,
         table: t.intern_table,
     };
     let c = card_row(&mut it, r);
-    t.id_map.insert(r.id.as_str(), idx);
+    t.id_map.insert(r.id.as_str(), t.cards.len() as u32);
     push_mirror_offsets(t, r);
-    let j = card_json(r);
-    (c, j)
+    t.cards.push(c);
+    t.jsons.push(printing.json);
 }
 
 /// Intern all of one printing's lowercased/normalised mirror strings.
@@ -1235,205 +1233,5 @@ fn insert_format_indexes(ix: &mut Index, i: u32, c: &Card) {
             }
             _ => {}
         }
-    }
-}
-
-/// Pre-serialized compact JSON for one printing (served verbatim). Field
-/// groups are written by the `json_*` helpers in order; the concatenation of
-/// their output is the exact wire format.
-fn card_json(r: &RawC) -> String {
-    let mut j = String::with_capacity(1024);
-    json_identity_fields(&mut j, r);
-    json_text_fields(&mut j, r);
-    json_image_and_legal_fields(&mut j, r);
-    json_link_and_legalities_fields(&mut j, r);
-    j
-}
-
-/// Identity/identification fields up through `cmc`.
-fn json_identity_fields(j: &mut String, r: &RawC) {
-    j.push_str("{\"id\":");
-    push_json_str(j, &r.id);
-    j.push_str(",\"oracle_id\":");
-    push_json_str(j, &r.oracle_id);
-    j.push_str(",\"name\":");
-    push_json_str(j, &r.name);
-    j.push_str(",\"set\":");
-    push_json_str(j, &r.set);
-    j.push_str(",\"set_name\":");
-    push_json_str(j, &r.set_name);
-    j.push_str(",\"collector_number\":");
-    push_json_str(j, &r.collector_number);
-    j.push_str(",\"type_line\":");
-    push_json_str(j, &r.type_line);
-    j.push_str(",\"mana_cost\":");
-    push_json_str(j, &r.mana_cost);
-    j.push_str(",\"cmc\":");
-    j.push_str(&if r.cmc.is_nan() {
-        "null".into()
-    } else {
-        fmt_f32(r.cmc)
-    });
-}
-
-/// Colour/rarity/oracle/keyword/P-T-loyalty/layout fields.
-fn json_text_fields(j: &mut String, r: &RawC) {
-    push_colour_array(j, ",\"colors\":[", r.colors);
-    push_colour_array(j, ",\"color_identity\":[", r.ci);
-    j.push_str(",\"rarity\":");
-    push_json_str(j, str_of_rarity(r.rarity));
-    j.push_str(",\"oracle_text\":");
-    push_json_str(j, &r.oracle_text);
-    j.push_str(",\"keywords\":[");
-    let mut first = true;
-    for kw in r.keywords_joined.split(' ') {
-        if !kw.is_empty() {
-            if !first {
-                j.push(',');
-            }
-            first = false;
-            push_json_str(j, kw);
-        }
-    }
-    j.push_str("],\"power\":");
-    j.push_str(&pt_json(r.power, &r.power_txt));
-    j.push_str(",\"toughness\":");
-    j.push_str(&pt_json(r.toughness, &r.toughness_txt));
-    j.push_str(",\"loyalty\":");
-    j.push_str(&loyalty_json(r.loyalty));
-    j.push_str(",\"layout\":");
-    push_json_str(j, &r.layout);
-}
-
-/// `image_uris` object plus the flat fields the frontend reads directly.
-fn json_image_and_legal_fields(j: &mut String, r: &RawC) {
-    j.push_str(",\"image_uris\":{\"small\":");
-    push_json_str(j, &r.img_small);
-    j.push_str(",\"normal\":");
-    push_json_str(j, &r.img_normal);
-    j.push('}');
-    // flat fields the frontend reads directly
-    j.push_str(",\"image_url\":");
-    push_json_str(j, &r.img_normal);
-    j.push_str(",\"legal\":\"");
-    let mut first = true;
-    for (fi, f) in FORMATS.iter().enumerate() {
-        if ((r.legal >> (fi as u32 * 2)) & 3) as u32 == L_LEGAL {
-            if !first {
-                j.push(',');
-            }
-            first = false;
-            j.push_str(f);
-        }
-    }
-    j.push('"');
-}
-
-/// URI/artist/released fields plus the full `legalities` map.
-fn json_link_and_legalities_fields(j: &mut String, r: &RawC) {
-    j.push_str(",\"scryfall_uri\":");
-    push_json_str(j, &r.uri);
-    j.push_str(",\"artist\":");
-    push_json_str(j, &r.artist);
-    j.push_str(",\"released_at\":");
-    j.push_str(&released_at_json(r.released));
-    j.push_str(",\"game_changer\":");
-    j.push_str(if r.flags & F_GAMECHANGER != 0 { "true" } else { "false" });
-    j.push_str(",\"legalities\":{");
-    for (fi, f) in FORMATS.iter().enumerate() {
-        if fi > 0 {
-            j.push(',');
-        }
-        push_json_str(j, f);
-        j.push(':');
-        match ((r.legal >> (fi as u32 * 2)) & 3) as u32 {
-            L_LEGAL => j.push_str("\"legal\""),
-            L_BANNED => j.push_str("\"banned\""),
-            L_RESTRICTED => j.push_str("\"restricted\""),
-            _ => j.push_str("\"not_legal\""),
-        }
-    }
-    j.push_str("}}");
-}
-
-/// `["W","U",…]` JSON array for a colour bitmask.
-fn push_colour_array(j: &mut String, prefix: &str, mask: u8) {
-    j.push_str(prefix);
-    for (i, letter) in ['W', 'U', 'B', 'R', 'G'].iter().enumerate() {
-        if mask & (1 << i) != 0 {
-            if j.as_bytes()[j.len() - 1] != b'[' {
-                j.push(',');
-            }
-            j.push('"');
-            j.push(*letter);
-            j.push('"');
-        }
-    }
-    j.push(']');
-}
-
-/// P/T rendering: null when absent, quoted '*' wildcard, a `*` expression
-/// (`1+*`, whose `v` is only its comparison value) verbatim, else quoted number.
-fn pt_json(v: f32, txt: &str) -> String {
-    if txt.contains('*') {
-        let mut j = String::new();
-        push_json_str(&mut j, txt);
-        j
-    } else if v.is_nan() {
-        "null".into()
-    } else if v == STAR {
-        "\"*\"".into()
-    } else {
-        format!("\"{}\"", fmt_f32(v))
-    }
-}
-
-/// Loyalty rendering (unquoted number, quoted '*' wildcard).
-fn loyalty_json(v: f32) -> String {
-    if v.is_nan() {
-        "null".into()
-    } else if v == STAR {
-        "\"*\"".into()
-    } else {
-        fmt_f32(v)
-    }
-}
-
-/// `released_at` rendering: null for unknown, otherwise `"YYYY-MM-DD"`.
-fn released_at_json(released: u32) -> String {
-    if released == 0 {
-        return "null".to_string();
-    }
-    let d = released.to_string();
-    format!("\"{}-{}-{}\"", &d[0..4], &d[4..6], &d[6..8])
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{card_json, parse_line, pt_json, STAR};
-
-    #[test]
-    fn card_json_includes_game_changer_and_legalities() {
-        for game_changer in [true, false] {
-            let input = format!(
-                r#"{{"id":"test","name":"Test","game_changer":{game_changer},"legalities":{{"commander":"legal","legacy":"banned","vintage":"restricted"}}}}"#
-            );
-            let card = parse_line(&input).unwrap();
-            let json: serde_json::Value = serde_json::from_str(&card_json(&card)).unwrap();
-            assert_eq!(json["game_changer"], game_changer);
-            assert_eq!(json["legalities"]["commander"], "legal");
-            assert_eq!(json["legalities"]["legacy"], "banned");
-            assert_eq!(json["legalities"]["vintage"], "restricted");
-            assert_eq!(json["legalities"]["standard"], "not_legal");
-        }
-    }
-
-    /// #246: `1+*` is stored as its comparison value 1 but served verbatim.
-    #[test]
-    fn star_expression_pt_is_served_verbatim() {
-        assert_eq!(pt_json(1.0, "1+*"), "\"1+*\"");
-        assert_eq!(pt_json(STAR, "*"), "\"*\"");
-        assert_eq!(pt_json(2.0, "2"), "\"2\"");
-        assert_eq!(pt_json(f32::NAN, ""), "null");
     }
 }

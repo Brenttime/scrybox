@@ -792,6 +792,23 @@ mod portal_extensions {
         }
     }
 
+    #[tokio::test]
+    async fn search_and_card_serve_the_same_prices_for_each_printing() {
+        let target = "/api/search?q=%21%22Lightning%20Bolt%22%20unique%3Aprints";
+        let (status, page) = support::http("GET", target, None).await;
+        assert_eq!(status, 200);
+        let cards = page["data"].as_array().unwrap();
+        assert_eq!(cards.len(), 3);
+        for (set, usd) in [("lea", "300.00"), ("m10", "1.50"), ("2xm", "2.00")] {
+            let card = cards.iter().find(|c| c["set"] == set).unwrap();
+            assert_eq!(card["prices"]["usd"], usd, "{set}");
+            let id = card["id"].as_str().unwrap();
+            let (status, detail) = support::card_at("/api/card/", id).await;
+            assert_eq!(status, 200);
+            assert_eq!(&detail, card, "{set}");
+        }
+    }
+
     /// README "GET /api/card/{id}": by uuid, `set/collector` (`lea/1`) or
     /// exact name; 404 with `details` otherwise.
     #[tokio::test]
