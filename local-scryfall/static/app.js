@@ -40,8 +40,6 @@ const els = {
   panel: $("filter-panel"), scrim: $("scrim"),
   filterBadge: $("filter-badge"),
   syntaxPop: $("syntax-pop"),
-  backdrop: $("modal-backdrop"), modalImage: $("modal-image"),
-  modalInfo: $("modal-info"), modalClose: $("modal-close"),
 };
 
 const FKEYS = ["type", "rarity", "legal", "game", "set", "cmcMin", "cmcMax", "keyword", "oracle"];
@@ -55,69 +53,6 @@ const el = (tag, cls, text) => {
 };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const fmtNum = (n) => Number(n).toLocaleString("en-US");
-
-/* ---------------- card normalization (defensive) ---------------- */
-function colorList(v) {
-  if (Array.isArray(v)) return v.map((c) => String(c).toUpperCase().trim()).filter((c) => "WUBRG".includes(c));
-  return [...String(v || "").toUpperCase()].filter((c) => "WUBRG".includes(c));
-}
-function kwList(v) {
-  return Array.isArray(v) ? v.map((k) => String(k).trim()).filter(Boolean)
-    : String(v || "").split(",").map((k) => k.trim()).filter(Boolean);
-}
-function pickImg(o, fallbackKeys) {
-  if (typeof o === "string" && o) return o;
-  if (o && typeof o === "object") {
-    for (const k of fallbackKeys) if (o[k]) return o[k];
-  }
-  return null;
-}
-function firstImg(raw) {
-  return pickImg(raw.image_url, ["normal", "large", "border_image", "small"])
-    || pickImg(raw.image_uris, ["normal", "large", "border_image", "small"]);
-}
-function smallImg(raw) {
-  return pickImg(raw.image_uris, ["small", "normal", "large"])
-    || pickImg(raw.image_url, ["small", "normal", "large"]);
-}
-function legalPairs(raw) {
-  // accepts legalities{} map or `legal:"a,b"` string
-  if (raw.legalities && typeof raw.legalities === "object" && !Array.isArray(raw.legalities)) {
-    return Object.entries(raw.legalities)
-      .filter(([, v]) => v === "legal" || v === "banned" || v === "restricted");
-  }
-  if (typeof raw.legal === "string") {
-    return raw.legal.split(",").map((s) => s.trim()).filter(Boolean).map((f) => [f, "legal"]);
-  }
-  return [];
-}
-function normalizeCard(raw) {
-  const str = (v) => (v == null ? "" : String(v));
-  return {
-    id: str(raw.id) || str(raw.oracle_id) || str(raw.name),
-    name: str(raw.name) || "(unnamed card)",
-    typeLine: str(raw.type_line),
-    manaCost: str(raw.mana_cost),
-    cmc: typeof raw.cmc === "number" ? raw.cmc : (parseFloat(raw.cmc) || 0),
-    oracleText: str(raw.oracle_text),
-    power: raw.power == null ? null : str(raw.power),
-    toughness: raw.toughness == null ? null : str(raw.toughness),
-    loyalty: raw.loyalty == null ? null : str(raw.loyalty),
-    rarity: (str(raw.rarity) || "common").toLowerCase(),
-    set: (str(raw.set) || str(raw.set_code)).toLowerCase(),
-    setName: str(raw.set_name),
-    collectorNumber: str(raw.collector_number),
-    colors: colorList(raw.colors),
-    colorIdentity: colorList(raw.color_identity != null ? raw.color_identity : raw.colors),
-    keywords: kwList(raw.keywords),
-    layout: str(raw.layout) || "normal",
-    imageUrl: firstImg(raw),
-    thumbUrl: smallImg(raw),
-    uri: str(raw.scryfall_uri) || null,
-    artist: str(raw.artist),
-    legalities: legalPairs(raw),
-  };
-}
 
 /* ---------------- query building ---------------- */
 function buildFullQuery() {
@@ -238,34 +173,14 @@ function renderResults(cards) {
     return;
   }
   const frag = document.createDocumentFragment();
-  for (const card of cards) frag.appendChild(renderCardItem(card));
+  for (const card of cards) {
+    const item = el("div", "card-grid-item");
+    item.appendChild(LocalCardDetail.tile(card));
+    frag.appendChild(item);
+  }
   els.grid.appendChild(frag);
   const rem = cards.length % 4;
   if (rem) for (let i = 0; i < 4 - rem; i++) els.grid.appendChild(el("div", "card-grid-item flexbox-spacer"));
-}
-
-function renderCardItem(card) {
-  const item = el("div", "card-grid-item");
-  const btn = el("button", "card-grid-item-card");
-  btn.type = "button";
-  btn.setAttribute("aria-label", `${card.name} — ${card.typeLine}`);
-  const src = card.thumbUrl || card.imageUrl;
-  if (src) {
-    const img = document.createElement("img");
-    img.loading = "lazy";
-    img.decoding = "async";
-    img.referrerPolicy = "no-referrer";
-    img.alt = `${card.name} card image`;
-    img.src = src;
-    img.addEventListener("error", () => {
-      if (card.imageUrl && img.src !== card.imageUrl) img.src = card.imageUrl;
-      else img.remove();
-    });
-    btn.appendChild(img);
-  }
-  btn.addEventListener("click", () => openModal(card));
-  item.appendChild(btn);
-  return item;
 }
 
 const ARROW_LEFT = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M9 2 4 7l5 5" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -375,7 +290,7 @@ async function search() {
     const json = await res.json();
     if (seq !== state.requestSeq) return;   // stale response
 
-    const cards = (Array.isArray(json && json.data) ? json.data : []).map(normalizeCard);
+    const cards = Array.isArray(json && json.data) ? json.data : [];
     const total = Number.isFinite(json.total_cards) ? json.total_cards : cards.length;
     const hasMore = typeof json.has_more === "boolean" ? json.has_more : cards.length >= state.limit;
 
@@ -610,83 +525,6 @@ document.addEventListener("click", (e) => {
   }
 });
 
-/* ---------------- card modal ---------------- */
-function manaSpan(sym, sm) {
-  const s = String(sym).toUpperCase();
-  const cls = s.length === 1 && "WUBRG".includes(s) ? "ms-" + s : "ms-generic";
-  return `<span class="mana-sym ${cls}${sm ? " sm" : ""}">${esc(s)}</span>`;
-}
-function manaLineHTML(cost) {
-  return String(cost || "").replace(/\{([^}]*)\}/g, (_, sym) => manaSpan(sym, false));
-}
-function oracleHTML(text) {
-  return esc(text).replace(/\{([^}]*)\}/g, (_, sym) => manaSpan(sym, true)).replace(/\n/g, "<br>");
-}
-
-function openModal(card) {
-  els.modalImage.innerHTML = "";
-  els.modalInfo.innerHTML = "";
-  if (card.imageUrl) {
-    const img = document.createElement("img");
-    img.src = card.imageUrl;
-    img.alt = `${card.name} card image`;
-    img.referrerPolicy = "no-referrer";
-    els.modalImage.appendChild(img);
-  }
-  const name = el("h2", "modal-name");
-  name.innerHTML = `<span>${esc(card.name)}</span> <span class="mana-line">${manaLineHTML(card.manaCost)}</span>`;
-  els.modalInfo.appendChild(name);
-  els.modalInfo.appendChild(el("p", "modal-type", card.typeLine));
-  if (card.oracleText) {
-    const t = el("div", "modal-text");
-    t.innerHTML = oracleHTML(card.oracleText);
-    els.modalInfo.appendChild(t);
-  }
-  const stats = card.power && card.toughness ? `${card.power} / ${card.toughness}`
-    : card.loyalty ? `Loyalty ${card.loyalty}` : "";
-  const meta = (k, v) => {
-    if (!v) return;
-    const p = el("p", "modal-meta");
-    p.innerHTML = `<b>${esc(k)}:</b> ${v}`;
-    els.modalInfo.appendChild(p);
-  };
-  meta("Mana value", String(card.cmc));
-  meta("Power/Toughness", stats);
-  meta("Rarity", card.rarity.charAt(0).toUpperCase() + card.rarity.slice(1));
-  meta("Set", `${esc(card.setName || card.set.toUpperCase())}${card.collectorNumber ? " " + esc(card.collectorNumber) : ""}`);
-  meta("Artist", esc(card.artist));
-  if (card.keywords.length) meta("Keywords", esc(card.keywords.join(", ")));
-
-  if (card.legalities.length) {
-    const chips = el("div", "legal-chips");
-    for (const [fmt, status] of card.legalities) {
-      chips.appendChild(el("span", "legal-chip " + status,
-        `${fmt.replace(/([a-z])([A-Z])/g, "$1 $2")}: ${status.replace("_", " ")}`));
-    }
-    els.modalInfo.appendChild(chips);
-  }
-  const links = el("p", "modal-links");
-  if (card.uri) {
-    const a = el("a", null, "View on Scryfall \u2197");
-    a.href = card.uri; a.target = "_blank"; a.rel = "noopener";
-    links.appendChild(a);
-    links.appendChild(document.createTextNode("   "));
-  }
-  if (card.imageUrl) {
-    const a2 = el("a", null, "Full image \u2197");
-    a2.href = card.imageUrl; a2.target = "_blank"; a2.rel = "noopener";
-    links.appendChild(a2);
-  }
-  els.modalInfo.appendChild(links);
-
-  els.backdrop.hidden = false;
-  document.body.style.overflow = "hidden";
-  els.modalClose.focus();
-}
-function closeModal() { els.backdrop.hidden = true; document.body.style.overflow = ""; }
-els.modalClose.addEventListener("click", closeModal);
-els.backdrop.addEventListener("click", (e) => { if (e.target === els.backdrop) closeModal(); });
-
 /* ---------------- header + global wiring ---------------- */
 function setInputs(v) { els.headerInput.value = v; els.homeInput.value = v; }
 
@@ -759,16 +597,16 @@ document.querySelectorAll("[data-open]").forEach((b) => {
 
 /* keyboard shortcuts */
 document.addEventListener("keydown", (e) => {
+  if (LocalCardDetail.isOpen) return;
   if (e.key === "Escape") {
-    if (!els.backdrop.hidden) closeModal();
-    else if (!els.panel.hidden) closePanel();
+    if (!els.panel.hidden) closePanel();
     else if (!els.syntaxPop.hidden) els.syntaxPop.hidden = true;
     else if (!els.mobileNav.hidden) els.mobileNav.hidden = true;
     return;
   }
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
   if (e.key === "/" && !typing) { e.preventDefault(); els.headerInput.focus(); els.headerInput.select(); return; }
-  if (typing || !els.backdrop.hidden || !els.homePage.hidden) return;
+  if (typing || !els.homePage.hidden) return;
   if (e.key === "ArrowLeft") {
     const prev = els.pagTop.querySelector(".button-n:nth-child(2)");
     if (prev && !prev.classList.contains("disabled")) prev.click();

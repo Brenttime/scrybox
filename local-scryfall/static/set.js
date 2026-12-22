@@ -1,11 +1,9 @@
 /* Scryfall Local — Set detail page (scryfall.com/sets/{code} replica).
  * SPA: the server routes /sets/{code} to this page; the set code comes from
  * location.pathname. Meta from /api/set/{code}; card grid from
- * /api/cards/search?q=s:CODE include:extras&order=set (Scryfall's own set
- * pages use include_extras + include_variations, so tokens/variants show).
- * Documented divergences: no price subline (no price data — type counts
- * shown instead); "spoiler" pill for unreleased sets; cards link to our
- * search page; CSV is generated client-side from the fetched cards. */
+ * /api/cards/search?q=s:CODE unique:prints include:extras&order=set.
+ * Show type counts, a "spoiler" pill for unreleased sets, and generate CSV
+ * client-side from the same printings as the gallery. */
 (function () {
   'use strict';
 
@@ -37,6 +35,8 @@
 
   if (!code) { failState('No set specified', 'Try a set code like /sets/one.'); return; }
 
+  // Without unique:prints the engine drops alternate collector numbers.
+  var setQuery = 's:' + code + ' unique:prints include:extras';
   var cards = [];          // every printing fetched (incl. extras/variants)
   var meta = null;
 
@@ -93,43 +93,24 @@
       acts.push('<a class="button-n inverted" href="' + esc(meta.scryfall_uri) +
         '" target="_blank" rel="noopener" title="Open this set on scryfall.com">Scryfall ↗</a>');
     }
-    acts.push('<a class="button-n inverted" href="/?q=' + encodeURIComponent('s:' + meta.code + ' include:extras') +
+    acts.push('<a class="button-n inverted" href="/?q=' + encodeURIComponent(setQuery) +
       '" title="Search these cards">Search</a>');
     $('set-actions').innerHTML = acts.join('');
     $('btn-csv').addEventListener('click', downloadCsv);
   }
 
-  function cardTile(c) {
-    var href = '/?q=' + encodeURIComponent('"' + c.name.replace(/"/g, '') + '"');
-    var img = c.image_url
-      ? '<img class="card" src="' + esc(c.image_url) + '" width="245" height="341" loading="lazy" decoding="async" title="' +
-        esc(c.name) + '" alt="' + esc(c.name) + '" data-code="' + esc(c.set + ' ' + c.collector_number) + '">'
-      : '<span class="card-empty"><span class="ce-code">' + esc(String(c.set).toUpperCase()) +
-        ' ' + esc(c.collector_number) + '</span><span class="ce-name">' + esc(c.name) +
-        '</span><small>No card art in the local index</small></span>';
-    return '<div class="card-grid-item"><a class="card-grid-item-card" href="' + esc(href) + '">' +
-      img + '</a></div>';
-  }
-
-  function imgFallback(e) {
-    var t = e.target;
-    if (t && t.tagName === 'IMG' && t.classList.contains('card')) {
-      var label = t.getAttribute('data-code') || '';
-      t.outerHTML = '<span class="card-empty"><span class="ce-code">' + esc(label) +
-        '</span><span class="ce-name">Card art unavailable</span></span>';
-    }
-  }
-
-  function renderGrid(status) {
-    var html = cards.map(cardTile).join('');
-    $('card-grid').innerHTML = html || ('<div class="grid-status"><span class="big">No cards found for this set.</span>' +
-      'This set has no cards in the local index.</div>');
-    if (status) {
-      var d = document.createElement('div');
-      d.className = 'grid-status';
-      d.innerHTML = status;
-      $('card-grid').appendChild(d);
-    }
+  function renderGrid() {
+    var grid = $('card-grid');
+    var tiles = document.createDocumentFragment();
+    cards.forEach(function (card) {
+      var item = document.createElement('div');
+      item.className = 'card-grid-item';
+      item.appendChild(LocalCardDetail.tile(card, { fullSize: true }));
+      tiles.appendChild(item);
+    });
+    grid.replaceChildren(tiles);
+    if (!cards.length) grid.innerHTML = '<div class="grid-status"><span class="big">No cards found for this set.</span>' +
+      'This set has no cards in the local index.</div>';
   }
 
   function csvCell(v) {
@@ -157,10 +138,7 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
 
-  document.addEventListener('error', imgFallback, true);
-
   // ---- fetch meta, then page through the card list ----
-  if (!code) return;
   fetch('/api/set/' + encodeURIComponent(code), { headers: { Accept: 'application/json' } })
     .then(function (r) {
       if (r.status === 404) throw { notFound: true };
@@ -173,7 +151,7 @@
       var page = 1;
       function nextPage() {
         var p = new URLSearchParams({
-          q: 's:' + code + ' include:extras',
+          q: setQuery,
           order: 'set',
           limit: '175',
           page: String(page)

@@ -234,7 +234,13 @@ a.button-n{text-decoration:none;color:inherit;}
   background-image:repeating-linear-gradient(-55deg,#DDD,#DDD 5px,#CCC 5px,#CCC 10px);
   object-fit:cover;
 }
-.card-grid-item-card:focus-visible{outline:none;}
+.card-grid-item-card .card-empty{
+  position:absolute;inset:0;display:flex;flex-direction:column;justify-content:center;gap:8px;
+  border:1px dashed #c8c8d2;border-radius:4.75%/3.5%;background:white;padding:10px;
+  text-align:center;overflow-wrap:anywhere;color:var(--sc-ink);
+}
+.card-grid-item-card .ce-code{font-size:11px;text-transform:uppercase;color:#777;}
+.card-grid-item-card:focus-visible{outline:2px solid var(--sc-purple-ring);border-radius:4.75%/3.5%;}
 .card-grid-item-card:focus-visible img{box-shadow:0 0 0 4px var(--sc-purple-ring);}
 
 /* loading skeleton */
@@ -383,54 +389,6 @@ select.form-input{
 .syntax-pop td:first-child{white-space:nowrap;}
 .syntax-pop code{background:#F6F4FA;color:var(--sc-purple);padding:1px 5px;border-radius:3px;font-size:12px;}
 .syntax-note{font-size:12px;color:#777;margin:10px 0 0;}
-
-/* ============ CARD MODAL ============ */
-.modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,0.6);z-index:10000;display:flex;align-items:center;justify-content:center;padding:20px;}
-.modal-backdrop[hidden]{display:none;}
-.modal{
-  background:#fff;border-radius:6px;max-width:900px;width:100%;max-height:90vh;overflow:auto;
-  position:relative;box-shadow:0 10px 40px rgba(0,0,0,0.5);
-}
-.modal-close{
-  position:absolute;top:10px;right:10px;z-index:2;
-  width:32px;height:32px;border-radius:50%;border:1px solid #ccc;background:rgba(255,255,255,0.9);
-  font-size:14px;color:#333;
-}
-.modal-close:hover{background:#F6F4FA;}
-.modal-body{display:flex;flex-wrap:wrap;gap:24px;padding:24px;}
-.modal-image{flex:0 0 320px;max-width:100%;}
-.modal-image img{width:100%;border-radius:4.75% / 3.5%;box-shadow:1px 1px 8px rgba(0,0,0,0.5);}
-.modal-info{flex:1 1 300px;min-width:260px;}
-.modal-name{margin:0 0 4px;font-size:24px;font-weight:900;color:var(--sc-ink);}
-.modal-name .mana-line{margin-left:10px;}
-.modal-type{color:#555;font-size:15px;margin:0 0 12px;}
-.modal-text{font-size:15px;line-height:1.45;color:var(--sc-ink);margin:0 0 14px;white-space:pre-wrap;}
-.modal-meta{font-size:13px;color:#666;margin:0 0 6px;}
-.modal-meta b{color:#333;}
-.legal-chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 14px;}
-.legal-chip{font-size:11px;padding:2px 8px;border-radius:10px;border:1px solid;text-transform:capitalize;}
-.legal-chip.legal{background:#e8f5e9;border-color:#8bc34a;color:#2e7d32;}
-.legal-chip.banned{background:#fdeaea;border-color:#e57373;color:#b71c1c;}
-.legal-chip.restricted{background:#fff6e5;border-color:#e8c25a;color:#8a6d1a;}
-.legal-chip.not_legal{display:none;}
-.modal-links a{font-size:14px;}
-.mana-line{white-space:nowrap;}
-
-/* ============ MANA SYMBOLS (our own drawing) ============ */
-.mana-sym{
-  display:inline-flex;align-items:center;justify-content:center;
-  width:18px;height:18px;border-radius:50%;
-  font-size:11px;font-weight:bold;font-family:var(--font);
-  color:rgba(0,0,0,0.85);box-shadow:-1px 1px 0 rgba(0,0,0,0.85);
-  vertical-align:middle;margin:0 1px;line-height:1;
-}
-.mana-sym.sm{width:14px;height:14px;font-size:9px;}
-.ms-W{background:#F8F6D8;}
-.ms-U{background:#C1D7E9;}
-.ms-B{background:#BAB1AB;}
-.ms-R{background:#E49977;}
-.ms-G{background:#A3C095;}
-.ms-C,.ms-generic,.ms-X{background:#CAC5C0;}
 
 @media (prefers-reduced-motion: reduce){
   *,*::before,*::after{animation-duration:.01ms !important;transition-duration:.01ms !important;}

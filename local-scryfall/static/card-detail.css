@@ -1,0 +1,301 @@
+/* Shared detail dialog. Both galleries provide the local Lato font files. */
+html.scd-open, html.scd-open body { overflow: hidden; }
+.scd {
+  --paper: #f5f6fa;
+  --bar: #343142;
+  --line: #e5e4e7;
+  --purple: #551a8b;
+  --gutter: 32px;
+  --close-space: 38px;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  width: min(1050px, 100% - 24px);
+  max-width: none;
+  max-height: calc(100vh - var(--gutter));
+  max-height: calc(100dvh - var(--gutter));
+  overflow: hidden;
+  background: var(--paper);
+  color: #16161d;
+  box-shadow: 0 12px 60px #0b081a80;
+  font: 400 15px/1.2 var(--font);
+  overflow-wrap: anywhere;
+}
+.scd::backdrop { background: rgb(19 16 30 / 72%); }
+.scd .scd-body {
+  margin-top: var(--close-space);
+  max-height: calc(100vh - var(--gutter) - var(--close-space));
+  max-height: calc(100dvh - var(--gutter) - var(--close-space));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-top: 8px;
+  scroll-padding-block: 8px;
+}
+.scd button { cursor: pointer; font: inherit; color: inherit; }
+.scd a { color: var(--purple); text-decoration: none; }
+.scd a:hover { text-decoration: underline; }
+.scd :focus-visible { outline: 2px solid #8053c4; outline-offset: 1px; }
+.scd .scd-body:focus-visible { outline-offset: -2px; }
+.scd h2, .scd h3, .scd p { margin: 0; font-weight: 400; }
+.scd svg {
+  width: 14px; height: 14px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linejoin: round; stroke-linecap: round;
+}
+.scd .scd-close {
+  position: absolute;
+  top: 5px; right: 7px;
+  z-index: 3;
+  width: 30px; height: 30px;
+  padding: 0 0 3px;
+  border: 1px solid #cac8d4;
+  border-radius: 50%;
+  background: white;
+  color: var(--bar);
+  font-size: 24px;
+  line-height: 1;
+  box-shadow: 0 1px 4px #231a3a21;
+}
+.scd .scd-close:hover { background: var(--bar); color: white; }
+.scd .scd-layout, .scd .scd-actions {
+  width: min(1000px, 100% - 34px);
+  margin: auto;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+}
+
+/* Art slightly overlaps the left edge of the rules sheet on wide screens. */
+.scd .scd-stage { position: relative; z-index: 1; margin-right: -3px; }
+.scd .scd-image, .scd .card-empty {
+  display: block;
+  width: 100%; height: auto;
+  aspect-ratio: 488 / 680;
+  border-radius: 4.75% / 3.5%;
+  box-shadow: 1px 1px 8px #0008;
+  background: #e8e7ed;
+}
+.scd .card-empty { display: flex; flex-direction: column; justify-content: center; gap: 8px; text-align: center; padding: 14px; }
+.scd .card-empty small { color: #646170; }
+.scd .scd-center { margin: 20px 4px 0 -12px; }
+.scd .scd-rules {
+  --inset: 26px;
+  border: solid #bbb;
+  border-width: 3px 1px;
+  border-block-color: #09090c;
+  border-radius: 3px;
+  background: white;
+}
+.scd .scd-line {
+  padding: 9px 12px 10px var(--inset);
+  border-bottom: 1px solid var(--line);
+}
+.scd .scd-line:last-child { border-bottom: 0; }
+.scd .scd-name, .scd .scd-stats { font-size: 16px; }
+.scd .scd-name:not(:first-child) { border-top: 2px solid var(--bar); }
+.scd .scd-line p + p { margin-top: 10px; }
+.scd .scd-flavor { font-style: italic; white-space: pre-line; }
+.scd .scd-artist { font-size: 12px; }
+.scd .scd-mana {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: -0.12em;
+  width: 1em; height: 1em;
+  margin: 0 1px;
+  border-radius: 50%;
+  box-shadow: -1px 1px 0 #141114;
+  color: #161413;
+  line-height: 1;
+}
+.scd .scd-mana span { display: flex; font-size: 0.87em; font-weight: 700; }
+.scd .scd-mana svg { width: 1em; height: 1em; fill: currentColor; stroke: none; }
+.scd .scd-mana span:not(:only-child) { font-size: 0.56em; }
+.scd .scd-mana span:first-child:not(:only-child) { transform: translateY(-18%); }
+.scd .scd-mana span:last-child:not(:only-child) { transform: translateY(18%); }
+.scd .scd-legality {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 0;
+  border-top: 2px solid #f4f4f4;
+  padding: 12px 10px 28px calc(var(--inset) - 2px);
+  color: #09090b;
+  font-size: 12px;
+}
+.scd .scd-legality li { min-width: 0; display: flex; gap: 5px; align-items: center; }
+.scd .scd-legality span {
+  flex: 0 0 min(70px, 48%);
+  padding: 4px 1px;
+  border: 1px solid #0002;
+  border-radius: 2px;
+  text-align: center;
+  background: #aaa;
+  color: white;
+  font-size: 10px;
+  text-transform: uppercase;
+  text-shadow: 0 1px 1px #0003;
+}
+.scd .scd-legality .scd-legal { background: #74986b; }
+.scd .scd-legality .scd-banned { background: #bd4a43; }
+.scd .scd-legality .scd-restricted { background: #a17128; }
+
+/* Printing identity, related cards and scrolling price list. */
+.scd .scd-meta { margin-left: 6px; font-size: 12px; color: var(--bar); }
+.scd .scd-set {
+  display: flex; align-items: center; gap: 7px;
+  padding: 8px 11px;
+  background: var(--bar);
+  color: white;
+  border-radius: 2px 2px 0 0;
+  font-size: 16px;
+}
+.scd .scd-set svg { width: 20px; height: 20px; }
+.scd .scd-set small { display: block; font-size: 12px; margin-top: 3px; }
+.scd .scd-lang {
+  display: inline-block;
+  font-size: 11px;
+  color: white;
+  background: #634496;
+  padding: 4px 5px;
+  border-radius: 2px;
+  margin-top: 6px;
+  text-transform: uppercase;
+}
+.scd .scd-parts, .scd .scd-prints { background: white; border-bottom: 3px solid var(--bar); }
+.scd .scd-parts { margin-top: 6px; }
+.scd .scd-bar, .scd th {
+  font-size: 11px;
+  font-weight: 400;
+  background: var(--bar);
+  color: white;
+  text-transform: uppercase;
+  padding: 6px 8px;
+}
+.scd .scd-part, .scd .scd-all {
+  display: block;
+  position: relative;
+  padding: 6px 8px 6px 14px;
+  border-top: 1px solid #e6e8ef;
+  color: var(--bar);
+}
+.scd .scd-part::before, .scd .scd-star {
+  content: '★';
+  position: absolute;
+  left: -8px; top: 5px;
+  width: 16px; height: 16px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 0 0 1px #dddae2;
+  font-size: 11px;
+  text-align: center;
+  line-height: 16px;
+  color: #211f29;
+}
+.scd .scd-star[data-rarity='mythic'] { color: #ff5400; }
+.scd .scd-star[data-rarity='rare'] { color: #b58723; }
+.scd .scd-star[data-rarity='uncommon'] { color: #819497; }
+.scd .scd-prints { margin-top: 12px; }
+.scd .scd-print-window {
+  max-height: min(390px, 48vh);
+  overflow: auto;
+  margin-left: -10px;
+  padding-left: 10px;
+  scrollbar-width: thin;
+  scroll-padding-top: 28px;
+}
+.scd table { width: 100%; border-spacing: 0; font: inherit; }
+.scd th { position: sticky; top: 0; z-index: 1; }
+.scd td { padding: 0; border-top: 1px solid #e6e8ef; }
+.scd tbody tr:first-child td { border-top: none; }
+.scd th:first-child { text-align: left; }
+.scd :is(th, td):not(:first-child) { width: 1%; padding-inline: 4px; text-align: right; white-space: nowrap; }
+.scd tbody tr { cursor: pointer; }
+.scd tbody tr:hover, .scd .scd-all:hover, .scd .scd-part:hover { background: #f6f4fa; }
+.scd tbody tr[aria-current='true'] { background: #f1eafb; }
+.scd .scd-choice {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 6px 3px 6px 14px;
+  margin: 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.scd .scd-choice:focus-visible { outline-offset: -2px; }
+.scd .scd-usd { color: #0054ee; }
+.scd .scd-eur { color: #a32793; }
+.scd .scd-tix { color: #e54400; }
+.scd .scd-progress:not(:empty) { border-top: 1px solid var(--line); padding: 7px 14px; }
+.scd .scd-progress button { background: none; border: 0; color: var(--purple); text-decoration: underline; }
+
+/* Toolbox / buy / images and data */
+.scd .scd-lower { margin-top: 39px; border-top: 1px dashed #ccc; padding: 23px 0 30px; }
+.scd .scd-group { width: min(280px, 96%); }
+.scd .scd-group h3 { margin-bottom: 12px; font-size: 14px; text-transform: uppercase; }
+.scd .scd-action {
+  display: flex;
+  overflow-wrap: anywhere;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 9px;
+  margin: 4px 0 0;
+  font: 400 14px/18px var(--font);
+  text-align: left;
+  color: var(--purple);
+  background: #f9f7f5;
+  border: 1px solid #af7cf0;
+  border-radius: 3px;
+}
+.scd .scd-action.scd-usd { color: #004fee; border-color: #005bff; }
+.scd .scd-action.scd-tix { color: #d94300; border-color: #ff8f65; }
+.scd .scd-action.scd-eur .scd-amount { color: #a32793; }
+.scd .scd-action:hover { background: white; border-color: currentColor; text-decoration: none; }
+.scd .scd-action svg { color: #634496; }
+.scd :is(.scd-usd, .scd-tix) svg { color: inherit; }
+.scd .scd-amount { margin-left: auto; white-space: nowrap; }
+.scd .scd-flip { margin: 12px auto 0; width: auto; }
+.scd .scd-copy { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; }
+.scd .scd-manual { display: block; position: static; width: 100%; height: 96px; margin-top: 6px; opacity: 1; }
+.scd .scd-feedback { color: var(--purple); margin-top: 8px; font-size: 13px; }
+
+@media (max-width: 965px) {
+  .scd .scd-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 760px; }
+  .scd .scd-meta {
+    grid-column: 1 / -1;
+    margin: 20px 0 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 20px;
+  }
+  .scd .scd-prints { margin: 0; }
+  .scd .scd-actions { max-width: 760px; }
+}
+@media (max-width: 680px) {
+  .scd { width: calc(100% - 12px); --gutter: 12px; }
+  .scd .scd-layout, .scd .scd-actions, .scd .scd-meta {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    max-width: 420px;
+  }
+  .scd .scd-stage { margin: auto; width: min(100%, 336px); }
+  .scd .scd-center, .scd .scd-meta { margin: 0; }
+  .scd .scd-rules { --inset: 12px; }
+  .scd .scd-legality { padding-bottom: 15px; }
+  .scd .scd-lower { margin-top: 24px; }
+  .scd .scd-group { width: 100%; }
+  .scd .scd-action { min-height: 36px; }
+  .scd .scd-close { width: 34px; height: 34px; top: 3px; right: 4px; }
+}
+@media (max-width: 345px) {
+  .scd .scd-legality, .scd .scd-print-window { font-size: 11px; }
+  .scd .scd-legality span { font-size: 9px; }
+  .scd :is(th, td):not(:first-child) { padding-inline: 2px; }
+}

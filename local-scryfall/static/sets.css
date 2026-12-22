@@ -156,6 +156,7 @@ table.checklist{font-size:14px;font-family:var(--font);table-layout:fixed;width:
 .card-grid-inner{display:flex;flex-flow:row wrap;justify-content:space-between;max-width:1000px;margin:0;min-height:60px;}
 .card-grid-item{width:245px;margin:0 0 9px;}
 .card-grid-item-card{display:block;}
+.card-grid-item-card:focus-visible{outline:3px solid #af7cf0;outline-offset:1px;border-radius:4.75%/3.5%;}
 .card-grid-item-card img.card{display:block;width:245px;height:auto;aspect-ratio:245/341;border-radius:4.75%/3.5%;box-shadow:1px 1px 6px 0 rgba(0,0,0,.45);background-color:#FFF;}
 /* empty-state tile for cards without art */
 .card-empty{width:245px;height:342px;border-radius:4.75%/3.5%;box-shadow:1px 1px 6px 0 rgba(0,0,0,.45);background-color:#FFF;border:1px dashed #C8C8D2;display:flex;flex-flow:column nowrap;align-items:center;justify-content:center;gap:8px;padding:16px;text-align:center;color:var(--sc-ink);}

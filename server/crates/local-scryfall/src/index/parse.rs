@@ -1,10 +1,11 @@
-//! Per-line bulk parser: one JSONL printing record -> owned [`RawC`]
+//! Per-line bulk parser: one JSONL printing record -> owned [`ParsedPrinting`]
 //! intermediate (flags, codes, interned-string payloads) for the loader.
 //!
 //! [`parse_line`] is the orchestrator; every field family (legalities,
 //! prices, enum codes, colour masks, flag words, flags2 predicates) is an
 //! extracted helper so each parity rule reads as a named unit.
 
+use super::card_json;
 use super::flags::{
     has_hybrid_pip, BD_BLACK, BD_BORDERLESS, BD_GOLD, BD_SILVER, BD_WHITE, BD_YELLOW, F2_ALLCT,
     F2_ANGEL, F2_BEAR, F2_BG_ANY, F2_CBC, F2_CLASS_OUTLAW, F2_CLASS_PARTY, F2_COMPANION,
@@ -27,6 +28,13 @@ use super::types::pack_face_nums;
 use super::vocab::{fv_printing_ok, is_hidden_set_code, json_is_preview};
 use serde_json::Value;
 
+/// Serialize while we can borrow the bulk record. Only the compact JSON and
+/// the fields needed to build the index survive the parallel parse.
+pub(super) struct ParsedPrinting {
+    pub(super) raw: RawC,
+    pub(super) json: String,
+}
+
 /// Owned intermediate record (per line, parsed in parallel).
 pub(crate) struct RawC {
     pub(crate) id: String,
@@ -47,8 +55,6 @@ pub(crate) struct RawC {
     pub(crate) keywords_joined: String,
     pub(crate) layout: String,
     pub(crate) img_small: String,
-    pub(crate) img_normal: String,
-    pub(crate) uri: String,
     pub(crate) colors: u8,
     pub(crate) ci: u8,
     pub(crate) face_pack: u64,
@@ -56,9 +62,6 @@ pub(crate) struct RawC {
     pub(crate) cmc: f32,
     pub(crate) power: f32,
     pub(crate) toughness: f32,
-    /// printed power/toughness text, served verbatim when it holds a `*`.
-    pub(crate) power_txt: String,
-    pub(crate) toughness_txt: String,
     pub(crate) loyalty: f32,
     pub(crate) def: f32,
     pub(crate) legal: u64,
@@ -111,7 +114,6 @@ struct Parsed {
     produced: u8,
     ffx: u32,
     img_small: String,
-    img_normal: String,
     type_line: String,
     type_tokens: Vec<String>,
     oracle_text: String,
@@ -143,19 +145,19 @@ struct Flags2Ctx<'a> {
 /// One printing's P/T/cmc triple (top level or a face), for the is:bear rule.
 type PtRow = (Option<f64>, Option<f64>, Option<f64>);
 
-pub(crate) fn parse_line(line: &str) -> Option<RawC> {
+pub(super) fn parse_line(line: &str) -> Option<ParsedPrinting> {
     let v: Value = serde_json::from_str(line).ok()?;
-    let mut p = parse_field_families(&v);
-    let faces_arr: Vec<Value> = v
+    let faces: &[Value] = v
         .get("card_faces")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map_or(&[], Vec::as_slice);
+    let images = image_uris(&v, faces);
+    let mut p = parse_field_families(&v, images);
     let mana_cost = str_of(&v, "mana_cost").to_string();
     let (flags, scryfall_preview) = compute_flag_word(&p, &v);
     // flags2 reads scryfall_preview below — assign before that call.
     p.scryfall_preview = scryfall_preview;
-    let flags2 = compute_flag_word2(&p, &v, &faces_arr, &mana_cost);
+    let flags2 = compute_flag_word2(&p, &v, faces, &mana_cost);
     let (atypical, masterpiece) = atypical_masterpiece(&v);
     let derived = DerivedFlags {
         flags,
@@ -163,7 +165,9 @@ pub(crate) fn parse_line(line: &str) -> Option<RawC> {
         atypical,
         masterpiece,
     };
-    Some(assemble_raw_c(&v, p, &derived, mana_cost, &faces_arr))
+    let raw = assemble_raw_c(&v, p, &derived, mana_cost, faces);
+    let json = card_json::render(&raw, &v, images);
+    Some(ParsedPrinting { raw, json })
 }
 
 /// Derived words consumed by the final [`RawC`] assembly.
@@ -222,14 +226,14 @@ fn compute_flag_word2(p: &Parsed, v: &Value, faces_arr: &[Value], mana_cost: &st
     flags2_bits(&ctx)
 }
 
-/// `illustration_id` when present, else the normal image uri (the loader
-/// interns whichever payload the print carries). Takes both strings by value
-/// so the chosen one moves out without a clone.
-fn illustration_payload(illustration: String, img_normal: String) -> String {
+/// The index falls back to the normal image URI when no illustration ID is
+/// available. Only copy the string that will be interned.
+fn illustration_payload(card: &Value, images: &Value) -> String {
+    let illustration = str_of(card, "illustration_id");
     if illustration.is_empty() {
-        img_normal
+        str_of(images, "normal").to_string()
     } else {
-        illustration
+        illustration.to_string()
     }
 }
 
@@ -243,7 +247,6 @@ fn assemble_raw_c(
 ) -> RawC {
     let mc_all = mana_cost_all(v, &mana_cost);
     let fnums = pack_face_nums(faces_arr);
-    let illustration = illustration_payload(p.illustration, p.img_normal.clone());
     RawC {
         id: str_of(v, "id").to_string(),
         oracle_id: str_of(v, "oracle_id").to_string(),
@@ -262,8 +265,6 @@ fn assemble_raw_c(
         keywords_joined: p.keywords_joined,
         layout: p.layout,
         img_small: p.img_small,
-        img_normal: p.img_normal,
-        uri: str_of(v, "scryfall_uri").to_string(),
         colors: p.colors,
         ci: p.ci,
         face_pack: p.face_pack,
@@ -271,8 +272,6 @@ fn assemble_raw_c(
         cmc: v.get("cmc").map_or(f32::NAN, num_of),
         power: pt_num(v.get("power")),
         toughness: pt_num(v.get("toughness")),
-        power_txt: str_of(v, "power").to_string(),
-        toughness_txt: str_of(v, "toughness").to_string(),
         loyalty: pt_num(v.get("loyalty")),
         def: face_defense(v),
         legal: p.legal,
@@ -292,7 +291,7 @@ fn assemble_raw_c(
         lang: p.lang,
         flavor: p.flavor,
         watermark: p.watermark,
-        illustration,
+        illustration: p.illustration,
         ptypes: p.ptypes,
         stamp: p.stamp,
         border: p.border,
@@ -305,7 +304,7 @@ fn assemble_raw_c(
 }
 
 /// Parse every independent field family in bulk-stream order.
-fn parse_field_families(v: &Value) -> Parsed {
+fn parse_field_families(v: &Value, images: &Value) -> Parsed {
     let type_line = str_of(v, "type_line").to_string();
     let mut type_tokens = Vec::new();
     for_each_token(&type_line.to_lowercase(), 2, &mut |t| {
@@ -317,7 +316,6 @@ fn parse_field_families(v: &Value) -> Parsed {
         _ => raw_top_ot,
     };
     let (colors, ci, face_pack) = colour_profile(v);
-    let (img_small, img_normal) = parse_images(v);
     Parsed {
         legal: parse_legalities(v),
         prices: parse_prices(v),
@@ -328,7 +326,7 @@ fn parse_field_families(v: &Value) -> Parsed {
         lang: parse_lang(v),
         flavor: parse_flavor(v),
         watermark: parse_watermark(v),
-        illustration: str_of(v, "illustration_id").to_string(),
+        illustration: illustration_payload(v, images),
         ptypes: parse_promo_types(v),
         stamp: stamp_code(str_of(v, "security_stamp")),
         border: border_code(str_of(v, "border_color")),
@@ -337,8 +335,7 @@ fn parse_field_families(v: &Value) -> Parsed {
         finishes: parse_finishes(v),
         produced: parse_produced(v),
         ffx: parse_frame_effects(v),
-        img_small,
-        img_normal,
+        img_small: str_of(images, "small").to_string(),
         type_line,
         type_tokens,
         oracle_text,
@@ -573,30 +570,18 @@ fn parse_frame_effects(v: &Value) -> u32 {
     ffx
 }
 
-/// Image URIs: top-level, else first face that has them (DFCs).
-fn parse_images(v: &Value) -> (String, String) {
-    let mut img_small = String::new();
-    let mut img_normal = String::new();
-    if let Some(im) = v.get("image_uris").filter(|x| !x.is_null()) {
-        img_small = str_of(im, "small").to_string();
-        img_normal = str_of(im, "normal").to_string();
+/// Use the same source for every size: top level, or the first face with a
+/// normal image. Retain a partial top-level image set if no face qualifies.
+fn image_uris<'card>(card: &'card Value, faces: &'card [Value]) -> &'card Value {
+    let top = &card["image_uris"];
+    if !str_of(top, "normal").is_empty() {
+        return top;
     }
-    if !img_normal.is_empty() {
-        return (img_small, img_normal);
-    }
-    if let Some(faces) = v.get("card_faces").and_then(Value::as_array) {
-        for f in faces {
-            if let Some(im) = f.get("image_uris").filter(|x| !x.is_null()) {
-                let n = str_of(im, "normal");
-                if !n.is_empty() {
-                    img_small = str_of(im, "small").to_string();
-                    img_normal = n.to_string();
-                    break;
-                }
-            }
-        }
-    }
-    (img_small, img_normal)
+    faces
+        .iter()
+        .filter_map(|face| face.get("image_uris"))
+        .find(|images| !str_of(images, "normal").is_empty())
+        .unwrap_or(top)
 }
 
 /// keywords joined with '|' — keeps multi-word keyword PHRASE boundaries

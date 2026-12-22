@@ -11,6 +11,7 @@
 //! - [`text`] — tokenisation and text-folding helpers.
 //! - [`helpers`] — small `serde_json::Value` accessors shared by the parsers.
 //! - [`parse`] — the per-line `RawC` parser (bulk JSONL → owned intermediates).
+//! - [`card_json`] — compact per-printing JSON served by search and card lookup.
 //! - [`load`] — the streaming build: parse chunks, intern, build every index.
 //! - [`tags`] — oracle-tag side-table loading and `otag:` / `id:` resolution.
 //! - [`setmeta`] — vendored set-metadata merge (`b:` / `g:` / `/api/set/{code}`).
@@ -19,6 +20,7 @@
 use roaring::RoaringBitmap;
 use std::collections::{HashMap, HashSet};
 
+mod card_json;
 mod flags;
 mod fuzzy;
 mod helpers;
