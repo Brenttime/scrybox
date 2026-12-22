@@ -803,7 +803,7 @@ mod portal_extensions {
             let card = cards.iter().find(|c| c["set"] == set).unwrap();
             assert_eq!(card["prices"]["usd"], usd, "{set}");
             let id = card["id"].as_str().unwrap();
-            let (status, detail) = support::card_at("/api/card/", id).await;
+            let (status, detail) = card_at("/api/card/", id).await;
             assert_eq!(status, 200);
             assert_eq!(&detail, card, "{set}");
         }
