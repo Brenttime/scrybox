@@ -12,6 +12,9 @@
 (function () {
   'use strict';
 
+  // The script lives at the search root, both standalone and in the portal.
+  document.querySelector('form.header-search').action = new URL('./', document.currentScript.src).href;
+
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) {
     return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
