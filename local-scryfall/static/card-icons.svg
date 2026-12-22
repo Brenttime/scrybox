@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- Local 24-unit symbols. Stroke/fill are inherited from the use element. -->
+  <symbol id="cards" viewBox="0 0 24 24">
+    <path d="M7 4h11v16H7zM5 6l-4 1 3 12 2-.5M20 6l3 1-3 12"/>
+    <path d="m13 6-4 7h3l-1 5 5-8h-3z" stroke="none" fill="currentColor"/>
+  </symbol>
+  <symbol id="cup" viewBox="0 0 24 24">
+    <path d="M6 3h12v5a6 6 0 0 1-12 0ZM6 5H1q0 7 7 7m10-7h5q0 7-7 7m-4 2v4m-4 0h8l2 3H6z"/>
+  </symbol>
+  <symbol id="target" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="4"/><path d="M20 6a10 10 0 1 0-8 16 8 8 0 1 0-7-8m7-12a10 10 0 0 1 9 13"/>
+  </symbol>
+  <symbol id="deck" viewBox="0 0 24 24">
+    <path d="m12 1 5 3v6l-5 3-5-3V4zM6 10l5 3v6l-5 3-5-3v-6zm12 0 5 3v6l-5 3-5-3v-6z"/>
+  </symbol>
+  <symbol id="crown" viewBox="0 0 24 24">
+    <path d="m2 7 6 5 4-9 4 9 6-5-3 11H5zm3 14h14"/>
+  </symbol>
+  <symbol id="cube" viewBox="0 0 24 24">
+    <path d="m12 1 10 5.5v11L12 23 2 17.5v-11zM2 6.5 12 12l10-5.5M12 12v11M8 3.5l10 5.3v5"/>
+  </symbol>
+  <symbol id="book" viewBox="0 0 24 24">
+    <path d="M12 6Q8 3 2 4v15q6-1 10 2 4-3 10-2V4q-6-1-10 2v15M6 8l2 1m8 0 2-1"/>
+  </symbol>
+  <symbol id="tag" viewBox="0 0 24 24">
+    <path d="M21 3h-9L1 14l9 9 11-11zM7 14l4-4"/><circle cx="16.5" cy="7.5" r="1.5"/>
+  </symbol>
+  <symbol id="market" viewBox="0 0 24 24">
+    <path d="M2 5h3l3 13h11l3-10H8m4-3 2-3h5v4m-9 6 4 3 5-5"/>
+    <circle cx="10" cy="21" r="1"/><circle cx="18" cy="21" r="1"/>
+  </symbol>
+  <symbol id="gem" viewBox="0 0 24 24">
+    <path d="m12 1 8 8v6l-8 8-8-8V9zm0 4 4 8-4 6-4-6z"/>
+  </symbol>
+  <symbol id="file" viewBox="0 0 24 24">
+    <path d="M4 1h16v22H4zm0 14h16m-10 5h4"/>
+  </symbol>
+  <symbol id="picture" viewBox="0 0 24 24">
+    <path d="M2 4h20v16H2zm2 13 5-5 3 3 3-5 5 7z"/><circle cx="8" cy="9" r="1"/>
+  </symbol>
+  <symbol id="text" viewBox="0 0 24 24">
+    <path d="M5 1h9l6 6v16H5zm9 0v6h6M8 11h9m-9 4h9m-9 4h6"/>
+  </symbol>
+  <symbol id="json" viewBox="0 0 24 24">
+    <path d="M10 3q-4 0-4 4v2q0 3-4 3 4 0 4 3v2q0 4 4 4m4 0q4 0 4-4v-2q0-3 4-3-4 0-4-3V7q0-4-4-4"/>
+  </symbol>
+  <symbol id="alert" viewBox="0 0 24 24">
+    <path d="M12 2 1 22h22zM12 9v5m0 3v1"/>
+  </symbol>
+  <symbol id="external" viewBox="0 0 24 24">
+    <path d="M13 3h8v8m0-8L10 14m0-9H3v16h16v-7"/>
+  </symbol>
+  <symbol id="flip" viewBox="0 0 24 24">
+    <path d="M3 9a9 9 0 0 1 16-3l2 3m0-6v6h-6M3 21v-6h6m-6 0 2 3a9 9 0 0 0 16-3"/>
+  </symbol>
+
+  <symbol id="mana-W" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="m12 0 1.8 5 4-3.5-.5 5.2 5.2-.5-3.5 4 5 1.8-5 1.8 3.5 4-5.2-.5.5 5.2-4-3.5-1.8 5-1.8-5-4 3.5.5-5.2-5.2.5 3.5-4L0 12l5-1.8-3.5-4 5.2.5-.5-5.2 4 3.5zM6 12a6 6 0 1 0 12 0 6 6 0 1 0-12 0"/>
+    <circle cx="12" cy="12" r="4.5"/>
+  </symbol>
+  <symbol id="mana-U" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M17 0C10 5 4 10 4 16a8 8 0 0 0 16 0c0-5-7-7-3-16m0 13q5 5-3 8 4-3 3-8"/>
+  </symbol>
+  <symbol id="mana-B" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="M3 10C3-1 21-1 21 10l1 5-5 2-1 5h-2l-1-4v4h-2v-4l-1 4H8l-1-5-5-2zm2-1q0 7 6 4Q9 9 5 9m14 0q-4 0-6 4 6 3 6-4m-7 4-2 4h4z"/>
+  </symbol>
+  <symbol id="mana-R" viewBox="0 0 24 24">
+    <path d="M4 20Q0 11 10 9q6-1 3-8 7 6 1 10 5 0 7-6 3 9-4 10 3 2 6 0-2 6-10 5l2 3q-12 0-8-7-3 0-3 4M1 12Q1 6 6 5l-1-3q7 1 4 5z"/>
+  </symbol>
+  <symbol id="mana-G" viewBox="0 0 24 24">
+    <path d="M8 5a4 4 0 0 1 8 0q6-1 5 5 6 7-4 7l-2-2q-3 6 5 7H4q8-1 5-7l-2 2q-10 0-4-7-1-6 5-5"/>
+  </symbol>
+  <symbol id="mana-C" viewBox="0 0 24 24">
+    <path fill-rule="evenodd" d="m12 0 11 12-11 12L1 12zm0 6-5 6 5 6 5-6z"/>
+  </symbol>
+  <symbol id="mana-T" viewBox="0 0 24 24">
+    <path d="M2 18Q0 3 14 4L12 1q9 3 10 12l-6-5Q6 7 9 19l-3-4zm20-5-2-7-6 10z"/>
+  </symbol>
+  <symbol id="mana-Q" viewBox="0 0 24 24">
+    <path d="M21 6Q24 21 10 20l2 3Q3 20 2 11l6 5q10 1 7-11l3 4zM2 11l2 7 6-10z"/>
+  </symbol>
+  <symbol id="mana-P" viewBox="0 0 24 24">
+    <circle fill="none" stroke="currentColor" stroke-width="3" cx="12" cy="12" r="7"/><path d="M10 0h4v24h-4z"/>
+  </symbol>
+</svg>
