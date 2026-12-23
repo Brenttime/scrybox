@@ -394,6 +394,53 @@ async fn empty_collection_shape_matches_node() {
     assert_eq!(v["sets"], json!([]));
 }
 
+async fn dashboard_after(sql: &str) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let path = seeded_stats_db(dir.path(), "identity.db");
+    Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+    let r = router_for(path, &["stats"], "http://127.0.0.1:1");
+    let (status, _, stats) = get_json(&r, "/api/stats").await;
+    assert_eq!(status, StatusCode::OK, "dashboard response: {stats}");
+    stats
+}
+
+#[tokio::test]
+async fn dashboard_counts_distinct_full_names_across_printings() {
+    let stats = dashboard_after(
+        "DELETE FROM collection WHERE user_id = 1;
+         INSERT INTO card_cache (id, name, oracle_id, printed_name) VALUES
+           ('room-a', 'Meat Locker // Drowned Diner', 'a', NULL),
+           ('room-b', '  MEAT LOCKER // drowned diner ', 'b', 'Localized Room'),
+           ('other', 'Meat Locker', 'c', NULL);
+         INSERT INTO collection (user_id, card_id) VALUES (1, 'room-a'), (1, 'room-b'), (1, 'other');",
+    )
+    .await;
+    let summary = &stats["summary"];
+    assert_eq!(summary["totalCards"], 3, "all three copies are owned");
+    assert_eq!(summary["uniqueCards"], 2, "the full split name is the key");
+    assert_eq!(summary["duplicateCopies"], 1, "only the room is repeated");
+}
+
+#[tokio::test]
+async fn dashboard_keeps_printing_values_and_breakdowns_for_one_name() {
+    // Give the rich fixture's normal, foil and proxy rows one name, including
+    // several printings in the same set. All other summary fields stay put.
+    let stats = dashboard_after("UPDATE card_cache SET name = 'Meat Locker // Drowned Diner'").await;
+    let mut expected: Value = serde_json::from_str(EXPECTED_USER1).unwrap();
+    expected["summary"]["uniqueCards"] = json!(1);
+    expected["summary"]["duplicateCopies"] = json!(16); // 17 copies, one name
+    for key in [
+        "summary",
+        "sets",
+        "setProgress",
+        "rarities",
+        "types",
+        "colorValues",
+    ] {
+        assert_eq!(stats[key], expected[key], "{key} must retain every printing");
+    }
+}
+
 #[tokio::test]
 async fn decks_and_set_progress_math() {
     let dir = tempfile::tempdir().unwrap();

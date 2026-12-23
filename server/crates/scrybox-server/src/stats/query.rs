@@ -119,7 +119,7 @@ pub fn fetch_all(pool: &DbPool, user_id: i64) -> Result<QueryRows, String> {
             let conn = pool.get().map_err(|e| format!("read pool: {e}"))?;
             all_rows(
                 &conn,
-                AGGREGATE_SQL,
+                &AGGREGATE_SQL,
                 &[
                     SqlValue::Integer(user_id),
                     SqlValue::Text(cutoff7.clone()),
