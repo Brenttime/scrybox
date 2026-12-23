@@ -39,6 +39,7 @@ pub use cache::{spawn_trim_timer, SearchCache, SearchEntry};
 pub use handler::handle;
 pub(crate) use lang::{lang_codes, to_name};
 pub use live::{standalone_raw_q_plan, LiveOutcome, RawQ};
+pub(crate) use live::InternalSearch;
 pub use plan::{
     plan, plan_post, plan_standalone, CollectionOwned, Plan, ScryfallMode, SearchQuery,
 };
